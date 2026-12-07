@@ -292,7 +292,7 @@ describe('UpstreamBalance Upstream Flow tab', () => {
       screen.getByTestId('sankey-node-channel:1').textContent
     ).not.toContain('¥')
     expect(screen.getByTestId('sankey-node-channel:2').textContent).toContain(
-      'Disabled'
+      'Manual disabled'
     )
     expect(
       screen.getByTestId('sankey-node-group:backup').textContent
@@ -302,6 +302,30 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     ).not.toContain('¥')
     expect(getSpy).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('tab', { name: '7d' })).not.toBeInTheDocument()
+
+    // Click interactive unavailable group pill -> opens quick-jump tray and drills down into backup group.
+    const unavailablePill = screen.getByRole('button', {
+      name: /1 unavailable group\(s\)/i,
+    })
+    await user.click(unavailablePill)
+    expect(unavailablePill).toHaveAttribute('aria-pressed', 'true')
+    const statusTray = document.querySelector(
+      '[data-slot="upstream-flow-status-groups"]'
+    )
+    expect(statusTray).not.toBeNull()
+    const backupChip = within(statusTray as HTMLElement).getByRole('button', {
+      name: /backup/i,
+    })
+    await user.click(backupChip)
+    expect(backupChip).toHaveAttribute('aria-pressed', 'true')
+    await user.click(
+      within(statusTray as HTMLElement).getByRole('button', {
+        name: 'Clear selection',
+      })
+    )
+    expect(
+      document.querySelector('[data-slot="upstream-flow-status-groups"]')
+    ).toBeNull()
 
     // Switch to Balance weight mode without calling /api/data/flow.
     await user.click(screen.getByRole('tab', { name: 'Balance' }))

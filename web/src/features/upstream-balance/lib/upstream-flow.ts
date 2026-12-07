@@ -44,6 +44,10 @@ export type UpstreamFlowSelection =
       source: string
       target: string
     }
+  | {
+      type: 'group_status'
+      status: 'partial' | 'unavailable'
+    }
 
 export interface UpstreamFlowNode {
   id: string
@@ -68,6 +72,12 @@ export interface UpstreamFlowNode {
   balanceUsd?: number | null
   remainingPercent?: number | null
   hasBalanceAlert?: boolean
+  hasLowBalanceAlert?: boolean
+  hasQueryErrorAlert?: boolean
+  lowBalanceChannelCount?: number
+  queryErrorChannelCount?: number
+  autoDisabledChannelCount?: number
+  manualDisabledChannelCount?: number
   channelCount: number
   enabledChannelCount?: number
   siteCount?: number
@@ -123,6 +133,18 @@ export interface UpstreamFlowSiteSummaryItem {
   remainingPercent?: number | null
 }
 
+export interface UpstreamFlowGroupSummaryItem {
+  id: string
+  name: string
+  availability: UpstreamGroupAvailability
+  enabledChannelCount: number
+  channelCount: number
+  autoDisabledChannelCount: number
+  manualDisabledChannelCount: number
+  hasLowBalanceAlert: boolean
+  hasQueryErrorAlert: boolean
+}
+
 export interface UpstreamFlowChannelSummaryItem {
   channelId: number
   channelName: string
@@ -147,6 +169,11 @@ export interface UpstreamFlowSelectionDetail {
   balanceCny?: number | null
   balanceUsd?: number | null
   remainingPercent?: number | null
+  groupAvailability?: UpstreamGroupAvailability
+  hasLowBalanceAlert?: boolean
+  hasQueryErrorAlert?: boolean
+  lowBalanceChannelCount?: number
+  queryErrorChannelCount?: number
   sites: UpstreamFlowSiteSummaryItem[]
   channels: UpstreamFlowChannelSummaryItem[]
   groups: string[]
@@ -184,6 +211,8 @@ export interface UpstreamFlowBuildResult {
   summary: UpstreamFlowSummary
   selectionDetail: UpstreamFlowSelectionDetail | null
   alertSites: UpstreamFlowSiteSummaryItem[]
+  partialGroups: UpstreamFlowGroupSummaryItem[]
+  unavailableGroups: UpstreamFlowGroupSummaryItem[]
 }
 
 export interface UpstreamFlowNodeLabelStrings {
@@ -192,9 +221,14 @@ export interface UpstreamFlowNodeLabelStrings {
   unlimitedLabel?: string
   capPrefix?: string
   disabledSuffix?: string
+  manualDisabledLabel?: string
   autoDisabledLabel?: string
   unavailableLabel?: string
   availableRatioSuffix?: string
+  lowBalanceBadge?: string
+  queryErrorBadge?: string
+  partialGroupsTitle?: string
+  unavailableGroupsTitle?: string
 }
 
 export interface UpstreamFlowBuildParams {
@@ -225,11 +259,20 @@ export interface UpstreamFlowSankeyLabels {
   channelStatus: string
   enabled: string
   disabled: string
+  manualDisabled: string
   autoDisabled: string
   availability: string
   groupAvailable: string
   groupPartial: string
   groupUnavailable: string
+  availableRatio: (enabled: number, total: number) => string
+  alerts: string
+  lowBalanceBadge: string
+  queryErrorBadge: string
+  errorShort: string
+  unlimitedShort: string
+  groupLowBalanceAlert: (count: number) => string
+  groupQueryErrorAlert: (count: number) => string
   priorityWeight: string
   balance: string
   channelBalance: string
@@ -259,47 +302,47 @@ const OTHER_MODEL_NODE_ID = 'model:__other__'
 const DEFAULT_NODE_COLOR = '#3B8BFF'
 const DEFAULT_LABEL_COLOR = '#475569'
 
-// High-luminance, luminous modern screen palettes paired with airy low-opacity
-// ribbons so Sankey flows feel clean and glowing rather than muddy or heavy.
+// High-luminance cool/fresh screen palettes strictly partitioned away from
+// warm traffic-light warning amber and danger crimson so alerts pop immediately.
 export const UPSTREAM_FLOW_LIGHT_PALETTE = [
-  '#00D9B5', // luminous neon mint
-  '#2E9BFF', // luminous electric azure
-  '#9666FF', // luminous neon iris
-  '#FF5E8E', // luminous neon rose
-  '#00CCFF', // luminous glacier cyan
-  '#FF8547', // luminous neon tangerine
-  '#697BFF', // luminous periwinkle glow
-  '#E85CE6', // luminous electric orchid
+  '#00CFA1', // luminous emerald mint
+  '#2490FF', // electric azure
+  '#8B5CF6', // luminous neon violet
+  '#00BCEB', // glacier cyan
+  '#14C374', // vivid spring emerald
+  '#5B6CFF', // luminous cobalt indigo
+  '#A855F7', // bright amethyst purple
+  '#0FB5AE', // crisp luminous teal
 ] as const
 
 export const UPSTREAM_FLOW_DARK_PALETTE = [
-  '#29F2CE',
+  '#2CE8BE',
   '#57B2FF',
-  '#B18CFF',
-  '#FF7FA6',
+  '#A78BFA',
   '#36DCFF',
-  '#FFA06B',
-  '#8B9AFF',
-  '#F482F2',
+  '#34E391',
+  '#8190FF',
+  '#C084FC',
+  '#2DD4BF',
 ] as const
 
 export const UPSTREAM_FLOW_SEMANTIC_COLORS = {
   light: {
-    low: '#FFB31A',
-    partial: '#FFB31A',
-    error: '#FF4D6D',
-    unavailable: '#FF4D6D',
-    unconfigured: '#8FA3BF',
-    disabled: '#B8C5D6',
+    low: '#EA7A00',
+    partial: '#EA7A00',
+    error: '#DC2626',
+    unavailable: '#DC2626',
+    unconfigured: '#94A3B8',
+    disabled: '#64748B',
     nodeStroke: 'rgba(255, 255, 255, 0.9)',
   },
   dark: {
-    low: '#FFC647',
-    partial: '#FFC647',
-    error: '#FF6B85',
-    unavailable: '#FF6B85',
+    low: '#F59E0B',
+    partial: '#F59E0B',
+    error: '#EF4444',
+    unavailable: '#EF4444',
     unconfigured: '#64748B',
-    disabled: '#475569',
+    disabled: '#64748B',
     nodeStroke: 'rgba(15, 23, 42, 0.65)',
   },
 } as const
@@ -417,6 +460,9 @@ export function isSameUpstreamFlowSelection(
   if (a.type === 'link' && b.type === 'link') {
     return a.source === b.source && a.target === b.target
   }
+  if (a.type === 'group_status' && b.type === 'group_status') {
+    return a.status === b.status
+  }
   return false
 }
 
@@ -509,7 +555,7 @@ function formatChannelDisplayLabel(
     return `${indexed.channelLabel} · ${nodeLabels.autoDisabledLabel ?? 'Auto-disabled'}`
   }
   if (availability === 'manually_disabled') {
-    return `${indexed.channelLabel} · ${nodeLabels.disabledSuffix ?? 'Disabled'}`
+    return `${indexed.channelLabel} · ${nodeLabels.manualDisabledLabel ?? nodeLabels.disabledSuffix ?? 'Manual off'}`
   }
   return indexed.channelLabel
 }
@@ -770,10 +816,18 @@ function assignGraduatedLinkAlpha(
 
 function pathMatchesSelection(
   nodes: StageNodeRef[],
-  selection: UpstreamFlowSelection
+  selection: UpstreamFlowSelection,
+  groupAvailabilityById: Map<string, UpstreamGroupAvailability>
 ): boolean {
   if (selection.type === 'node') {
     return nodes.some((node) => node.id === selection.id)
+  }
+  if (selection.type === 'group_status') {
+    return nodes.some(
+      (node) =>
+        node.kind === 'group' &&
+        groupAvailabilityById.get(node.id) === selection.status
+    )
   }
   for (let index = 0; index < nodes.length - 1; index += 1) {
     const source = nodes[index]
@@ -796,7 +850,8 @@ function buildSelectionDetail(
   mode: UpstreamFlowWeightMode,
   totalGraphValue: number,
   nodeMap: Map<string, UpstreamFlowNode>,
-  linkMap: Map<string, UpstreamFlowLink>
+  linkMap: Map<string, UpstreamFlowLink>,
+  nodeLabels: UpstreamFlowNodeLabelStrings
 ): UpstreamFlowSelectionDetail | null {
   if (matchingPaths.length === 0) return null
 
@@ -923,6 +978,11 @@ function buildSelectionDetail(
   let balanceCny: number | null | undefined
   let balanceUsd: number | null | undefined
   let remainingPercent: number | null | undefined
+  let groupAvailability: UpstreamGroupAvailability | undefined
+  let hasLowBalanceAlert: boolean | undefined
+  let hasQueryErrorAlert: boolean | undefined
+  let lowBalanceChannelCount: number | undefined
+  let queryErrorChannelCount: number | undefined
 
   if (selection.type === 'node') {
     const node = nodeMap.get(selection.id)
@@ -940,7 +1000,20 @@ function buildSelectionDetail(
       balanceCny = node.balanceCny
       balanceUsd = node.balanceUsd
       remainingPercent = node.remainingPercent
+    } else if (node?.kind === 'group') {
+      groupAvailability = node.groupAvailability
+      hasLowBalanceAlert = node.hasLowBalanceAlert
+      hasQueryErrorAlert = node.hasQueryErrorAlert
+      lowBalanceChannelCount = node.lowBalanceChannelCount
+      queryErrorChannelCount = node.queryErrorChannelCount
     }
+  } else if (selection.type === 'group_status') {
+    kind = 'group'
+    groupAvailability = selection.status
+    title =
+      selection.status === 'unavailable'
+        ? (nodeLabels.unavailableGroupsTitle ?? 'Unavailable groups')
+        : (nodeLabels.partialGroupsTitle ?? 'Partially available groups')
   } else {
     const link = linkMap.get(stableLinkKey(selection.source, selection.target))
     title = link
@@ -965,6 +1038,11 @@ function buildSelectionDetail(
     balanceCny,
     balanceUsd,
     remainingPercent,
+    groupAvailability,
+    hasLowBalanceAlert,
+    hasQueryErrorAlert,
+    lowBalanceChannelCount,
+    queryErrorChannelCount,
     sites: [...siteMap.values()],
     channels: [...channelMap.values()].sort((a, b) =>
       a.channelName.localeCompare(b.channelName)
@@ -1000,6 +1078,19 @@ export function buildUpstreamFlowData(
 
   const activeSites = sitesOverride ?? overview.sites
   const semantic = UPSTREAM_FLOW_SEMANTIC_COLORS[theme]
+  let healthyPalette: readonly string[] =
+    theme === 'dark' ? UPSTREAM_FLOW_DARK_PALETTE : UPSTREAM_FLOW_LIGHT_PALETTE
+  if (palette && palette.length > 0) {
+    healthyPalette = palette
+  }
+  const semanticOnlyColors = new Set<string>([
+    semantic.low,
+    semantic.partial,
+    semantic.error,
+    semantic.unavailable,
+    semantic.unconfigured,
+    semantic.disabled,
+  ])
   const isStaticMode = mode === 'topology' || mode === 'balance'
   const includeModelStage = !isStaticMode && showModelColumn
   const stages: UpstreamFlowStage[] = includeModelStage
@@ -1178,9 +1269,12 @@ export function buildUpstreamFlowData(
   // Distinct sets for accurate entity counts on nodes and summary.
   const nodeChannels = new Map<string, Set<number>>()
   const nodeEnabledChannels = new Map<string, Set<number>>()
+  const nodeAutoDisabledChannels = new Map<string, Set<number>>()
+  const nodeManualDisabledChannels = new Map<string, Set<number>>()
   const nodeSites = new Map<string, Set<string>>()
   const nodeSiteBalanceMap = new Map<string, Map<string, number>>()
-  const nodeHasAlert = new Map<string, boolean>()
+  const nodeLowBalanceChannels = new Map<string, Set<number>>()
+  const nodeQueryErrorChannels = new Map<string, Set<number>>()
   const nodeGroups = new Map<string, Set<string>>()
   const nodeModels = new Map<string, Set<string>>()
   const linkChannels = new Map<string, Set<number>>()
@@ -1300,8 +1394,21 @@ export function buildUpstreamFlowData(
       existing.requests += record.requests
 
       trackNodeSet(nodeChannels, ref.id, record.channel.channel_id)
-      if (isChannelEnabled(record.channel.channel_status)) {
+      const channelAvail = getChannelAvailability(record.channel.channel_status)
+      if (channelAvail === 'available') {
         trackNodeSet(nodeEnabledChannels, ref.id, record.channel.channel_id)
+      } else if (channelAvail === 'auto_disabled') {
+        trackNodeSet(
+          nodeAutoDisabledChannels,
+          ref.id,
+          record.channel.channel_id
+        )
+      } else {
+        trackNodeSet(
+          nodeManualDisabledChannels,
+          ref.id,
+          record.channel.channel_id
+        )
       }
       trackNodeSet(nodeSites, ref.id, record.site.site_key)
       if (ref.kind === 'group') {
@@ -1319,11 +1426,20 @@ export function buildUpstreamFlowData(
             record.site.snapshot.balance_cny
           )
         }
-        if (
-          record.indexed.effectiveBalanceStatus === 'low' ||
-          record.indexed.effectiveBalanceStatus === 'error'
-        ) {
-          nodeHasAlert.set(ref.id, true)
+        if (channelAvail === 'available') {
+          if (record.indexed.effectiveBalanceStatus === 'low') {
+            trackNodeSet(
+              nodeLowBalanceChannels,
+              ref.id,
+              record.channel.channel_id
+            )
+          } else if (record.indexed.effectiveBalanceStatus === 'error') {
+            trackNodeSet(
+              nodeQueryErrorChannels,
+              ref.id,
+              record.channel.channel_id
+            )
+          }
         }
       }
       trackNodeSet(nodeGroups, ref.id, record.group)
@@ -1384,6 +1500,10 @@ export function buildUpstreamFlowData(
     node.share = totalGraphValue > 0 ? node.value / totalGraphValue : 0
     node.channelCount = nodeChannels.get(node.id)?.size ?? 0
     node.enabledChannelCount = nodeEnabledChannels.get(node.id)?.size ?? 0
+    node.autoDisabledChannelCount =
+      nodeAutoDisabledChannels.get(node.id)?.size ?? 0
+    node.manualDisabledChannelCount =
+      nodeManualDisabledChannels.get(node.id)?.size ?? 0
     node.siteCount = nodeSites.get(node.id)?.size ?? 0
     node.groupCount = nodeGroups.get(node.id)?.size ?? 0
     node.modelCount = nodeModels.get(node.id)?.size ?? 0
@@ -1396,8 +1516,13 @@ export function buildUpstreamFlowData(
         }
         node.balanceCny = pool
       }
-      const alert = nodeHasAlert.get(node.id) === true
-      node.hasBalanceAlert = alert
+      const lowBalanceCount = nodeLowBalanceChannels.get(node.id)?.size ?? 0
+      const queryErrorCount = nodeQueryErrorChannels.get(node.id)?.size ?? 0
+      node.lowBalanceChannelCount = lowBalanceCount
+      node.queryErrorChannelCount = queryErrorCount
+      node.hasLowBalanceAlert = lowBalanceCount > 0
+      node.hasQueryErrorAlert = queryErrorCount > 0
+      node.hasBalanceAlert = lowBalanceCount > 0 || queryErrorCount > 0
       const enabledCount = node.enabledChannelCount ?? 0
       const totalCount = node.channelCount
       let groupAvailability: UpstreamGroupAvailability = 'available'
@@ -1415,9 +1540,22 @@ export function buildUpstreamFlowData(
         node.color = semantic.partial
         const ratioSuffix = nodeLabels.availableRatioSuffix ?? 'active'
         node.displayLabel = `${node.label} · ${enabledCount}/${totalCount} ${ratioSuffix}`
-      } else if (alert) {
-        node.displayLabel = `${node.label} ⚠`
+      } else if (node.hasQueryErrorAlert) {
+        node.color = semantic.error
+        node.displayLabel = `${node.label} · ${nodeLabels.queryErrorBadge ?? 'Bal err'}`
+      } else if (node.hasLowBalanceAlert) {
+        node.color = semantic.low
+        node.displayLabel = `${node.label} · ${nodeLabels.lowBalanceBadge ?? 'Low bal'}`
+      } else if (semanticOnlyColors.has(node.color)) {
+        node.color = healthyPalette[0] ?? DEFAULT_NODE_COLOR
       }
+    }
+  }
+
+  const groupAvailabilityById = new Map<string, UpstreamGroupAvailability>()
+  for (const node of nodeMap.values()) {
+    if (node.kind === 'group' && node.groupAvailability) {
+      groupAvailabilityById.set(node.id, node.groupAvailability)
     }
   }
 
@@ -1430,7 +1568,7 @@ export function buildUpstreamFlowData(
   let selectionDetail: UpstreamFlowSelectionDetail | null = null
   if (selection) {
     const matchingPaths = preparedPaths.filter((record) =>
-      pathMatchesSelection(record.nodes, selection)
+      pathMatchesSelection(record.nodes, selection, groupAvailabilityById)
     )
     if (matchingPaths.length > 0) {
       const highlightedNodes = new Set<string>()
@@ -1463,7 +1601,8 @@ export function buildUpstreamFlowData(
         mode,
         totalGraphValue,
         nodeMap,
-        linkMap
+        linkMap,
+        nodeLabels
       )
     }
   }
@@ -1514,6 +1653,8 @@ export function buildUpstreamFlowData(
   let availableGroupCount = 0
   let partialGroupCount = 0
   let unavailableGroupCount = 0
+  const partialGroups: UpstreamFlowGroupSummaryItem[] = []
+  const unavailableGroups: UpstreamFlowGroupSummaryItem[] = []
   for (const node of nodes) {
     if (node.kind === 'channel') {
       if (node.channelAvailability === 'available') {
@@ -1527,13 +1668,47 @@ export function buildUpstreamFlowData(
     } else if (node.kind === 'group') {
       if (node.groupAvailability === 'unavailable') {
         unavailableGroupCount += 1
+        unavailableGroups.push({
+          id: node.id,
+          name: node.label,
+          availability: 'unavailable',
+          enabledChannelCount: node.enabledChannelCount ?? 0,
+          channelCount: node.channelCount,
+          autoDisabledChannelCount: node.autoDisabledChannelCount ?? 0,
+          manualDisabledChannelCount: node.manualDisabledChannelCount ?? 0,
+          hasLowBalanceAlert: node.hasLowBalanceAlert === true,
+          hasQueryErrorAlert: node.hasQueryErrorAlert === true,
+        })
       } else if (node.groupAvailability === 'partial') {
         partialGroupCount += 1
+        partialGroups.push({
+          id: node.id,
+          name: node.label,
+          availability: 'partial',
+          enabledChannelCount: node.enabledChannelCount ?? 0,
+          channelCount: node.channelCount,
+          autoDisabledChannelCount: node.autoDisabledChannelCount ?? 0,
+          manualDisabledChannelCount: node.manualDisabledChannelCount ?? 0,
+          hasLowBalanceAlert: node.hasLowBalanceAlert === true,
+          hasQueryErrorAlert: node.hasQueryErrorAlert === true,
+        })
       } else {
         availableGroupCount += 1
       }
     }
   }
+
+  partialGroups.sort(
+    (a, b) =>
+      a.enabledChannelCount / Math.max(a.channelCount, 1) -
+        b.enabledChannelCount / Math.max(b.channelCount, 1) ||
+      a.name.localeCompare(b.name)
+  )
+  unavailableGroups.sort(
+    (a, b) =>
+      b.autoDisabledChannelCount - a.autoDisabledChannelCount ||
+      a.name.localeCompare(b.name)
+  )
 
   return {
     mode,
@@ -1559,6 +1734,8 @@ export function buildUpstreamFlowData(
     },
     selectionDetail,
     alertSites,
+    partialGroups,
+    unavailableGroups,
   }
 }
 
@@ -1662,6 +1839,340 @@ export function buildUpstreamFlowSankeySpec(
   const formatSharePct = (datum: Record<string, unknown>) =>
     `${(datumNumber(datum, 'share') * 100).toFixed(1)}%`
 
+  const richPalette =
+    theme === 'dark'
+      ? {
+          text: labelColor,
+          muted: '#94A3B8',
+          dangerText: '#FCA5A5',
+          dangerBadgeBg: '#DC2626',
+          dangerBadgeText: '#FFFFFF',
+          errorTintBg: '#7F1D1D',
+          errorTintText: '#FECACA',
+          warnBadgeBg: '#92400E',
+          warnBadgeText: '#FEF3C7',
+          manualBadgeBg: '#334155',
+          manualBadgeText: '#CBD5E1',
+        }
+      : {
+          text: labelColor,
+          muted: '#64748B',
+          dangerText: '#B91C1C',
+          dangerBadgeBg: '#DC2626',
+          dangerBadgeText: '#FFFFFF',
+          errorTintBg: '#FEE2E2',
+          errorTintText: '#B91C1C',
+          warnBadgeBg: '#FDE68A',
+          warnBadgeText: '#78350F',
+          manualBadgeBg: '#E2E8F0',
+          manualBadgeText: '#475569',
+        }
+
+  const trimForBadge = (text: string, maxChars = 24) =>
+    text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text
+
+  const buildNodeRichLabel = (
+    fallbackText: string,
+    datum: Record<string, unknown> | undefined
+  ) => {
+    if (!datum) return fallbackText
+    const rawLabel = String(
+      sankeyDatumField(datum, 'rawLabel') ?? fallbackText ?? ''
+    )
+    const kind = sankeyDatumField(datum, 'kind') as
+      | UpstreamFlowStage
+      | undefined
+    const dimmed = datumFlag(datum, 'dimmed')
+    const textOpacity = dimmed ? 0.36 : 1
+    const badgeBgOpacity = dimmed ? 0.32 : 1
+
+    const makeBadge = (text: string, bg: string, fg: string) => ({
+      text: ` ${text} `,
+      fill: fg,
+      background: bg,
+      fontSize: 10,
+      fontWeight: '600',
+      lineHeight: 15,
+      fillOpacity: textOpacity,
+      backgroundOpacity: badgeBgOpacity,
+    })
+
+    const spacer = { text: '  ', fontSize: 11, lineHeight: 16 }
+
+    if (kind === 'upstream') {
+      const status = sankeyDatumField(datum, 'balanceStatus') as
+        | UpstreamBalanceStatus
+        | undefined
+      const balanceCny = sankeyDatumField(datum, 'balanceCny') as
+        | number
+        | null
+        | undefined
+      const remainingPercent = sankeyDatumField(datum, 'remainingPercent') as
+        | number
+        | null
+        | undefined
+      const nameSpan = {
+        text:
+          status === 'error' || status === 'low'
+            ? trimForBadge(rawLabel, 22)
+            : rawLabel,
+        fill: status === 'error' ? richPalette.dangerText : richPalette.text,
+        fontSize: 11,
+        fontWeight: status === 'error' || status === 'low' ? '600' : '500',
+        lineHeight: 16,
+        fillOpacity: textOpacity,
+      }
+      if (status === 'error') {
+        return {
+          type: 'rich',
+          text: [
+            nameSpan,
+            spacer,
+            makeBadge(
+              `! ${labels.errorShort}`,
+              richPalette.dangerBadgeBg,
+              richPalette.dangerBadgeText
+            ),
+          ],
+        }
+      }
+      if (status === 'unlimited') {
+        return {
+          type: 'rich',
+          text: [
+            nameSpan,
+            spacer,
+            {
+              text: labels.unlimitedShort,
+              fill: richPalette.muted,
+              fontSize: 10.5,
+              fontWeight: '500',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+          ],
+        }
+      }
+      const money = formatCompactCnyTag(balanceCny, locale)
+      if (!money) {
+        return { type: 'rich', text: [nameSpan] }
+      }
+      const pct =
+        remainingPercent != null && Number.isFinite(remainingPercent)
+          ? ` (${Math.round(remainingPercent)}%)`
+          : ''
+      if (status === 'low') {
+        return {
+          type: 'rich',
+          text: [
+            nameSpan,
+            spacer,
+            makeBadge(
+              `▲ ${money}${pct}`,
+              richPalette.warnBadgeBg,
+              richPalette.warnBadgeText
+            ),
+          ],
+        }
+      }
+      return {
+        type: 'rich',
+        text: [
+          nameSpan,
+          spacer,
+          {
+            text: `${money}${pct}`,
+            fill: richPalette.muted,
+            fontSize: 10.5,
+            fontWeight: '500',
+            lineHeight: 16,
+            fillOpacity: textOpacity,
+          },
+        ],
+      }
+    }
+
+    if (kind === 'channel') {
+      const avail = sankeyDatumField(datum, 'channelAvailability') as
+        | UpstreamChannelAvailability
+        | undefined
+      if (avail === 'auto_disabled') {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 22),
+              fill: richPalette.dangerText,
+              fontSize: 11,
+              fontWeight: '600',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `! ${labels.autoDisabled}`,
+              richPalette.dangerBadgeBg,
+              richPalette.dangerBadgeText
+            ),
+          ],
+        }
+      }
+      if (avail === 'manually_disabled') {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 22),
+              fill: richPalette.muted,
+              fontSize: 11,
+              fontWeight: '400',
+              lineThrough: true,
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `⊘ ${labels.manualDisabled}`,
+              richPalette.manualBadgeBg,
+              richPalette.manualBadgeText
+            ),
+          ],
+        }
+      }
+      return {
+        type: 'rich',
+        text: [
+          {
+            text: rawLabel,
+            fill: richPalette.text,
+            fontSize: 11,
+            fontWeight: '500',
+            lineHeight: 16,
+            fillOpacity: textOpacity,
+          },
+        ],
+      }
+    }
+
+    if (kind === 'group') {
+      const avail = sankeyDatumField(datum, 'groupAvailability') as
+        | UpstreamGroupAvailability
+        | undefined
+      const enabledCount = datumNumber(datum, 'enabledChannelCount')
+      const totalCount = datumNumber(datum, 'channelCount')
+      const hasLow = datumFlag(datum, 'hasLowBalanceAlert')
+      const hasErr = datumFlag(datum, 'hasQueryErrorAlert')
+
+      if (avail === 'unavailable') {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 22),
+              fill: richPalette.dangerText,
+              fontSize: 11,
+              fontWeight: '600',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `✕ ${labels.groupUnavailable}`,
+              richPalette.dangerBadgeBg,
+              richPalette.dangerBadgeText
+            ),
+          ],
+        }
+      }
+      if (avail === 'partial') {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 22),
+              fill: richPalette.text,
+              fontSize: 11,
+              fontWeight: '600',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `▲ ${labels.availableRatio(enabledCount, totalCount)}`,
+              richPalette.warnBadgeBg,
+              richPalette.warnBadgeText
+            ),
+          ],
+        }
+      }
+      if (hasErr) {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 22),
+              fill: richPalette.text,
+              fontSize: 11,
+              fontWeight: '500',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `! ${labels.queryErrorBadge}`,
+              richPalette.errorTintBg,
+              richPalette.errorTintText
+            ),
+          ],
+        }
+      }
+      if (hasLow) {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 22),
+              fill: richPalette.text,
+              fontSize: 11,
+              fontWeight: '500',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `▲ ${labels.lowBalanceBadge}`,
+              richPalette.warnBadgeBg,
+              richPalette.warnBadgeText
+            ),
+          ],
+        }
+      }
+    }
+
+    return {
+      type: 'rich',
+      text: [
+        {
+          text: rawLabel,
+          fill: richPalette.text,
+          fontSize: 11,
+          fontWeight: '500',
+          lineHeight: 16,
+          fillOpacity: textOpacity,
+        },
+      ],
+    }
+  }
+
+  const groupAlertSummary = (datum: Record<string, unknown>) => {
+    const parts: string[] = []
+    const lowCount = datumNumber(datum, 'lowBalanceChannelCount')
+    const errCount = datumNumber(datum, 'queryErrorChannelCount')
+    if (lowCount > 0) parts.push(labels.groupLowBalanceAlert(lowCount))
+    if (errCount > 0) parts.push(labels.groupQueryErrorAlert(errCount))
+    return parts.join(' · ')
+  }
+
   const balanceLineText = (datum: Record<string, unknown>) => {
     const status = sankeyDatumField(datum, 'balanceStatus') as
       | UpstreamBalanceStatus
@@ -1734,7 +2245,7 @@ export function buildUpstreamFlowSankeySpec(
             )
             if (avail === 'available') return labels.enabled
             if (avail === 'auto_disabled') return labels.autoDisabled
-            return labels.disabled
+            return labels.manualDisabled
           },
           visible: (datum: Record<string, unknown>) =>
             !isLinkDatum(datum) &&
@@ -1758,6 +2269,14 @@ export function buildUpstreamFlowSankeySpec(
           },
           visible: (datum: Record<string, unknown>) =>
             !isLinkDatum(datum) && sankeyDatumField(datum, 'kind') === 'group',
+        },
+        {
+          key: labels.alerts,
+          value: (datum: Record<string, unknown>) => groupAlertSummary(datum),
+          visible: (datum: Record<string, unknown>) =>
+            !isLinkDatum(datum) &&
+            sankeyDatumField(datum, 'kind') === 'group' &&
+            Boolean(groupAlertSummary(datum)),
         },
         {
           key: labels.channels,
@@ -1827,7 +2346,7 @@ export function buildUpstreamFlowSankeySpec(
             )
             if (avail === 'available') return labels.enabled
             if (avail === 'auto_disabled') return labels.autoDisabled
-            return labels.disabled
+            return labels.manualDisabled
           },
           visible: (datum: Record<string, unknown>) =>
             !isLinkDatum(datum) &&
@@ -1851,6 +2370,14 @@ export function buildUpstreamFlowSankeySpec(
           },
           visible: (datum: Record<string, unknown>) =>
             !isLinkDatum(datum) && sankeyDatumField(datum, 'kind') === 'group',
+        },
+        {
+          key: labels.alerts,
+          value: (datum: Record<string, unknown>) => groupAlertSummary(datum),
+          visible: (datum: Record<string, unknown>) =>
+            !isLinkDatum(datum) &&
+            sankeyDatumField(datum, 'kind') === 'group' &&
+            Boolean(groupAlertSummary(datum)),
         },
         {
           key: labels.balance,
@@ -1907,6 +2434,10 @@ export function buildUpstreamFlowSankeySpec(
               balanceCny: node.balanceCny,
               remainingPercent: node.remainingPercent,
               hasBalanceAlert: node.hasBalanceAlert,
+              hasLowBalanceAlert: node.hasLowBalanceAlert,
+              hasQueryErrorAlert: node.hasQueryErrorAlert,
+              lowBalanceChannelCount: node.lowBalanceChannelCount,
+              queryErrorChannelCount: node.queryErrorChannelCount,
               channelCount: node.channelCount,
               enabledChannelCount: node.enabledChannelCount,
               siteCount: node.siteCount,
@@ -1971,12 +2502,19 @@ export function buildUpstreamFlowSankeySpec(
     label: {
       visible: true,
       position: 'outside',
-      limit: 260,
+      offset: 6,
+      limit: 300,
       interactive: false,
+      formatMethod: (text: string, datum: Record<string, unknown>) =>
+        buildNodeRichLabel(text, datum),
       style: {
         fill: labelColor,
         fontSize: 11,
         fontWeight: 500,
+        textAlign: 'center',
+        textBaseline: 'middle',
+        singleLine: true,
+        ellipsis: true,
       },
     },
     node: {
@@ -1986,16 +2524,16 @@ export function buildUpstreamFlowSankeySpec(
         fill: (datum: Record<string, unknown>) =>
           String(sankeyDatumField(datum, 'color') ?? DEFAULT_NODE_COLOR),
         fillOpacity: (datum: Record<string, unknown>) => {
-          if (datumFlag(datum, 'dimmed')) return 0.14
+          if (datumFlag(datum, 'dimmed')) return 0.16
           if (datumFlag(datum, 'highlighted')) return 1
           if (
             sankeyDatumField(datum, 'kind') === 'channel' &&
             sankeyDatumField(datum, 'channelAvailability') ===
               'manually_disabled'
           ) {
-            return 0.58
+            return 0.78
           }
-          return sankeyDatumField(datum, 'kind') === 'group' ? 0.92 : 0.96
+          return sankeyDatumField(datum, 'kind') === 'group' ? 0.95 : 0.96
         },
         stroke: 'transparent',
         lineWidth: 0,

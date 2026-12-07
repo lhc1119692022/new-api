@@ -3,6 +3,7 @@ import { VChart } from '@visactor/react-vchart'
 import {
   Activity,
   AlertTriangle,
+  Ban,
   ChevronDown,
   ChevronUp,
   Coins,
@@ -12,6 +13,7 @@ import {
   Search,
   Wallet,
   X,
+  XCircle,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -189,6 +191,9 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
   const [enabledOnly, setEnabledOnly] = useState(false)
   const [showModelColumn, setShowModelColumn] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
+  const [activeGroupTray, setActiveGroupTray] = useState<
+    'partial' | 'unavailable' | null
+  >(null)
   const [uncontrolledSelection, setUncontrolledSelection] = useState<
     UpstreamFlowSelection | undefined
   >(undefined)
@@ -204,6 +209,9 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
   const updateSelection = (next: UpstreamFlowSelection | undefined) => {
     setModelKeyword('')
     setShowAllModels(false)
+    if (!next) {
+      setActiveGroupTray(null)
+    }
     if (isControlledSelection) {
       props.onSelectionChange?.(next)
     } else {
@@ -261,9 +269,14 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           unlimitedLabel: t('Unlimited'),
           capPrefix: t('Cap '),
           disabledSuffix: t('Disabled'),
+          manualDisabledLabel: t('Manual disabled'),
           autoDisabledLabel: t('Auto-disabled'),
           unavailableLabel: t('Not available'),
           availableRatioSuffix: t('available'),
+          lowBalanceBadge: t('Low upstream balance'),
+          queryErrorBadge: t('Balance error'),
+          partialGroupsTitle: t('Partially available groups'),
+          unavailableGroupsTitle: t('Unavailable groups'),
         },
       }),
     [
@@ -305,11 +318,23 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           channelStatus: t('Channel status'),
           enabled: t('Available'),
           disabled: t('Disabled'),
+          manualDisabled: t('Manual disabled'),
           autoDisabled: t('Auto-disabled'),
           availability: t('Group availability'),
           groupAvailable: t('Available'),
           groupPartial: t('Partially available'),
           groupUnavailable: t('Not available'),
+          availableRatio: (enabled, total) =>
+            t('{{enabled}}/{{total}} available', { enabled, total }),
+          alerts: t('Alerts'),
+          lowBalanceBadge: t('Low upstream balance'),
+          queryErrorBadge: t('Balance error'),
+          errorShort: t('Error'),
+          unlimitedShort: t('Unlimited'),
+          groupLowBalanceAlert: (count) =>
+            t('Low upstream balance ({{count}} channel(s))', { count }),
+          groupQueryErrorAlert: (count) =>
+            t('Balance query failed ({{count}} channel(s))', { count }),
           priorityWeight: t('Priority / Weight'),
           balance: t('Upstream balance'),
           channelBalance: t('Channel balance'),
@@ -370,8 +395,64 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
       updateSelection(undefined)
       return
     }
+    if (activeGroupTray) {
+      const trayList =
+        activeGroupTray === 'partial'
+          ? flowData.partialGroups
+          : flowData.unavailableGroups
+      const inTray =
+        clicked.type === 'node' &&
+        clicked.kind === 'group' &&
+        trayList.some((item) => item.id === clicked.id)
+      if (!inTray) {
+        setActiveGroupTray(null)
+      }
+    }
     updateSelection(clicked)
   }
+
+  const handleToggleGroupStatusTray = (status: 'partial' | 'unavailable') => {
+    const candidate: UpstreamFlowSelection = {
+      type: 'group_status',
+      status,
+    }
+    if (
+      activeGroupTray === status &&
+      isSameUpstreamFlowSelection(activeSelection, candidate)
+    ) {
+      updateSelection(undefined)
+      return
+    }
+    setCollapsed(false)
+    setActiveGroupTray(status)
+    updateSelection(candidate)
+  }
+
+  let activeTrayGroups = flowData.partialGroups
+  if (activeGroupTray === 'unavailable') {
+    activeTrayGroups = flowData.unavailableGroups
+  } else if (activeGroupTray === null) {
+    activeTrayGroups = []
+  }
+  const isUnavailableTray = activeGroupTray === 'unavailable'
+  const trayActiveChipClass = isUnavailableTray
+    ? 'border-red-600 bg-red-600 text-white'
+    : 'border-amber-600 bg-amber-500 text-white dark:text-slate-950'
+  const trayIdleChipClass = isUnavailableTray
+    ? 'border-red-500/35 bg-background text-red-700 hover:bg-red-500/12 dark:text-red-300'
+    : 'border-amber-500/35 bg-background text-amber-900 hover:bg-amber-500/12 dark:text-amber-200'
+  const trayIdleRatioClass = isUnavailableTray
+    ? 'bg-red-500/15 text-red-700 dark:text-red-200'
+    : 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
+
+  const isPartialStatusSelected =
+    activeGroupTray === 'partial' ||
+    (activeSelection?.type === 'group_status' &&
+      activeSelection.status === 'partial')
+  const isUnavailableStatusSelected =
+    activeGroupTray === 'unavailable' ||
+    (activeSelection?.type === 'group_status' &&
+      activeSelection.status === 'unavailable')
 
   const detail = flowData.selectionDetail
   const filteredDetailModels = useMemo(() => {
@@ -679,24 +760,102 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
             )}
           </span>
           {flowData.summary.partialGroupCount > 0 ? (
-            <Badge
-              variant='outline'
-              className='h-5 border-amber-500/40 px-1.5 text-[11px] font-normal text-amber-600 dark:text-amber-400'
-            >
-              {t('{{count}} partial group(s)', {
-                count: flowData.summary.partialGroupCount,
-              })}
-            </Badge>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type='button'
+                    aria-pressed={isPartialStatusSelected}
+                    aria-expanded={activeGroupTray === 'partial'}
+                    onClick={() => handleToggleGroupStatusTray('partial')}
+                    className={cn(
+                      'inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors',
+                      isPartialStatusSelected
+                        ? 'border-amber-600 bg-amber-500 text-white shadow-2xs dark:border-amber-400 dark:bg-amber-500 dark:text-slate-950'
+                        : 'border-amber-500/50 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:border-amber-400/50 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25'
+                    )}
+                  />
+                }
+              >
+                <AlertTriangle
+                  className='h-3 w-3 shrink-0'
+                  aria-hidden='true'
+                />
+                <span>
+                  {t('{{count}} partial group(s)', {
+                    count: flowData.summary.partialGroupCount,
+                  })}
+                </span>
+                {activeGroupTray === 'partial' ? (
+                  <ChevronUp className='h-3 w-3 shrink-0' aria-hidden='true' />
+                ) : (
+                  <ChevronDown
+                    className='h-3 w-3 shrink-0'
+                    aria-hidden='true'
+                  />
+                )}
+              </TooltipTrigger>
+              <TooltipContent className='max-w-xs space-y-1 text-xs'>
+                <p className='font-medium'>
+                  {t('Click to highlight in topology')}
+                </p>
+                <ul className='space-y-0.5 tabular-nums'>
+                  {flowData.partialGroups.slice(0, 8).map((group) => (
+                    <li key={group.id}>
+                      {group.name} ({group.enabledChannelCount}/
+                      {group.channelCount})
+                    </li>
+                  ))}
+                </ul>
+              </TooltipContent>
+            </Tooltip>
           ) : null}
           {flowData.summary.unavailableGroupCount > 0 ? (
-            <Badge
-              variant='destructive'
-              className='h-5 px-1.5 text-[11px] font-normal'
-            >
-              {t('{{count}} unavailable group(s)', {
-                count: flowData.summary.unavailableGroupCount,
-              })}
-            </Badge>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type='button'
+                    aria-pressed={isUnavailableStatusSelected}
+                    aria-expanded={activeGroupTray === 'unavailable'}
+                    onClick={() => handleToggleGroupStatusTray('unavailable')}
+                    className={cn(
+                      'inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors',
+                      isUnavailableStatusSelected
+                        ? 'border-red-600 bg-red-600 text-white shadow-2xs dark:border-red-500 dark:bg-red-500 dark:text-white'
+                        : 'border-red-500/55 bg-red-600/12 text-red-700 hover:bg-red-600/20 dark:border-red-400/50 dark:bg-red-500/18 dark:text-red-200 dark:hover:bg-red-500/28'
+                    )}
+                  />
+                }
+              >
+                <XCircle className='h-3 w-3 shrink-0' aria-hidden='true' />
+                <span>
+                  {t('{{count}} unavailable group(s)', {
+                    count: flowData.summary.unavailableGroupCount,
+                  })}
+                </span>
+                {activeGroupTray === 'unavailable' ? (
+                  <ChevronUp className='h-3 w-3 shrink-0' aria-hidden='true' />
+                ) : (
+                  <ChevronDown
+                    className='h-3 w-3 shrink-0'
+                    aria-hidden='true'
+                  />
+                )}
+              </TooltipTrigger>
+              <TooltipContent className='max-w-xs space-y-1 text-xs'>
+                <p className='font-medium'>
+                  {t('Click to highlight in topology')}
+                </p>
+                <ul className='space-y-0.5 tabular-nums'>
+                  {flowData.unavailableGroups.slice(0, 8).map((group) => (
+                    <li key={group.id}>
+                      {group.name} (0/{group.channelCount})
+                    </li>
+                  ))}
+                </ul>
+              </TooltipContent>
+            </Tooltip>
           ) : null}
           {weightBasisHint ? (
             <span className='text-muted-foreground/80 hidden xl:inline'>
@@ -767,6 +926,114 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
 
       {!collapsed ? (
         <>
+          {activeGroupTray && activeTrayGroups.length > 0 ? (
+            <div
+              data-slot='upstream-flow-status-groups'
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs',
+                activeGroupTray === 'unavailable'
+                  ? 'border-red-500/25 bg-red-500/6 dark:bg-red-500/10'
+                  : 'border-amber-500/25 bg-amber-500/6 dark:bg-amber-500/10'
+              )}
+            >
+              <div className='flex flex-wrap items-center gap-1.5'>
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 font-medium',
+                    activeGroupTray === 'unavailable'
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-amber-800 dark:text-amber-300'
+                  )}
+                >
+                  {activeGroupTray === 'unavailable' ? (
+                    <XCircle className='h-3.5 w-3.5' aria-hidden='true' />
+                  ) : (
+                    <AlertTriangle className='h-3.5 w-3.5' aria-hidden='true' />
+                  )}
+                  {activeGroupTray === 'unavailable'
+                    ? t('Unavailable groups')
+                    : t('Partially available groups')}{' '}
+                  ({activeTrayGroups.length}):
+                </span>
+                {activeTrayGroups.length > 1 ? (
+                  <button
+                    type='button'
+                    aria-pressed={
+                      activeSelection?.type === 'group_status' &&
+                      activeSelection.status === activeGroupTray
+                    }
+                    onClick={() =>
+                      updateSelection({
+                        type: 'group_status',
+                        status: activeGroupTray,
+                      })
+                    }
+                    className={cn(
+                      'inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                      activeSelection?.type === 'group_status' &&
+                        activeSelection.status === activeGroupTray
+                        ? trayActiveChipClass
+                        : 'border-border bg-background text-foreground hover:bg-muted'
+                    )}
+                  >
+                    {t('Highlight all')}
+                  </button>
+                ) : null}
+                {activeTrayGroups.map((group) => {
+                  const candidate: UpstreamFlowSelection = {
+                    type: 'node',
+                    kind: 'group',
+                    id: group.id,
+                  }
+                  const pressed = isSameUpstreamFlowSelection(
+                    activeSelection,
+                    candidate
+                  )
+                  return (
+                    <button
+                      key={group.id}
+                      type='button'
+                      aria-pressed={pressed}
+                      onClick={() =>
+                        updateSelection(
+                          pressed
+                            ? { type: 'group_status', status: activeGroupTray }
+                            : candidate
+                        )
+                      }
+                      className={cn(
+                        'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors',
+                        pressed ? trayActiveChipClass : trayIdleChipClass
+                      )}
+                    >
+                      <span>{group.name}</span>
+                      <span
+                        className={cn(
+                          'rounded px-1 text-[10px] font-semibold',
+                          pressed
+                            ? 'bg-black/15 text-current'
+                            : trayIdleRatioClass
+                        )}
+                      >
+                        {group.enabledChannelCount}/{group.channelCount}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <Button
+                type='button'
+                size='xs'
+                variant='ghost'
+                onClick={() => updateSelection(undefined)}
+                className='h-6 gap-1 px-2 text-[11px]'
+              >
+                <X className='h-3 w-3' aria-hidden='true' />
+                {t('Clear selection')}
+              </Button>
+            </div>
+          ) : null}
+
           {renderChartBody()}
 
           <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[11px]'>
@@ -793,7 +1060,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                   style={{ backgroundColor: semanticColors.unavailable }}
                   aria-hidden='true'
                 />
-                {t('Auto-disabled / Unavailable')}
+                {t('Auto-disabled / Unavailable / Query failed')}
               </span>
               <span className='inline-flex items-center gap-1.5'>
                 <span
@@ -801,7 +1068,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                   style={{ backgroundColor: semanticColors.disabled }}
                   aria-hidden='true'
                 />
-                {t('Disabled / Unconfigured')}
+                {t('Manual disabled / Unconfigured')}
               </span>
             </div>
             <span>
@@ -823,6 +1090,41 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                       {getStageLabel(detail.kind, t)}
                     </Badge>
                     <h3 className='text-sm font-semibold'>{detail.title}</h3>
+                    {detail.groupAvailability === 'unavailable' ? (
+                      <Badge variant='destructive' className='text-[11px]'>
+                        {t('Not available')}
+                      </Badge>
+                    ) : null}
+                    {detail.groupAvailability === 'partial' ? (
+                      <Badge
+                        variant='outline'
+                        className='border-amber-500/50 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-200'
+                      >
+                        {t('Partially available')}
+                      </Badge>
+                    ) : null}
+                    {detail.hasLowBalanceAlert ? (
+                      <Badge
+                        variant='outline'
+                        className='gap-1 border-amber-500/50 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-200'
+                      >
+                        <AlertTriangle className='h-3 w-3' aria-hidden='true' />
+                        {t('Low upstream balance ({{count}} channel(s))', {
+                          count: detail.lowBalanceChannelCount ?? 1,
+                        })}
+                      </Badge>
+                    ) : null}
+                    {detail.hasQueryErrorAlert ? (
+                      <Badge
+                        variant='outline'
+                        className='gap-1 border-red-500/45 bg-red-500/10 text-[11px] text-red-700 dark:text-red-300'
+                      >
+                        <XCircle className='h-3 w-3' aria-hidden='true' />
+                        {t('Balance query failed ({{count}} channel(s))', {
+                          count: detail.queryErrorChannelCount ?? 1,
+                        })}
+                      </Badge>
+                    ) : null}
                     {detail.balanceStatus ? (
                       <Badge
                         variant='outline'
@@ -898,9 +1200,9 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                             className={cn(
                               'bg-background inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs',
                               avail === 'auto_disabled' &&
-                                'border-destructive/40 text-destructive',
+                                'border-red-500/45 bg-red-500/8 text-red-700 dark:text-red-300',
                               avail === 'manually_disabled' &&
-                                'text-muted-foreground opacity-75'
+                                'border-border bg-muted/50 text-muted-foreground'
                             )}
                           >
                             <span
@@ -915,16 +1217,30 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                               }}
                               aria-hidden='true'
                             />
-                            <span className='font-medium'>
+                            <span
+                              className={cn(
+                                'font-medium',
+                                avail === 'manually_disabled' && 'line-through'
+                              )}
+                            >
                               {ch.channelName}
                             </span>
-                            {avail !== 'available' ? (
-                              <span className='text-[10px]'>
-                                (
-                                {avail === 'auto_disabled'
-                                  ? t('Auto disabled')
-                                  : t('Disabled')}
-                                )
+                            {avail === 'auto_disabled' ? (
+                              <span className='inline-flex items-center gap-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white'>
+                                <AlertTriangle
+                                  className='h-2.5 w-2.5'
+                                  aria-hidden='true'
+                                />
+                                {t('Auto-disabled')}
+                              </span>
+                            ) : null}
+                            {avail === 'manually_disabled' ? (
+                              <span className='bg-muted text-muted-foreground inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] leading-none font-medium'>
+                                <Ban
+                                  className='h-2.5 w-2.5'
+                                  aria-hidden='true'
+                                />
+                                {t('Manual disabled')}
                               </span>
                             ) : null}
                           </span>
@@ -940,13 +1256,20 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                       </p>
                       <div className='flex flex-wrap gap-1.5'>
                         {detail.groups.map((group) => (
-                          <Badge
+                          <button
                             key={group}
-                            variant='secondary'
-                            className='text-[11px] font-normal'
+                            type='button'
+                            onClick={() =>
+                              updateSelection({
+                                type: 'node',
+                                kind: 'group',
+                                id: `group:${group}`,
+                              })
+                            }
+                            className='bg-secondary text-secondary-foreground hover:bg-secondary/80 inline-flex cursor-pointer items-center rounded-md px-2 py-0.5 text-[11px] font-normal transition-colors'
                           >
                             {group}
-                          </Badge>
+                          </button>
                         ))}
                       </div>
                     </div>

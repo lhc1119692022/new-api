@@ -10526,6 +10526,20 @@
     "Set manual balance": "填写余额",
     "{{count}} need balance": "{{count}} 待填余额",
     "Select merged endpoint to configure": "选择要配置的合并源站入口",
-    "Leave blank for auto query; enter CNY to set manually": "留空按上游类型自动查询；无法查询时直接填写人民币余额"
+    "Leave blank for auto query; enter CNY to set manually": "留空按上游类型自动查询；无法查询时直接填写人民币余额",
+    "Manual disabled": "人工禁用",
+    "Low upstream balance": "上游低额",
+    "Balance error": "查询失败",
+    "Partially available": "部分可用",
+    "Partially available groups": "部分可用分组",
+    "Unavailable groups": "不可用分组",
+    "{{enabled}}/{{total}} available": "{{enabled}}/{{total}} 可用",
+    "Alerts": "预警提示",
+    "Low upstream balance ({{count}} channel(s))": "关联上游低余额预警 ({{count}} 条渠道)",
+    "Balance query failed ({{count}} channel(s))": "关联上游余额查询失败 ({{count}} 条渠道)",
+    "Click to highlight in topology": "点击在拓扑图中高亮并定位",
+    "Highlight all": "全部高亮",
+    "Auto-disabled / Unavailable / Query failed": "自动禁用 / 不可用 / 查询失败",
+    "Manual disabled / Unconfigured": "人工禁用 / 待配置"
   }
 }

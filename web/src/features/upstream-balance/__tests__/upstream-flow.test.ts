@@ -297,12 +297,14 @@ describe('upstream-flow pure builders', () => {
       UPSTREAM_FLOW_SEMANTIC_COLORS.light.disabled
     )
     expect(disabledChannel?.channelAvailability).toBe('manually_disabled')
-    expect(disabledChannel?.displayLabel).toContain('Disabled')
+    expect(disabledChannel?.displayLabel).toContain('Manual off')
     expect(backupGroup?.groupAvailability).toBe('unavailable')
     expect(backupGroup?.color).toBe(
       UPSTREAM_FLOW_SEMANTIC_COLORS.light.unavailable
     )
     expect(backupGroup?.displayLabel).toContain('Unavailable')
+    expect(allResult.unavailableGroups.map((g) => g.name)).toEqual(['backup'])
+    expect(allResult.partialGroups).toEqual([])
     for (const link of allResult.links) {
       expect(link.linkAlpha).toBeLessThanOrEqual(0.2)
     }
@@ -332,6 +334,41 @@ describe('upstream-flow pure builders', () => {
       UPSTREAM_FLOW_SEMANTIC_COLORS.light.partial
     )
     expect(partialVipGroup?.displayLabel).toContain('2/3 active')
+    expect(partialResult.partialGroups.map((g) => g.name)).toEqual(['vip'])
+
+    // Group-status selection highlights only matching partial groups and their paths.
+    const partialSelected = buildUpstreamFlowData({
+      overview: partialOverview,
+      mode: 'topology',
+      enabledOnly: false,
+      selection: { type: 'group_status', status: 'partial' },
+    })
+    expect(
+      partialSelected.nodes.find((n) => n.id === 'group:vip')?.highlighted
+    ).toBe(true)
+    expect(
+      partialSelected.nodes.find((n) => n.id === 'group:default')?.dimmed
+    ).toBe(true)
+    expect(partialSelected.selectionDetail?.groups).toEqual(['vip'])
+
+    // Distinct group alert causes: query error vs low balance (no bare ⚠).
+    const errorOverview = buildOverviewFixture()
+    errorOverview.sites[1].snapshot.status = 'error'
+    const errorResult = buildUpstreamFlowData({
+      overview: errorOverview,
+      mode: 'topology',
+      enabledOnly: true,
+    })
+    const defaultErrGroup = errorResult.nodes.find(
+      (node) => node.id === 'group:default'
+    )
+    expect(defaultErrGroup?.hasQueryErrorAlert).toBe(true)
+    expect(defaultErrGroup?.hasLowBalanceAlert).toBe(false)
+    expect(defaultErrGroup?.color).toBe(
+      UPSTREAM_FLOW_SEMANTIC_COLORS.light.error
+    )
+    expect(defaultErrGroup?.displayLabel).toContain('Bal err')
+    expect(defaultErrGroup?.displayLabel).not.toContain('⚠')
   })
 
   it('weights by available CNY balance without double-counting shared site wallets', () => {
@@ -547,11 +584,22 @@ describe('upstream-flow pure builders', () => {
       channelStatus: 'Status',
       enabled: 'Enabled',
       disabled: 'Disabled',
+      manualDisabled: 'Manual disabled',
       autoDisabled: 'Auto-disabled',
       availability: 'Group availability',
       groupAvailable: 'Available',
       groupPartial: 'Partially available',
       groupUnavailable: 'Not available',
+      availableRatio: (enabled, total) => `${enabled}/${total} available`,
+      alerts: 'Alerts',
+      lowBalanceBadge: 'Low upstream balance',
+      queryErrorBadge: 'Balance error',
+      errorShort: 'Error',
+      unlimitedShort: 'Unlimited',
+      groupLowBalanceAlert: (count) =>
+        `Low upstream balance (${count} channel(s))`,
+      groupQueryErrorAlert: (count) =>
+        `Balance query failed (${count} channel(s))`,
       priorityWeight: 'Priority / Weight',
       balance: 'Upstream balance',
       channelBalance: 'Channel balance',
@@ -577,5 +625,94 @@ describe('upstream-flow pure builders', () => {
     expect(spec.node.style.lineWidth).toBe(0)
     expect(spec.node.state.hover.lineWidth).toBe(0)
     expect(spec.node.state.selected.lineWidth).toBe(0)
+    expect(spec.label.offset).toBe(6)
+
+    // Rich label formatter renders distinct badge spans for disabled channels & alerted groups.
+    const fullData = buildUpstreamFlowData({
+      overview,
+      mode: 'topology',
+      enabledOnly: false,
+    })
+    const fullSpec = buildUpstreamFlowSankeySpec(
+      fullData,
+      'Upstream Supply Topology',
+      {
+        upstream: 'Upstream Source',
+        channel: 'Channel',
+        group: 'Group',
+        model: 'Model',
+        channels: 'Channels',
+        groups: 'Groups',
+        upstreamSites: 'Upstream Sites',
+        configuredModels: 'Configured models',
+        channelStatus: 'Status',
+        enabled: 'Enabled',
+        disabled: 'Disabled',
+        manualDisabled: 'Manual disabled',
+        autoDisabled: 'Auto-disabled',
+        availability: 'Group availability',
+        groupAvailable: 'Available',
+        groupPartial: 'Partially available',
+        groupUnavailable: 'Not available',
+        availableRatio: (enabled, total) => `${enabled}/${total} available`,
+        alerts: 'Alerts',
+        lowBalanceBadge: 'Low upstream balance',
+        queryErrorBadge: 'Balance error',
+        errorShort: 'Error',
+        unlimitedShort: 'Unlimited',
+        groupLowBalanceAlert: (count) =>
+          `Low upstream balance (${count} channel(s))`,
+        groupQueryErrorAlert: (count) =>
+          `Balance query failed (${count} channel(s))`,
+        priorityWeight: 'Priority / Weight',
+        balance: 'Upstream balance',
+        channelBalance: 'Channel balance',
+        groupBalancePool: 'Upstream balance pool',
+        balanceIndependent: 'Channel cap',
+        balanceShared: 'Shared site wallet',
+        quota: 'Quota',
+        tokens: 'Tokens',
+        requests: 'Requests',
+        share: 'Share',
+        supplyLinks: 'Supply channels',
+        formatQuota: (v) => `$${v}`,
+        formatCny: (v) => (v == null ? '-' : `¥${v}`),
+        formatBalance: () => 'Healthy',
+        locale: 'en-US',
+        theme: 'light',
+      }
+    )
+    const manualChNode = fullSpec.data[0].values[0].nodes.find(
+      (n: { key: string }) => n.key === 'channel:3'
+    )
+    const manualRich = fullSpec.label.formatMethod(
+      manualChNode.name,
+      manualChNode
+    )
+    expect(manualRich.type).toBe('rich')
+    expect(manualRich.text[0].lineThrough).toBe(true)
+    expect(manualRich.text[2].text).toContain('Manual disabled')
+    expect(manualRich.text[2].background).toBeTruthy()
+
+    const unavailGroupNode = fullSpec.data[0].values[0].nodes.find(
+      (n: { key: string }) => n.key === 'group:backup'
+    )
+    const unavailRich = fullSpec.label.formatMethod(
+      unavailGroupNode.name,
+      unavailGroupNode
+    )
+    expect(unavailRich.type).toBe('rich')
+    expect(unavailRich.text[2].text).toContain('Not available')
+    expect(unavailRich.text[2].background).toBe('#DC2626')
+
+    const lowAlertGroupNode = fullSpec.data[0].values[0].nodes.find(
+      (n: { key: string }) => n.key === 'group:default'
+    )
+    const lowAlertRich = fullSpec.label.formatMethod(
+      lowAlertGroupNode.name,
+      lowAlertGroupNode
+    )
+    expect(lowAlertRich.type).toBe('rich')
+    expect(lowAlertRich.text[2].text).toContain('Low upstream balance')
   })
 })

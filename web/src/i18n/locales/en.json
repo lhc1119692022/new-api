@@ -10526,6 +10526,20 @@
     "Set manual balance": "Set manual balance",
     "{{count}} need balance": "{{count}} need balance",
     "Select merged endpoint to configure": "Select merged endpoint to configure",
-    "Leave blank for auto query; enter CNY to set manually": "Leave blank for auto query; enter CNY to set manually"
+    "Leave blank for auto query; enter CNY to set manually": "Leave blank for auto query; enter CNY to set manually",
+    "Manual disabled": "Manual disabled",
+    "Low upstream balance": "Low upstream balance",
+    "Balance error": "Balance error",
+    "Partially available": "Partially available",
+    "Partially available groups": "Partially available groups",
+    "Unavailable groups": "Unavailable groups",
+    "{{enabled}}/{{total}} available": "{{enabled}}/{{total}} available",
+    "Alerts": "Alerts",
+    "Low upstream balance ({{count}} channel(s))": "Low upstream balance ({{count}} channel(s))",
+    "Balance query failed ({{count}} channel(s))": "Balance query failed ({{count}} channel(s))",
+    "Click to highlight in topology": "Click to highlight in topology",
+    "Highlight all": "Highlight all",
+    "Auto-disabled / Unavailable / Query failed": "Auto-disabled / Unavailable / Query failed",
+    "Manual disabled / Unconfigured": "Manual disabled / Unconfigured"
   }
 }
