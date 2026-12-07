@@ -19,6 +19,7 @@ const (
 	UpstreamBalanceProviderAuto    = "auto"
 	UpstreamBalanceProviderNewAPI  = "new_api"
 	UpstreamBalanceProviderSub2API = "sub2api"
+	UpstreamBalanceProviderManual  = "manual"
 	UpstreamBalanceProviderIgnore  = "ignore"
 
 	DefaultUpstreamCheckIntervalMinutes = 30
@@ -36,6 +37,7 @@ type UpstreamBalanceSiteConfig struct {
 	Name              string   `json:"name"`
 	ProviderType      string   `json:"provider_type"`
 	CNYRate           *float64 `json:"cny_rate,omitempty"`
+	ManualBalanceCNY  *float64 `json:"manual_balance_cny,omitempty"`
 	ReferenceTotalCNY *float64 `json:"reference_total_cny,omitempty"`
 	AlertEnabled      *bool    `json:"alert_enabled,omitempty"`
 	MinBalanceCNY     *float64 `json:"min_balance_cny,omitempty"`
@@ -49,6 +51,7 @@ type UpstreamBalanceSiteConfig struct {
 
 type UpstreamBalanceChannelConfig struct {
 	ProviderOverride  string   `json:"provider_override,omitempty"`
+	ManualBalanceCNY  *float64 `json:"manual_balance_cny,omitempty"`
 	AlertEnabled      *bool    `json:"alert_enabled,omitempty"`
 	MinBalanceCNY     *float64 `json:"min_balance_cny,omitempty"`
 	MinPercent        *float64 `json:"min_percent,omitempty"`
@@ -183,6 +186,7 @@ func cloneUpstreamBalanceSiteMap(source map[string]UpstreamBalanceSiteConfig) ma
 			Name:              item.Name,
 			ProviderType:      item.ProviderType,
 			CNYRate:           cloneFloatPtr(item.CNYRate),
+			ManualBalanceCNY:  cloneFloatPtr(item.ManualBalanceCNY),
 			ReferenceTotalCNY: cloneFloatPtr(item.ReferenceTotalCNY),
 			AlertEnabled:      cloneBoolPtr(item.AlertEnabled),
 			MinBalanceCNY:     cloneFloatPtr(item.MinBalanceCNY),
@@ -202,6 +206,7 @@ func cloneUpstreamBalanceChannelMap(source map[string]UpstreamBalanceChannelConf
 	for key, item := range source {
 		result[key] = UpstreamBalanceChannelConfig{
 			ProviderOverride:  item.ProviderOverride,
+			ManualBalanceCNY:  cloneFloatPtr(item.ManualBalanceCNY),
 			AlertEnabled:      cloneBoolPtr(item.AlertEnabled),
 			MinBalanceCNY:     cloneFloatPtr(item.MinBalanceCNY),
 			MinPercent:        cloneFloatPtr(item.MinPercent),
@@ -218,6 +223,8 @@ func normalizeUpstreamProviderType(raw string, allowEmpty bool) string {
 		return UpstreamBalanceProviderNewAPI
 	case UpstreamBalanceProviderSub2API:
 		return UpstreamBalanceProviderSub2API
+	case UpstreamBalanceProviderManual:
+		return UpstreamBalanceProviderManual
 	case UpstreamBalanceProviderIgnore:
 		return UpstreamBalanceProviderIgnore
 	case UpstreamBalanceProviderAuto:
@@ -237,7 +244,7 @@ func normalizeUpstreamProviderType(raw string, allowEmpty bool) string {
 
 func isValidUpstreamProviderType(raw string, allowEmpty bool) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case UpstreamBalanceProviderNewAPI, UpstreamBalanceProviderSub2API, UpstreamBalanceProviderIgnore:
+	case UpstreamBalanceProviderNewAPI, UpstreamBalanceProviderSub2API, UpstreamBalanceProviderManual, UpstreamBalanceProviderIgnore:
 		return true
 	case UpstreamBalanceProviderAuto:
 		return !allowEmpty
@@ -274,6 +281,9 @@ func (setting UpstreamBalanceSetting) Validate() error {
 		if site.CNYRate != nil && (math.IsNaN(*site.CNYRate) || math.IsInf(*site.CNYRate, 0) || *site.CNYRate <= 0 || *site.CNYRate > MaxUpstreamCNYRate) {
 			return common.NewMessage("CNY exchange rate must be greater than 0 and no more than 1000")
 		}
+		if err := validateOptionalAmount(site.ManualBalanceCNY, MaxUpstreamCNYThreshold, "Manual balance must be between 0 and 100000000"); err != nil {
+			return err
+		}
 		if err := validateOptionalAmount(site.ReferenceTotalCNY, MaxUpstreamCNYThreshold, "Reference total must be between 0 and 100000000"); err != nil {
 			return err
 		}
@@ -291,6 +301,9 @@ func (setting UpstreamBalanceSetting) Validate() error {
 		}
 		if !isValidUpstreamProviderType(channel.ProviderOverride, true) {
 			return common.NewMessage("Invalid upstream provider type")
+		}
+		if err := validateOptionalAmount(channel.ManualBalanceCNY, MaxUpstreamCNYThreshold, "Manual balance must be between 0 and 100000000"); err != nil {
+			return err
 		}
 		if err := validateOptionalAmount(channel.ReferenceTotalCNY, MaxUpstreamCNYThreshold, "Reference total must be between 0 and 100000000"); err != nil {
 			return err
@@ -376,6 +389,7 @@ func (setting UpstreamBalanceSetting) Normalized() UpstreamBalanceSetting {
 			Name:              strings.TrimSpace(site.Name),
 			ProviderType:      normalizeUpstreamProviderType(site.ProviderType, false),
 			CNYRate:           sanitizePositiveFloat(site.CNYRate, MaxUpstreamCNYRate),
+			ManualBalanceCNY:  sanitizeOptionalFloat(site.ManualBalanceCNY, 0, MaxUpstreamCNYThreshold),
 			ReferenceTotalCNY: sanitizePositiveFloat(site.ReferenceTotalCNY, MaxUpstreamCNYThreshold),
 			AlertEnabled:      cloneBoolPtr(site.AlertEnabled),
 			MinBalanceCNY:     sanitizeOptionalFloat(site.MinBalanceCNY, 0, MaxUpstreamCNYThreshold),
@@ -398,6 +412,7 @@ func (setting UpstreamBalanceSetting) Normalized() UpstreamBalanceSetting {
 		}
 		normalizedChannel := UpstreamBalanceChannelConfig{
 			ProviderOverride:  normalizeUpstreamProviderType(channel.ProviderOverride, true),
+			ManualBalanceCNY:  sanitizeOptionalFloat(channel.ManualBalanceCNY, 0, MaxUpstreamCNYThreshold),
 			AlertEnabled:      cloneBoolPtr(channel.AlertEnabled),
 			MinBalanceCNY:     sanitizeOptionalFloat(channel.MinBalanceCNY, 0, MaxUpstreamCNYThreshold),
 			MinPercent:        sanitizeOptionalFloat(channel.MinPercent, 0, 100),

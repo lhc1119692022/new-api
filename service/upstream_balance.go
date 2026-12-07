@@ -49,6 +49,7 @@ const (
 	UpstreamBalanceSourceTokenQuota       = "token_quota"
 	UpstreamBalanceSourceSub2APIWallet    = "sub2api_wallet"
 	UpstreamBalanceSourceSub2APIRemaining = "sub2api_remaining"
+	UpstreamBalanceSourceManual           = "manual"
 )
 
 var upstreamBalanceStateMu sync.Mutex
@@ -148,6 +149,9 @@ type UpstreamBalanceChannelView struct {
 	ChannelTypeName        string                                         `json:"channel_type_name"`
 	ChannelStatus          int                                            `json:"channel_status"`
 	Group                  string                                         `json:"group"`
+	Models                 string                                         `json:"models"`
+	Weight                 uint                                           `json:"weight"`
+	Priority               int64                                          `json:"priority"`
 	Tag                    string                                         `json:"tag"`
 	BaseURL                string                                         `json:"base_url"`
 	IsMultiKey             bool                                           `json:"is_multi_key"`
@@ -350,9 +354,13 @@ func resolveSiteProvider(siteCfg operation_setting.UpstreamBalanceSiteConfig, ch
 	switch siteCfg.ProviderType {
 	case operation_setting.UpstreamBalanceProviderNewAPI,
 		operation_setting.UpstreamBalanceProviderSub2API,
+		operation_setting.UpstreamBalanceProviderManual,
 		operation_setting.UpstreamBalanceProviderIgnore:
 		return siteCfg.ProviderType, inferred
 	default:
+		if inferred == "" && siteCfg.ManualBalanceCNY != nil {
+			return operation_setting.UpstreamBalanceProviderManual, inferred
+		}
 		return inferred, inferred
 	}
 }
@@ -361,8 +369,12 @@ func resolveChannelProvider(channelCfg operation_setting.UpstreamBalanceChannelC
 	switch channelCfg.ProviderOverride {
 	case operation_setting.UpstreamBalanceProviderNewAPI,
 		operation_setting.UpstreamBalanceProviderSub2API,
+		operation_setting.UpstreamBalanceProviderManual,
 		operation_setting.UpstreamBalanceProviderIgnore:
 		return channelCfg.ProviderOverride
+	}
+	if channelCfg.ManualBalanceCNY != nil {
+		return operation_setting.UpstreamBalanceProviderManual
 	}
 	if siteProvider != "" {
 		return siteProvider
@@ -873,6 +885,134 @@ func pickProxyChannel(channels []*model.Channel) *model.Channel {
 	return nil
 }
 
+func buildManualSiteSnapshot(
+	siteKey string,
+	siteCfg operation_setting.UpstreamBalanceSiteConfig,
+	cnyRate float64,
+	alertEnabled bool,
+	minCNY *float64,
+	minPct *float64,
+	prev UpstreamBalanceSiteSnapshot,
+	checkedAt int64,
+) UpstreamBalanceSiteSnapshot {
+	snap := UpstreamBalanceSiteSnapshot{
+		SiteKey:        siteKey,
+		ProviderType:   operation_setting.UpstreamBalanceProviderManual,
+		Status:         UpstreamBalanceStatusUnconfigured,
+		CurrencyRate:   cnyRate,
+		CheckedAt:      checkedAt,
+		LastAlertAt:    prev.LastAlertAt,
+		LastAlertError: prev.LastAlertError,
+	}
+	if siteCfg.ManualBalanceCNY == nil {
+		return snap
+	}
+	balCNY := roundMoney(*siteCfg.ManualBalanceCNY)
+	snap.BalanceSource = UpstreamBalanceSourceManual
+	snap.BalanceCNY = &balCNY
+	if cnyRate > 0 {
+		balUSD := roundMoney(balCNY / cnyRate)
+		snap.BalanceUSD = &balUSD
+	}
+	if siteCfg.ReferenceTotalCNY != nil && *siteCfg.ReferenceTotalCNY > 0 {
+		refTotal := roundMoney(*siteCfg.ReferenceTotalCNY)
+		snap.TotalCNY = &refTotal
+		if cnyRate > 0 {
+			totUSD := roundMoney(refTotal / cnyRate)
+			snap.TotalUSD = &totUSD
+		}
+		pct := roundPercent((balCNY / refTotal) * 100)
+		snap.RemainingPercent = &pct
+		snap.PercentSource = UpstreamPercentSourceReferenceTotal
+	}
+	reasons := evaluateLowBalanceReasons(alertEnabled, snap.BalanceCNY, snap.RemainingPercent, minCNY, minPct)
+	snap.AlertReasons = reasons
+	if len(reasons) > 0 {
+		snap.Status = UpstreamBalanceStatusLow
+		snap.AlertActive = true
+	} else {
+		snap.Status = UpstreamBalanceStatusOK
+	}
+	return snap
+}
+
+func buildManualChannelSnapshot(
+	channel *model.Channel,
+	siteKey string,
+	chCfg operation_setting.UpstreamBalanceChannelConfig,
+	siteSnap UpstreamBalanceSiteSnapshot,
+	cnyRate float64,
+	alertEnabled bool,
+	minCNY *float64,
+	minPct *float64,
+	prev UpstreamBalanceChannelSnapshot,
+	checkedAt int64,
+) UpstreamBalanceChannelSnapshot {
+	if chCfg.ManualBalanceCNY == nil {
+		chStatus := UpstreamBalanceStatusFollowsSite
+		if siteSnap.Status == UpstreamBalanceStatusUnconfigured {
+			chStatus = UpstreamBalanceStatusUnconfigured
+		}
+		return UpstreamBalanceChannelSnapshot{
+			ChannelID:          channel.Id,
+			SiteKey:            siteKey,
+			ProviderType:       operation_setting.UpstreamBalanceProviderManual,
+			Status:             chStatus,
+			FollowsSiteBalance: siteSnap.Status != UpstreamBalanceStatusUnconfigured,
+			CheckedAt:          checkedAt,
+			AlertActive:        prev.AlertActive,
+			LastAlertAt:        prev.LastAlertAt,
+			LastAlertError:     prev.LastAlertError,
+		}
+	}
+
+	balCNY := roundMoney(*chCfg.ManualBalanceCNY)
+	snap := UpstreamBalanceChannelSnapshot{
+		ChannelID:           channel.Id,
+		SiteKey:             siteKey,
+		ProviderType:        operation_setting.UpstreamBalanceProviderManual,
+		Status:              UpstreamBalanceStatusOK,
+		HasIndependentLimit: true,
+		FollowsSiteBalance:  false,
+		BalanceCNY:          &balCNY,
+		EffectiveBalanceCNY: floatPtr(balCNY),
+		CheckedAt:           checkedAt,
+		LastAlertAt:         prev.LastAlertAt,
+		LastAlertError:      prev.LastAlertError,
+	}
+	if cnyRate > 0 {
+		balUSD := roundMoney(balCNY / cnyRate)
+		snap.BalanceUSD = &balUSD
+		snap.EffectiveBalanceUSD = floatPtr(balUSD)
+	}
+	if siteSnap.BalanceCNY != nil && *siteSnap.BalanceCNY < balCNY {
+		effCNY := roundMoney(*siteSnap.BalanceCNY)
+		snap.EffectiveBalanceCNY = &effCNY
+		if cnyRate > 0 {
+			effUSD := roundMoney(effCNY / cnyRate)
+			snap.EffectiveBalanceUSD = &effUSD
+		}
+	}
+	if chCfg.ReferenceTotalCNY != nil && *chCfg.ReferenceTotalCNY > 0 {
+		refTotal := roundMoney(*chCfg.ReferenceTotalCNY)
+		snap.TotalCNY = &refTotal
+		if cnyRate > 0 {
+			totUSD := roundMoney(refTotal / cnyRate)
+			snap.TotalUSD = &totUSD
+		}
+		pct := roundPercent((balCNY / refTotal) * 100)
+		snap.RemainingPercent = &pct
+		snap.PercentSource = UpstreamPercentSourceReferenceTotal
+	}
+	reasons := evaluateLowBalanceReasons(alertEnabled && channel.Status != common.ChannelStatusManuallyDisabled, snap.BalanceCNY, snap.RemainingPercent, minCNY, minPct)
+	snap.AlertReasons = reasons
+	if len(reasons) > 0 {
+		snap.Status = UpstreamBalanceStatusLow
+		snap.AlertActive = true
+	}
+	return snap
+}
+
 func probeSiteGroup(
 	ctx context.Context,
 	group siteChannelGroup,
@@ -911,12 +1051,41 @@ func probeSiteGroup(
 		return siteSnap, channelResults
 	}
 
+	if siteProvider == operation_setting.UpstreamBalanceProviderManual {
+		siteAlertEnabled := resolveEffectiveAlertEnabled(siteCfg.AlertEnabled)
+		siteMinCNY := resolveEffectiveThreshold(siteCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
+		siteMinPct := resolveEffectiveThreshold(siteCfg.MinPercent, cfg.DefaultMinPercent)
+		siteSnap := buildManualSiteSnapshot(siteKey, siteCfg, cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, prevSite, now)
+		for _, channel := range group.channels {
+			idKey := strconv.Itoa(channel.Id)
+			chCfg := cfg.Channels[idKey]
+			chProvider := resolveChannelProvider(chCfg, siteProvider, channel.Type)
+			if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
+				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+					ChannelID:    channel.Id,
+					SiteKey:      siteKey,
+					ProviderType: operation_setting.UpstreamBalanceProviderIgnore,
+					Status:       UpstreamBalanceStatusIgnored,
+					CheckedAt:    now,
+				}
+				continue
+			}
+			chAlertEnabled := resolveEffectiveAlertEnabled(chCfg.AlertEnabled)
+			chMinCNY := resolveEffectiveThreshold(chCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
+			chMinPct := resolveEffectiveThreshold(chCfg.MinPercent, cfg.DefaultMinPercent)
+			channelResults[idKey] = buildManualChannelSnapshot(channel, siteKey, chCfg, siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, prevState.Channels[idKey], now)
+		}
+		return siteSnap, channelResults
+	}
+
 	// Check if site is unconfigured AND none of its channels has an explicit override.
 	hasAnyConfiguredChannel := false
 	for _, channel := range group.channels {
 		chCfg := cfg.Channels[strconv.Itoa(channel.Id)]
 		chProvider := resolveChannelProvider(chCfg, siteProvider, channel.Type)
-		if chProvider == operation_setting.UpstreamBalanceProviderNewAPI || chProvider == operation_setting.UpstreamBalanceProviderSub2API {
+		if chProvider == operation_setting.UpstreamBalanceProviderNewAPI ||
+			chProvider == operation_setting.UpstreamBalanceProviderSub2API ||
+			chProvider == operation_setting.UpstreamBalanceProviderManual {
 			hasAnyConfiguredChannel = true
 			break
 		}
@@ -1011,6 +1180,13 @@ func probeSiteGroup(
 				Status:       UpstreamBalanceStatusIgnored,
 				CheckedAt:    now,
 			}
+			continue
+		}
+		if chProvider == operation_setting.UpstreamBalanceProviderManual {
+			chAlertEnabled := resolveEffectiveAlertEnabled(chCfg.AlertEnabled)
+			chMinCNY := resolveEffectiveThreshold(chCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
+			chMinPct := resolveEffectiveThreshold(chCfg.MinPercent, cfg.DefaultMinPercent)
+			channelResults[idKey] = buildManualChannelSnapshot(channel, siteKey, chCfg, prevSite, cnyRate, chAlertEnabled, chMinCNY, chMinPct, prevCh, now)
 			continue
 		}
 		if chProvider == "" {
@@ -1726,7 +1902,13 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		siteMinPct := resolveEffectiveThreshold(siteCfg.MinPercent, cfg.DefaultMinPercent)
 
 		siteSnap, hasSiteSnap := state.Sites[siteKey]
-		if !hasSiteSnap {
+		if effectiveProvider == operation_setting.UpstreamBalanceProviderManual {
+			checkedAt := siteSnap.CheckedAt
+			if checkedAt == 0 && siteCfg.ManualBalanceCNY != nil {
+				checkedAt = state.LastCheckedAt
+			}
+			siteSnap = buildManualSiteSnapshot(siteKey, siteCfg, cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, siteSnap, checkedAt)
+		} else if !hasSiteSnap {
 			status := UpstreamBalanceStatusUnconfigured
 			if effectiveProvider == operation_setting.UpstreamBalanceProviderIgnore {
 				status = UpstreamBalanceStatusIgnored
@@ -1801,7 +1983,13 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 			chMinPct := resolveEffectiveThreshold(chCfg.MinPercent, cfg.DefaultMinPercent)
 
 			chSnap, hasChSnap := state.Channels[idKey]
-			if !hasChSnap {
+			if chProvider == operation_setting.UpstreamBalanceProviderManual {
+				chCheckedAt := chSnap.CheckedAt
+				if chCheckedAt == 0 {
+					chCheckedAt = siteSnap.CheckedAt
+				}
+				chSnap = buildManualChannelSnapshot(ch, siteKey, chCfg, siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, chSnap, chCheckedAt)
+			} else if !hasChSnap {
 				status := UpstreamBalanceStatusUnconfigured
 				if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
 					status = UpstreamBalanceStatusIgnored
@@ -1871,6 +2059,14 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 			if ch.Tag != nil {
 				tag = *ch.Tag
 			}
+			weight := uint(0)
+			if ch.Weight != nil {
+				weight = *ch.Weight
+			}
+			priority := int64(0)
+			if ch.Priority != nil {
+				priority = *ch.Priority
+			}
 			_, keyCount := firstActiveChannelKey(ch)
 
 			chView := UpstreamBalanceChannelView{
@@ -1880,6 +2076,9 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				ChannelTypeName:        constant.GetChannelTypeName(ch.Type),
 				ChannelStatus:          ch.Status,
 				Group:                  ch.Group,
+				Models:                 strings.TrimSpace(ch.Models),
+				Weight:                 weight,
+				Priority:               priority,
 				Tag:                    tag,
 				BaseURL:                strings.TrimSpace(ch.GetBaseURL()),
 				IsMultiKey:             ch.ChannelInfo.IsMultiKey,

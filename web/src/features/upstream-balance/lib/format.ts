@@ -79,6 +79,8 @@ export function getProviderLabel(provider: string, t: TFunction): string {
       return 'New API'
     case 'sub2api':
       return 'Sub2API'
+    case 'manual':
+      return t('Manual balance')
     case 'ignore':
       return t('Ignored')
     default:
@@ -101,6 +103,8 @@ export function getBalanceSourceLabel(
       return t('Sub2API Wallet')
     case 'sub2api_remaining':
       return t('Sub2API Remaining')
+    case 'manual':
+      return t('Manual entry')
     default:
       return ''
   }

@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { cn } from '@/lib/utils'
 
 import { formatEditableNumber, parseOptionalNumber } from '../lib/format'
 import type {
@@ -20,6 +22,8 @@ interface ChannelConfigDialogProps {
   onOpenChange: (open: boolean) => void
   channel: UpstreamBalanceChannelView | null
   siteName: string
+  siteKey?: string
+  onConfigureSiteBalance?: () => void
   isSaving: boolean
   onSave: (
     channelId: number,
@@ -31,6 +35,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
   const { t } = useTranslation()
   const [providerOverride, setProviderOverride] =
     useState<UpstreamChannelProviderOverride>('')
+  const [manualBalanceCNY, setManualBalanceCNY] = useState('')
   const [referenceTotalCNY, setReferenceTotalCNY] = useState('')
   const [alertEnabled, setAlertEnabled] = useState(true)
   const [minBalanceCNY, setMinBalanceCNY] = useState('')
@@ -41,6 +46,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
     if (!props.open || !props.channel) return
     const cfg = props.channel.config
     setProviderOverride(cfg.provider_override || '')
+    setManualBalanceCNY(formatEditableNumber(cfg.manual_balance_cny))
     setReferenceTotalCNY(formatEditableNumber(cfg.reference_total_cny))
     setAlertEnabled(cfg.alert_enabled ?? true)
     setMinBalanceCNY(formatEditableNumber(cfg.min_balance_cny))
@@ -51,8 +57,15 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!props.channel) return
+    const parsedManualBalance = parseOptionalNumber(manualBalanceCNY)
+    const resolvedOverride: UpstreamChannelProviderOverride =
+      parsedManualBalance !== null && providerOverride !== 'ignore'
+        ? 'manual'
+        : providerOverride
     await props.onSave(props.channel.channel_id, {
-      provider_override: providerOverride,
+      provider_override: resolvedOverride,
+      manual_balance_cny:
+        resolvedOverride === 'manual' ? parsedManualBalance : null,
       reference_total_cny: parseOptionalNumber(referenceTotalCNY),
       alert_enabled: alertEnabled,
       min_balance_cny: parseOptionalNumber(minBalanceCNY),
@@ -96,6 +109,25 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
         className='space-y-4'
         onSubmit={handleSubmit}
       >
+        {props.onConfigureSiteBalance && props.siteKey ? (
+          <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'>
+            <div className='min-w-0'>
+              <span className='text-muted-foreground'>
+                {t('Upstream source')}:{' '}
+              </span>
+              <span className='font-mono font-medium'>{props.siteKey}</span>
+            </div>
+            <Button
+              type='button'
+              size='xs'
+              variant='outline'
+              onClick={props.onConfigureSiteBalance}
+            >
+              {t('Configure upstream site balance')}
+            </Button>
+          </div>
+        ) : null}
+
         <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
           <div className='space-y-1.5'>
             <Label htmlFor='ub-ch-provider'>{t('Query method override')}</Label>
@@ -113,6 +145,9 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
               </NativeSelectOption>
               <NativeSelectOption value='new_api'>New API</NativeSelectOption>
               <NativeSelectOption value='sub2api'>Sub2API</NativeSelectOption>
+              <NativeSelectOption value='manual'>
+                {t('Manual balance')}
+              </NativeSelectOption>
               <NativeSelectOption value='ignore'>
                 {t('Ignore this channel')}
               </NativeSelectOption>
@@ -134,6 +169,53 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
             />
           </div>
         </div>
+
+        {providerOverride !== 'ignore' ? (
+          <div
+            className={cn(
+              'space-y-1.5 rounded-lg border p-3',
+              providerOverride === 'manual'
+                ? 'border-primary/40 bg-primary/5'
+                : 'bg-muted/30'
+            )}
+          >
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <Label htmlFor='ub-ch-manual-balance'>
+                {t('Manual channel balance (CNY ¥)')}
+              </Label>
+              {providerOverride === 'manual' ? (
+                <Badge variant='secondary' className='text-[11px]'>
+                  {t('Manual mode active')}
+                </Badge>
+              ) : null}
+            </div>
+            <Input
+              id='ub-ch-manual-balance'
+              type='number'
+              min={0}
+              step='any'
+              required={providerOverride === 'manual'}
+              placeholder={
+                providerOverride === 'manual'
+                  ? t('e.g. 100.00')
+                  : t('Leave blank to follow site or auto query')
+              }
+              value={manualBalanceCNY}
+              onChange={(event) => {
+                const nextValue = event.target.value
+                setManualBalanceCNY(nextValue)
+                if (nextValue.trim() && providerOverride !== 'manual') {
+                  setProviderOverride('manual')
+                }
+              }}
+            />
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'For channels whose balance cannot be queried automatically. Leave blank if this channel shares its upstream site balance.'
+              )}
+            </p>
+          </div>
+        ) : null}
 
         <div className='flex items-center justify-between rounded-lg border p-3'>
           <div className='space-y-0.5 pe-4'>

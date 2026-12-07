@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  GitBranch,
   Globe,
   RefreshCw,
   Settings2,
@@ -44,6 +45,10 @@ import type {
 
 interface SiteCardProps {
   site: UpstreamBalanceSiteView
+  constituentSites?: UpstreamBalanceSiteView[]
+  flowColor?: string
+  isFlowHighlighted?: boolean
+  isFlowDimmed?: boolean
   locale: string | undefined
   isRoot: boolean
   isRefreshing: boolean
@@ -53,6 +58,8 @@ interface SiteCardProps {
   onRefreshChannel: (channelId: number) => void
   onQuickSetProvider: (siteKey: string, provider: UpstreamProviderType) => void
   onEditSite: (site: UpstreamBalanceSiteView) => void
+  onManualBalance?: (site: UpstreamBalanceSiteView) => void
+  onHighlightInFlow?: (siteKey: string) => void
   onEditChannel: (
     site: UpstreamBalanceSiteView,
     channel: UpstreamBalanceChannelView
@@ -165,7 +172,8 @@ function SiteChannelItem(props: SiteChannelItemProps) {
 
         <div className='flex shrink-0 items-center gap-0.5'>
           {channel.effective_provider &&
-          channel.effective_provider !== 'ignore' ? (
+          channel.effective_provider !== 'ignore' &&
+          channel.effective_provider !== 'manual' ? (
             <Button
               type='button'
               size='icon-xs'
@@ -306,6 +314,17 @@ export function SiteCard(props: SiteCardProps) {
   const isUnconfigured = snap.status === 'unconfigured'
   const isIgnored = snap.status === 'ignored'
   const isLow = snap.status === 'low' || site.low_channel_count > 0
+  const constituentSites = props.constituentSites ?? [site]
+  const isMergedOrigin = constituentSites.length > 1
+  const pendingManualSites = isMergedOrigin
+    ? constituentSites.filter(
+        (item) =>
+          item.snapshot.status === 'unconfigured' ||
+          item.snapshot.status === 'error'
+      )
+    : []
+  const canRemoteRefresh =
+    !isUnconfigured && !isIgnored && site.effective_provider !== 'manual'
   const balanceSourceLabel = getBalanceSourceLabel(snap.balance_source, t)
   const percentSourceLabel = getPercentSourceLabel(snap.percent_source, t)
 
@@ -327,9 +346,12 @@ export function SiteCard(props: SiteCardProps) {
     alertRuleText = alertRuleParts.join(' / ')
   }
 
-  const subtitleText = site.config.note
-    ? `${site.site_key} · ${site.config.note}`
-    : site.site_key
+  let subtitleText = site.site_key
+  if (isMergedOrigin) {
+    subtitleText = constituentSites.map((item) => item.site_key).join(' · ')
+  } else if (site.config.note) {
+    subtitleText = `${site.site_key} · ${site.config.note}`
+  }
 
   const renderBalancePanel = () => {
     if (isUnconfigured) {
@@ -346,7 +368,7 @@ export function SiteCard(props: SiteCardProps) {
               {t('Unconfigured')}
             </p>
           </div>
-          <div className='border-border/60 flex h-[52px] items-center gap-1.5 border-t pt-2'>
+          <div className='border-border/60 flex h-[52px] flex-wrap items-center gap-1.5 border-t pt-2'>
             {props.isRoot ? (
               <>
                 <Button
@@ -369,6 +391,16 @@ export function SiteCard(props: SiteCardProps) {
                 >
                   {t('Set as Sub2API')}
                 </Button>
+                {props.onManualBalance ? (
+                  <Button
+                    type='button'
+                    size='xs'
+                    variant='outline'
+                    onClick={() => props.onManualBalance?.(site)}
+                  >
+                    {t('Manual balance')}
+                  </Button>
+                ) : null}
                 <Button
                   type='button'
                   size='xs'
@@ -469,14 +501,26 @@ export function SiteCard(props: SiteCardProps) {
                 {snap.error}
               </span>
               {props.isRoot ? (
-                <Button
-                  type='button'
-                  size='xs'
-                  variant='outline'
-                  onClick={() => props.onEditSite(site)}
-                >
-                  {t('Check site settings')}
-                </Button>
+                <div className='flex shrink-0 items-center gap-1'>
+                  {props.onManualBalance ? (
+                    <Button
+                      type='button'
+                      size='xs'
+                      variant='secondary'
+                      onClick={() => props.onManualBalance?.(site)}
+                    >
+                      {t('Manual balance')}
+                    </Button>
+                  ) : null}
+                  <Button
+                    type='button'
+                    size='xs'
+                    variant='outline'
+                    onClick={() => props.onEditSite(site)}
+                  >
+                    {t('Check site settings')}
+                  </Button>
+                </div>
               ) : null}
             </div>
           ) : (
@@ -528,8 +572,10 @@ export function SiteCard(props: SiteCardProps) {
     <Card
       data-slot='upstream-balance-site-card'
       className={cn(
-        'gap-0 py-0 transition-colors',
+        'gap-0 py-0 transition-all',
         isLow && 'ring-destructive/50',
+        props.isFlowHighlighted && 'ring-primary/60 ring-2',
+        props.isFlowDimmed && 'opacity-60 hover:opacity-100',
         isIgnored && 'opacity-70'
       )}
     >
@@ -541,10 +587,18 @@ export function SiteCard(props: SiteCardProps) {
           <div className='flex h-[38px] items-start justify-between gap-2'>
             <div className='min-w-0 flex-1 space-y-0.5'>
               <div className='flex h-5 items-center gap-1.5'>
-                <Globe
-                  className='text-muted-foreground h-4 w-4 shrink-0'
-                  aria-hidden='true'
-                />
+                {props.flowColor ? (
+                  <span
+                    className='ring-background inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-2'
+                    style={{ backgroundColor: props.flowColor }}
+                    aria-hidden='true'
+                  />
+                ) : (
+                  <Globe
+                    className='text-muted-foreground h-4 w-4 shrink-0'
+                    aria-hidden='true'
+                  />
+                )}
                 <h3
                   className='truncate text-sm leading-5 font-semibold'
                   title={site.display_name}
@@ -557,12 +611,31 @@ export function SiteCard(props: SiteCardProps) {
                 title={subtitleText}
               >
                 <span className='font-mono'>{site.site_key}</span>
-                {site.config.note ? <span> · {site.config.note}</span> : null}
+                {isMergedOrigin ? (
+                  <span> (+{constituentSites.length - 1})</span>
+                ) : null}
+                {!isMergedOrigin && site.config.note ? (
+                  <span> · {site.config.note}</span>
+                ) : null}
               </p>
             </div>
 
             <div className='flex shrink-0 items-center gap-1'>
-              {!isUnconfigured && !isIgnored ? (
+              {props.onHighlightInFlow ? (
+                <Button
+                  type='button'
+                  size='icon-sm'
+                  variant={props.isFlowHighlighted ? 'default' : 'outline'}
+                  aria-pressed={Boolean(props.isFlowHighlighted)}
+                  onClick={() => props.onHighlightInFlow?.(site.site_key)}
+                  aria-label={t('Highlight in flow diagram')}
+                  title={t('Highlight in flow diagram')}
+                >
+                  <GitBranch className='h-3.5 w-3.5' aria-hidden='true' />
+                </Button>
+              ) : null}
+
+              {canRemoteRefresh ? (
                 <Button
                   type='button'
                   size='icon-sm'
@@ -597,11 +670,29 @@ export function SiteCard(props: SiteCardProps) {
             </div>
           </div>
 
-          <div className='flex h-5 items-center gap-1.5 overflow-hidden'>
+          <div className='flex h-5 items-center gap-1 overflow-hidden'>
             <Badge variant='secondary' className='shrink-0'>
               {getProviderLabel(site.effective_provider, t)}
             </Badge>
             <StatusBadge status={snap.status} />
+            {isMergedOrigin ? (
+              <Badge variant='outline' className='shrink-0'>
+                {t('Merged ({{count}})', { count: constituentSites.length })}
+              </Badge>
+            ) : null}
+            {pendingManualSites.length > 0 &&
+            props.isRoot &&
+            props.onManualBalance ? (
+              <button
+                type='button'
+                onClick={() => props.onManualBalance?.(pendingManualSites[0])}
+                className='inline-flex h-5 shrink-0 items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300'
+              >
+                {t('{{count}} need balance', {
+                  count: pendingManualSites.length,
+                })}
+              </button>
+            ) : null}
             {site.low_channel_count > 0 ? (
               <Badge variant='destructive' className='shrink-0'>
                 {t('{{count}} channel low', {
@@ -709,6 +800,37 @@ export function SiteCard(props: SiteCardProps) {
           </CollapsibleTrigger>
 
           <CollapsibleContent className='mt-2 space-y-2'>
+            {isMergedOrigin && props.isRoot ? (
+              <div className='bg-muted/30 flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs'>
+                <span className='text-muted-foreground font-medium'>
+                  {t('Merged endpoints')}:
+                </span>
+                {constituentSites.map((item) => (
+                  <Button
+                    key={item.site_key}
+                    type='button'
+                    size='xs'
+                    variant='outline'
+                    className='h-6 gap-1 font-mono text-[11px]'
+                    onClick={() => props.onEditSite(item)}
+                  >
+                    <span>{item.display_name}</span>
+                    {item.snapshot.status === 'unconfigured' ? (
+                      <span className='font-sans text-[10px] text-amber-600 dark:text-amber-400'>
+                        ({t('Unconfigured')})
+                      </span>
+                    ) : null}
+                    {item.effective_provider === 'manual' &&
+                    item.snapshot.balance_cny != null ? (
+                      <span className='font-sans text-[10px] tabular-nums opacity-80'>
+                        ({formatCNY(item.snapshot.balance_cny, props.locale)})
+                      </span>
+                    ) : null}
+                    <Settings2 className='h-3 w-3' aria-hidden='true' />
+                  </Button>
+                ))}
+              </div>
+            ) : null}
             {site.channels.map((channel) => (
               <SiteChannelItem
                 key={channel.channel_id}

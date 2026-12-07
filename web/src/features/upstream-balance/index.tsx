@@ -3,12 +3,16 @@ import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
   Bell,
+  Filter,
+  GitBranch,
   Globe,
+  Layers,
   MailWarning,
   RefreshCw,
   Search,
   Settings2,
   Wallet,
+  X,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -18,15 +22,16 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { StatCard } from '@/features/dashboard/components/ui/stat-card'
 import { toIntlLocale } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -40,12 +45,25 @@ import { ChannelConfigDialog } from './components/channel-config-dialog'
 import { GlobalSettingsDialog } from './components/global-settings-dialog'
 import { SiteCard } from './components/site-card'
 import { SiteConfigDialog } from './components/site-config-dialog'
+import { UpstreamFlowPanel } from './components/upstream-flow-panel'
 import {
   formatCNY,
   formatCheckTime,
   formatPercentValue,
   formatUSD,
 } from './lib/format'
+import {
+  extractRootDomain,
+  mergeUpstreamSitesByOrigin,
+  type MergedUpstreamSiteView,
+} from './lib/site-merge'
+import {
+  buildSiteColorMap,
+  isSameUpstreamFlowSelection,
+  upstreamNodeId,
+  type UpstreamFlowSelection,
+  type UpstreamFlowSelectionDetail,
+} from './lib/upstream-flow'
 import type {
   UpstreamBalanceChannelConfig,
   UpstreamBalanceChannelView,
@@ -60,6 +78,8 @@ type FilterTab = 'all' | 'monitored' | 'low' | 'unconfigured' | 'ignored'
 export function UpstreamBalance() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { resolvedTheme } = useChartTheme()
+  const themeMode = resolvedTheme === 'dark' ? 'dark' : 'light'
   const queryClient = useQueryClient()
   const isRoot = useAuthStore(
     (state) => (state.auth.user?.role ?? 0) >= ROLE.SUPER_ADMIN
@@ -67,11 +87,22 @@ export function UpstreamBalance() {
 
   const [activeTab, setActiveTab] = useState<FilterTab>('all')
   const [keyword, setKeyword] = useState('')
+  const [mergeSameOrigin, setMergeSameOrigin] = useState(true)
+  const [flowSelection, setFlowSelection] = useState<
+    UpstreamFlowSelection | undefined
+  >(undefined)
+  const [flowSelectionDetail, setFlowSelectionDetail] =
+    useState<UpstreamFlowSelectionDetail | null>(null)
+  const [filterByFlowSelection, setFilterByFlowSelection] = useState(false)
   const [globalSettingsOpen, setGlobalSettingsOpen] = useState(false)
-  const [editingSite, setEditingSite] =
-    useState<UpstreamBalanceSiteView | null>(null)
+  const [editingSiteTarget, setEditingSiteTarget] = useState<{
+    site: UpstreamBalanceSiteView
+    constituentSites?: UpstreamBalanceSiteView[]
+    initialProviderType?: UpstreamProviderType
+  } | null>(null)
   const [editingChannelTarget, setEditingChannelTarget] = useState<{
     siteName: string
+    siteKey: string
     channel: UpstreamBalanceChannelView
   } | null>(null)
   const [refreshTarget, setRefreshTarget] = useState<{
@@ -132,7 +163,7 @@ export function UpstreamBalance() {
     onSuccess: (overview) => {
       queryClient.setQueryData(['upstream-balance-overview'], overview)
       setGlobalSettingsOpen(false)
-      setEditingSite(null)
+      setEditingSiteTarget(null)
       setEditingChannelTarget(null)
       toast.success(t('Upstream balance settings saved'))
     },
@@ -153,10 +184,91 @@ export function UpstreamBalance() {
 
   const data = overviewQuery.data
 
+  const mergedSites = useMemo(
+    () => mergeUpstreamSitesByOrigin(data?.sites ?? []),
+    [data?.sites]
+  )
+
+  const displaySites = useMemo<MergedUpstreamSiteView[]>(() => {
+    if (mergeSameOrigin) {
+      return mergedSites
+    }
+    return (data?.sites ?? []).map((site) => ({
+      ...site,
+      isMergedOrigin: false,
+      originDomain: extractRootDomain(site.site_key) || site.site_key,
+      constituentSites: [site],
+    }))
+  }, [data?.sites, mergeSameOrigin, mergedSites])
+
+  const mergeableDiffCount = (data?.sites.length ?? 0) - mergedSites.length
+
+  const siteColorMap = useMemo(
+    () => buildSiteColorMap(displaySites, themeMode),
+    [displaySites, themeMode]
+  )
+
+  const linkedSiteKeys = useMemo(() => {
+    const keys = new Set<string>()
+    if (flowSelectionDetail) {
+      for (const site of flowSelectionDetail.sites) {
+        keys.add(site.siteKey)
+      }
+    } else if (
+      flowSelection?.type === 'node' &&
+      flowSelection.kind === 'upstream'
+    ) {
+      const prefix = 'upstream:'
+      if (flowSelection.id.startsWith(prefix)) {
+        keys.add(flowSelection.id.slice(prefix.length))
+      }
+    }
+    return keys
+  }, [flowSelection, flowSelectionDetail])
+
+  const displayCounts = useMemo(() => {
+    let monitored = 0
+    let low = 0
+    let unconfigured = 0
+    let ignored = 0
+    let enabledChannels = 0
+    let totalChannels = 0
+    for (const site of displaySites) {
+      const status = site.snapshot.status
+      if (status === 'unconfigured') {
+        unconfigured += 1
+      } else if (status === 'ignored') {
+        ignored += 1
+      } else {
+        monitored += 1
+      }
+      if (status === 'low' || site.low_channel_count > 0) {
+        low += 1
+      }
+      enabledChannels += site.enabled_channel_count
+      totalChannels += site.channels.length
+    }
+    return {
+      total: displaySites.length,
+      monitored,
+      low,
+      unconfigured,
+      ignored,
+      enabledChannels,
+      totalChannels,
+    }
+  }, [displaySites])
+
   const filteredSites = useMemo(() => {
-    const list = data?.sites ?? []
     const q = keyword.trim().toLowerCase()
-    return list.filter((site) => {
+    return displaySites.filter((site) => {
+      if (
+        filterByFlowSelection &&
+        linkedSiteKeys.size > 0 &&
+        !linkedSiteKeys.has(site.site_key)
+      ) {
+        return false
+      }
       switch (activeTab) {
         case 'monitored':
           if (
@@ -183,7 +295,13 @@ export function UpstreamBalance() {
       if (!q) return true
       if (
         site.display_name.toLowerCase().includes(q) ||
-        site.site_key.toLowerCase().includes(q)
+        site.site_key.toLowerCase().includes(q) ||
+        site.originDomain.toLowerCase().includes(q) ||
+        site.constituentSites.some(
+          (item) =>
+            item.display_name.toLowerCase().includes(q) ||
+            item.site_key.toLowerCase().includes(q)
+        )
       ) {
         return true
       }
@@ -194,7 +312,35 @@ export function UpstreamBalance() {
           String(ch.channel_id) === q
       )
     })
-  }, [data?.sites, activeTab, keyword])
+  }, [displaySites, activeTab, keyword, filterByFlowSelection, linkedSiteKeys])
+
+  const handleFlowSelectionChange = (
+    next: UpstreamFlowSelection | undefined
+  ) => {
+    setFlowSelection(next)
+    if (!next) {
+      setFlowSelectionDetail(null)
+      setFilterByFlowSelection(false)
+    }
+  }
+
+  const handleToggleMergeSameOrigin = (checked: boolean) => {
+    setMergeSameOrigin(checked)
+    handleFlowSelectionChange(undefined)
+  }
+
+  const handleToggleSiteFlowHighlight = (siteKey: string) => {
+    const candidate: UpstreamFlowSelection = {
+      type: 'node',
+      kind: 'upstream',
+      id: upstreamNodeId(siteKey),
+    }
+    if (isSameUpstreamFlowSelection(flowSelection, candidate)) {
+      handleFlowSelectionChange(undefined)
+      return
+    }
+    handleFlowSelectionChange(candidate)
+  }
 
   const handleSaveGlobalSettings = async (next: UpstreamBalanceSetting) => {
     await saveSettingsMutation.mutateAsync(next)
@@ -229,6 +375,7 @@ export function UpstreamBalance() {
           name: existingSite?.name ?? '',
           provider_type: provider,
           cny_rate: existingSite?.cny_rate ?? null,
+          manual_balance_cny: existingSite?.manual_balance_cny ?? null,
           reference_total_cny: existingSite?.reference_total_cny ?? null,
           alert_enabled: existingSite?.alert_enabled ?? true,
           min_balance_cny: existingSite?.min_balance_cny ?? null,
@@ -278,256 +425,405 @@ export function UpstreamBalance() {
     if (!data) {
       return null
     }
+    const thresholdSummary =
+      [
+        data.settings.default_min_balance_cny != null &&
+        data.settings.default_min_balance_cny > 0
+          ? `< ${formatCNY(data.settings.default_min_balance_cny, locale)}`
+          : null,
+        data.settings.default_min_percent != null &&
+        data.settings.default_min_percent > 0
+          ? `< ${formatPercentValue(data.settings.default_min_percent, locale)}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' / ') || t('No default threshold set')
+
+    const lowAlertTotal = data.summary.low_sites + data.summary.low_channels
+
     return (
       <div className='space-y-5'>
         {!data.meta.email_configured ? (
-          <Alert>
-            <MailWarning className='h-4 w-4' />
-            <AlertTitle>{t('Email delivery not configured')}</AlertTitle>
-            <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
-              <span>
+          <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3.5 py-2 text-xs'>
+            <div className='flex min-w-0 items-center gap-2 text-amber-800 dark:text-amber-200'>
+              <MailWarning
+                className='h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400'
+                aria-hidden='true'
+              />
+              <span className='font-medium'>
+                {t('Email delivery not configured')}
+              </span>
+              <span className='text-amber-700/85 dark:text-amber-300/85'>
                 {t(
                   'Configure SMTP or Resend email settings before low-balance email alerts can be delivered.'
                 )}
               </span>
-              {isRoot ? (
-                <Button
-                  size='sm'
-                  variant='outline'
-                  render={<Link to='/system-settings/operations' />}
-                >
-                  {t('Go to Email Settings')}
-                </Button>
-              ) : null}
-            </AlertDescription>
-          </Alert>
+            </div>
+            {isRoot ? (
+              <Button
+                size='xs'
+                variant='outline'
+                render={<Link to='/system-settings/operations' />}
+              >
+                {t('Go to Email Settings')}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
 
-        <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4'>
-          <StatCard
-            title={t('Total Monitored Balance')}
-            value={formatCNY(data.summary.total_balance_cny, locale)}
-            description={`${formatUSD(data.summary.total_balance_usd, locale)} · ${t(
-              'Last checked: {{time}}',
-              {
-                time: formatCheckTime(data.meta.last_checked_at, locale),
-              }
-            )}`}
-            icon={Wallet}
-            tone='accent-1'
-          />
-          <StatCard
-            title={t('Monitored Sites')}
-            value={`${data.summary.monitored_sites} / ${data.summary.total_sites}`}
-            description={t('{{count}} unconfigured · {{ignored}} ignored', {
-              count: data.summary.unconfigured_sites,
-              ignored: data.summary.ignored_sites,
-            })}
-            icon={Globe}
-            tone='accent-2'
-          />
-          <StatCard
-            title={t('Low Balance Alerts')}
-            value={String(data.summary.low_sites + data.summary.low_channels)}
-            description={t('{{sites}} site(s) · {{channels}} channel(s)', {
-              sites: data.summary.low_sites,
-              channels: data.summary.low_channels,
-            })}
-            icon={AlertTriangle}
-            tone='accent-3'
-          />
-          <StatCard
-            title={t('Scheduled Monitor')}
-            value={
-              data.settings.enabled
-                ? t('Every {{minutes}} min', {
-                    minutes: data.settings.check_interval_minutes,
-                  })
-                : t('Paused')
-            }
-            description={
-              [
-                data.settings.default_min_balance_cny != null &&
-                data.settings.default_min_balance_cny > 0
-                  ? `< ${formatCNY(data.settings.default_min_balance_cny, locale)}`
-                  : null,
-                data.settings.default_min_percent != null &&
-                data.settings.default_min_percent > 0
-                  ? `< ${formatPercentValue(data.settings.default_min_percent, locale)}`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' / ') || t('No default threshold set')
-            }
-            icon={Bell}
-            tone='accent-1'
-          />
-        </div>
+        <div
+          data-slot='upstream-balance-workspace'
+          className='bg-card overflow-hidden rounded-2xl border shadow-xs'
+        >
+          <div className='bg-muted/15 grid grid-cols-1 divide-y border-b sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4'>
+            <div className='flex items-start justify-between gap-3 px-4 py-3'>
+              <div className='min-w-0 space-y-0.5'>
+                <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                  <Wallet className='h-3.5 w-3.5 shrink-0' aria-hidden='true' />
+                  <span className='truncate'>
+                    {t('Total Monitored Balance')}
+                  </span>
+                </p>
+                <p className='text-xl font-semibold tracking-tight tabular-nums'>
+                  {formatCNY(data.summary.total_balance_cny, locale)}
+                </p>
+                <p className='text-muted-foreground truncate text-[11px] tabular-nums'>
+                  {formatUSD(data.summary.total_balance_usd, locale)} ·{' '}
+                  {t('Last checked: {{time}}', {
+                    time: formatCheckTime(data.meta.last_checked_at, locale),
+                  })}
+                </p>
+              </div>
+            </div>
 
-        <div className='flex flex-wrap items-center justify-between gap-3'>
-          <Tabs
-            value={activeTab}
-            onValueChange={(value) => setActiveTab(value as FilterTab)}
-          >
-            <TabsList>
-              <TabsTrigger value='all'>
-                {t('All')} ({data.summary.total_sites})
-              </TabsTrigger>
-              <TabsTrigger value='monitored'>
-                {t('Monitored')} ({data.summary.monitored_sites})
-              </TabsTrigger>
-              <TabsTrigger value='low'>
-                {t('Low Alert')} (
-                {
-                  data.sites.filter(
-                    (site) =>
-                      site.snapshot.status === 'low' ||
-                      site.low_channel_count > 0
-                  ).length
-                }
-                )
-              </TabsTrigger>
-              <TabsTrigger value='unconfigured'>
-                {t('Unconfigured')} ({data.summary.unconfigured_sites})
-              </TabsTrigger>
-              <TabsTrigger value='ignored'>
-                {t('Ignored')} ({data.summary.ignored_sites})
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+            <div className='flex items-start justify-between gap-3 px-4 py-3'>
+              <div className='min-w-0 space-y-0.5'>
+                <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                  <Globe className='h-3.5 w-3.5 shrink-0' aria-hidden='true' />
+                  <span className='truncate'>{t('Monitored Sites')}</span>
+                </p>
+                <p className='text-xl font-semibold tracking-tight tabular-nums'>
+                  {displayCounts.monitored} / {displayCounts.total}
+                </p>
+                <p className='text-muted-foreground truncate text-[11px] tabular-nums'>
+                  {mergeSameOrigin && mergeableDiffCount > 0
+                    ? t('Merged from {{count}} endpoints', {
+                        count: data.summary.total_sites,
+                      })
+                    : t('{{count}} unconfigured · {{ignored}} ignored', {
+                        count: displayCounts.unconfigured,
+                        ignored: displayCounts.ignored,
+                      })}
+                </p>
+              </div>
+            </div>
 
-          <div className='flex items-center gap-2'>
-            {data.meta.skipped_channels_count > 0 ? (
-              <Badge variant='outline' className='text-xs font-normal'>
-                {t('{{count}} official channel(s) without custom URL hidden', {
-                  count: data.meta.skipped_channels_count,
-                })}
-              </Badge>
-            ) : null}
-            <div className='relative w-64'>
-              <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2' />
-              <Input
-                value={keyword}
-                onChange={(event) => setKeyword(event.target.value)}
-                placeholder={t('Search site, URL, or channel...')}
-                className='pl-8'
-              />
+            <button
+              type='button'
+              onClick={() => setActiveTab(lowAlertTotal > 0 ? 'low' : 'all')}
+              className='hover:bg-muted/35 flex items-start justify-between gap-3 px-4 py-3 text-left transition-colors'
+            >
+              <div className='min-w-0 space-y-0.5'>
+                <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                  <AlertTriangle
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0',
+                      lowAlertTotal > 0 && 'text-amber-500'
+                    )}
+                    aria-hidden='true'
+                  />
+                  <span className='truncate'>{t('Low Balance Alerts')}</span>
+                </p>
+                <p
+                  className={cn(
+                    'text-xl font-semibold tracking-tight tabular-nums',
+                    lowAlertTotal > 0 && 'text-amber-600 dark:text-amber-400'
+                  )}
+                >
+                  {lowAlertTotal}
+                </p>
+                <p className='text-muted-foreground truncate text-[11px] tabular-nums'>
+                  {t('{{sites}} site(s) · {{channels}} channel(s)', {
+                    sites: data.summary.low_sites,
+                    channels: data.summary.low_channels,
+                  })}
+                </p>
+              </div>
+            </button>
+
+            <div className='flex items-start justify-between gap-3 px-4 py-3'>
+              <div className='min-w-0 space-y-0.5'>
+                <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                  <Bell className='h-3.5 w-3.5 shrink-0' aria-hidden='true' />
+                  <span className='truncate'>{t('Scheduled Monitor')}</span>
+                </p>
+                <div className='flex items-baseline gap-2'>
+                  <p className='text-xl font-semibold tracking-tight tabular-nums'>
+                    {data.settings.enabled
+                      ? t('Every {{minutes}} min', {
+                          minutes: data.settings.check_interval_minutes,
+                        })
+                      : t('Paused')}
+                  </p>
+                </div>
+                <p className='text-muted-foreground truncate text-[11px] tabular-nums'>
+                  {thresholdSummary} ·{' '}
+                  {t('{{enabled}}/{{total}} active', {
+                    enabled: displayCounts.enabledChannels,
+                    total: displayCounts.totalChannels,
+                  })}
+                </p>
+              </div>
             </div>
           </div>
+
+          <UpstreamFlowPanel
+            overview={data}
+            sites={displaySites}
+            locale={locale}
+            selection={flowSelection}
+            onSelectionChange={handleFlowSelectionChange}
+            onSelectionDetailChange={setFlowSelectionDetail}
+            embedded
+          />
         </div>
 
-        {filteredSites.length === 0 ? (
-          <EmptyState
-            title={t('No upstream sites found')}
-            description={
-              data.summary.total_sites === 0
-                ? t(
-                    'Add channels with custom upstream Base URLs in Channel Management to monitor their balances here.'
-                  )
-                : t(
-                    'No upstream sites match the current filter or search query.'
-                  )
-            }
-          />
-        ) : (
-          <div
-            data-slot='upstream-balance-site-grid'
-            className='grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3'
-          >
-            {filteredSites.map((site) => (
-              <SiteCard
-                key={site.site_key}
-                site={site}
-                locale={locale}
-                isRoot={isRoot}
-                isRefreshing={refreshMutation.isPending}
-                refreshingSiteKey={refreshTarget.siteKey}
-                refreshingChannelId={refreshTarget.channelId}
-                onRefreshSite={(siteKey) =>
-                  refreshMutation.mutate({
-                    site_key: siteKey,
-                    send_alerts: false,
-                  })
-                }
-                onRefreshChannel={(channelId) =>
-                  refreshMutation.mutate({
-                    channel_id: channelId,
-                    send_alerts: false,
-                  })
-                }
-                onQuickSetProvider={(siteKey, provider) => {
-                  void handleQuickSetProvider(siteKey, provider)
-                }}
-                onEditSite={setEditingSite}
-                onEditChannel={(targetSite, channel) =>
-                  setEditingChannelTarget({
-                    siteName: targetSite.display_name,
-                    channel,
-                  })
-                }
-              />
-            ))}
+        <div className='space-y-4'>
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Tabs
+                value={activeTab}
+                onValueChange={(value) => setActiveTab(value as FilterTab)}
+              >
+                <TabsList>
+                  <TabsTrigger value='all'>
+                    {t('All')} ({displayCounts.total})
+                  </TabsTrigger>
+                  <TabsTrigger value='monitored'>
+                    {t('Monitored')} ({displayCounts.monitored})
+                  </TabsTrigger>
+                  <TabsTrigger value='low'>
+                    {t('Low Alert')} ({displayCounts.low})
+                  </TabsTrigger>
+                  <TabsTrigger value='unconfigured'>
+                    {t('Unconfigured')} ({displayCounts.unconfigured})
+                  </TabsTrigger>
+                  <TabsTrigger value='ignored'>
+                    {t('Ignored')} ({displayCounts.ignored})
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+
+              {linkedSiteKeys.size > 0 ? (
+                <div
+                  data-slot='upstream-flow-linkage-bar'
+                  className='border-primary/30 bg-primary/8 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs'
+                >
+                  <GitBranch
+                    className='text-primary h-3.5 w-3.5 shrink-0'
+                    aria-hidden='true'
+                  />
+                  <span className='font-medium'>
+                    {flowSelectionDetail?.title ||
+                      t('{{count}} linked', { count: linkedSiteKeys.size })}
+                  </span>
+                  <Button
+                    type='button'
+                    size='xs'
+                    variant={filterByFlowSelection ? 'default' : 'ghost'}
+                    className='h-5 gap-1 rounded-full px-2 text-[11px]'
+                    onClick={() => setFilterByFlowSelection((prev) => !prev)}
+                  >
+                    <Filter className='h-3 w-3' aria-hidden='true' />
+                    {filterByFlowSelection
+                      ? t('Show all')
+                      : t('Only linked ({{count}})', {
+                          count: linkedSiteKeys.size,
+                        })}
+                  </Button>
+                  <button
+                    type='button'
+                    onClick={() => handleFlowSelectionChange(undefined)}
+                    aria-label={t('Clear topology link')}
+                    className='text-muted-foreground hover:text-foreground inline-flex h-4 w-4 items-center justify-center rounded-full'
+                  >
+                    <X className='h-3 w-3' aria-hidden='true' />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <div className='flex flex-wrap items-center gap-2.5'>
+              <div className='bg-muted/35 flex items-center gap-2 rounded-lg border px-2.5 py-1.5'>
+                <Layers
+                  className='text-muted-foreground h-3.5 w-3.5 shrink-0'
+                  aria-hidden='true'
+                />
+                <Switch
+                  id='ub-merge-same-origin'
+                  checked={mergeSameOrigin}
+                  onCheckedChange={handleToggleMergeSameOrigin}
+                />
+                <Label
+                  htmlFor='ub-merge-same-origin'
+                  className='cursor-pointer text-xs font-medium'
+                >
+                  {t('Merge same origin')}
+                </Label>
+                {mergeableDiffCount > 0 ? (
+                  <Badge
+                    variant='secondary'
+                    className='h-4 px-1.5 text-[10px] font-normal tabular-nums'
+                  >
+                    {data.sites.length} → {mergedSites.length}
+                  </Badge>
+                ) : null}
+              </div>
+
+              {data.meta.skipped_channels_count > 0 ? (
+                <Badge variant='outline' className='text-xs font-normal'>
+                  {t(
+                    '{{count}} official channel(s) without custom URL hidden',
+                    {
+                      count: data.meta.skipped_channels_count,
+                    }
+                  )}
+                </Badge>
+              ) : null}
+              <div className='relative w-64'>
+                <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2' />
+                <Input
+                  value={keyword}
+                  onChange={(event) => setKeyword(event.target.value)}
+                  placeholder={t('Search site, URL, or channel...')}
+                  className='pl-8'
+                />
+              </div>
+            </div>
           </div>
-        )}
+
+          {filteredSites.length === 0 ? (
+            <EmptyState
+              title={t('No upstream sites found')}
+              description={
+                data.summary.total_sites === 0
+                  ? t(
+                      'Add channels with custom upstream Base URLs in Channel Management to monitor their balances here.'
+                    )
+                  : t(
+                      'No upstream sites match the current filter or search query.'
+                    )
+              }
+            />
+          ) : (
+            <div
+              data-slot='upstream-balance-site-grid'
+              className='grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3'
+            >
+              {filteredSites.map((site) => (
+                <SiteCard
+                  key={site.site_key}
+                  site={site}
+                  constituentSites={site.constituentSites}
+                  flowColor={siteColorMap.get(site.site_key)}
+                  isFlowHighlighted={linkedSiteKeys.has(site.site_key)}
+                  isFlowDimmed={
+                    linkedSiteKeys.size > 0 &&
+                    !linkedSiteKeys.has(site.site_key)
+                  }
+                  locale={locale}
+                  isRoot={isRoot}
+                  isRefreshing={refreshMutation.isPending}
+                  refreshingSiteKey={refreshTarget.siteKey}
+                  refreshingChannelId={refreshTarget.channelId}
+                  onRefreshSite={(siteKey) =>
+                    refreshMutation.mutate({
+                      site_key: siteKey,
+                      send_alerts: false,
+                    })
+                  }
+                  onRefreshChannel={(channelId) =>
+                    refreshMutation.mutate({
+                      channel_id: channelId,
+                      send_alerts: false,
+                    })
+                  }
+                  onQuickSetProvider={(siteKey, provider) => {
+                    void handleQuickSetProvider(siteKey, provider)
+                  }}
+                  onEditSite={(targetSite) =>
+                    setEditingSiteTarget({
+                      site: targetSite,
+                      constituentSites: site.constituentSites,
+                    })
+                  }
+                  onManualBalance={(targetSite) =>
+                    setEditingSiteTarget({
+                      site: targetSite,
+                      constituentSites: site.constituentSites,
+                      initialProviderType: 'manual',
+                    })
+                  }
+                  onHighlightInFlow={handleToggleSiteFlowHighlight}
+                  onEditChannel={(targetSite, channel) =>
+                    setEditingChannelTarget({
+                      siteName: targetSite.display_name,
+                      siteKey: channel.snapshot.site_key || targetSite.site_key,
+                      channel,
+                    })
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     )
   }
 
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>
-        <div className='flex flex-wrap items-center justify-between gap-3'>
-          <div>
-            <h1 className='text-2xl font-bold tracking-tight'>
-              {t('Upstream Balance')}
-            </h1>
-            <p className='text-muted-foreground mt-1 text-sm'>
-              {t(
-                'Monitor upstream New API & Sub2API account balances and per-channel quota limits with CNY/percentage email alerts.'
-              )}
-            </p>
-          </div>
-          <div className='flex flex-wrap items-center gap-2'>
+      <SectionPageLayout.Title>{t('Upstream Balance')}</SectionPageLayout.Title>
+      <SectionPageLayout.Subtitle>
+        {t('Unified supply topology, upstream balances, and alert monitoring')}
+      </SectionPageLayout.Subtitle>
+      <SectionPageLayout.Actions>
+        <Button
+          type='button'
+          variant='outline'
+          disabled={refreshMutation.isPending || overviewQuery.isLoading}
+          onClick={() => refreshMutation.mutate({ send_alerts: false })}
+        >
+          <RefreshCw
+            className={cn(
+              'mr-1.5 h-4 w-4',
+              refreshMutation.isPending && 'animate-spin'
+            )}
+          />
+          {t('Refresh all')}
+        </Button>
+        {isRoot ? (
+          <>
             <Button
               type='button'
               variant='outline'
               disabled={refreshMutation.isPending || overviewQuery.isLoading}
-              onClick={() => refreshMutation.mutate({ send_alerts: false })}
+              onClick={() => refreshMutation.mutate({ send_alerts: true })}
             >
-              <RefreshCw
-                className={cn(
-                  'mr-1.5 h-4 w-4',
-                  refreshMutation.isPending && 'animate-spin'
-                )}
-              />
-              {t('Refresh all')}
+              <Bell className='mr-1.5 h-4 w-4' />
+              {t('Check & Alert Now')}
             </Button>
-            {isRoot ? (
-              <>
-                <Button
-                  type='button'
-                  variant='outline'
-                  disabled={
-                    refreshMutation.isPending || overviewQuery.isLoading
-                  }
-                  onClick={() => refreshMutation.mutate({ send_alerts: true })}
-                >
-                  <Bell className='mr-1.5 h-4 w-4' />
-                  {t('Check & Alert Now')}
-                </Button>
-                <Button
-                  type='button'
-                  disabled={overviewQuery.isLoading}
-                  onClick={() => setGlobalSettingsOpen(true)}
-                >
-                  <Settings2 className='mr-1.5 h-4 w-4' />
-                  {t('Alert Settings')}
-                </Button>
-              </>
-            ) : null}
-          </div>
-        </div>
-      </SectionPageLayout.Title>
+            <Button
+              type='button'
+              disabled={overviewQuery.isLoading}
+              onClick={() => setGlobalSettingsOpen(true)}
+            >
+              <Settings2 className='mr-1.5 h-4 w-4' />
+              {t('Alert Settings')}
+            </Button>
+          </>
+        ) : null}
+      </SectionPageLayout.Actions>
 
       <SectionPageLayout.Content>
         {renderMainBody()}
@@ -536,6 +832,8 @@ export function UpstreamBalance() {
           open={globalSettingsOpen}
           onOpenChange={setGlobalSettingsOpen}
           settings={data?.settings}
+          sites={data?.sites}
+          locale={locale}
           emailConfigured={data?.meta.email_configured ?? false}
           isSaving={saveSettingsMutation.isPending}
           isSendingTest={testEmailMutation.isPending}
@@ -543,15 +841,35 @@ export function UpstreamBalance() {
           onTestEmail={async (notifyEmails) => {
             await testEmailMutation.mutateAsync({ notify_emails: notifyEmails })
           }}
+          onConfigureManualSite={(targetSite) => {
+            setGlobalSettingsOpen(false)
+            setEditingSiteTarget({
+              site: targetSite,
+              initialProviderType: 'manual',
+            })
+          }}
         />
 
         <SiteConfigDialog
-          open={editingSite !== null}
+          open={editingSiteTarget !== null}
           onOpenChange={(open) => {
-            if (!open) setEditingSite(null)
+            if (!open) setEditingSiteTarget(null)
           }}
-          site={editingSite}
+          site={editingSiteTarget?.site ?? null}
+          constituentSites={editingSiteTarget?.constituentSites}
+          onSelectSite={(nextSite) =>
+            setEditingSiteTarget((prev) =>
+              prev
+                ? {
+                    site: nextSite,
+                    constituentSites: prev.constituentSites,
+                  }
+                : null
+            )
+          }
+          initialProviderType={editingSiteTarget?.initialProviderType}
           defaultExchangeRate={data?.meta.default_usd_exchange_rate ?? 7.3}
+          locale={locale}
           isSaving={saveSettingsMutation.isPending}
           onSave={handleSaveSiteConfig}
         />
@@ -563,6 +881,23 @@ export function UpstreamBalance() {
           }}
           channel={editingChannelTarget?.channel ?? null}
           siteName={editingChannelTarget?.siteName ?? ''}
+          siteKey={editingChannelTarget?.siteKey}
+          onConfigureSiteBalance={
+            editingChannelTarget
+              ? () => {
+                  const rawSite = (data?.sites ?? []).find(
+                    (item) => item.site_key === editingChannelTarget.siteKey
+                  )
+                  setEditingChannelTarget(null)
+                  if (rawSite) {
+                    setEditingSiteTarget({
+                      site: rawSite,
+                      initialProviderType: 'manual',
+                    })
+                  }
+                }
+              : undefined
+          }
           isSaving={saveSettingsMutation.isPending}
           onSave={handleSaveChannelConfig}
         />

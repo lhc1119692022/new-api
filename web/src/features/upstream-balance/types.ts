@@ -1,8 +1,14 @@
-export type UpstreamProviderType = 'auto' | 'new_api' | 'sub2api' | 'ignore'
+export type UpstreamProviderType =
+  | 'auto'
+  | 'new_api'
+  | 'sub2api'
+  | 'manual'
+  | 'ignore'
 export type UpstreamChannelProviderOverride =
   | ''
   | 'new_api'
   | 'sub2api'
+  | 'manual'
   | 'ignore'
 
 export type UpstreamBalanceStatus =
@@ -31,6 +37,7 @@ export interface UpstreamBalanceSiteConfig {
   name: string
   provider_type: UpstreamProviderType
   cny_rate?: number | null
+  manual_balance_cny?: number | null
   reference_total_cny?: number | null
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
@@ -44,6 +51,7 @@ export interface UpstreamBalanceSiteConfig {
 
 export interface UpstreamBalanceChannelConfig {
   provider_override?: UpstreamChannelProviderOverride
+  manual_balance_cny?: number | null
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
   min_percent?: number | null
@@ -118,6 +126,9 @@ export interface UpstreamBalanceChannelView {
   channel_type_name: string
   channel_status: number
   group: string
+  models?: string
+  weight?: number
+  priority?: number
   tag: string
   base_url: string
   is_multi_key: boolean

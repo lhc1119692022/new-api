@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,9 +114,11 @@ func TestUpstreamBalanceNewAPIAndSub2APIDualLayer(t *testing.T) {
 	newAPIURLRaw := newAPIServer.URL
 	sub2URL := sub2APIServer.URL
 	emptyURL := ""
+	openAIWeight := uint(3)
+	openAIPriority := int64(10)
 
-	chOpenAI := &model.Channel{Name: "NewAPI OpenAI", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, BaseURL: &newAPIURLWithV1, Key: "sk-unlimited", Group: "default"}
-	chClaude := &model.Channel{Name: "NewAPI Claude Limited", Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusEnabled, BaseURL: &newAPIURLRaw, Key: "sk-limited", Group: "default"}
+	chOpenAI := &model.Channel{Name: "NewAPI OpenAI", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, BaseURL: &newAPIURLWithV1, Key: "sk-unlimited", Group: "default", Models: "gpt-4o,gpt-4o-mini", Weight: &openAIWeight, Priority: &openAIPriority}
+	chClaude := &model.Channel{Name: "NewAPI Claude Limited", Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusEnabled, BaseURL: &newAPIURLRaw, Key: "sk-limited", Group: "default", Models: "claude-sonnet-4"}
 	chSub2 := &model.Channel{Name: "Sub2API Claude", Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusEnabled, BaseURL: &sub2URL, Key: "sk-sub2", Group: "default"}
 	chOfficial := &model.Channel{Name: "Official OpenAI", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, BaseURL: &emptyURL, Key: "sk-official", Group: "default"}
 	for _, ch := range []*model.Channel{chOpenAI, chClaude, chSub2, chOfficial} {
@@ -185,9 +188,13 @@ func TestUpstreamBalanceNewAPIAndSub2APIDualLayer(t *testing.T) {
 	assert.True(t, unlimitedView.Snapshot.FollowsSiteBalance)
 	assert.False(t, unlimitedView.Snapshot.HasIndependentLimit)
 	assert.Equal(t, UpstreamBalanceStatusFollowsSite, unlimitedView.Snapshot.Status)
+	assert.Equal(t, "gpt-4o,gpt-4o-mini", unlimitedView.Models)
+	assert.Equal(t, uint(3), unlimitedView.Weight)
+	assert.Equal(t, int64(10), unlimitedView.Priority)
 
 	assert.True(t, limitedView.Snapshot.HasIndependentLimit)
 	assert.Equal(t, UpstreamBalanceStatusLow, limitedView.Snapshot.Status)
+	assert.Equal(t, "claude-sonnet-4", limitedView.Models)
 	require.NotNil(t, limitedView.Snapshot.BalanceCNY)
 	assert.InDelta(t, 10.0, *limitedView.Snapshot.BalanceCNY, 1e-6)
 	require.NotNil(t, limitedView.Snapshot.RemainingPercent)
@@ -460,4 +467,89 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
+}
+
+func TestUpstreamBalanceManualBalanceSite(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+
+	manualURL := "https://manual-upstream.example.com/v1"
+	ch := &model.Channel{
+		Name:    "Manual Direct Channel",
+		Type:    constant.ChannelTypeOpenAI,
+		Status:  common.ChannelStatusEnabled,
+		BaseURL: &manualURL,
+		Key:     "sk-manual",
+		Group:   "default",
+		Models:  "gpt-4o",
+	}
+	require.NoError(t, model.DB.Create(ch).Error)
+
+	manualBal := 42.5
+	refTotal := 200.0
+	minCNY := 50.0
+	saveTestUpstreamSetting(t, operation_setting.UpstreamBalanceSetting{
+		Enabled:              true,
+		CheckIntervalMinutes: 30,
+		AlertCooldownMinutes: 1440,
+		DefaultMinBalanceCNY: &minCNY,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+			"https://manual-upstream.example.com": {
+				Name:              "Manual Direct",
+				ProviderType:      operation_setting.UpstreamBalanceProviderManual,
+				ManualBalanceCNY:  &manualBal,
+				ReferenceTotalCNY: &refTotal,
+			},
+		},
+		Channels: map[string]operation_setting.UpstreamBalanceChannelConfig{},
+	})
+
+	overview, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, overview.Sites, 1)
+	site := overview.Sites[0]
+	assert.Equal(t, operation_setting.UpstreamBalanceProviderManual, site.EffectiveProvider)
+	assert.Equal(t, UpstreamBalanceSourceManual, site.Snapshot.BalanceSource)
+	assert.Equal(t, UpstreamBalanceStatusLow, site.Snapshot.Status)
+	require.NotNil(t, site.Snapshot.BalanceCNY)
+	assert.InDelta(t, 42.5, *site.Snapshot.BalanceCNY, 1e-6)
+	require.NotNil(t, site.Snapshot.RemainingPercent)
+	assert.InDelta(t, 21.25, *site.Snapshot.RemainingPercent, 1e-6)
+	require.Len(t, site.Channels, 1)
+	assert.True(t, site.Channels[0].Snapshot.FollowsSiteBalance)
+	assert.Equal(t, UpstreamBalanceStatusFollowsSite, site.Channels[0].Snapshot.Status)
+
+	chManualBal := 35.0
+	chRefTotal := 100.0
+	saveTestUpstreamSetting(t, operation_setting.UpstreamBalanceSetting{
+		Enabled:              true,
+		CheckIntervalMinutes: 30,
+		AlertCooldownMinutes: 1440,
+		DefaultMinBalanceCNY: &minCNY,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+			"https://manual-upstream.example.com": {
+				Name:         "Manual Direct",
+				ProviderType: operation_setting.UpstreamBalanceProviderAuto,
+			},
+		},
+		Channels: map[string]operation_setting.UpstreamBalanceChannelConfig{
+			strconv.Itoa(ch.Id): {
+				ProviderOverride:  operation_setting.UpstreamBalanceProviderManual,
+				ManualBalanceCNY:  &chManualBal,
+				ReferenceTotalCNY: &chRefTotal,
+			},
+		},
+	})
+
+	chOverview, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, chOverview.Sites, 1)
+	require.Len(t, chOverview.Sites[0].Channels, 1)
+	chView := chOverview.Sites[0].Channels[0]
+	assert.Equal(t, operation_setting.UpstreamBalanceProviderManual, chView.EffectiveProvider)
+	assert.True(t, chView.Snapshot.HasIndependentLimit)
+	assert.Equal(t, UpstreamBalanceStatusLow, chView.Snapshot.Status)
+	require.NotNil(t, chView.Snapshot.BalanceCNY)
+	assert.InDelta(t, 35.0, *chView.Snapshot.BalanceCNY, 1e-6)
+	require.NotNil(t, chView.Snapshot.RemainingPercent)
+	assert.InDelta(t, 35.0, *chView.Snapshot.RemainingPercent, 1e-6)
 }

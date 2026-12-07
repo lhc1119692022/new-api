@@ -10,8 +10,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { cn } from '@/lib/utils'
 
-import { formatEditableNumber, parseOptionalNumber } from '../lib/format'
+import {
+  formatCNY,
+  formatEditableNumber,
+  parseOptionalNumber,
+} from '../lib/format'
 import type {
   UpstreamBalanceSiteConfig,
   UpstreamBalanceSiteView,
@@ -22,7 +27,11 @@ interface SiteConfigDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   site: UpstreamBalanceSiteView | null
+  constituentSites?: UpstreamBalanceSiteView[]
+  onSelectSite?: (site: UpstreamBalanceSiteView) => void
+  initialProviderType?: UpstreamProviderType
   defaultExchangeRate: number
+  locale?: string
   isSaving: boolean
   onSave: (siteKey: string, config: UpstreamBalanceSiteConfig) => Promise<void>
 }
@@ -32,6 +41,7 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
   const [name, setName] = useState('')
   const [providerType, setProviderType] = useState<UpstreamProviderType>('auto')
   const [cnyRate, setCnyRate] = useState('')
+  const [manualBalanceCNY, setManualBalanceCNY] = useState('')
   const [referenceTotalCNY, setReferenceTotalCNY] = useState('')
   const [alertEnabled, setAlertEnabled] = useState(true)
   const [minBalanceCNY, setMinBalanceCNY] = useState('')
@@ -45,8 +55,9 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
     if (!props.open || !props.site) return
     const cfg = props.site.config
     setName(cfg.name || '')
-    setProviderType(cfg.provider_type || 'auto')
+    setProviderType(props.initialProviderType || cfg.provider_type || 'auto')
     setCnyRate(formatEditableNumber(cfg.cny_rate))
+    setManualBalanceCNY(formatEditableNumber(cfg.manual_balance_cny))
     setReferenceTotalCNY(formatEditableNumber(cfg.reference_total_cny))
     setAlertEnabled(cfg.alert_enabled ?? true)
     setMinBalanceCNY(formatEditableNumber(cfg.min_balance_cny))
@@ -55,19 +66,30 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
     setClearAccessToken(false)
     setUserID(cfg.user_id || '')
     setNote(cfg.note || '')
-  }, [props.open, props.site])
+  }, [props.open, props.site, props.initialProviderType])
 
   const effectiveNewAPI =
     providerType === 'new_api' ||
     (providerType === 'auto' && props.site?.inferred_provider === 'new_api')
+  const showManualBalanceInput = providerType !== 'ignore'
+  const constituentSites = props.constituentSites ?? []
+  const hasMergedEndpoints =
+    constituentSites.length > 1 && props.onSelectSite !== undefined
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!props.site) return
+    const parsedManualBalance = parseOptionalNumber(manualBalanceCNY)
+    const resolvedProviderType: UpstreamProviderType =
+      parsedManualBalance !== null && providerType !== 'ignore'
+        ? 'manual'
+        : providerType
     const payload: UpstreamBalanceSiteConfig = {
       name: name.trim(),
-      provider_type: providerType,
+      provider_type: resolvedProviderType,
       cny_rate: parseOptionalNumber(cnyRate),
+      manual_balance_cny:
+        resolvedProviderType === 'manual' ? parsedManualBalance : null,
       reference_total_cny: parseOptionalNumber(referenceTotalCNY),
       alert_enabled: alertEnabled,
       min_balance_cny: parseOptionalNumber(minBalanceCNY),
@@ -111,6 +133,53 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
         className='space-y-4'
         onSubmit={handleSubmit}
       >
+        {hasMergedEndpoints ? (
+          <div className='bg-muted/30 space-y-2 rounded-lg border p-3'>
+            <p className='text-muted-foreground text-xs font-medium'>
+              {t('Select merged endpoint to configure')}
+            </p>
+            <div className='flex flex-wrap gap-1.5'>
+              {constituentSites.map((endpoint) => {
+                const selected = endpoint.site_key === props.site?.site_key
+                const needsConfig =
+                  endpoint.snapshot.status === 'unconfigured' ||
+                  endpoint.snapshot.status === 'error'
+                return (
+                  <Button
+                    key={endpoint.site_key}
+                    type='button'
+                    size='xs'
+                    variant={selected ? 'default' : 'outline'}
+                    onClick={() => props.onSelectSite?.(endpoint)}
+                    className='gap-1.5 font-mono text-[11px]'
+                  >
+                    <span>{endpoint.display_name}</span>
+                    {needsConfig ? (
+                      <span
+                        className={cn(
+                          'rounded px-1 py-0.25 text-[10px] font-sans',
+                          selected
+                            ? 'bg-background/20 text-primary-foreground'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        )}
+                      >
+                        {endpoint.snapshot.status === 'error'
+                          ? t('Query failed')
+                          : t('Unconfigured')}
+                      </span>
+                    ) : null}
+                    {!needsConfig && endpoint.snapshot.balance_cny != null ? (
+                      <span className='font-sans tabular-nums opacity-80'>
+                        {formatCNY(endpoint.snapshot.balance_cny, props.locale)}
+                      </span>
+                    ) : null}
+                  </Button>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
           <div className='space-y-1.5'>
             <Label htmlFor='ub-site-name'>{t('Site display name')}</Label>
@@ -136,12 +205,62 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
               </NativeSelectOption>
               <NativeSelectOption value='new_api'>New API</NativeSelectOption>
               <NativeSelectOption value='sub2api'>Sub2API</NativeSelectOption>
+              <NativeSelectOption value='manual'>
+                {t('Manual balance')}
+              </NativeSelectOption>
               <NativeSelectOption value='ignore'>
                 {t('Ignore this site')}
               </NativeSelectOption>
             </NativeSelect>
           </div>
         </div>
+
+        {showManualBalanceInput ? (
+          <div
+            className={cn(
+              'space-y-1.5 rounded-lg border p-3',
+              providerType === 'manual'
+                ? 'border-primary/40 bg-primary/5'
+                : 'bg-muted/30'
+            )}
+          >
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <Label htmlFor='ub-site-manual-balance'>
+                {t('Manual upstream balance (CNY ¥)')}
+              </Label>
+              {providerType === 'manual' ? (
+                <Badge variant='secondary' className='text-[11px]'>
+                  {t('Manual mode active')}
+                </Badge>
+              ) : null}
+            </div>
+            <Input
+              id='ub-site-manual-balance'
+              type='number'
+              min={0}
+              step='any'
+              required={providerType === 'manual'}
+              placeholder={
+                providerType === 'manual'
+                  ? t('e.g. 200.00')
+                  : t('Leave blank for auto query; enter CNY to set manually')
+              }
+              value={manualBalanceCNY}
+              onChange={(event) => {
+                const nextValue = event.target.value
+                setManualBalanceCNY(nextValue)
+                if (nextValue.trim() && providerType !== 'manual') {
+                  setProviderType('manual')
+                }
+              }}
+            />
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'For upstream sources whose balance cannot be queried automatically. Entered CNY balance joins total balance, alerts, and the Sankey diagram immediately.'
+              )}
+            </p>
+          </div>
+        ) : null}
 
         <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
           <div className='space-y-1.5'>

@@ -3,23 +3,31 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 
-import { formatEditableNumber, parseOptionalNumber } from '../lib/format'
-import type { UpstreamBalanceSetting } from '../types'
+import {
+  formatCNY,
+  formatEditableNumber,
+  parseOptionalNumber,
+} from '../lib/format'
+import type { UpstreamBalanceSetting, UpstreamBalanceSiteView } from '../types'
 
 interface GlobalSettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   settings: UpstreamBalanceSetting | undefined
+  sites?: UpstreamBalanceSiteView[]
+  locale?: string
   emailConfigured: boolean
   isSaving: boolean
   isSendingTest: boolean
   onSave: (next: UpstreamBalanceSetting) => Promise<void>
   onTestEmail: (notifyEmails: string) => Promise<void>
+  onConfigureManualSite?: (site: UpstreamBalanceSiteView) => void
 }
 
 export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
@@ -63,6 +71,13 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
     }
     await props.onSave(next)
   }
+
+  const manualCandidateSites = (props.sites ?? []).filter(
+    (site) =>
+      site.snapshot.status === 'unconfigured' ||
+      site.snapshot.status === 'error' ||
+      site.effective_provider === 'manual'
+  )
 
   return (
     <Dialog
@@ -241,6 +256,66 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
             </p>
           ) : null}
         </div>
+
+        {props.onConfigureManualSite && manualCandidateSites.length > 0 ? (
+          <div className='bg-muted/30 space-y-2.5 rounded-lg border p-3'>
+            <div>
+              <p className='text-sm font-medium'>
+                {t('Manual upstream balances')}
+              </p>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Set or update manual CNY balances for upstream sources that cannot be queried automatically.'
+                )}
+              </p>
+            </div>
+            <div className='space-y-1.5'>
+              {manualCandidateSites.map((site) => (
+                <div
+                  key={site.site_key}
+                  className='bg-background flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs'
+                >
+                  <div className='flex min-w-0 items-center gap-2'>
+                    <span className='truncate font-medium'>
+                      {site.display_name}
+                    </span>
+                    <span className='text-muted-foreground hidden truncate font-mono sm:inline'>
+                      {site.site_key}
+                    </span>
+                    {site.effective_provider === 'manual' &&
+                    site.snapshot.balance_cny != null ? (
+                      <Badge
+                        variant='secondary'
+                        className='text-[11px] tabular-nums'
+                      >
+                        {formatCNY(site.snapshot.balance_cny, props.locale)}
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant='outline'
+                        className='border-amber-500/40 text-[11px] text-amber-700 dark:text-amber-300'
+                      >
+                        {site.snapshot.status === 'error'
+                          ? t('Query failed')
+                          : t('Unconfigured')}
+                      </Badge>
+                    )}
+                  </div>
+                  <Button
+                    type='button'
+                    size='xs'
+                    variant='outline'
+                    onClick={() => props.onConfigureManualSite?.(site)}
+                  >
+                    {site.effective_provider === 'manual'
+                      ? t('Edit balance')
+                      : t('Set manual balance')}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </form>
     </Dialog>
   )

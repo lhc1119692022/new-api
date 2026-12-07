@@ -26,6 +26,10 @@ vi.mock('@tanstack/react-router', () => ({
   },
 }))
 
+vi.mock('@visactor/react-vchart', () => ({
+  VChart: () => <div data-testid='mock-vchart' />,
+}))
+
 function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: {
@@ -173,8 +177,8 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
         ],
       },
       {
-        site_key: 'https://sub2-b.example.com',
-        display_name: 'sub2-b.example.com',
+        site_key: 'https://sub2-b.example.org',
+        display_name: 'sub2-b.example.org',
         effective_provider: '',
         inferred_provider: '',
         effective_cny_rate: 7.3,
@@ -190,7 +194,7 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
         limited_channel_count: 0,
         low_channel_count: 0,
         snapshot: {
-          site_key: 'https://sub2-b.example.com',
+          site_key: 'https://sub2-b.example.org',
           provider_type: '',
           status: 'unconfigured',
           currency_rate: 7.3,
@@ -204,7 +208,7 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
             channel_status: 1,
             group: 'default',
             tag: '',
-            base_url: 'https://sub2-b.example.com',
+            base_url: 'https://sub2-b.example.org',
             is_multi_key: false,
             key_count: 1,
             effective_provider: '',
@@ -214,7 +218,7 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
             effective_min_percent: 20,
             snapshot: {
               channel_id: 3,
-              site_key: 'https://sub2-b.example.com',
+              site_key: 'https://sub2-b.example.org',
               provider_type: '',
               status: 'unconfigured',
               has_independent_limit: false,
@@ -269,7 +273,9 @@ describe('UpstreamBalance page', () => {
 
     renderWithQuery(<UpstreamBalance />)
 
-    expect(await screen.findByText('Relay A')).toBeInTheDocument()
+    expect(
+      (await screen.findAllByText('Relay A')).length
+    ).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('¥200.00').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('Relay A OpenAI')).toBeInTheDocument()
     expect(screen.getByText('Relay A Claude Limited')).toBeInTheDocument()
@@ -281,7 +287,7 @@ describe('UpstreamBalance page', () => {
         '/api/option/upstream_balance',
         expect.objectContaining({
           sites: expect.objectContaining({
-            'https://sub2-b.example.com': expect.objectContaining({
+            'https://sub2-b.example.org': expect.objectContaining({
               provider_type: 'sub2api',
             }),
           }),
@@ -291,7 +297,7 @@ describe('UpstreamBalance page', () => {
 
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith('/api/upstream_balance/refresh', {
-        site_key: 'https://sub2-b.example.com',
+        site_key: 'https://sub2-b.example.org',
         send_alerts: false,
       })
     })
@@ -313,7 +319,7 @@ describe('UpstreamBalance page', () => {
 
     renderWithQuery(<UpstreamBalance />)
 
-    await screen.findByText('Relay A')
+    await screen.findAllByText('Relay A')
     await user.click(screen.getByRole('button', { name: 'Alert Settings' }))
 
     const minCnyInput = await screen.findByLabelText(
@@ -353,7 +359,7 @@ describe('UpstreamBalance page', () => {
     })
 
     renderWithQuery(<UpstreamBalance />)
-    await screen.findByText('Relay A')
+    await screen.findAllByText('Relay A')
 
     expect(
       screen.getByRole('button', { name: 'Refresh all' })
@@ -379,7 +385,7 @@ describe('UpstreamBalance page', () => {
 
     renderWithQuery(<UpstreamBalance />)
 
-    await screen.findByText('Relay A')
+    await screen.findAllByText('Relay A')
     const configureButtons = screen.getAllByRole('button', {
       name: 'Configure',
     })
@@ -430,12 +436,24 @@ describe('UpstreamBalance page', () => {
 
     const { container } = renderWithQuery(<UpstreamBalance />)
 
-    await screen.findByText('Relay A')
+    await screen.findAllByText('Relay A')
 
+    const flowPanel = container.querySelector(
+      '[data-slot="upstream-flow-panel"]'
+    )
     const grid = container.querySelector(
       '[data-slot="upstream-balance-site-grid"]'
     )
+    expect(flowPanel).not.toBeNull()
     expect(grid).not.toBeNull()
+    expect(
+      Boolean(
+        flowPanel &&
+        grid &&
+        flowPanel.compareDocumentPosition(grid) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true)
     expect(grid).toHaveClass(
       'grid',
       'grid-cols-1',
@@ -471,5 +489,70 @@ describe('UpstreamBalance page', () => {
     await user.click(unconfiguredChannelsTrigger)
     expect(unconfiguredChannelsTrigger).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Generic Claude')).toBeInTheDocument()
+  })
+
+  it('aligns page header action buttons in SectionPageLayout.Actions, merges same-origin cards, and supports manual upstream balance', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    fixture.sites[0].site_key = 'https://ezaiclub.com'
+    fixture.sites[0].display_name = 'ezaiclub.com'
+    fixture.sites[1].site_key = 'https://api-direct.ezaiclub.com'
+    fixture.sites[1].display_name = 'api-direct.ezaiclub.com'
+
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, message: '', data: fixture },
+    })
+    const putSpy = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true, message: '', data: fixture },
+    })
+
+    const { container } = renderWithQuery(<UpstreamBalance />)
+    await screen.findAllByText('ezaiclub.com')
+
+    // Header action buttons live inside .console-head-right rather than .console-head-left.
+    const headRight = container.querySelector('.console-head-right')
+    expect(headRight).not.toBeNull()
+    expect(
+      headRight?.textContent?.includes('Refresh all') &&
+        headRight?.textContent?.includes('Alert Settings')
+    ).toBe(true)
+
+    // "Merge same origin" is enabled by default, collapsing sibling subdomains into 1 merged card.
+    const mergeSwitch = screen.getByRole('switch', {
+      name: 'Merge same origin',
+    })
+    expect(mergeSwitch).toBeChecked()
+    expect(
+      container.querySelectorAll('[data-slot="upstream-balance-site-card"]')
+    ).toHaveLength(1)
+    expect(screen.getByText('Merged (2)')).toBeInTheDocument()
+
+    // Merged card exposes a direct button to configure manual balance for the unconfigured endpoint.
+    await user.click(screen.getByRole('button', { name: '1 need balance' }))
+    const manualInput = await screen.findByLabelText(
+      'Manual upstream balance (CNY ¥)'
+    )
+    await user.type(manualInput, '188.5')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith(
+        '/api/option/upstream_balance',
+        expect.objectContaining({
+          sites: expect.objectContaining({
+            'https://api-direct.ezaiclub.com': expect.objectContaining({
+              provider_type: 'manual',
+              manual_balance_cny: 188.5,
+            }),
+          }),
+        })
+      )
+    })
+
+    // Toggling merge off splits the merged card back into 2 individual site cards.
+    await user.click(mergeSwitch)
+    expect(
+      container.querySelectorAll('[data-slot="upstream-balance-site-card"]')
+    ).toHaveLength(2)
   })
 })
