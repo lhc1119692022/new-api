@@ -243,6 +243,13 @@ function resolveImageComparisonFacts(
       .map((format) => format.toUpperCase())
       .join(' / ')
     outputText = `${outputText} (${formats})`
+  } else if (knownProfile && profile.resolutionTiers.length > 0) {
+    const visibleTiers = profile.resolutionTiers.filter(
+      (tier) => tier !== 'auto'
+    )
+    if (visibleTiers.length > 0) {
+      outputText = `${outputText} (${visibleTiers.join(' / ')})`
+    }
   }
 
   let capabilities = localizeCapabilities(model.capabilities, t)
@@ -265,6 +272,12 @@ function resolveImageComparisonFacts(
       }
       if (profile.backgroundOptions.includes('transparent')) {
         addUnique(capabilities, t('Background alpha'))
+      }
+      if (profile.geminiImageTaskOptions.includes('upscale')) {
+        addUnique(capabilities, t('Direct upscale'))
+      }
+      if (profile.geminiImageTaskOptions.includes('svg_layering')) {
+        addUnique(capabilities, t('Layered SVG'))
       }
       if (profile.supportsStream) {
         addUnique(capabilities, t('Streaming'))

@@ -70,3 +70,27 @@ func TestDedicatedImageModelsDoNotInheritGatewayChatEndpoints(t *testing.T) {
 		constant.EndpointTypeImageGeneration,
 	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeNewAPI, "nano-banana-2"))
 }
+
+func TestGeminiNanoBanana3NativeImageModelAndEndpoints(t *testing.T) {
+	for _, model := range []string{
+		"gemini-nano-banana-3",
+		"gemini-nano-banana-2.1",
+		"gemini-3.1-flash-lite-image",
+	} {
+		t.Run(model, func(t *testing.T) {
+			assert.True(t, common.IsGeminiNativeImageModel(model))
+			for _, channelType := range []int{constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API} {
+				assert.Equal(t, []constant.EndpointType{
+					constant.EndpointTypeGemini,
+					constant.EndpointTypeImageGeneration,
+				}, common.GetEndpointTypesByChannelType(channelType, model))
+			}
+			for _, channelType := range []int{constant.ChannelTypeGemini, constant.ChannelTypeVertexAi} {
+				assert.Equal(t, []constant.EndpointType{
+					constant.EndpointTypeGemini,
+					constant.EndpointTypeOpenAI,
+				}, common.GetEndpointTypesByChannelType(channelType, model))
+			}
+		})
+	}
+}

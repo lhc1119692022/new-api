@@ -10540,6 +10540,15 @@
     "Click to highlight in topology": "Click to highlight in topology",
     "Highlight all": "Highlight all",
     "Auto-disabled / Unavailable / Query failed": "Auto-disabled / Unavailable / Query failed",
-    "Manual disabled / Unconfigured": "Manual disabled / Unconfigured"
+    "Manual disabled / Unconfigured": "Manual disabled / Unconfigured",
+    "Image task": "Image task",
+    "Direct upscale": "Direct upscale",
+    "Layered SVG": "Layered SVG",
+    "Preserves input aspect ratio using 1–14 reference images without a prompt. 8K requires a 2K or larger input.": "Preserves input aspect ratio using 1–14 reference images without a prompt. 8K requires a 2K or larger input.",
+    "8K high-resolution output takes longer to process and bills at the 8K rate when configured.": "8K high-resolution output takes longer to process and bills at the 8K rate when configured.",
+    "Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.": "Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.",
+    "Outputs an RGBA PNG with native alpha transparency.": "Outputs an RGBA PNG with native alpha transparency.",
+    "Direct upsampling uses reference images only; text prompts are omitted.": "Direct upsampling uses reference images only; text prompts are omitted.",
+    "Please add at least one reference image for direct upsampling.": "Please add at least one reference image for direct upsampling."
   }
 }

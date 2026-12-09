@@ -1206,3 +1206,105 @@ func TestFrontendSimulationContract(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiNanoBanana3EightKPerImageBillingExpr(t *testing.T) {
+	const expr = `(tier("image", fixed(0.1)) * image_count) * (param("generationConfig.imageConfig.imageSize") == "8K" || param("generationConfig.imageConfig.imageSize") == "8k" || param("generation_config.image_config.image_size") == "8K" || param("generation_config.image_config.image_size") == "8k" || param("response_format.image_size") == "8K" || param("response_format.image_size") == "8k" || param("size") == "8K" || param("size") == "8k" || param("resolution") == "8K" || param("resolution") == "8k" ? 2.5 : 1)`
+
+	_, err := billingexpr.CompileFromCache(expr)
+	require.NoError(t, err)
+	assert.True(t, billingexpr.UsesFixedPricing(expr))
+	usedVars := billingexpr.UsedVars(expr)
+	assert.True(t, usedVars["param"])
+	assert.True(t, usedVars["image_count"])
+
+	twoImages := 2
+	tests := []struct {
+		name           string
+		body           string
+		imageCount     *int
+		wantUSD        float64
+		wantImageCount int
+		wantMatched8K  bool
+	}{
+		{
+			name:           "gemini 1K",
+			body:           `{"generationConfig":{"imageConfig":{"imageSize":"1K"}}}`,
+			wantUSD:        0.1,
+			wantImageCount: 1,
+		},
+		{
+			name:           "gemini 2K",
+			body:           `{"generationConfig":{"imageConfig":{"imageSize":"2K"}}}`,
+			wantUSD:        0.1,
+			wantImageCount: 1,
+		},
+		{
+			name:           "gemini 4K",
+			body:           `{"generationConfig":{"imageConfig":{"imageSize":"4K"}}}`,
+			wantUSD:        0.1,
+			wantImageCount: 1,
+		},
+		{
+			name:           "gemini unset",
+			body:           `{"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}]}`,
+			wantUSD:        0.1,
+			wantImageCount: 1,
+		},
+		{
+			name:           "gemini camelCase 8K",
+			body:           `{"generationConfig":{"imageConfig":{"imageSize":"8K"}}}`,
+			wantUSD:        0.25,
+			wantImageCount: 1,
+			wantMatched8K:  true,
+		},
+		{
+			name:           "gemini snake_case 8k",
+			body:           `{"generation_config":{"image_config":{"image_size":"8k"}}}`,
+			wantUSD:        0.25,
+			wantImageCount: 1,
+			wantMatched8K:  true,
+		},
+		{
+			name:           "interactions api 8K",
+			body:           `{"response_format":{"image_size":"8K"}}`,
+			wantUSD:        0.25,
+			wantImageCount: 1,
+			wantMatched8K:  true,
+		},
+		{
+			name:           "openai image 8K with image_count 2",
+			body:           `{"size":"8K"}`,
+			imageCount:     &twoImages,
+			wantUSD:        0.5,
+			wantImageCount: 2,
+			wantMatched8K:  true,
+		},
+		{
+			name:           "resolution 8k",
+			body:           `{"resolution":"8k"}`,
+			wantUSD:        0.25,
+			wantImageCount: 1,
+			wantMatched8K:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rawCost, trace, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, billingexpr.RequestInput{
+				Body:       []byte(tc.body),
+				ImageCount: tc.imageCount,
+			})
+			require.NoError(t, err)
+			assert.InDelta(t, tc.wantUSD*1_000_000, rawCost, 1e-6)
+			assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+			assert.Equal(t, "image", trace.MatchedTier)
+			require.NotNil(t, trace.FixedPrice)
+			assert.InDelta(t, 0.1, *trace.FixedPrice, 1e-9)
+			require.NotNil(t, trace.ImageCount)
+			assert.Equal(t, tc.wantImageCount, *trace.ImageCount)
+			require.Len(t, trace.RequestRules, 1)
+			assert.InDelta(t, 2.5, trace.RequestRules[0].Multiplier, 1e-9)
+			assert.Equal(t, tc.wantMatched8K, trace.RequestRules[0].Matched)
+		})
+	}
+}

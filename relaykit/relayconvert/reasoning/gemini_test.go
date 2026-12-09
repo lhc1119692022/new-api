@@ -163,6 +163,88 @@ func TestRenderGeminiMapsAndClampsInsteadOfRejecting(t *testing.T) {
 			wantEffort: EffortHigh,
 			wantCodes:  []string{"gemini_thinking_unsupported"},
 		},
+		{
+			name:       "minimal on gemini nano banana 3 is kept",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortMinimal},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+		},
+		{
+			name:       "low on gemini nano banana 3 moves to minimal",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortLow},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "medium on gemini nano banana 3 is kept",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortMedium},
+			wantLevel:  "medium",
+			wantEffort: EffortMedium,
+		},
+		{
+			name:       "high on gemini nano banana 3 is kept",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortHigh},
+			wantLevel:  "high",
+			wantEffort: EffortHigh,
+		},
+		{
+			name:       "xhigh on nano banana 3 moves to high",
+			model:      "nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortXHigh},
+			wantLevel:  "high",
+			wantEffort: EffortHigh,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "max on gemini nano banana 2.1 moves to high",
+			model:      "gemini-nano-banana-2.1",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortMax},
+			wantLevel:  "high",
+			wantEffort: EffortHigh,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "medium on nano banana 2.1 is kept",
+			model:      "nano-banana-2.1",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortMedium},
+			wantLevel:  "medium",
+			wantEffort: EffortMedium,
+		},
+		{
+			name:       "low on nano banana 2.1 moves to minimal",
+			model:      "nano-banana-2.1",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortLow},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "medium on nano banana 2 moves to high",
+			model:      "nano-banana-2",
+			intent:     Intent{Mode: ModeEnabled, Effort: EffortMedium},
+			wantLevel:  "high",
+			wantEffort: EffortHigh,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "nothinking on gemini nano banana 3 uses minimal",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeDisabled, Effort: EffortNone, Source: SourceSuffix},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+			wantCodes:  []string{"gemini_thinking_disable_unsupported"},
+		},
+		{
+			name:       "enabled without effort on gemini nano banana 3 defaults to medium",
+			model:      "gemini-nano-banana-3",
+			intent:     Intent{Mode: ModeEnabled, Source: SourceSuffix},
+			wantEffort: EffortMedium,
+		},
 	}
 
 	for _, tt := range tests {
@@ -392,6 +474,44 @@ func TestNormalizeGeminiThinkingConfigRewritesNativeConfig(t *testing.T) {
 			config:  dto.GeminiThinkingConfig{ThinkingBudget: intPtr(1024), ThinkingLevel: "high"},
 			wantErr: ErrEffortConflict,
 		},
+		{
+			name:       "medium on gemini nano banana 3 is kept",
+			model:      "gemini-nano-banana-3",
+			config:     dto.GeminiThinkingConfig{ThinkingLevel: "medium"},
+			wantLevel:  "medium",
+			wantEffort: EffortMedium,
+		},
+		{
+			name:       "low on gemini nano banana 3 moves to minimal",
+			model:      "gemini-nano-banana-3",
+			config:     dto.GeminiThinkingConfig{ThinkingLevel: "low"},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
+		{
+			name:       "budget on gemini nano banana 3 becomes medium level",
+			model:      "gemini-nano-banana-3",
+			config:     dto.GeminiThinkingConfig{ThinkingBudget: intPtr(8192)},
+			wantLevel:  "medium",
+			wantEffort: EffortMedium,
+			wantCodes:  []string{"gemini_budget_to_level"},
+		},
+		{
+			name:       "minimal on gemini nano banana 2.1 is kept",
+			model:      "gemini-nano-banana-2.1",
+			config:     dto.GeminiThinkingConfig{ThinkingLevel: "minimal"},
+			wantLevel:  "minimal",
+			wantEffort: EffortMinimal,
+		},
+		{
+			name:       "medium on nano banana 2 moves to high",
+			model:      "nano-banana-2",
+			config:     dto.GeminiThinkingConfig{ThinkingLevel: "medium"},
+			wantLevel:  "high",
+			wantEffort: EffortHigh,
+			wantCodes:  []string{"gemini_level_adjusted"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -423,6 +543,38 @@ func TestNormalizeGeminiThinkingConfigRewritesNativeConfig(t *testing.T) {
 				require.NotNil(t, generation.ThinkingConfig.IncludeThoughts)
 				assert.Equal(t, *tt.wantThoughts, *generation.ThinkingConfig.IncludeThoughts)
 			}
+		})
+	}
+}
+
+func TestResolveGeminiDefaultNanoBananaModels(t *testing.T) {
+	t.Parallel()
+
+	for _, model := range []string{
+		"gemini-nano-banana-3",
+		"nano-banana-3",
+		"gemini-nano-banana-2.1",
+		"nano-banana-2.1",
+	} {
+		t.Run(model, func(t *testing.T) {
+			t.Parallel()
+			got := ResolveGeminiDefault(model, Intent{})
+			assert.Equal(t, ModeEnabled, got.Mode)
+			assert.Equal(t, EffortMedium, got.Effort)
+		})
+	}
+
+	for _, model := range []string{
+		"gemini-3.1-flash-image",
+		"gemini-3.1-flash-lite-image",
+		"gemini-nano-banana-2",
+		"nano-banana-2",
+	} {
+		t.Run(model, func(t *testing.T) {
+			t.Parallel()
+			got := ResolveGeminiDefault(model, Intent{})
+			assert.Equal(t, ModeEnabled, got.Mode)
+			assert.Equal(t, EffortMinimal, got.Effort)
 		})
 	}
 }

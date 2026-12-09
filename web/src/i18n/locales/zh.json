@@ -10540,6 +10540,15 @@
     "Click to highlight in topology": "点击在拓扑图中高亮并定位",
     "Highlight all": "全部高亮",
     "Auto-disabled / Unavailable / Query failed": "自动禁用 / 不可用 / 查询失败",
-    "Manual disabled / Unconfigured": "人工禁用 / 待配置"
+    "Manual disabled / Unconfigured": "人工禁用 / 待配置",
+    "Image task": "任务模式",
+    "Direct upscale": "直接超分",
+    "Layered SVG": "分层 SVG",
+    "Preserves input aspect ratio using 1–14 reference images without a prompt. 8K requires a 2K or larger input.": "保留原图宽高比，需上传 1–14 张参考图且不附带提示词；8K 超分需至少 2K 规格输入图。",
+    "8K high-resolution output takes longer to process and bills at the 8K rate when configured.": "8K 超清档位处理耗时更长，配置 8K 费率时将按 8K 档位计费。",
+    "Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.": "生成可编辑分层 SVG 及 PNG 预览图；该模式不支持搜索联网工具。",
+    "Outputs an RGBA PNG with native alpha transparency.": "输出带原生 Alpha 透明通道的 RGBA PNG 图像。",
+    "Direct upsampling uses reference images only; text prompts are omitted.": "直接超分仅使用参考图，不会发送文本提示词。",
+    "Please add at least one reference image for direct upsampling.": "直接超分至少需要添加 1 张参考图。"
   }
 }

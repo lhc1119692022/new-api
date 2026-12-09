@@ -117,6 +117,9 @@ export function Playground(props: {
     Partial<Record<MultimodalMode, string>>
   >({})
   const [mediaRunning, setMediaRunning] = useState(false)
+  const [mediaRequestBody, setMediaRequestBody] = useState<
+    Record<string, unknown> | undefined
+  >(undefined)
   const [parametersOpen, setParametersOpen] = useState(false)
   const parametersId = useId()
   const parameterButton = useRef<HTMLButtonElement>(null)
@@ -416,6 +419,7 @@ export function Playground(props: {
         group={scope.group}
         groups={groups}
         model={metadata}
+        requestBody={mediaRequestBody}
       />
     ) : undefined
   const loadingWorkspace = isLoadingMessages && !selectedTab
@@ -1032,6 +1036,7 @@ export function Playground(props: {
             }
             billingKeyId={canGenerate ? (scope?.keyId ?? null) : null}
             onRunningChange={setMediaRunning}
+            onRequestBodyChange={setMediaRequestBody}
           />
         ))}
       <StudioDiscovery

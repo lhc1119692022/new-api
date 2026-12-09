@@ -117,11 +117,28 @@ describe('Playground comparison metadata auto-recognition', () => {
       })
     ).toEqual([
       'Text · Image',
-      'Image',
+      'Image (512px / 1K / 2K / 4K)',
       'Text to Image · Image to image · Web search · Image search',
     ])
     expect(resolveComparisonFormats(nanoBanana, 'image', {})).toBe(
       'generateContent · Images'
+    )
+    const nanoBanana3 = makeModel({
+      model_name: 'gemini-nano-banana-3',
+      supported_endpoint_types: ['gemini', 'openai'],
+    })
+    expect(
+      resolveComparisonFacts(nanoBanana3, 'image', {
+        t: identityT,
+        locale: 'en-US',
+      })
+    ).toEqual([
+      'Text · Image',
+      'Image (1K / 2K / 4K / 8K)',
+      'Text to Image · Image to image · Background alpha · Direct upscale · Layered SVG · Web search · Image search',
+    ])
+    expect(resolveComparisonFormats(nanoBanana3, 'image', {})).toBe(
+      'generateContent'
     )
     expect(
       resolveComparisonFacts(dalle3, 'image', {

@@ -850,6 +850,16 @@ func TestConvertRequestOpenAIChatToGeminiImageConfig(t *testing.T) {
 			want:   `{"imageSize":"4K","aspectRatio":"16:9"}`,
 		},
 		{
+			name:   "google extra body with nano banana 3 fields",
+			fields: `,"extra_body":{"google":{"image_config":{"image_size":"8K","aspect_ratio":"16:9","background":"TRANSPARENT","task":"EDIT"}}}`,
+			want:   `{"imageSize":"8K","aspectRatio":"16:9","background":"TRANSPARENT","task":"EDIT"}`,
+		},
+		{
+			name:   "google extra body background and task only",
+			fields: `,"extra_body":{"google":{"image_config":{"background":"TRANSPARENT","task":"UPSCALE"}}}`,
+			want:   `{"background":"TRANSPARENT","task":"UPSCALE"}`,
+		},
+		{
 			name:   "google extra body takes precedence",
 			fields: `,"imageConfig":{"imageSize":"1K"},"extra_body":{"google":{"image_config":{"image_size":"4K"}}}`,
 			want:   `{"imageSize":"4K"}`,

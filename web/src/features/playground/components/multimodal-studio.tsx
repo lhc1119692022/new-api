@@ -117,6 +117,7 @@ interface MultimodalStudioProps {
   preset?: CreationPreset
   billingKeyId: number | null
   onRunningChange: (running: boolean) => void
+  onRequestBodyChange?: (body: Record<string, unknown> | undefined) => void
 }
 
 interface MediaOption {
@@ -219,13 +220,21 @@ function getStageStatusLabel(
 
 function getPromptPlaceholder(
   mode: MultimodalMode,
-  layerDecomposition?: boolean
+  promptOptionalMode: 'none' | 'layer' | 'upscale' | 'video' = 'none',
+  t?: (key: string) => string
 ): string {
-  if (mode === 'video' && layerDecomposition) {
+  if (mode === 'video' && promptOptionalMode === 'video') {
     return '可选：补充画面动作、镜头运动与风格；已添加参考素材时可留空…'
   }
   if (mode === 'video') return '描述画面主体、动作、镜头运动与声音…'
-  if (mode === 'image' && layerDecomposition) {
+  if (mode === 'image' && promptOptionalMode === 'upscale') {
+    return t
+      ? t(
+          'Direct upsampling uses reference images only; text prompts are omitted.'
+        )
+      : 'Direct upsampling uses reference images only; text prompts are omitted.'
+  }
+  if (mode === 'image' && promptOptionalMode === 'layer') {
     return '可选：指定需要拆分的图层元素，留空将自动识别主体、背景与文字…'
   }
   if (mode === 'image') return '描述画面主体、光影、材质与构图…'
@@ -302,6 +311,20 @@ function isSvgImageUrl(url: string): boolean {
   if (lower.startsWith('data:image/svg+xml')) return true
   const cleanPath = lower.split('?')[0]?.split('#')[0] ?? ''
   return cleanPath.endsWith('.svg')
+}
+
+function getImageDownloadExtension(
+  url: string,
+  fallbackFormat: string
+): string {
+  const match = /^data:image\/([a-z0-9+.-]+);/i.exec(url.trim())
+  if (match) {
+    const subtype = match[1].toLowerCase()
+    if (subtype === 'svg+xml') return 'svg'
+    if (subtype === 'jpeg') return 'jpg'
+    return subtype
+  }
+  return fallbackFormat || 'png'
 }
 
 function extractRecordImageSize(
@@ -470,7 +493,15 @@ function extractGeneratedImagesFromPayload(
         })
       }
     }
-    return finalImages.length > 0 ? finalImages : thoughtImages
+    const resolved = finalImages.length > 0 ? finalImages : thoughtImages
+    const hasSvg = resolved.some((item) => isSvgImageUrl(item.url))
+    if (hasSvg && resolved.length > 1) {
+      return resolved.map((item) => ({
+        ...item,
+        label: item.label ?? (isSvgImageUrl(item.url) ? 'SVG' : 'PNG Preview'),
+      }))
+    }
+    return resolved
   }
 
   return results
@@ -771,17 +802,18 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
     null
   )
   const [inputView, setInputView] = useState<'form' | 'json'>('form')
-  const [layerDecompositionActive, setLayerDecompositionActive] =
-    useState(false)
+  const [promptOptionalMode, setPromptOptionalMode] = useState<
+    'none' | 'layer' | 'upscale' | 'video'
+  >('none')
   const syncFromJsonRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     setInputView('form')
-    setLayerDecompositionActive(false)
+    setPromptOptionalMode('none')
   }, [props.mode])
 
   useEffect(() => {
-    setLayerDecompositionActive(false)
+    setPromptOptionalMode('none')
   }, [props.sessionKey])
 
   const handleSelectInputView = (nextView: 'form' | 'json') => {
@@ -804,7 +836,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 
   const promptOptional =
     (props.mode === 'image' || props.mode === 'video') &&
-    layerDecompositionActive
+    promptOptionalMode !== 'none'
   const promptMaxLength =
     props.mode === 'image'
       ? resolveImageModelProfile(props.currentModel?.model_name).maxPromptLength
@@ -868,7 +900,11 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
                 rows={4}
                 value={props.draft}
                 onChange={(event) => props.onDraftChange(event.target.value)}
-                placeholder={getPromptPlaceholder(props.mode, promptOptional)}
+                placeholder={getPromptPlaceholder(
+                  props.mode,
+                  promptOptionalMode,
+                  t
+                )}
               />
             </label>
           </div>
@@ -889,8 +925,9 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               preset={props.preset}
               billingKeyId={props.billingKeyId}
               onRunningChange={props.onRunningChange}
+              onRequestBodyChange={props.onRequestBodyChange}
               inputView={inputView}
-              onLayerDecompositionChange={setLayerDecompositionActive}
+              onPromptOptionalModeChange={setPromptOptionalMode}
               syncFromJsonRef={syncFromJsonRef}
               stage={stage}
               footerSlot={footerSlot}
@@ -915,7 +952,9 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 function MediaSession(
   props: Omit<MultimodalStudioProps, 'billing' | 'sessionKey'> & {
     inputView: 'form' | 'json'
-    onLayerDecompositionChange: (active: boolean) => void
+    onPromptOptionalModeChange: (
+      mode: 'none' | 'layer' | 'upscale' | 'video'
+    ) => void
     syncFromJsonRef: MutableRefObject<(() => void) | null>
     stage: HTMLDivElement
     footerSlot: HTMLDivElement | null
@@ -1023,6 +1062,11 @@ function MediaSession(
     mode === 'image' &&
     imageProfile.supportsLayerDecomposition &&
     imageParams.layerDecomposition
+  const geminiUpscaleEnabled =
+    mode === 'image' &&
+    useGeminiNative &&
+    imageProfile.geminiImageTaskOptions.includes('upscale') &&
+    imageParams.geminiImageTask === 'upscale'
   const activeVideoMedia = useMemo(
     () =>
       getActiveVideoMedia(
@@ -1035,12 +1079,21 @@ function MediaSession(
   const videoPromptOptional =
     mode === 'video' &&
     isVideoPromptOptional(videoProfile, videoParams, activeVideoMedia)
-  const { onLayerDecompositionChange } = props
+  const { onPromptOptionalModeChange } = props
   useEffect(() => {
-    onLayerDecompositionChange(layerDecompositionEnabled || videoPromptOptional)
+    if (geminiUpscaleEnabled) {
+      onPromptOptionalModeChange('upscale')
+    } else if (layerDecompositionEnabled) {
+      onPromptOptionalModeChange('layer')
+    } else if (videoPromptOptional) {
+      onPromptOptionalModeChange('video')
+    } else {
+      onPromptOptionalModeChange('none')
+    }
   }, [
+    geminiUpscaleEnabled,
     layerDecompositionEnabled,
-    onLayerDecompositionChange,
+    onPromptOptionalModeChange,
     videoPromptOptional,
   ])
 
@@ -1222,6 +1275,13 @@ function MediaSession(
   if (props.inputView === 'json') {
     activePayloadForSend = parsedJson.ok ? parsedJson.value : null
   }
+  const { onRequestBodyChange } = props
+  useEffect(() => {
+    onRequestBodyChange?.(activePayloadForSend ?? undefined)
+    return () => {
+      onRequestBodyChange?.(undefined)
+    }
+  }, [activePayloadForSend, onRequestBodyChange])
   const activePayloadJson =
     props.inputView === 'json' ? activeJsonText : payloadJson
 
@@ -1310,6 +1370,11 @@ function MediaSession(
     props.inputView === 'form' &&
     layerDecompositionEnabled &&
     references.length !== 1
+  const geminiUpscaleNeedsReference =
+    mode === 'image' &&
+    props.inputView === 'form' &&
+    geminiUpscaleEnabled &&
+    references.length === 0
   const videoValidation = useMemo(
     () =>
       mode === 'video' && props.inputView === 'form'
@@ -1335,7 +1400,10 @@ function MediaSession(
     videoValidation.reason !== '请输入视频提示词。'
   )
   const insufficientReferences =
-    presetRequiresReference || layerNeedsSingleReference || videoParamBlocked
+    presetRequiresReference ||
+    layerNeedsSingleReference ||
+    geminiUpscaleNeedsReference ||
+    videoParamBlocked
 
   const customPixelValidation =
     mode === 'image' &&
@@ -1365,6 +1433,18 @@ function MediaSession(
     if (!parsedJson.ok) return false
     if (mode === 'image') {
       if (parsedJson.value.layer_decomposition === true) return true
+      const rawGenConfig = (parsedJson.value.generationConfig ??
+        parsedJson.value.generation_config) as
+        | Record<string, unknown>
+        | undefined
+      const rawImageConfig = (rawGenConfig?.imageConfig ??
+        rawGenConfig?.image_config) as Record<string, unknown> | undefined
+      if (
+        typeof rawImageConfig?.task === 'string' &&
+        rawImageConfig.task.trim().toUpperCase() === 'UPSCALE'
+      ) {
+        return extractImageReferenceCountFromPayload(parsedJson.value) > 0
+      }
       const extracted = extractPromptFromImagePayload(parsedJson.value)
       return typeof extracted === 'string' && extracted.trim().length > 0
     }
@@ -1392,6 +1472,7 @@ function MediaSession(
       ? jsonHasPromptOrLayer
       : Boolean(effectivePrompt) ||
         layerDecompositionEnabled ||
+        geminiUpscaleEnabled ||
         videoPromptOptional
 
   let blockingReason: string | undefined
@@ -1410,6 +1491,10 @@ function MediaSession(
   } else if (layerNeedsSingleReference) {
     blockingReason = t(
       'Layer decomposition requires exactly 1 reference image.'
+    )
+  } else if (geminiUpscaleNeedsReference) {
+    blockingReason = t(
+      'Please add at least one reference image for direct upsampling.'
     )
   } else if (videoParamBlocked && videoValidation?.reason) {
     blockingReason = videoValidation.reason
@@ -3276,7 +3361,10 @@ function MediaSession(
                         href={activePreviewImage.url}
                         target='_blank'
                         rel='noreferrer'
-                        download={`magirouter-image.${imageParams.outputFormat}`}
+                        download={`magirouter-image.${getImageDownloadExtension(
+                          activePreviewImage.url,
+                          imageParams.outputFormat
+                        )}`}
                         className='sr-card-route-tag no-underline'
                       >
                         下载原图 ↗
@@ -3296,7 +3384,8 @@ function MediaSession(
                           >
                             <img
                               src={item.url}
-                              alt={item.label || `#${idx + 1}`}
+                              alt=''
+                              aria-hidden='true'
                               onLoad={(event) =>
                                 handleGeneratedImageLoad(
                                   item.id,

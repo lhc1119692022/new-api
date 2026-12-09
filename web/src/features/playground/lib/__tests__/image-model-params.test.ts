@@ -59,6 +59,15 @@ describe('resolveImageModelProfile', () => {
     expect(resolveImageModelProfile('nano-banana-2-1-preview').family).toBe(
       'nano-banana-2.1'
     )
+    expect(resolveImageModelProfile('gemini-nano-banana-3').family).toBe(
+      'nano-banana-3'
+    )
+    expect(resolveImageModelProfile('nano-banana-3').family).toBe(
+      'nano-banana-3'
+    )
+    expect(resolveImageModelProfile('google/gemini-nano-banana-3').family).toBe(
+      'nano-banana-3'
+    )
     expect(resolveImageModelProfile('gpt-image-1').family).toBe('gpt-image-1.5')
     expect(resolveImageModelProfile('gpt-image-1.5').family).toBe(
       'gpt-image-1.5'
@@ -1263,5 +1272,247 @@ describe('lossless PNG defaults and image delivery mode', () => {
       activeMismatched: false,
       mismatchedReturnedPixelSizes: [],
     })
+  })
+
+  it('configures Nano Banana 3 official pixel dimensions, task payloads, JSON sync, and requested size resolution', () => {
+    const nb3 = resolveImageModelProfile('gemini-nano-banana-3')
+    expect(nb3.protocol).toBe('gemini-image')
+    expect(nb3.isGeminiImage).toBe(true)
+    expect(nb3.maxReferences).toBe(14)
+    expect(nb3.resolutionTiers).toEqual(['1K', '2K', '4K', '8K'])
+    expect(nb3.upscaleResolutionTiers).toEqual(['2K', '4K', '8K'])
+    expect(nb3.backgroundOptions).toEqual(['auto', 'transparent', 'opaque'])
+    expect(nb3.geminiImageTaskOptions).toEqual([
+      'generate',
+      'upscale',
+      'svg_layering',
+    ])
+    expect(nb3.thinkingLevelOptions).toEqual(['minimal', 'medium', 'high'])
+    expect(nb3.defaultThinkingLevel).toBe('medium')
+    expect(nb3.supportsGeminiResponseModalities).toBe(false)
+    expect(nb3.supportsIncludeThoughts).toBe(false)
+
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '1K', '16:9')).toBe('1344x756')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '1K', '4:5')).toBe('895x1120')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '2K', '3:4')).toBe('1752x2336')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '4K', '21:9')).toBe('6122x2624')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '8K', '1:1')).toBe('8192x8192')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '8K', '16:9')).toBe('10880x6120')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '8K', '9:16')).toBe('6120x10880')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '8K', '8:1')).toBe('22528x2816')
+    expect(resolveSizeFromSpec(nb3.sizeSpec, '8K', '4:5')).toBe('7268x9088')
+
+    const defaults = createDefaultImageParams(nb3)
+    expect(defaults.sizeTier).toBe('1K')
+    expect(defaults.aspectRatio).toBe('auto')
+    expect(defaults.background).toBe('auto')
+    expect(defaults.geminiImageTask).toBe('generate')
+    expect(defaults.thinkingLevel).toBe('medium')
+
+    const standardPayload = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: 'Brass steampunk compass icon',
+      references: [],
+      profile: nb3,
+      params: {
+        ...defaults,
+        sizeTier: '8K',
+        aspectRatio: '16:9',
+        background: 'transparent',
+        thinkingLevel: 'high',
+        webSearch: true,
+        imageSearch: true,
+      },
+      useGeminiNative: true,
+    })
+    expect(standardPayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Brass steampunk compass icon' }],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          imageSize: '8K',
+          aspectRatio: '16:9',
+          background: 'TRANSPARENT',
+        },
+        thinkingConfig: {
+          thinkingLevel: 'high',
+        },
+      },
+      tools: [
+        {
+          googleSearch: {
+            searchTypes: {
+              imageSearch: {},
+              webSearch: {},
+            },
+          },
+        },
+      ],
+    })
+    expect(
+      resolveRequestedImageSize({
+        payload: standardPayload,
+        profile: nb3,
+        params: { ...defaults, sizeTier: '8K', aspectRatio: '16:9' },
+        autoLabel: 'Auto',
+      })
+    ).toEqual({
+      requestedPixelSize: '10880x6120',
+      requestedLabel: '10880x6120',
+    })
+
+    const upscalePayload = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: 'Should be omitted in upscale mode',
+      references: ['data:image/jpeg;base64,AAAA'],
+      profile: nb3,
+      params: {
+        ...defaults,
+        geminiImageTask: 'upscale',
+        sizeTier: '1K',
+        aspectRatio: '16:9',
+        background: 'transparent',
+        thinkingLevel: 'high',
+        webSearch: true,
+        imageSearch: true,
+      },
+      useGeminiNative: true,
+    })
+    expect(upscalePayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'AAAA' } }],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          task: 'UPSCALE',
+          imageSize: '2K',
+        },
+      },
+    })
+    expect(
+      resolveRequestedImageSize({
+        payload: upscalePayload,
+        profile: nb3,
+        params: { ...defaults, geminiImageTask: 'upscale', sizeTier: '2K' },
+        autoLabel: 'Auto',
+      })
+    ).toEqual({
+      requestedLabel: '2K',
+    })
+
+    const svgPayload = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: 'Minimalist mid-century jazz poster',
+      references: [],
+      profile: nb3,
+      params: {
+        ...defaults,
+        geminiImageTask: 'svg_layering',
+        sizeTier: '2K',
+        aspectRatio: '3:4',
+        background: 'transparent',
+        thinkingLevel: 'medium',
+        webSearch: true,
+        imageSearch: true,
+      },
+      useGeminiNative: true,
+    })
+    expect(svgPayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Minimalist mid-century jazz poster' }],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: {
+          task: 'SVG_LAYERING',
+          imageSize: '2K',
+          aspectRatio: '3:4',
+        },
+        thinkingConfig: {
+          thinkingLevel: 'medium',
+        },
+      },
+    })
+    expect(
+      resolveRequestedImageSize({
+        payload: svgPayload,
+        profile: nb3,
+        params: {
+          ...defaults,
+          geminiImageTask: 'svg_layering',
+          sizeTier: '2K',
+          aspectRatio: '3:4',
+        },
+        autoLabel: 'Auto',
+      })
+    ).toEqual({
+      requestedLabel: '2K · 3:4',
+    })
+
+    const syncedStandard = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: {
+            imageSize: '8k',
+            aspectRatio: '21:9',
+            background: 'OPAQUE',
+          },
+          thinkingConfig: {
+            thinkingLevel: 'MEDIUM',
+          },
+        },
+      },
+      nb3,
+      defaults
+    )
+    expect(syncedStandard.geminiImageTask).toBe('generate')
+    expect(syncedStandard.sizeTier).toBe('8K')
+    expect(syncedStandard.aspectRatio).toBe('21:9')
+    expect(syncedStandard.background).toBe('opaque')
+    expect(syncedStandard.thinkingLevel).toBe('medium')
+
+    const syncedUpscale = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: {
+            task: 'UPSCALE',
+            imageSize: '1K',
+          },
+        },
+      },
+      nb3,
+      defaults
+    )
+    expect(syncedUpscale.geminiImageTask).toBe('upscale')
+    expect(syncedUpscale.sizeTier).toBe('2K')
+
+    const syncedSvg = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: {
+            task: 'SVG_LAYERING',
+            imageSize: '4k',
+            aspectRatio: '3:4',
+          },
+        },
+      },
+      nb3,
+      defaults
+    )
+    expect(syncedSvg.geminiImageTask).toBe('svg_layering')
+    expect(syncedSvg.sizeTier).toBe('4K')
+    expect(syncedSvg.aspectRatio).toBe('3:4')
   })
 })

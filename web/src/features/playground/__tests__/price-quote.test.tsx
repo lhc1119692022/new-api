@@ -318,4 +318,80 @@ describe('Playground price comparison', () => {
       /^[¥￥]7$/
     )
   })
+
+  it('evaluates live request-rule pricing for Nano Banana 3 1K/2K/4K versus 8K tiers when requestBody is provided', () => {
+    const nb3Expr =
+      '(tier("image", fixed(0.1)) * image_count) * (param("generationConfig.imageConfig.imageSize") == "8K" || param("generationConfig.imageConfig.imageSize") == "8k" || param("generation_config.image_config.image_size") == "8K" || param("generation_config.image_config.image_size") == "8k" || param("response_format.image_size") == "8K" || param("response_format.image_size") == "8k" || param("size") == "8K" || param("size") == "8k" || param("resolution") == "8K" || param("resolution") == "8k" ? 2.5 : 1)'
+    const nb3Model: PricingModel = {
+      ...model,
+      model_name: 'gemini-nano-banana-3',
+      billing_mode: 'tiered_expr',
+      billing_expr: nb3Expr,
+      official_price: undefined,
+    }
+    const standardGroups = [{ label: 'Standard', value: 'standard', ratio: 1 }]
+
+    const { rerender } = render(
+      <PlaygroundPriceQuote
+        compact
+        model={nb3Model}
+        group='standard'
+        groups={standardGroups}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      'Tiered pricing'
+    )
+
+    rerender(
+      <PlaygroundPriceQuote
+        compact
+        model={nb3Model}
+        group='standard'
+        groups={standardGroups}
+        requestBody={{
+          generationConfig: {
+            imageConfig: { imageSize: '4K', aspectRatio: '16:9' },
+          },
+        }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /Per image [¥￥]0\.7 \/ image/
+    )
+
+    rerender(
+      <PlaygroundPriceQuote
+        minimal
+        model={nb3Model}
+        group='standard'
+        groups={standardGroups}
+        requestBody={{
+          generationConfig: {
+            imageConfig: { imageSize: '8K', aspectRatio: '16:9' },
+          },
+        }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^[¥￥]1\.75$/
+    )
+
+    rerender(
+      <PlaygroundPriceQuote
+        compact
+        model={nb3Model}
+        group='standard'
+        groups={standardGroups}
+        requestBody={{
+          generationConfig: {
+            imageConfig: { imageSize: '8k' },
+          },
+        }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /Per image [¥￥]1\.75 \/ image/
+    )
+  })
 })

@@ -126,6 +126,12 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				if imageSize, ok := imageConfig["image_size"]; ok {
 					geminiImageConfig["imageSize"] = imageSize
 				}
+				if background, ok := imageConfig["background"]; ok {
+					geminiImageConfig["background"] = background
+				}
+				if task, ok := imageConfig["task"]; ok {
+					geminiImageConfig["task"] = task
+				}
 
 				if len(geminiImageConfig) > 0 {
 					imageConfigBytes, err := kitutil.Marshal(geminiImageConfig)

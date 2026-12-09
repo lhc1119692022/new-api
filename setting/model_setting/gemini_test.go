@@ -97,3 +97,19 @@ func TestValidateGeminiSafetySettings(t *testing.T) {
 		assert.Error(t, ValidateGeminiSafetySettings(value), value)
 	}
 }
+
+func TestGeminiDefaultSupportedImagineModelsIncludesNanoBanana3(t *testing.T) {
+	original := geminiSettings.SupportedImagineModels
+	t.Cleanup(func() {
+		geminiSettings.SupportedImagineModels = original
+	})
+	geminiSettings.SupportedImagineModels = defaultGeminiSettings.SupportedImagineModels
+
+	for _, model := range []string{
+		"gemini-nano-banana-3",
+		"gemini-nano-banana-2.1",
+		"gemini-3.1-flash-lite-image",
+	} {
+		assert.True(t, IsGeminiModelSupportImagine(model), model)
+	}
+}

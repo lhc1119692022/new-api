@@ -58,6 +58,13 @@ func geminiCapabilitiesFor(model string) geminiCapabilities {
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, maxBudget: 24576}
 	case strings.HasPrefix(model, "gemini-3"), strings.HasPrefix(model, "gemini-4-"):
 		return geminiCapabilities{kind: geminiThinkingLevel}
+	case strings.HasPrefix(model, "gemini-nano-banana-3"),
+		strings.HasPrefix(model, "nano-banana-3"),
+		strings.HasPrefix(model, "gemini-nano-banana-2.1"),
+		strings.HasPrefix(model, "nano-banana-2.1"),
+		strings.HasPrefix(model, "gemini-nano-banana-2"),
+		strings.HasPrefix(model, "nano-banana-2"):
+		return geminiCapabilities{kind: geminiThinkingLevel}
 	default:
 		return geminiCapabilities{}
 	}
@@ -221,11 +228,18 @@ func geminiDefaultEffort(model string) Effort {
 		return EffortMedium
 	case model == "gemini-flash-latest",
 		strings.HasPrefix(model, "gemini-3.5-flash") && !strings.HasPrefix(model, "gemini-3.5-flash-lite"),
-		strings.HasPrefix(model, "gemini-3.6-flash"):
+		strings.HasPrefix(model, "gemini-3.6-flash"),
+		strings.HasPrefix(model, "gemini-nano-banana-3"),
+		strings.HasPrefix(model, "nano-banana-3"),
+		strings.HasPrefix(model, "gemini-nano-banana-2.1"),
+		strings.HasPrefix(model, "nano-banana-2.1"):
 		return EffortMedium
 	case model == "gemini-flash-lite-latest",
 		strings.HasPrefix(model, "gemini-3.5-flash-lite"),
-		strings.HasPrefix(model, "gemini-3.1-flash-lite"):
+		strings.HasPrefix(model, "gemini-3.1-flash-lite"),
+		strings.HasPrefix(model, "gemini-3.1-flash-image"),
+		strings.HasPrefix(model, "gemini-nano-banana-2"),
+		strings.HasPrefix(model, "nano-banana-2"):
 		return EffortMinimal
 	case model == "gemini-pro-latest",
 		strings.HasPrefix(model, "gemini-3.1-pro"),
@@ -501,12 +515,23 @@ func gemini25BudgetForEffort(effort Effort, maxBudget int) int {
 func geminiLevelForEffort(model string, effort Effort) (string, error) {
 	model = strings.ToLower(model)
 	switch {
+	case strings.HasPrefix(model, "gemini-nano-banana-3"),
+		strings.HasPrefix(model, "nano-banana-3"),
+		strings.HasPrefix(model, "gemini-nano-banana-2.1"),
+		strings.HasPrefix(model, "nano-banana-2.1"):
+		if effort == EffortLow {
+			return string(EffortMinimal), nil
+		}
 	case strings.HasPrefix(model, "gemini-3.1-flash-image"),
-		strings.HasPrefix(model, "gemini-3.1-flash-lite-image"):
+		strings.HasPrefix(model, "gemini-3.1-flash-lite-image"),
+		strings.HasPrefix(model, "gemini-nano-banana-2"),
+		strings.HasPrefix(model, "nano-banana-2"):
 		if effort == EffortMinimal || effort == EffortLow {
 			return string(EffortMinimal), nil
 		}
-		return string(EffortHigh), nil
+		if effort == EffortMedium || effort == EffortHigh || effort == EffortXHigh || effort == EffortMax {
+			return string(EffortHigh), nil
+		}
 	case (strings.HasPrefix(model, "gemini-3-pro") && !strings.HasPrefix(model, "gemini-3.1-pro")):
 		if effort == EffortMinimal || effort == EffortLow {
 			return string(EffortLow), nil

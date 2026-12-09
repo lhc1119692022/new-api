@@ -16,6 +16,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { PricingModel } from '@/features/pricing/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -31,6 +32,7 @@ async function renderImagePlayground(
     supportedEndpointTypes?: string[]
     initialMode?: 'image' | 'video'
     imageDeliveryMode?: '' | 'stream' | 'sync' | 'async'
+    pricingOverride?: Partial<PricingModel>
   }
 ) {
   const initialMode = options?.initialMode ?? 'image'
@@ -93,6 +95,7 @@ async function renderImagePlayground(
               ...(options?.imageDeliveryMode !== undefined
                 ? { image_delivery_mode: options.imageDeliveryMode }
                 : {}),
+              ...options?.pricingOverride,
             },
           ],
         },
@@ -902,7 +905,7 @@ describe('Image Playground Studio', () => {
 
     const thinkingGroup = screen.getByRole('group', { name: 'Thinking level' })
     expect(
-      within(thinkingGroup).getByRole('button', { name: 'minimal' })
+      within(thinkingGroup).getByRole('button', { name: 'Minimal' })
     ).toHaveClass('is-active')
     expect(
       screen.queryByRole('group', { name: 'Output modalities' })
@@ -911,7 +914,7 @@ describe('Image Playground Studio', () => {
       screen.queryByRole('switch', { name: 'Include thoughts' })
     ).toBeNull()
     await user.click(
-      within(thinkingGroup).getByRole('button', { name: 'high' })
+      within(thinkingGroup).getByRole('button', { name: 'High' })
     )
     await user.click(screen.getByRole('switch', { name: 'Web search' }))
     await user.click(screen.getByRole('switch', { name: 'Image search' }))
@@ -1448,6 +1451,309 @@ describe('Image Playground Studio', () => {
     expect(screen.queryByTestId('pg-image-size-mismatch')).toBeNull()
     expect(screen.getByTestId('pg-session-run-item')).toHaveTextContent(
       'Requested auto · Returned 1448x1086'
+    )
+  })
+
+  it('supports Nano Banana 3 standard generation with 8K live pricing, RGBA background, and medium thinking default', async () => {
+    const nb3Expr =
+      '(tier("image", fixed(0.1)) * image_count) * (param("generationConfig.imageConfig.imageSize") == "8K" || param("generationConfig.imageConfig.imageSize") == "8k" || param("generation_config.image_config.image_size") == "8K" || param("generation_config.image_config.image_size") == "8k" || param("response_format.image_size") == "8K" || param("response_format.image_size") == "8k" || param("size") == "8K" || param("size") == "8k" || param("resolution") == "8K" || param("resolution") == "8k" ? 2.5 : 1)'
+    const user = await renderImagePlayground('gemini-nano-banana-3', {
+      supportedEndpointTypes: ['gemini'],
+      pricingOverride: {
+        billing_mode: 'tiered_expr',
+        billing_expr: nb3Expr,
+      },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'gemini-nb3-key' } },
+    })
+    const gateway = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: 'image/png',
+                      data: 'iVBORw0KGgo=',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+      )
+    )
+    vi.stubGlobal('fetch', gateway)
+
+    expect(
+      screen.getByText(
+        'POST /v1beta/models/gemini-nano-banana-3:generateContent'
+      )
+    ).toBeVisible()
+    expect(screen.getByText('0 / 14')).toBeVisible()
+
+    // Default 1K tier bills at 0.1 USD * 7 CNY/USD = ¥0.7
+    await waitFor(() =>
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+        /^[¥￥]0\.7$/
+      )
+    )
+
+    const tierGroup = screen.getByRole('group', { name: 'Resolution tier' })
+    expect(
+      within(tierGroup).queryByRole('button', { name: '512px' })
+    ).toBeNull()
+    await user.click(within(tierGroup).getByRole('button', { name: '8K' }))
+
+    // Live 8K quote updates to 0.25 USD * 7 CNY/USD = ¥1.75
+    await waitFor(() =>
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+        /^[¥￥]1\.75$/
+      )
+    )
+    expect(
+      screen.getByText(
+        '8K high-resolution output takes longer to process and bills at the 8K rate when configured.'
+      )
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+    await user.click(await screen.findByRole('option', { name: '16:9' }))
+    expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+      '10880 × 6120 px'
+    )
+
+    const bgGroup = screen.getByRole('group', { name: 'Background alpha' })
+    await user.click(
+      within(bgGroup).getByRole('button', { name: 'Transparent (RGBA)' })
+    )
+
+    const thinkingGroup = screen.getByRole('group', { name: 'Thinking level' })
+    expect(
+      within(thinkingGroup).getByRole('button', { name: 'Medium' })
+    ).toHaveClass('is-active')
+
+    await user.type(
+      screen.getByRole('textbox', { name: /Prompt/ }),
+      'Steampunk brass compass emblem'
+    )
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+
+    await waitFor(() =>
+      expect(gateway).toHaveBeenCalledWith(
+        '/v1beta/models/gemini-nano-banana-3:generateContent',
+        expect.objectContaining({ method: 'POST' })
+      )
+    )
+    const sentPayload = JSON.parse(
+      String(gateway.mock.calls[0]?.[1]?.body ?? '{}')
+    ) as Record<string, unknown>
+    expect(sentPayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Steampunk brass compass emblem' }],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          imageSize: '8K',
+          aspectRatio: '16:9',
+          background: 'TRANSPARENT',
+        },
+        thinkingConfig: {
+          thinkingLevel: 'medium',
+        },
+      },
+    })
+  })
+
+  it('supports Nano Banana 3 direct upsampling without a prompt and layered SVG multi-part output', async () => {
+    const user = await renderImagePlayground('gemini-nano-banana-3', {
+      supportedEndpointTypes: ['gemini'],
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'gemini-nb3-task-key' } },
+    })
+    const gateway = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'image/jpeg',
+                        data: '/9j/4AAQ',
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: 'image/svg+xml',
+                        data: 'PHN2Zz48L3N2Zz4=',
+                      },
+                    },
+                    {
+                      inlineData: {
+                        mimeType: 'image/png',
+                        data: 'iVBORw0KGgo=',
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+        )
+      )
+    vi.stubGlobal('fetch', gateway)
+
+    const taskGroup = screen.getByRole('group', { name: 'Image task' })
+    await user.click(
+      within(taskGroup).getByRole('button', { name: 'Direct upscale' })
+    )
+
+    const tierGroup = screen.getByRole('group', { name: 'Resolution tier' })
+    expect(within(tierGroup).queryByRole('button', { name: '1K' })).toBeNull()
+    expect(within(tierGroup).getByRole('button', { name: '2K' })).toHaveClass(
+      'is-active'
+    )
+    expect(screen.queryByRole('combobox', { name: 'Aspect ratio' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Background alpha' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Thinking level' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Web search' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Image search' })).toBeNull()
+
+    expect(
+      screen.getByText(
+        'Please add at least one reference image for direct upsampling.'
+      )
+    ).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+
+    await user.click(within(tierGroup).getByRole('button', { name: '4K' }))
+    await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+    await user.type(
+      screen.getByPlaceholderText('Paste image URL and press Enter'),
+      'https://example.com/photo-1k.jpg{Enter}'
+    )
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+    )
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+
+    await waitFor(() => expect(gateway).toHaveBeenCalledTimes(1))
+    const upscalePayload = JSON.parse(
+      String(gateway.mock.calls[0]?.[1]?.body ?? '{}')
+    ) as Record<string, unknown>
+    expect(upscalePayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              fileData: {
+                mimeType: 'image/jpeg',
+                fileUri: 'https://example.com/photo-1k.jpg',
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          task: 'UPSCALE',
+          imageSize: '4K',
+        },
+      },
+    })
+
+    // Switch to Layered SVG mode
+    await user.click(
+      within(taskGroup).getByRole('button', { name: 'Layered SVG' })
+    )
+    expect(screen.queryByRole('group', { name: 'Background alpha' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Web search' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Image search' })).toBeNull()
+    expect(screen.getByRole('group', { name: 'Thinking level' })).toBeVisible()
+
+    await user.click(
+      within(screen.getByRole('group', { name: 'Resolution tier' })).getByRole(
+        'button',
+        { name: '2K' }
+      )
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+    await user.click(await screen.findByRole('option', { name: '3:4' }))
+    await user.type(
+      screen.getByRole('textbox', { name: /Prompt/ }),
+      'Paris Jazz 2026 geometric poster'
+    )
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+
+    await waitFor(() => expect(gateway).toHaveBeenCalledTimes(2))
+    const svgPayload = JSON.parse(
+      String(gateway.mock.calls[1]?.[1]?.body ?? '{}')
+    ) as Record<string, unknown>
+    expect(svgPayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Paris Jazz 2026 geometric poster' },
+            {
+              fileData: {
+                mimeType: 'image/jpeg',
+                fileUri: 'https://example.com/photo-1k.jpg',
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: {
+          task: 'SVG_LAYERING',
+          imageSize: '2K',
+          aspectRatio: '3:4',
+        },
+        thinkingConfig: {
+          thinkingLevel: 'medium',
+        },
+      },
+    })
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'SVG' })).toBeVisible()
+    )
+    expect(screen.getByRole('button', { name: 'PNG Preview' })).toBeVisible()
+    expect(screen.getByRole('link', { name: /下载原图/ })).toHaveAttribute(
+      'download',
+      'magirouter-image.svg'
     )
   })
 })

@@ -1,6 +1,7 @@
 import { Coins } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { evaluateBillingExpression } from '@/features/pricing/lib/billing-expression/runtime'
 import {
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
@@ -84,6 +85,7 @@ export function PlaygroundPriceQuote(props: {
   groups: GroupOption[]
   compact?: boolean
   minimal?: boolean
+  requestBody?: Record<string, unknown>
 }) {
   const { t, i18n } = useTranslation()
   const { status, loading } = useStatus()
@@ -162,37 +164,75 @@ export function PlaygroundPriceQuote(props: {
     if (
       !summary ||
       summary.isSpecialExpression ||
-      summary.hasRequestRules ||
       summary.isTimePricing ||
       summary.tierCount !== 1 ||
       model.billing_plugin_variants?.length
     ) {
       return renderFallback(t('Tiered pricing'))
     }
-    for (const entry of summary.primaryEntries.slice(0, 3)) {
-      const unit = getDynamicPriceUnitLabelKey(entry)
-      let listUSD: number | undefined
-      if (entry.unit === 'token' && entry.field === 'inputPrice') {
-        listUSD = list?.input_usd_per_million
+    if (summary.hasRequestRules) {
+      const baseEntry =
+        summary.primaryEntries.length === 1 ? summary.primaryEntries[0] : null
+      if (!props.requestBody || !summary.rawExpression || !baseEntry) {
+        return renderFallback(t('Tiered pricing'))
       }
-      if (entry.unit === 'token' && entry.field === 'outputPrice') {
-        listUSD = list?.output_usd_per_million
+      const evaluated = evaluateBillingExpression(summary.rawExpression, {
+        imageCount: 1,
+        videoSeconds: 1,
+        request: { body: props.requestBody, headers: {} },
+      })
+      if (
+        evaluated.status !== 'success' ||
+        evaluated.billingUnit !== 'request'
+      ) {
+        return renderFallback(t('Tiered pricing'))
       }
-      if (entry.unit === 'request' && entry.field === 'modelPrice') {
-        listUSD = list?.usd_per_request
-      }
+      const unit = getDynamicPriceUnitLabelKey(baseEntry)
       lines.push({
-        key: entry.key,
+        key: baseEntry.key,
         label:
-          entry.labelKind === 'schema' ? entry.shortLabel : t(entry.shortLabel),
+          baseEntry.labelKind === 'schema'
+            ? baseEntry.shortLabel
+            : t(baseEntry.shortLabel),
         unit: taskUsageUnitLabel(
-          entry,
+          baseEntry,
           i18n.language,
           unit ? t(unit) : tokenUnit
         ),
-        platformUSD: entry.value * multiplier,
-        listUSD,
+        platformUSD: (evaluated.cost / 1_000_000) * multiplier,
+        listUSD:
+          baseEntry.unit === 'request' && baseEntry.field === 'modelPrice'
+            ? list?.usd_per_request
+            : undefined,
       })
+    } else {
+      for (const entry of summary.primaryEntries.slice(0, 3)) {
+        const unit = getDynamicPriceUnitLabelKey(entry)
+        let listUSD: number | undefined
+        if (entry.unit === 'token' && entry.field === 'inputPrice') {
+          listUSD = list?.input_usd_per_million
+        }
+        if (entry.unit === 'token' && entry.field === 'outputPrice') {
+          listUSD = list?.output_usd_per_million
+        }
+        if (entry.unit === 'request' && entry.field === 'modelPrice') {
+          listUSD = list?.usd_per_request
+        }
+        lines.push({
+          key: entry.key,
+          label:
+            entry.labelKind === 'schema'
+              ? entry.shortLabel
+              : t(entry.shortLabel),
+          unit: taskUsageUnitLabel(
+            entry,
+            i18n.language,
+            unit ? t(unit) : tokenUnit
+          ),
+          platformUSD: entry.value * multiplier,
+          listUSD,
+        })
+      }
     }
   } else if (model.quota_type === 1 && validAmount(model.model_price)) {
     lines.push({

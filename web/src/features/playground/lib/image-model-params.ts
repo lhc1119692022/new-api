@@ -10,6 +10,7 @@ export type ImageModelFamily =
   | 'nano-banana-pro'
   | 'nano-banana-2'
   | 'nano-banana-2.1'
+  | 'nano-banana-3'
   | 'gpt-image-2.6'
   | 'gpt-image-2.5'
   | 'gpt-image-2'
@@ -62,7 +63,8 @@ export type ImageResponseFormat = 'url' | 'b64_json'
 export type ImageOptimizePromptMode = 'standard' | 'fast'
 export type ImageSequentialMode = 'disabled' | 'auto'
 export type GeminiResponseModalitiesMode = 'text-and-image' | 'image-only'
-export type GeminiThinkingLevel = 'minimal' | 'high'
+export type GeminiThinkingLevel = 'minimal' | 'medium' | 'high'
+export type GeminiImageTask = 'generate' | 'upscale' | 'svg_layering'
 export type ImageQuality =
   | 'auto'
   | 'low'
@@ -169,6 +171,9 @@ export interface ImageModelProfile {
   supportsImageSearch: boolean
   supportsGeminiResponseModalities: boolean
   defaultGeminiResponseModalities: GeminiResponseModalitiesMode
+  geminiImageTaskOptions: readonly GeminiImageTask[]
+  defaultGeminiImageTask: GeminiImageTask
+  upscaleResolutionTiers: readonly string[]
   thinkingLevelOptions: readonly GeminiThinkingLevel[]
   defaultThinkingLevel: GeminiThinkingLevel
   supportsIncludeThoughts: boolean
@@ -206,6 +211,7 @@ export interface ImageStudioParams {
   webSearch: boolean
   imageSearch: boolean
   geminiResponseModalities: GeminiResponseModalitiesMode
+  geminiImageTask: GeminiImageTask
   thinkingLevel: GeminiThinkingLevel
   includeThoughts: boolean
 }
@@ -361,6 +367,73 @@ const NANO_BANANA_PIXEL_TABLE: ImagePixelLookupTable = {
     '4:1': '8192x2048',
     '1:8': '1536x12288',
     '8:1': '12288x1536',
+  },
+}
+
+const NANO_BANANA_3_PIXEL_TABLE: ImagePixelLookupTable = {
+  '1K': {
+    '1:1': '1024x1024',
+    '1:4': '512x2048',
+    '1:8': '352x2816',
+    '2:3': '832x1248',
+    '3:2': '1248x832',
+    '3:4': '864x1152',
+    '4:1': '2048x512',
+    '4:3': '1152x864',
+    '4:5': '895x1120',
+    '5:4': '1120x895',
+    '8:1': '2816x352',
+    '9:16': '756x1344',
+    '16:9': '1344x756',
+    '21:9': '1493x640',
+  },
+  '2K': {
+    '1:1': '2048x2048',
+    '1:4': '1024x4096',
+    '1:8': '704x5632',
+    '2:3': '1664x2496',
+    '3:2': '2496x1664',
+    '3:4': '1752x2336',
+    '4:1': '4096x1024',
+    '4:3': '2336x1752',
+    '4:5': '1817x2272',
+    '5:4': '2272x1817',
+    '8:1': '5632x704',
+    '9:16': '1530x2720',
+    '16:9': '2720x1530',
+    '21:9': '3061x1312',
+  },
+  '4K': {
+    '1:1': '4096x4096',
+    '1:4': '2048x8192',
+    '1:8': '1408x11264',
+    '2:3': '3328x4992',
+    '3:2': '4992x3328',
+    '3:4': '3504x4672',
+    '4:1': '8192x2048',
+    '4:3': '4672x3504',
+    '4:5': '3634x4544',
+    '5:4': '4544x3634',
+    '8:1': '11264x1408',
+    '9:16': '3060x5440',
+    '16:9': '5440x3060',
+    '21:9': '6122x2624',
+  },
+  '8K': {
+    '1:1': '8192x8192',
+    '1:4': '4096x16384',
+    '1:8': '2816x22528',
+    '2:3': '6656x9984',
+    '3:2': '9984x6656',
+    '3:4': '7008x9344',
+    '4:1': '16384x4096',
+    '4:3': '9344x7008',
+    '4:5': '7268x9088',
+    '5:4': '9088x7268',
+    '8:1': '22528x2816',
+    '9:16': '6120x10880',
+    '16:9': '10880x6120',
+    '21:9': '12244x5248',
   },
 }
 
@@ -528,6 +601,15 @@ const NANO_BANANA_PRESETS: readonly ImageSizePreset[] = [
   { value: '4096x4096', ratioLabel: '4K 1:1' },
 ]
 
+const NANO_BANANA_3_PRESETS: readonly ImageSizePreset[] = [
+  { value: '1024x1024', ratioLabel: '1:1' },
+  { value: '1344x756', ratioLabel: '16:9' },
+  { value: '756x1344', ratioLabel: '9:16' },
+  { value: '2048x2048', ratioLabel: '2K 1:1' },
+  { value: '4096x4096', ratioLabel: '4K 1:1' },
+  { value: '8192x8192', ratioLabel: '8K 1:1' },
+]
+
 const SEEDREAM_40_PRESETS: readonly ImageSizePreset[] = [
   { value: '2048x2048', ratioLabel: '1:1' },
   { value: '2848x1600', ratioLabel: '16:9' },
@@ -662,6 +744,17 @@ const NANO_BANANA_2_SIZE_SPEC: ImageSizeSpec = {
   defaultAspectRatio: 'auto',
   pixelTable: NANO_BANANA_PIXEL_TABLE,
   sizePresets: NANO_BANANA_PRESETS,
+  supportsCustomPixels: false,
+}
+
+const NANO_BANANA_3_SIZE_SPEC: ImageSizeSpec = {
+  strategy: 'lookup_table',
+  resolutionTiers: ['1K', '2K', '4K', '8K'],
+  defaultTier: '1K',
+  aspectRatios: NANO_BANANA_2_ASPECT_RATIOS,
+  defaultAspectRatio: 'auto',
+  pixelTable: NANO_BANANA_3_PIXEL_TABLE,
+  sizePresets: NANO_BANANA_3_PRESETS,
   supportsCustomPixels: false,
 }
 
@@ -955,6 +1048,9 @@ const DEFAULT_EXTENDED_CAPABILITIES = {
   supportsImageSearch: false,
   supportsGeminiResponseModalities: false,
   defaultGeminiResponseModalities: 'image-only' as const,
+  geminiImageTaskOptions: [] as readonly GeminiImageTask[],
+  defaultGeminiImageTask: 'generate' as const,
+  upscaleResolutionTiers: [] as readonly string[],
   thinkingLevelOptions: [] as readonly GeminiThinkingLevel[],
   defaultThinkingLevel: 'minimal' as const,
   supportsIncludeThoughts: false,
@@ -1324,6 +1420,65 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     defaultGeminiResponseModalities: 'image-only',
     thinkingLevelOptions: ['minimal', 'high'],
     defaultThinkingLevel: 'minimal',
+    supportsIncludeThoughts: false,
+  },
+  'nano-banana-3': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'nano-banana-3',
+    protocol: 'gemini-image',
+    isSeedream: false,
+    isGptImage: false,
+    isGeminiImage: true,
+    maxPromptLength: 32000,
+    maxReferences: 14,
+    referenceRoutingMode: 'auto',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: NANO_BANANA_3_SIZE_SPEC,
+    resolutionTiers: NANO_BANANA_3_SIZE_SPEC.resolutionTiers,
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: NANO_BANANA_3_SIZE_SPEC.defaultTier,
+    defaultAspectRatio: NANO_BANANA_3_SIZE_SPEC.defaultAspectRatio,
+    defaultPixelSize: '1024x1024',
+    defaultLayerSizeTier: '',
+    sizePresets: NANO_BANANA_3_SIZE_SPEC.sizePresets,
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: ['auto', 'transparent', 'opaque'],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: false,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsSafetyIdentifier: false,
+    supportsWebSearch: true,
+    supportsImageSearch: true,
+    supportsGeminiResponseModalities: false,
+    defaultGeminiResponseModalities: 'image-only',
+    geminiImageTaskOptions: ['generate', 'upscale', 'svg_layering'],
+    defaultGeminiImageTask: 'generate',
+    upscaleResolutionTiers: ['2K', '4K', '8K'],
+    thinkingLevelOptions: ['minimal', 'medium', 'high'],
+    defaultThinkingLevel: 'medium',
     supportsIncludeThoughts: false,
   },
   'gpt-image-2.6': {
@@ -1830,6 +1985,9 @@ export function resolveImageModelProfile(
   if (/seedream/.test(normalized)) {
     return PROFILES['seedream-4']
   }
+  if (/nano[-_.\s]*banana[-_.\s]*3(?:$|[-_.\s])/.test(normalized)) {
+    return PROFILES['nano-banana-3']
+  }
   if (
     /nano[-_.\s]*banana[-_.\s]*2[._-]1/.test(normalized) ||
     /gemini[-_.\s]*3[._-]2[-_.\s]*flash[-_.\s]*image/.test(normalized) ||
@@ -2041,6 +2199,7 @@ export function createDefaultImageParams(
     webSearch: false,
     imageSearch: false,
     geminiResponseModalities: profile.defaultGeminiResponseModalities,
+    geminiImageTask: profile.defaultGeminiImageTask,
     thinkingLevel: profile.defaultThinkingLevel,
     includeThoughts: false,
   }
@@ -2213,13 +2372,44 @@ export function buildImageRequestPayload(options: {
       }
     }
 
+    const activeTask: GeminiImageTask = profile.geminiImageTaskOptions.includes(
+      params.geminiImageTask
+    )
+      ? params.geminiImageTask
+      : profile.defaultGeminiImageTask
+
     const parts: Record<string, unknown>[] = []
-    if (trimmedPrompt) {
+    if (activeTask !== 'upscale' && trimmedPrompt) {
       parts.push({ text: trimmedPrompt })
     }
     for (const reference of references) {
       if (reference.trim()) {
         parts.push(buildGeminiReferencePart(reference))
+      }
+    }
+
+    if (activeTask === 'upscale') {
+      const allowedUpscaleTiers =
+        profile.upscaleResolutionTiers.length > 0
+          ? profile.upscaleResolutionTiers
+          : ['2K', '4K', '8K']
+      const upscaleTier = allowedUpscaleTiers.includes(params.sizeTier)
+        ? params.sizeTier
+        : allowedUpscaleTiers[0]
+      return {
+        contents: [
+          {
+            role: 'user',
+            parts,
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['IMAGE'],
+          imageConfig: {
+            task: 'UPSCALE',
+            imageSize: upscaleTier,
+          },
+        },
       }
     }
 
@@ -2230,20 +2420,35 @@ export function buildImageRequestPayload(options: {
       ? params.aspectRatio
       : profile.defaultAspectRatio
 
-    const imageConfig: Record<string, unknown> = {
-      imageSize: safeTier,
-    }
+    const imageConfig: Record<string, unknown> =
+      activeTask === 'svg_layering'
+        ? {
+            task: 'SVG_LAYERING',
+            imageSize: safeTier,
+          }
+        : {
+            imageSize: safeTier,
+          }
     if (safeRatio !== 'auto') {
       imageConfig.aspectRatio = safeRatio
+    }
+    if (
+      activeTask === 'generate' &&
+      profile.backgroundOptions.length > 0 &&
+      params.background !== 'auto'
+    ) {
+      imageConfig.background =
+        params.background === 'transparent' ? 'TRANSPARENT' : 'OPAQUE'
     }
 
     const effectiveResponseModalities = profile.supportsGeminiResponseModalities
       ? params.geminiResponseModalities
       : profile.defaultGeminiResponseModalities
     const responseModalities =
-      effectiveResponseModalities === 'image-only'
-        ? ['IMAGE']
-        : ['TEXT', 'IMAGE']
+      activeTask === 'svg_layering' ||
+      effectiveResponseModalities !== 'image-only'
+        ? ['TEXT', 'IMAGE']
+        : ['IMAGE']
 
     const generationConfig: Record<string, unknown> = {
       responseModalities,
@@ -2275,18 +2480,20 @@ export function buildImageRequestPayload(options: {
       generationConfig,
     }
 
-    const webSearchOn = profile.supportsWebSearch && params.webSearch
-    const imageSearchOn = profile.supportsImageSearch && params.imageSearch
-    if (imageSearchOn) {
-      const searchTypes: Record<string, Record<string, never>> = {
-        imageSearch: {},
+    if (activeTask === 'generate') {
+      const webSearchOn = profile.supportsWebSearch && params.webSearch
+      const imageSearchOn = profile.supportsImageSearch && params.imageSearch
+      if (imageSearchOn) {
+        const searchTypes: Record<string, Record<string, never>> = {
+          imageSearch: {},
+        }
+        if (webSearchOn) {
+          searchTypes.webSearch = {}
+        }
+        payload.tools = [{ googleSearch: { searchTypes } }]
+      } else if (webSearchOn) {
+        payload.tools = [{ googleSearch: {} }]
       }
-      if (webSearchOn) {
-        searchTypes.webSearch = {}
-      }
-      payload.tools = [{ googleSearch: { searchTypes } }]
-    } else if (webSearchOn) {
-      payload.tools = [{ googleSearch: {} }]
     }
 
     return payload
@@ -2720,13 +2927,45 @@ export function syncImageParamsFromJson(
         typeof rawImageConfig === 'object' &&
         !Array.isArray(rawImageConfig)
       ) {
-        const rawTier = rawImageConfig.imageSize ?? rawImageConfig.image_size
+        const rawTask = rawImageConfig.task
         if (
-          typeof rawTier === 'string' &&
-          profile.resolutionTiers.includes(rawTier)
+          typeof rawTask === 'string' &&
+          profile.geminiImageTaskOptions.length > 0
         ) {
-          next.sizeMode = 'tier'
-          next.sizeTier = rawTier
+          const normalizedTask = rawTask.trim().toUpperCase()
+          if (
+            normalizedTask === 'UPSCALE' &&
+            profile.geminiImageTaskOptions.includes('upscale')
+          ) {
+            next.geminiImageTask = 'upscale'
+          } else if (
+            normalizedTask === 'SVG_LAYERING' &&
+            profile.geminiImageTaskOptions.includes('svg_layering')
+          ) {
+            next.geminiImageTask = 'svg_layering'
+          } else {
+            next.geminiImageTask = profile.defaultGeminiImageTask
+          }
+        } else if (!('task' in rawImageConfig)) {
+          next.geminiImageTask = profile.defaultGeminiImageTask
+        }
+        const rawTier = rawImageConfig.imageSize ?? rawImageConfig.image_size
+        if (typeof rawTier === 'string') {
+          const normalizedTier = rawTier.trim().toLowerCase()
+          const matchedTier = profile.resolutionTiers.find(
+            (tier) => tier.toLowerCase() === normalizedTier
+          )
+          if (matchedTier) {
+            next.sizeMode = 'tier'
+            next.sizeTier = matchedTier
+          }
+        }
+        if (
+          next.geminiImageTask === 'upscale' &&
+          profile.upscaleResolutionTiers.length > 0 &&
+          !profile.upscaleResolutionTiers.includes(next.sizeTier)
+        ) {
+          next.sizeTier = profile.upscaleResolutionTiers[0]
         }
         const rawRatio =
           rawImageConfig.aspectRatio ?? rawImageConfig.aspect_ratio
@@ -2741,6 +2980,22 @@ export function syncImageParamsFromJson(
         ) {
           next.aspectRatio = 'auto'
         }
+        if (profile.backgroundOptions.length > 0) {
+          const rawBackground = rawImageConfig.background
+          if (typeof rawBackground === 'string') {
+            const normalizedBackground = rawBackground.trim().toLowerCase()
+            if (
+              (normalizedBackground === 'auto' ||
+                normalizedBackground === 'transparent' ||
+                normalizedBackground === 'opaque') &&
+              profile.backgroundOptions.includes(normalizedBackground)
+            ) {
+              next.background = normalizedBackground
+            }
+          } else if (!('background' in rawImageConfig)) {
+            next.background = profile.defaultBackground
+          }
+        }
       }
       const rawThinking = (rawGenConfig.thinkingConfig ??
         rawGenConfig.thinking_config) as Record<string, unknown> | undefined
@@ -2750,13 +3005,13 @@ export function syncImageParamsFromJson(
         !Array.isArray(rawThinking)
       ) {
         const rawLevel = rawThinking.thinkingLevel ?? rawThinking.thinking_level
-        if (
-          typeof rawLevel === 'string' &&
-          profile.thinkingLevelOptions.includes(
-            rawLevel.toLowerCase() as GeminiThinkingLevel
-          )
-        ) {
-          next.thinkingLevel = rawLevel.toLowerCase() as GeminiThinkingLevel
+        if (typeof rawLevel === 'string') {
+          const normalizedLevel = rawLevel
+            .trim()
+            .toLowerCase() as GeminiThinkingLevel
+          if (profile.thinkingLevelOptions.includes(normalizedLevel)) {
+            next.thinkingLevel = normalizedLevel
+          }
         }
         const rawInclude =
           rawThinking.includeThoughts ?? rawThinking.include_thoughts
@@ -3167,27 +3422,49 @@ export function resolveRequestedImageSize(options: {
     return { requestedLabel: rawSize }
   }
 
+  const rawGenConfig = payload.generationConfig ?? payload.generation_config
   const generationConfig =
-    payload.generationConfig &&
-    typeof payload.generationConfig === 'object' &&
-    !Array.isArray(payload.generationConfig)
-      ? (payload.generationConfig as Record<string, unknown>)
+    rawGenConfig &&
+    typeof rawGenConfig === 'object' &&
+    !Array.isArray(rawGenConfig)
+      ? (rawGenConfig as Record<string, unknown>)
       : null
+  const rawImageConfig =
+    generationConfig?.imageConfig ?? generationConfig?.image_config
   const imageConfig =
-    generationConfig?.imageConfig &&
-    typeof generationConfig.imageConfig === 'object' &&
-    !Array.isArray(generationConfig.imageConfig)
-      ? (generationConfig.imageConfig as Record<string, unknown>)
+    rawImageConfig &&
+    typeof rawImageConfig === 'object' &&
+    !Array.isArray(rawImageConfig)
+      ? (rawImageConfig as Record<string, unknown>)
       : null
   if (imageConfig) {
-    const imageSize =
-      typeof imageConfig.imageSize === 'string'
-        ? imageConfig.imageSize.trim()
+    const task =
+      typeof imageConfig.task === 'string'
+        ? imageConfig.task.trim().toUpperCase()
         : ''
+    const rawImageSize = imageConfig.imageSize ?? imageConfig.image_size
+    const imageSizeTrimmed =
+      typeof rawImageSize === 'string' ? rawImageSize.trim() : ''
+    const imageSize = imageSizeTrimmed
+      ? (profile.resolutionTiers.find(
+          (tier) => tier.toLowerCase() === imageSizeTrimmed.toLowerCase()
+        ) ?? imageSizeTrimmed)
+      : ''
+    const rawAspectRatio = imageConfig.aspectRatio ?? imageConfig.aspect_ratio
     const aspectRatio =
-      typeof imageConfig.aspectRatio === 'string'
-        ? imageConfig.aspectRatio.trim()
-        : ''
+      typeof rawAspectRatio === 'string' ? rawAspectRatio.trim() : ''
+    if (task === 'UPSCALE') {
+      const fallbackTier = profile.upscaleResolutionTiers[0] || '2K'
+      return { requestedLabel: imageSize || fallbackTier }
+    }
+    if (task === 'SVG_LAYERING') {
+      const tierLabel = imageSize || profile.defaultSizeTier
+      const ratioLabel =
+        aspectRatio && aspectRatio !== 'auto' ? aspectRatio : autoLabel
+      return {
+        requestedLabel: [tierLabel, ratioLabel].filter(Boolean).join(' · '),
+      }
+    }
     if (imageSize && aspectRatio && aspectRatio !== 'auto') {
       const resolved = resolveSizeFromSpec(
         profile.sizeSpec,

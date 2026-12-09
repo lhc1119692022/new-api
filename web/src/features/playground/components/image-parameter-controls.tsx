@@ -17,6 +17,7 @@ import {
   resolveSizeFromSpec,
   resolveTierRatioFromPixelSize,
   validateImagePixelSize,
+  type GeminiImageTask,
   type GeminiResponseModalitiesMode,
   type GeminiThinkingLevel,
   type ImageAspectRatio,
@@ -47,6 +48,18 @@ function getBackgroundLabelKey(mode: ImageBackgroundMode): string {
   return 'Auto'
 }
 
+function getThinkingLevelLabelKey(level: GeminiThinkingLevel): string {
+  if (level === 'high') return 'High'
+  if (level === 'medium') return 'Medium'
+  return 'Minimal'
+}
+
+function getGeminiImageTaskLabelKey(task: GeminiImageTask): string {
+  if (task === 'upscale') return 'Direct upscale'
+  if (task === 'svg_layering') return 'Layered SVG'
+  return 'Standard'
+}
+
 function formatSupportsTransparency(fmt: ImageOutputFormat): boolean {
   return fmt === 'png' || fmt === 'webp'
 }
@@ -62,6 +75,17 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
   const isGeminiNative = props.useGeminiNative ?? props.profile.isGeminiImage
   const layerMode =
     props.profile.supportsLayerDecomposition && props.params.layerDecomposition
+  const showGeminiImageTaskControl =
+    props.profile.geminiImageTaskOptions.length > 0 && isGeminiNative
+  const activeGeminiTask: GeminiImageTask =
+    showGeminiImageTaskControl &&
+    props.profile.geminiImageTaskOptions.includes(props.params.geminiImageTask)
+      ? props.params.geminiImageTask
+      : props.profile.defaultGeminiImageTask
+  const geminiUpscaleMode =
+    showGeminiImageTaskControl && activeGeminiTask === 'upscale'
+  const geminiSvgMode =
+    showGeminiImageTaskControl && activeGeminiTask === 'svg_layering'
   const sizeSpec = props.profile.sizeSpec
   const isDiscreteSize = sizeSpec.strategy === 'discrete_presets'
   const isTierAndRatio = sizeSpec.strategy === 'tier_and_ratio'
@@ -122,15 +146,41 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
   const showWebSearchControl =
     props.profile.supportsWebSearch &&
     !layerMode &&
+    !geminiUpscaleMode &&
+    !geminiSvgMode &&
     (!props.profile.isGeminiImage || isGeminiNative)
   const showImageSearchControl =
-    props.profile.supportsImageSearch && isGeminiNative
+    props.profile.supportsImageSearch &&
+    isGeminiNative &&
+    !geminiUpscaleMode &&
+    !geminiSvgMode
   const showGeminiModalitiesControl =
     props.profile.supportsGeminiResponseModalities && isGeminiNative
   const showThinkingLevelControl =
-    props.profile.thinkingLevelOptions.length > 0 && isGeminiNative
+    props.profile.thinkingLevelOptions.length > 0 &&
+    isGeminiNative &&
+    !geminiUpscaleMode
   const showIncludeThoughtsControl =
     props.profile.supportsIncludeThoughts && isGeminiNative
+  const showBackgroundControl =
+    props.profile.backgroundOptions.length > 0 &&
+    !layerMode &&
+    !geminiUpscaleMode &&
+    !geminiSvgMode
+
+  const handleGeminiImageTaskChange = (task: GeminiImageTask) => {
+    const patch: Partial<ImageStudioParams> = { geminiImageTask: task }
+    if (task === 'upscale') {
+      const upscaleTiers =
+        props.profile.upscaleResolutionTiers.length > 0
+          ? props.profile.upscaleResolutionTiers
+          : ['2K', '4K', '8K']
+      if (!upscaleTiers.includes(props.params.sizeTier)) {
+        patch.sizeTier = upscaleTiers[0]
+      }
+    }
+    props.onChange(patch)
+  }
 
   const handleSizeModeSwitch = (nextMode: 'tier' | 'pixels') => {
     if (nextMode === props.params.sizeMode) return
@@ -182,6 +232,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
   const handleBackgroundChange = (background: ImageBackgroundMode) => {
     if (
       background === 'transparent' &&
+      props.profile.outputFormats.length > 0 &&
       !formatSupportsTransparency(props.params.outputFormat)
     ) {
       props.onChange({ background, outputFormat: 'png' })
@@ -239,6 +290,52 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
           <span className='pg-field-hint'>
             {t('Output aspect ratio follows the input image.')}
           </span>
+        </>
+      )
+    }
+    if (geminiUpscaleMode) {
+      const upscaleTiers =
+        props.profile.upscaleResolutionTiers.length > 0
+          ? props.profile.upscaleResolutionTiers
+          : ['2K', '4K', '8K']
+      const activeUpscaleTier = upscaleTiers.includes(props.params.sizeTier)
+        ? props.params.sizeTier
+        : upscaleTiers[0]
+      return (
+        <>
+          <div
+            className='pg-seg-row'
+            role='group'
+            aria-label={t('Resolution tier')}
+          >
+            {upscaleTiers.map((tier) => (
+              <button
+                key={tier}
+                type='button'
+                disabled={props.disabled}
+                aria-pressed={activeUpscaleTier === tier}
+                onClick={() => props.onChange({ sizeTier: tier })}
+                className={cn(
+                  'pg-seg-btn',
+                  activeUpscaleTier === tier && 'is-active'
+                )}
+              >
+                {tier}
+              </button>
+            ))}
+          </div>
+          <span className='pg-field-hint'>
+            {t(
+              'Preserves input aspect ratio using 1–14 reference images without a prompt. 8K requires a 2K or larger input.'
+            )}
+          </span>
+          {activeUpscaleTier === '8K' && (
+            <span className='pg-field-hint'>
+              {t(
+                '8K high-resolution output takes longer to process and bills at the 8K rate when configured.'
+              )}
+            </span>
+          )}
         </>
       )
     }
@@ -407,6 +504,13 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
               )}
             </span>
           )}
+          {props.params.sizeTier === '8K' && (
+            <span className='pg-field-hint'>
+              {t(
+                '8K high-resolution output takes longer to process and bills at the 8K rate when configured.'
+              )}
+            </span>
+          )}
         </>
       )
     }
@@ -471,6 +575,36 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
 
   return (
     <>
+      {showGeminiImageTaskControl && (
+        <div className='pg-field'>
+          <span className='pg-field-label'>{t('Image task')}</span>
+          <div className='pg-seg-row' role='group' aria-label={t('Image task')}>
+            {props.profile.geminiImageTaskOptions.map((task) => (
+              <button
+                key={task}
+                type='button'
+                disabled={props.disabled}
+                aria-pressed={activeGeminiTask === task}
+                onClick={() => handleGeminiImageTaskChange(task)}
+                className={cn(
+                  'pg-seg-btn',
+                  activeGeminiTask === task && 'is-active'
+                )}
+              >
+                {t(getGeminiImageTaskLabelKey(task))}
+              </button>
+            ))}
+          </div>
+          {geminiSvgMode && (
+            <span className='pg-field-hint'>
+              {t(
+                'Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.'
+              )}
+            </span>
+          )}
+        </div>
+      )}
+
       {props.profile.supportsLayerDecomposition && (
         <div className='pg-field'>
           <div className='pg-toggle-item'>
@@ -814,7 +948,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
         </div>
       )}
 
-      {props.profile.backgroundOptions.length > 0 && !layerMode && (
+      {showBackgroundControl && (
         <div className='pg-field'>
           <span className='pg-field-label'>{t('Background alpha')}</span>
           <div
@@ -841,6 +975,13 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
             props.profile.outputFormats.includes('webp') && (
               <span className='pg-field-hint'>
                 {t('Transparent background requires PNG or WEBP output.')}
+              </span>
+            )}
+          {props.params.background === 'transparent' &&
+            isGeminiNative &&
+            props.profile.outputFormats.length === 0 && (
+              <span className='pg-field-hint'>
+                {t('Outputs an RGBA PNG with native alpha transparency.')}
               </span>
             )}
         </div>
@@ -1013,13 +1154,14 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                   key={level}
                   type='button'
                   disabled={props.disabled}
+                  aria-pressed={props.params.thinkingLevel === level}
                   onClick={() => props.onChange({ thinkingLevel: level })}
                   className={cn(
                     'pg-seg-btn',
                     props.params.thinkingLevel === level && 'is-active'
                   )}
                 >
-                  {level}
+                  {t(getThinkingLevelLabelKey(level))}
                 </button>
               )
             )}

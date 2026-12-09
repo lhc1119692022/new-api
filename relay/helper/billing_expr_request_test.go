@@ -164,3 +164,60 @@ func TestBillingExprReadsPlusJSONAndCanonicalizesDuplicateKeys(t *testing.T) {
 		assert.InDelta(t, 15.0, *videoInput.VideoSeconds, 1e-9)
 	})
 }
+
+func TestResolveGeminiNativeImageBillingRequestPreservesBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const expr = `(tier("image", fixed(0.1)) * image_count) * (param("generationConfig.imageConfig.imageSize") == "8K" || param("generationConfig.imageConfig.imageSize") == "8k" || param("generation_config.image_config.image_size") == "8K" || param("generation_config.image_config.image_size") == "8k" || param("response_format.image_size") == "8K" || param("response_format.image_size") == "8k" || param("size") == "8K" || param("size") == "8k" || param("resolution") == "8K" || param("resolution") == "8k" ? 2.5 : 1)`
+
+	tests := []struct {
+		name    string
+		body    string
+		wantUSD float64
+	}{
+		{
+			name:    "camelCase 8K preserved for GeminiChatRequest",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"render a poster"}]}],"generationConfig":{"imageConfig":{"imageSize":"8K"}}}`,
+			wantUSD: 0.25,
+		},
+		{
+			name:    "snake_case 8k preserved for GeminiChatRequest",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"render a poster"}]}],"generation_config":{"image_config":{"image_size":"8k"}}}`,
+			wantUSD: 0.25,
+		},
+		{
+			name:    "standard 4K preserved for GeminiChatRequest",
+			body:    `{"contents":[{"role":"user","parts":[{"text":"render a poster"}]}],"generationConfig":{"imageConfig":{"imageSize":"4K"}}}`,
+			wantUSD: 0.1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", bytes.NewReader([]byte(tc.body)))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
+
+			info := &relaycommon.RelayInfo{
+				Request:        &dto.GeminiChatRequest{},
+				RequestHeaders: map[string]string{"Content-Type": "application/json"},
+			}
+
+			input, err := ResolveIncomingBillingExprRequestInput(ctx, info, true)
+			require.NoError(t, err)
+			input, err = ResolveImageBillingRequestInput(ctx, info, input)
+			require.NoError(t, err)
+
+			assert.JSONEq(t, tc.body, string(input.Body))
+			assert.Nil(t, input.ImageCount)
+
+			rawCost, trace, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, input)
+			require.NoError(t, err)
+			assert.InDelta(t, tc.wantUSD*1_000_000, rawCost, 1e-6)
+			assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+			require.NotNil(t, trace.ImageCount)
+			assert.Equal(t, 1, *trace.ImageCount)
+		})
+	}
+}

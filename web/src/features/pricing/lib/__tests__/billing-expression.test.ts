@@ -41,6 +41,7 @@ import {
   visualNodeId,
   type VisualCondition,
 } from '../billing-expression/visual'
+import { getDynamicPricingSummary } from '../dynamic-price'
 import {
   buildEstimatorTokens,
   evalExprLocally,
@@ -652,5 +653,104 @@ describe('visual billing document', () => {
         'hour("UTC") > 9 ? max(p * 2, 1) : tier("off", p * 1)'
       )
     ).toBeNull()
+  })
+})
+
+describe('Nano Banana 3 8K request-rule billing expression', () => {
+  const nanoBanana3Expr =
+    '(tier("image", fixed(0.1)) * image_count) * (param("generationConfig.imageConfig.imageSize") == "8K" || param("generationConfig.imageConfig.imageSize") == "8k" || param("generation_config.image_config.image_size") == "8K" || param("generation_config.image_config.image_size") == "8k" || param("response_format.image_size") == "8K" || param("response_format.image_size") == "8k" || param("size") == "8K" || param("size") == "8k" || param("resolution") == "8K" || param("resolution") == "8k" ? 2.5 : 1)'
+
+  test('compiles, splits, summarizes, parses visually, and evaluates 8K versus non-8K requests cleanly', () => {
+    const compiled = compileBillingExpression(nanoBanana3Expr)
+    assert(compiled.status === 'ready')
+    expect(compiled.requestRules).toHaveLength(1)
+    expect(compiled.requestRules[0].multiplier).toBe(2.5)
+
+    const split = splitBillingExprAndRequestRules(nanoBanana3Expr)
+    expect(split.billingExpr).toBe('tier("image", fixed(0.1)) * image_count')
+    expect(split.requestRuleExpr).toContain(
+      'param("generationConfig.imageConfig.imageSize") == "8K"'
+    )
+    expect(combineBillingExpr(split.billingExpr, split.requestRuleExpr)).toBe(
+      nanoBanana3Expr
+    )
+
+    const visualDoc = parseVisualBillingDocument(split.billingExpr)
+    assert(visualDoc)
+    expect(visualDoc.imageCount).toBe(true)
+    expect(visualDoc.root).toMatchObject({
+      kind: 'tier',
+      label: 'image',
+      billingUnit: 'request',
+      fixedPrice: '0.1',
+    })
+    expect(serializeVisualBillingDocument(visualDoc)).toEqual({
+      ok: true,
+      source: 'tier("image", fixed(0.1)) * image_count',
+    })
+
+    const summary = getDynamicPricingSummary(
+      {
+        id: 300,
+        model_name: 'gemini-nano-banana-3',
+        quota_type: 0,
+        model_ratio: 0,
+        completion_ratio: 0,
+        enable_groups: ['default'],
+        billing_mode: 'tiered_expr',
+        billing_expr: nanoBanana3Expr,
+      },
+      { tokenUnit: 'M' }
+    )
+    assert(summary)
+    expect(summary.tierCount).toBe(1)
+    expect(summary.hasRequestRules).toBe(true)
+    expect(summary.isSpecialExpression).toBe(false)
+    expect(summary.isTimePricing).toBe(false)
+    expect(summary.primaryEntries).toHaveLength(1)
+    expect(summary.primaryEntries[0]).toMatchObject({
+      unit: 'image',
+      value: 0.1,
+    })
+
+    const standardEval = evaluateBillingExpression(nanoBanana3Expr, {
+      imageCount: 1,
+      request: {
+        body: { generationConfig: { imageConfig: { imageSize: '4K' } } },
+      },
+    })
+    assert(standardEval.status === 'success')
+    expect(standardEval).toMatchObject({
+      cost: 100_000,
+      billingUnit: 'request',
+      matchedTier: 'image',
+    })
+    expect(standardEval.requestRules[0].matched).toBe(false)
+
+    for (const body of [
+      { generationConfig: { imageConfig: { imageSize: '8K' } } },
+      { generationConfig: { imageConfig: { imageSize: '8k' } } },
+      { generation_config: { image_config: { image_size: '8K' } } },
+      { response_format: { image_size: '8k' } },
+      { size: '8K' },
+      { resolution: '8k' },
+    ]) {
+      const highResEval = evaluateBillingExpression(nanoBanana3Expr, {
+        imageCount: 1,
+        request: { body },
+      })
+      assert(highResEval.status === 'success')
+      expect(highResEval.cost).toBe(250_000)
+      expect(highResEval.billingUnit).toBe('request')
+      expect(highResEval.requestRules[0].matched).toBe(true)
+    }
+
+    const emptyEval = evaluateBillingExpression(nanoBanana3Expr, {
+      imageCount: 2,
+      request: { body: {} },
+    })
+    assert(emptyEval.status === 'success')
+    expect(emptyEval.cost).toBe(200_000)
+    expect(emptyEval.requestRules[0].matched).toBe(false)
   })
 })
