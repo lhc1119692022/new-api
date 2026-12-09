@@ -318,7 +318,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
 	})
 
-	tokenRe := regexp.MustCompile(`https://gateway\.example/user/reset\?email=([^&'"<\s]+)&token=([0-9a-f]+)`)
+	tokenRe := regexp.MustCompile(`https://gateway\.example/user/reset\?email=([^&'"<\s]+)(?:&amp;|&)token=([0-9a-f]+)`)
 
 	// 1. Accent look-alike address does not match victim and sends no mail.
 	resp := httptest.NewRecorder()

@@ -62,13 +62,16 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 	})
 
 	var capturedHTML string
+	var capturedSubject string
 	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
 		var payload struct {
-			HTML string `json:"html"`
+			Subject string `json:"subject"`
+			HTML    string `json:"html"`
 		}
 		rawBody, readErr := io.ReadAll(request.Body)
 		require.NoError(t, readErr)
 		require.NoError(t, json.Unmarshal(rawBody, &payload))
+		capturedSubject = payload.Subject
 		capturedHTML = payload.HTML
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -89,6 +92,10 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 	require.Len(t, matches, 2, "verification email HTML should include code in <strong>")
 	sentCode := matches[1]
 	assert.Regexp(t, `^\d{6}$`, sentCode)
+	assert.NotEmpty(t, capturedSubject)
+	assert.Contains(t, capturedHTML, "magirouter-logo.png")
+	assert.Contains(t, capturedHTML, "#FA4028")
+	assert.Contains(t, capturedHTML, "#FFF4F2")
 
 	wrongBody := `{"username":"qqtester","password":"Password123!","email":"` + email + `","verification_code":"abcdef"}`
 	wrongRecorder := httptest.NewRecorder()

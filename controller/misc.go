@@ -257,14 +257,12 @@ func SendEmailVerification(c *gin.Context) {
 	}
 	// The address may not belong to an account yet, so the mail follows the
 	// request language.
-	systemName := map[string]any{"SystemName": common.SystemName}
-	subject := i18n.T(c, i18n.MsgEmailVerificationSubject, systemName)
-	content := fmt.Sprintf("<p>%s</p>"+
-		"<p>%s</p>"+
-		"<p>%s</p>",
-		i18n.T(c, i18n.MsgEmailVerificationGreeting, systemName),
-		i18n.T(c, i18n.MsgEmailVerificationCode, map[string]any{"Code": code}),
-		i18n.T(c, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+	subject, content := service.RenderVerificationCodeEmail(
+		i18n.StatedLang(c),
+		code,
+		common.VerificationValidMinutes,
+		requestBaseAddress(c),
+	)
 	err = common.SendEmail(subject, email, content)
 	if err != nil {
 		common.ApiError(c, err)
@@ -289,22 +287,13 @@ func SendPasswordResetEmail(c *gin.Context) {
 		if storedEmail != "" && storedEmail == email {
 			code := common.GenerateVerificationCode(0)
 			common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-			link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", requestBaseAddress(c), url.QueryEscape(storedEmail), url.QueryEscape(code))
+			baseAddress := requestBaseAddress(c)
+			link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", baseAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
 			lang := user.GetSetting().Language
 			if lang == "" {
 				lang = i18n.StatedLang(c)
 			}
-			systemName := map[string]any{"SystemName": common.SystemName}
-			linkParams := map[string]any{"Link": link}
-			subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
-			content := fmt.Sprintf("<p>%s</p>"+
-				"<p>%s</p>"+
-				"<p>%s </p>"+
-				"<p>%s</p>",
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
+			subject, content := service.RenderPasswordResetEmail(lang, link, common.VerificationValidMinutes, baseAddress)
 			// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
 			err := common.SendEmail(subject, strings.TrimSpace(user.Email), content)
 			if err != nil {
