@@ -1,11 +1,14 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -40,6 +43,9 @@ func ProxyCountTokens(c *gin.Context, info *relaycommon.RelayInfo, request dto.R
 	if err := helper.ModelMappedHelper(c, info, cloned); err != nil {
 		return true, types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if err := helper.StripReasoningModelSuffix(info, cloned); err != nil {
+		return true, newConvertRequestFailedError(c, info, err)
+	}
 
 	if info.RelayFormat == types.RelayFormatGemini && info.UpstreamModelName != "" {
 		info.RequestURLPath = rewriteGeminiCountTokensPathModel(info.RequestURLPath, info.UpstreamModelName)
@@ -51,15 +57,21 @@ func ProxyCountTokens(c *gin.Context, info *relaycommon.RelayInfo, request dto.R
 	}
 	adaptor.Init(info)
 
-	jsonData, err := marshalCountTokensPayload(cloned)
+	jsonData, err := marshalCountTokensPayload(cloned, info.UpstreamModelName)
 	if err != nil {
 		return true, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
 	if info.RelayFormat == types.RelayFormatClaude || info.RelayFormat == types.RelayFormatOpenAIResponses {
-		jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+		jsonData, err = relaycommon.RemoveDisabledFieldsForFormat(jsonData, info.RelayFormat, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
 		if err != nil {
 			return true, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if len(info.ParamOverride) > 0 {
+		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+		if err != nil {
+			return true, newAPIErrorFromParamOverride(err)
 		}
 	}
 
@@ -80,7 +92,21 @@ func ProxyCountTokens(c *gin.Context, info *relaycommon.RelayInfo, request dto.R
 	}
 
 	switch httpResp.StatusCode {
-	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+	case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		service.CloseResponseBodyGracefully(httpResp)
+		return false, nil
+	case http.StatusNotFound:
+		if info.RelayFormat == types.RelayFormatClaude {
+			rawBody, readErr := io.ReadAll(httpResp.Body)
+			service.CloseResponseBodyGracefully(httpResp)
+			if readErr == nil && isAnthropicModelNotFoundError(rawBody) {
+				httpResp.Body = io.NopCloser(bytes.NewReader(rawBody))
+				apiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
+				return true, apiErr
+			}
+			return false, nil
+		}
 		service.CloseResponseBodyGracefully(httpResp)
 		return false, nil
 	case http.StatusOK:
@@ -183,12 +209,45 @@ func cloneCountTokensRequest(request dto.Request) (dto.Request, error) {
 	}
 }
 
-func marshalCountTokensPayload(request dto.Request) ([]byte, error) {
+func isAnthropicModelNotFoundError(body []byte) bool {
+	errType := strings.TrimSpace(strings.ToLower(ojson.GetBytes(body, "error.type").String()))
+	if errType != "not_found_error" {
+		return false
+	}
+	msg := strings.ToLower(ojson.GetBytes(body, "error.message").String())
+	// Route-level 404s like "Not found" or "Invalid URL" should still allow local fallback.
+	return strings.Contains(msg, "model")
+}
+
+func marshalCountTokensPayload(request dto.Request, upstreamModel string) ([]byte, error) {
 	if geminiReq, ok := request.(*dto.GeminiChatRequest); ok && geminiReq != nil {
 		if len(geminiReq.Contents) == 0 && len(geminiReq.Requests) == 0 &&
 			(len(geminiReq.Extra["generateContentRequest"]) > 0 || len(geminiReq.Extra["generate_content_request"]) > 0) {
-			return common.Marshal(geminiReq.Extra)
+			payload := make(map[string]json.RawMessage, len(geminiReq.Extra))
+			for key, val := range geminiReq.Extra {
+				if upstreamModel != "" && (key == "generateContentRequest" || key == "generate_content_request") && ojson.GetBytes(val, "model").Exists() {
+					doc := ojson.NewDoc(val)
+					if err := doc.Set("model", "models/"+strings.TrimPrefix(upstreamModel, "models/")); err == nil {
+						val = doc.Bytes()
+					}
+				}
+				payload[key] = val
+			}
+			return common.Marshal(payload)
 		}
+		// Google's models.countTokens API rejects a top-level "generationConfig"
+		// object (even when empty). Omit it unless the caller explicitly populated it.
+		encoded, err := common.Marshal(geminiReq)
+		if err != nil {
+			return nil, err
+		}
+		if genCfg := ojson.GetBytes(encoded, "generationConfig"); genCfg.Exists() && genCfg.IsObject() && len(genCfg.Map()) == 0 {
+			doc := ojson.NewDoc(encoded)
+			if delErr := relaycommon.DeleteJSONMember(doc, "generationConfig"); delErr == nil {
+				encoded = doc.Bytes()
+			}
+		}
+		return encoded, nil
 	}
 	return common.Marshal(request)
 }

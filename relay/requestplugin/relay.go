@@ -555,6 +555,9 @@ func summarize(body []byte) jsplugin.TransformSummary {
 		}
 		return true
 	})
+	if mcpServers := request.Get("mcp_servers"); mcpServers.IsArray() {
+		summary.ToolCount += len(mcpServers.Array())
+	}
 	return summary
 }
 

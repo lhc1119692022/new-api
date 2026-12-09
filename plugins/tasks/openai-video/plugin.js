@@ -318,7 +318,12 @@ export function buildSubmitRequest(ctx) {
     for (const key of Object.keys(values)) {
       const value = values[key];
       if (value === undefined || value === null) continue;
-      if (typeof value === "object") {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item === undefined || item === null) continue;
+          parts.push({ name: key, value: typeof item === "object" ? JSON.stringify(item) : item });
+        }
+      } else if (typeof value === "object") {
         parts.push({ name: key, value: JSON.stringify(value) });
       } else {
         parts.push({ name: key, value: value });

@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,22 +36,36 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 }
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
-	nativeClaudePassthrough := info != nil &&
+	nativeClaude := info != nil &&
 		info.RelayFormat == types.RelayFormatClaude &&
-		len(info.RequestConversionChain) <= 1 &&
-		info.ReasoningState() == nil
-	if !nativeClaudePassthrough && request.MaxTokens != nil && *request.MaxTokens == 0 {
+		len(info.RequestConversionChain) <= 1
+	nativeClaudePassthrough := nativeClaude && info.ReasoningState() == nil
+	explicitZeroMaxTokens := nativeClaude && request.MaxTokens != nil && *request.MaxTokens == 0
+	if !nativeClaude && request.MaxTokens != nil && *request.MaxTokens == 0 {
 		request.MaxTokens = nil
 	}
 	if err := relayconvert.ApplyClaudeThinkingModel(request, info); err != nil {
 		return nil, err
 	}
+	if explicitZeroMaxTokens && (request.Thinking == nil || request.Thinking.Type != "enabled") {
+		zero := uint(0)
+		request.MaxTokens = &zero
+	}
 	// A model reasoning suffix replaces the client's thinking config, but
 	// block_binding is a conversation control, not a reasoning setting. Keep
 	// the client's value when the rendered mode is still adaptive.
 	if original, ok := info.Request.(*dto.ClaudeRequest); ok && original.Thinking != nil &&
-		request.Thinking != nil && request.Thinking.Type == "adaptive" && len(request.Thinking.BlockBinding) == 0 {
-		request.Thinking.BlockBinding = original.Thinking.BlockBinding
+		request.Thinking != nil && request.Thinking.Type == "adaptive" {
+		if len(request.Thinking.BlockBinding) == 0 {
+			request.Thinking.BlockBinding = original.Thinking.BlockBinding
+		}
+		if len(request.Thinking.Extra) == 0 && len(original.Thinking.Extra) > 0 {
+			clonedExtra := make(map[string]json.RawMessage, len(original.Thinking.Extra))
+			for key, val := range original.Thinking.Extra {
+				clonedExtra[key] = bytes.Clone(val)
+			}
+			request.Thinking.Extra = clonedExtra
+		}
 	}
 	if !nativeClaudePassthrough && request.MaxTokens == nil {
 		defaultMaxTokens := uint(model_setting.GetClaudeSettings().GetDefaultMaxTokens(request.Model))

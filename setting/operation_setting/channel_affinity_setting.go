@@ -225,7 +225,7 @@ var channelAffinitySetting = ChannelAffinitySetting{
 		{
 			Name:       "responses global session affinity",
 			ModelRegex: []string{".*"},
-			PathRegex:  []string{"^/v1/responses(/compact)?$"},
+			PathRegex:  []string{"^/v1/responses(/(compact|input_tokens))?$"},
 			KeySources: []ChannelAffinityKeySource{
 				{Type: "request_header", Key: "X-Prompt-Cache-Key"},
 				{Type: "gjson", Path: "previous_response_id"},
@@ -249,7 +249,7 @@ var channelAffinitySetting = ChannelAffinitySetting{
 		{
 			Name:       "anthropic messages global session affinity",
 			ModelRegex: []string{".*"},
-			PathRegex:  []string{"^/v1/messages$"},
+			PathRegex:  []string{"^/v1/messages(/count_tokens)?$"},
 			KeySources: []ChannelAffinityKeySource{
 				{Type: "request_header", Key: "X-Prompt-Cache-Key"},
 				{Type: "gjson", Path: "metadata.user_id"},

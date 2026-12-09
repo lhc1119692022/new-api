@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"testing"
 
@@ -236,4 +238,25 @@ func TestSanitizeTaskErrorForClient(t *testing.T) {
 	SanitizeTaskErrorForClient(upstreamQuotaTaskErr)
 	assert.Equal(t, genericUpstreamUnavailableMessage, upstreamQuotaTaskErr.Message)
 	assert.Equal(t, "upstream_error", upstreamQuotaTaskErr.Code)
+}
+
+func TestSanitizeClientClaudeErrorPreserves529OverloadedType(t *testing.T) {
+	err529 := types.WithClaudeError(types.ClaudeError{
+		Type:    "overloaded_error",
+		Message: "Overloaded on https://upstream.secret.net",
+	}, 529)
+	cl := SanitizeClientClaudeError(err529, "req-529", "https://upstream.secret.net")
+	assert.Equal(t, "overloaded_error", cl.Type)
+	assert.NotContains(t, cl.Message, "upstream.secret.net")
+}
+
+func TestRelayErrorHandlerUnwrapsGeminiArrayError(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewBufferString(`[{"error":{"code":400,"message":"Invalid imageMetadata enum","status":"INVALID_ARGUMENT"}}]`)),
+	}
+	apiErr := RelayErrorHandler(t.Context(), resp, false)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Contains(t, apiErr.Error(), "Invalid imageMetadata enum")
 }

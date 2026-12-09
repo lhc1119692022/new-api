@@ -1,7 +1,9 @@
 package dto
 
 import (
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -20,16 +22,39 @@ type EmbeddingOptions struct {
 }
 
 type EmbeddingRequest struct {
-	Model            string   `json:"model"`
-	Input            any      `json:"input"`
-	EncodingFormat   string   `json:"encoding_format,omitempty"`
-	Dimensions       *int     `json:"dimensions,omitempty"`
-	User             string   `json:"user,omitempty"`
-	Seed             *float64 `json:"seed,omitempty"`
-	Temperature      *float64 `json:"temperature,omitempty"`
-	TopP             *float64 `json:"top_p,omitempty"`
-	FrequencyPenalty *float64 `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64 `json:"presence_penalty,omitempty"`
+	Model            string                     `json:"model"`
+	Input            any                        `json:"input"`
+	EncodingFormat   string                     `json:"encoding_format,omitempty"`
+	Dimensions       *int                       `json:"dimensions,omitempty"`
+	User             string                     `json:"user,omitempty"`
+	Seed             *float64                   `json:"seed,omitempty"`
+	Temperature      *float64                   `json:"temperature,omitempty"`
+	TopP             *float64                   `json:"top_p,omitempty"`
+	FrequencyPenalty *float64                   `json:"frequency_penalty,omitempty"`
+	PresencePenalty  *float64                   `json:"presence_penalty,omitempty"`
+	Extra            map[string]json.RawMessage `json:"-"`
+}
+
+func (r *EmbeddingRequest) UnmarshalJSON(data []byte) error {
+	type Alias EmbeddingRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[EmbeddingRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r EmbeddingRequest) MarshalJSON() ([]byte, error) {
+	type Alias EmbeddingRequest
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {

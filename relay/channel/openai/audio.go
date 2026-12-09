@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -116,6 +117,41 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 
 func OpenaiSTTHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, responseFormat string) (*types.NewAPIError, *dto.Usage) {
 	defer service.CloseResponseBodyGracefully(resp)
+
+	if info.IsStream || strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		usage := &dto.Usage{
+			PromptTokens: info.GetEstimatePromptTokens(),
+			TotalTokens:  info.GetEstimatePromptTokens(),
+		}
+		helper.SetEventStreamHeaders(c)
+		for k, v := range resp.Header {
+			if !service.ShouldCopyUpstreamHeader(c, k, v) || strings.EqualFold(k, "Content-Type") {
+				continue
+			}
+			c.Writer.Header().Set(k, v[0])
+		}
+		c.Writer.WriteHeader(resp.StatusCode)
+		helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+			if service.SundaySearch(data, "usage") {
+				var responseData struct {
+					Usage *dto.Usage `json:"usage"`
+				}
+				if err := common.Unmarshal([]byte(data), &responseData); err == nil && responseData.Usage != nil && responseData.Usage.TotalTokens > 0 {
+					usage = responseData.Usage
+					if usage.PromptTokens == 0 {
+						usage.PromptTokens = usage.InputTokens
+					}
+					if usage.CompletionTokens == 0 {
+						usage.CompletionTokens = usage.OutputTokens
+					}
+				}
+			}
+			if err := helper.StringData(c, data); err != nil {
+				sr.Error(err)
+			}
+		})
+		return nil, usage
+	}
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {

@@ -280,6 +280,15 @@ func buildGeneralizedClientError(statusCode int, errorCode types.ErrorCode) sani
 			generalized: true,
 		}
 	}
+	if statusCode == 529 {
+		return sanitizedClientError{
+			message:     genericUpstreamBusyMessage,
+			openaiType:  "upstream_error",
+			openaiCode:  "upstream_error",
+			claudeType:  "overloaded_error",
+			generalized: true,
+		}
+	}
 	if statusCode == http.StatusGatewayTimeout || statusCode == http.StatusRequestTimeout || errorCode == types.ErrorCodeChannelResponseTimeExceeded {
 		return sanitizedClientError{
 			message:     genericUpstreamTimeoutMessage,

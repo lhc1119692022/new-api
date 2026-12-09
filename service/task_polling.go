@@ -42,6 +42,13 @@ type BatchTaskPollingAdaptor interface {
 	ParseBatchResult(tasks []*model.Task, resp *http.Response, body []byte) (map[string]*BatchTaskResult, error)
 }
 
+// TaskBatchGroupKeyProvider lets a batch-mode task adaptor split tasks that
+// must be polled independently (for example, custom Suno models polled via
+// per-task GET /suno/fetch/{id} instead of POST /suno/fetch).
+type TaskBatchGroupKeyProvider interface {
+	TaskBatchGroupKey(task *model.Task) string
+}
+
 const (
 	pollClassOK           = "ok"
 	pollClassOtherClient  = "other_client"
@@ -394,21 +401,27 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	// A batch query carries one credential, so it holds only the tasks one
 	// credential account submitted: another account's answer could report a
 	// finished task missing and refund it.
-	var accounts []string
+	var batchKeys []string
 	batches := make(map[string][]*model.Task)
+	groupKeyProvider, hasGroupKeyProvider := adaptor.(TaskBatchGroupKeyProvider)
 	for _, task := range tasks {
-		account := task.PrivateData.CredentialAccount
-		if _, ok := batches[account]; !ok {
-			accounts = append(accounts, account)
+		batchKey := task.PrivateData.CredentialAccount
+		if hasGroupKeyProvider {
+			if extra := groupKeyProvider.TaskBatchGroupKey(task); extra != "" {
+				batchKey += "\x00" + extra
+			}
 		}
-		batches[account] = append(batches[account], task)
+		if _, ok := batches[batchKey]; !ok {
+			batchKeys = append(batchKeys, batchKey)
+		}
+		batches[batchKey] = append(batches[batchKey], task)
 	}
 	var errs []error
-	for _, account := range accounts {
+	for _, batchKey := range batchKeys {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := pollTaskBatch(ctx, adaptor, channelId, baseURL, ch.Key, proxy, batches[account]); err != nil {
+		if err := pollTaskBatch(ctx, adaptor, channelId, baseURL, ch.Key, proxy, batches[batchKey]); err != nil {
 			errs = append(errs, err)
 		}
 	}

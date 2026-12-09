@@ -246,7 +246,7 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 	default:
 		result = ClaudeError{
 			Message: e.Error(),
-			Type:    string(e.errorType),
+			Type:    claudeErrorTypeForStatus(e.StatusCode, string(e.errorType)),
 		}
 	}
 	if e.errorCode != ErrorCodeCountTokenFailed {
@@ -256,6 +256,33 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		result.Message = string(e.errorType)
 	}
 	return result
+}
+
+func claudeErrorTypeForStatus(statusCode int, fallback string) string {
+	switch statusCode {
+	case http.StatusBadRequest:
+		return "invalid_request_error"
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	case http.StatusNotFound:
+		return "not_found_error"
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
+	case 529:
+		return "overloaded_error"
+	default:
+		if statusCode >= http.StatusInternalServerError {
+			return "api_error"
+		}
+		if fallback != "" && fallback != string(ErrorTypeNewAPIError) {
+			return fallback
+		}
+		return "api_error"
+	}
 }
 
 type NewAPIErrorOptions func(*NewAPIError)

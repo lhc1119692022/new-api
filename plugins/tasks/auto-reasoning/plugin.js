@@ -248,7 +248,7 @@ export function request(ctx, req) {
   const overrideClient = config.overrideClient === true;
   if (summary.reasoningEffort && !overrideClient) return { action: "continue" };
   if (!overrideClient && ctx.format === "claude" && req.body && typeof req.body === "object") {
-    if (req.body.temperature !== undefined || req.body.top_p !== undefined || req.body.top_k !== undefined) {
+    if (req.body.temperature != null || req.body.top_p != null || req.body.top_k != null) {
       return { action: "continue" };
     }
   }

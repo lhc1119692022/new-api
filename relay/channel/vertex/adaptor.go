@@ -188,6 +188,7 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	suffix := ""
 	if a.RequestMode == RequestModeGemini {
+		info.DisablePing = true
 		if err := relaycommon.ValidateUpstreamModelForURL(info.UpstreamModelName, false); err != nil {
 			return "", err
 		}

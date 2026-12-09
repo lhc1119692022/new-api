@@ -295,6 +295,8 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	// Per-attempt only. Do not clear StreamStatus, conversion diagnostics,
 	// LastError, or billing accumulators — those are request-scoped.
 	info.SendResponseCount = 0
+	info.RuntimeHeadersOverride = nil
+	info.UseRuntimeHeadersOverride = false
 	info.ClaudeToChatStreamState = nil
 	info.ChatToGeminiStreamState = nil
 	info.RequestPluginHeaders = nil
@@ -706,12 +708,18 @@ func cloneRequestHeaders(c *gin.Context) map[string]string {
 		return nil
 	}
 	headers := make(map[string]string, len(c.Request.Header))
-	for key := range c.Request.Header {
-		value := strings.TrimSpace(c.Request.Header.Get(key))
-		if value == "" {
+	for key, values := range c.Request.Header {
+		parts := make([]string, 0, len(values))
+		for _, raw := range values {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		if len(parts) == 0 {
 			continue
 		}
-		headers[key] = value
+		headers[key] = strings.Join(parts, ",")
 	}
 	if len(headers) == 0 {
 		return nil
@@ -1267,10 +1275,17 @@ func SetJSONMember(doc *ojson.Doc, parent, key string, value any) error {
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
+	return RemoveDisabledFieldsForFormat(jsonData, "", channelOtherSettings, channelPassThroughEnabled)
+}
+
+// RemoveDisabledFieldsForFormat removes channel-disabled fields strictly scoped
+// to the target wire protocol so Claude-only controls never leak into OpenAI
+// payloads and OpenAI-only controls never leak into Claude or Gemini payloads.
+func RemoveDisabledFieldsForFormat(jsonData []byte, format types.RelayFormat, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled {
 		return jsonData, nil
 	}
-	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {
+	if !hasRemovableDisabledField(jsonData, format, channelOtherSettings) {
 		return jsonData, nil
 	}
 
@@ -1281,6 +1296,16 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 		return jsonData, nil
 	}
 
+	allowAll := format == ""
+	isClaude := allowAll || format == types.RelayFormatClaude
+	isOpenAIChat := allowAll || format == types.RelayFormatOpenAI
+	isOpenAIResponses := allowAll || format == types.RelayFormatOpenAIResponses
+	isOpenAI := isOpenAIChat || isOpenAIResponses
+
+	if !isClaude && !isOpenAI {
+		return jsonData, nil
+	}
+
 	var disabled []string
 	// 默认移除 service_tier，除非明确允许（避免额外计费风险）
 	if !channelOtherSettings.AllowServiceTier {
@@ -1288,27 +1313,27 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 	}
 
 	// 默认移除 inference_geo，除非明确允许（避免在未授权情况下透传数据驻留区域）
-	if !channelOtherSettings.AllowInferenceGeo {
+	if isClaude && !channelOtherSettings.AllowInferenceGeo {
 		disabled = append(disabled, "inference_geo")
 	}
 
 	// 默认移除 speed，除非明确允许（避免意外切换 Claude 推理速度模式）
-	if !channelOtherSettings.AllowSpeed {
+	if isClaude && !channelOtherSettings.AllowSpeed {
 		disabled = append(disabled, "speed")
 	}
 
 	// 默认允许 store 透传，除非明确禁用（禁用可能影响 Codex 使用）
-	if channelOtherSettings.DisableStore {
+	if isOpenAI && channelOtherSettings.DisableStore {
 		disabled = append(disabled, "store")
 	}
 
 	// 默认移除 safety_identifier，除非明确允许（保护用户隐私，避免向 OpenAI 报告用户信息）
-	if !channelOtherSettings.AllowSafetyIdentifier {
+	if isOpenAI && !channelOtherSettings.AllowSafetyIdentifier {
 		disabled = append(disabled, "safety_identifier")
 	}
 
 	// 默认移除 stream_options.include_obfuscation，除非明确允许（避免关闭响应流混淆保护）
-	removeObfuscation := !channelOtherSettings.AllowIncludeObfuscation && ojson.GetBytesNoCopy(jsonData, "stream_options").IsObject()
+	removeObfuscation := isOpenAIResponses && !channelOtherSettings.AllowIncludeObfuscation && ojson.GetBytesNoCopy(jsonData, "stream_options").IsObject()
 	if removeObfuscation {
 		disabled = append(disabled, "stream_options.include_obfuscation")
 	}
@@ -1327,7 +1352,16 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 	return doc.Bytes(), nil
 }
 
-func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) bool {
+func hasRemovableDisabledField(jsonData []byte, format types.RelayFormat, channelOtherSettings dto.ChannelOtherSettings) bool {
+	allowAll := format == ""
+	isClaude := allowAll || format == types.RelayFormatClaude
+	isOpenAIChat := allowAll || format == types.RelayFormatOpenAI
+	isOpenAIResponses := allowAll || format == types.RelayFormatOpenAIResponses
+	isOpenAI := isOpenAIChat || isOpenAIResponses
+	if !isClaude && !isOpenAI {
+		return false
+	}
+
 	values := ojson.GetManyBytes(
 		jsonData,
 		"service_tier",
@@ -1339,11 +1373,11 @@ func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.Channel
 	)
 
 	return (!channelOtherSettings.AllowServiceTier && values[0].Exists()) ||
-		(!channelOtherSettings.AllowInferenceGeo && values[1].Exists()) ||
-		(!channelOtherSettings.AllowSpeed && values[2].Exists()) ||
-		(channelOtherSettings.DisableStore && values[3].Exists()) ||
-		(!channelOtherSettings.AllowSafetyIdentifier && values[4].Exists()) ||
-		(!channelOtherSettings.AllowIncludeObfuscation && values[5].Exists())
+		(isClaude && !channelOtherSettings.AllowInferenceGeo && values[1].Exists()) ||
+		(isClaude && !channelOtherSettings.AllowSpeed && values[2].Exists()) ||
+		(isOpenAI && channelOtherSettings.DisableStore && values[3].Exists()) ||
+		(isOpenAI && !channelOtherSettings.AllowSafetyIdentifier && values[4].Exists()) ||
+		(isOpenAIResponses && !channelOtherSettings.AllowIncludeObfuscation && values[5].Exists())
 }
 
 // RemoveGeminiDisabledFields removes disabled fields from Gemini request JSON data

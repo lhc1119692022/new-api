@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 
@@ -39,7 +40,7 @@ func ApplyReasoning(ctx context.Context, req *dto.ClaudeRequest, info convmeta.M
 			effort := req.GetEfforts()
 			if effort == "" && req.Thinking != nil {
 				switch {
-				case req.Thinking.Type == "disabled":
+				case req.Thinking.Type == "disabled" || req.Thinking.Type == "between_tools":
 					effort = string(reasoning.EffortNone)
 				case req.Thinking.BudgetTokens != nil:
 					effort = string(reasoning.EffortFromBudget(*req.Thinking.BudgetTokens))
@@ -135,7 +136,7 @@ func ApplyReasoning(ctx context.Context, req *dto.ClaudeRequest, info convmeta.M
 		outputEffort = reasoning.ClaudeEffort(capabilityModel, requestEffort)
 	}
 	if outputEffort != "" || rewriteRequestEffort {
-		outputConfig := make(map[string]any)
+		outputConfig := make(map[string]json.RawMessage)
 		if len(req.OutputConfig) > 0 {
 			if kitutil.GetJsonType(req.OutputConfig) != "object" {
 				return fmt.Errorf("Claude output_config must be a JSON object")
@@ -144,11 +145,15 @@ func ApplyReasoning(ctx context.Context, req *dto.ClaudeRequest, info convmeta.M
 				return fmt.Errorf("invalid Claude output_config: %w", err)
 			}
 			if outputConfig == nil {
-				outputConfig = make(map[string]any)
+				outputConfig = make(map[string]json.RawMessage)
 			}
 		}
 		if outputEffort != "" {
-			outputConfig["effort"] = string(outputEffort)
+			encodedEffort, err := kitutil.Marshal(string(outputEffort))
+			if err != nil {
+				return fmt.Errorf("failed to marshal Claude output_config effort: %w", err)
+			}
+			outputConfig["effort"] = encodedEffort
 		} else {
 			delete(outputConfig, "effort")
 		}

@@ -32,3 +32,23 @@ func TestNewAPIErrorToClaudeErrorPreservesOpenAITypeWhenCodeIsNil(t *testing.T) 
 	}
 	assert.Equal(t, "invalid_request_error", rawNilErr.ToClaudeError().Type)
 }
+
+func TestNewAPIErrorToClaudeErrorMapsNewAPIErrorByStatus(t *testing.T) {
+	cases := []struct {
+		status int
+		want   string
+	}{
+		{http.StatusBadRequest, "invalid_request_error"},
+		{http.StatusUnauthorized, "authentication_error"},
+		{http.StatusForbidden, "permission_error"},
+		{http.StatusNotFound, "not_found_error"},
+		{http.StatusRequestEntityTooLarge, "request_too_large"},
+		{http.StatusTooManyRequests, "rate_limit_error"},
+		{529, "overloaded_error"},
+		{http.StatusInternalServerError, "api_error"},
+	}
+	for _, tc := range cases {
+		err := NewErrorWithStatusCode(assert.AnError, ErrorCodeInvalidRequest, tc.status)
+		assert.Equal(t, tc.want, err.ToClaudeError().Type, "status %d", tc.status)
+	}
+}

@@ -108,6 +108,7 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	// Additional headers that should not be forwarded by name-matching passthrough rules.
 	"host":            {},
 	"content-length":  {},
+	"content-type":    {},
 	"accept-encoding": {},
 
 	// Do not passthrough credentials by wildcard/regex.
@@ -260,8 +261,13 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 	}
 
 	if passAll || len(passthroughRegex) > 0 {
+		disableImageStream := info != nil && info.ChannelMeta != nil && info.ChannelSetting.DisableImageStream &&
+			(info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits)
 		for name := range c.Request.Header {
 			if shouldSkipPassthroughHeader(name) {
+				continue
+			}
+			if disableImageStream && strings.EqualFold(strings.TrimSpace(name), "accept") {
 				continue
 			}
 			if !passAll {
@@ -276,7 +282,14 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 					continue
 				}
 			}
-			value := strings.TrimSpace(c.Request.Header.Get(name))
+			rawValues := c.Request.Header.Values(name)
+			parts := make([]string, 0, len(rawValues))
+			for _, raw := range rawValues {
+				if trimmed := strings.TrimSpace(raw); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			}
+			value := strings.Join(parts, ",")
 			if value == "" {
 				continue
 			}
@@ -327,7 +340,7 @@ func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Reque
 		return err
 	}
 	if info == nil || req == nil || len(info.RequestPluginHeaders) == 0 {
-		applyHeaderOverrideToRequest(req, headers)
+		applyHeaderOverrideToRequest(info, req, headers)
 		return nil
 	}
 	// The outbound stage refused protected and credential header names; a
@@ -353,7 +366,7 @@ func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Reque
 	for name := range pluginValues {
 		pluginValues[name] = req.Header.Values(name)
 	}
-	applyHeaderOverrideToRequest(req, headers)
+	applyHeaderOverrideToRequest(info, req, headers)
 	var replaced []string
 	for name, values := range pluginValues {
 		if !slices.Equal(values, req.Header.Values(name)) {
@@ -364,17 +377,45 @@ func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Reque
 	return nil
 }
 
-func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]string) {
+func applyHeaderOverrideToRequest(info *common.RelayInfo, req *http.Request, headerOverride map[string]string) {
 	if req == nil {
 		return
 	}
 	for key, value := range headerOverride {
+		if info != nil && info.RelayFormat == types.RelayFormatClaude && strings.EqualFold(key, "anthropic-beta") {
+			if existing := strings.TrimSpace(strings.Join(req.Header.Values("anthropic-beta"), ",")); existing != "" {
+				req.Header.Set("anthropic-beta", mergeCommaHeaderValues(existing, value))
+				continue
+			}
+		}
 		req.Header.Set(key, value)
 		// set Host in req
 		if strings.EqualFold(key, "Host") {
 			req.Host = value
 		}
 	}
+}
+
+func mergeCommaHeaderValues(existing, incoming string) string {
+	seen := make(map[string]struct{})
+	merged := make([]string, 0, 8)
+	appendTokens := func(raw string) {
+		for _, token := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(token)
+			if trimmed == "" {
+				continue
+			}
+			lower := strings.ToLower(trimmed)
+			if _, exists := seen[lower]; exists {
+				continue
+			}
+			seen[lower] = struct{}{}
+			merged = append(merged, trimmed)
+		}
+	}
+	appendTokens(existing)
+	appendTokens(incoming)
+	return strings.Join(merged, ",")
 }
 
 // RequestSigner is an adaptor that signs every upstream request it sends.

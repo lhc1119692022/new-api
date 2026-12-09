@@ -15,6 +15,44 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// StripReasoningModelSuffix normalizes host-private reasoning suffixes and
+// @modifiers from the origin/mapped model names for utility endpoints (such as
+// token counting) without running request plugins or rewriting body params.
+func StripReasoningModelSuffix(info *relaycommon.RelayInfo, outbound ...dto.Request) error {
+	if info == nil {
+		return nil
+	}
+	opts := info.ConvOptions()
+	origin := info.GetOriginModelName()
+	upstream := ""
+	if info.ChannelMeta != nil {
+		upstream = info.UpstreamModelName
+	}
+	originParsed, err := parseRequestModelName(origin, opts)
+	if err != nil {
+		return reasoning.AsClientError(err)
+	}
+	selected := originParsed
+	if upstream != "" && upstream != origin {
+		upstreamParsed, err := parseRequestModelName(upstream, opts)
+		if err != nil {
+			return reasoning.AsClientError(err)
+		}
+		selected, _ = overlayMappedModelModifiers(selected, upstreamParsed, nil)
+	}
+	if selected.base != "" {
+		if info.ChannelMeta != nil {
+			info.UpstreamModelName = selected.base
+		}
+		for _, req := range outbound {
+			if req != nil {
+				req.SetModelName(selected.base)
+			}
+		}
+	}
+	return nil
+}
+
 // ApplyReasoningModelSuffix parses host-private reasoning suffixes from the
 // origin and mapped model names, attaches the resulting intent to RelayInfo,
 // and normalizes UpstreamModelName to the unsuffixed base. Optional outbound

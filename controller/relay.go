@@ -497,7 +497,20 @@ func CountGeminiTokens(c *gin.Context) {
 		return
 	}
 
-	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+	countMeta := request.GetTokenCountMeta()
+	if len(request.Contents) == 0 && len(request.Requests) == 0 {
+		rawInner := request.Extra["generateContentRequest"]
+		if len(rawInner) == 0 {
+			rawInner = request.Extra["generate_content_request"]
+		}
+		if len(rawInner) > 0 {
+			var inner dto.GeminiChatRequest
+			if unmarshalErr := common.Unmarshal(rawInner, &inner); unmarshalErr == nil {
+				countMeta = inner.GetTokenCountMeta()
+			}
+		}
+	}
+	inputTokens, err := service.CountRequestToken(c, countMeta, info)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{

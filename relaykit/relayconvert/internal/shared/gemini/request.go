@@ -237,6 +237,9 @@ func ApplyThinkingConfig(ctx context.Context, geminiRequest *dto.GeminiChatReque
 		return err
 	}
 	convdiag.Add(ctx, rendered.Diagnostics...)
+	if prev := geminiRequest.GenerationConfig.ThinkingConfig; prev != nil && len(prev.Extra) > 0 && rendered.Config != nil && len(rendered.Config.Extra) == 0 {
+		rendered.Config.Extra = prev.Extra
+	}
 	geminiRequest.GenerationConfig.ThinkingConfig = rendered.Config
 	if info != nil && rendered.EffectiveEffort != "" {
 		info.SetReasoningEffort(string(rendered.EffectiveEffort))

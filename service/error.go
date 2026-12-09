@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,16 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	}
 
 	err = common.Unmarshal(responseBody, &errResponse)
+	if err != nil {
+		trimmed := bytes.TrimSpace(responseBody)
+		if len(trimmed) > 0 && trimmed[0] == '[' {
+			var errList []dto.GeneralErrorResponse
+			if listErr := common.Unmarshal(trimmed, &errList); listErr == nil && len(errList) > 0 {
+				errResponse = errList[0]
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		if showBodyWhenFail {
 			newApiErr.Err = buildErrWithBody("")

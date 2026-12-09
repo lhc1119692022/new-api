@@ -88,21 +88,139 @@ func (r GeminiChatRequest) MarshalJSON() ([]byte, error) {
 }
 
 type ToolConfig struct {
-	FunctionCallingConfig            *FunctionCallingConfig `json:"functionCallingConfig,omitempty"`
-	RetrievalConfig                  *RetrievalConfig       `json:"retrievalConfig,omitempty"`
-	IncludeServerSideToolInvocations *bool                  `json:"includeServerSideToolInvocations,omitempty"`
+	FunctionCallingConfig            *FunctionCallingConfig     `json:"functionCallingConfig,omitempty"`
+	RetrievalConfig                  *RetrievalConfig           `json:"retrievalConfig,omitempty"`
+	IncludeServerSideToolInvocations *bool                      `json:"includeServerSideToolInvocations,omitempty"`
+	Extra                            map[string]json.RawMessage `json:"-"`
+}
+
+func (t *ToolConfig) UnmarshalJSON(data []byte) error {
+	type Alias ToolConfig
+	aux := struct {
+		Alias
+		FunctionCallingConfigSnake            *FunctionCallingConfig `json:"function_calling_config,omitempty"`
+		RetrievalConfigSnake                  *RetrievalConfig       `json:"retrieval_config,omitempty"`
+		IncludeServerSideToolInvocationsSnake *bool                  `json:"include_server_side_tool_invocations,omitempty"`
+	}{
+		Alias: Alias(*t),
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*t = ToolConfig(aux.Alias)
+	if aux.FunctionCallingConfigSnake != nil {
+		t.FunctionCallingConfig = aux.FunctionCallingConfigSnake
+	}
+	if aux.RetrievalConfigSnake != nil {
+		t.RetrievalConfig = aux.RetrievalConfigSnake
+	}
+	if aux.IncludeServerSideToolInvocationsSnake != nil {
+		t.IncludeServerSideToolInvocations = aux.IncludeServerSideToolInvocationsSnake
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ToolConfig](),
+		"function_calling_config", "retrieval_config", "include_server_side_tool_invocations")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&t.Extra, extra)
+	return nil
+}
+
+func (t ToolConfig) MarshalJSON() ([]byte, error) {
+	type Alias ToolConfig
+	knownJSON, err := kitutil.Marshal(Alias(t))
+	if err != nil || len(t.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, t.Extra)
 }
 
 type FunctionCallingConfig struct {
-	Mode                        FunctionCallingConfigMode `json:"mode,omitempty"`
-	AllowedFunctionNames        []string                  `json:"allowedFunctionNames,omitempty"`
-	StreamFunctionCallArguments *bool                     `json:"streamFunctionCallArguments,omitempty"`
+	Mode                        FunctionCallingConfigMode  `json:"mode,omitempty"`
+	AllowedFunctionNames        []string                   `json:"allowedFunctionNames,omitempty"`
+	StreamFunctionCallArguments *bool                      `json:"streamFunctionCallArguments,omitempty"`
+	Extra                       map[string]json.RawMessage `json:"-"`
+}
+
+func (f *FunctionCallingConfig) UnmarshalJSON(data []byte) error {
+	type Alias FunctionCallingConfig
+	aux := struct {
+		Alias
+		AllowedFunctionNamesSnake        []string `json:"allowed_function_names,omitempty"`
+		StreamFunctionCallArgumentsSnake *bool    `json:"stream_function_call_arguments,omitempty"`
+	}{
+		Alias: Alias(*f),
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*f = FunctionCallingConfig(aux.Alias)
+	if len(aux.AllowedFunctionNamesSnake) > 0 {
+		f.AllowedFunctionNames = aux.AllowedFunctionNamesSnake
+	}
+	if aux.StreamFunctionCallArgumentsSnake != nil {
+		f.StreamFunctionCallArguments = aux.StreamFunctionCallArgumentsSnake
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[FunctionCallingConfig](),
+		"allowed_function_names", "stream_function_call_arguments")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&f.Extra, extra)
+	return nil
+}
+
+func (f FunctionCallingConfig) MarshalJSON() ([]byte, error) {
+	type Alias FunctionCallingConfig
+	knownJSON, err := kitutil.Marshal(Alias(f))
+	if err != nil || len(f.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, f.Extra)
 }
 type FunctionCallingConfigMode string
 
 type RetrievalConfig struct {
-	LatLng       *LatLng `json:"latLng,omitempty"`
-	LanguageCode string  `json:"languageCode,omitempty"`
+	LatLng       *LatLng                    `json:"latLng,omitempty"`
+	LanguageCode string                     `json:"languageCode,omitempty"`
+	Extra        map[string]json.RawMessage `json:"-"`
+}
+
+func (r *RetrievalConfig) UnmarshalJSON(data []byte) error {
+	type Alias RetrievalConfig
+	aux := struct {
+		Alias
+		LatLngSnake       *LatLng `json:"lat_lng,omitempty"`
+		LanguageCodeSnake string  `json:"language_code,omitempty"`
+	}{
+		Alias: Alias(*r),
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*r = RetrievalConfig(aux.Alias)
+	if aux.LatLngSnake != nil {
+		r.LatLng = aux.LatLngSnake
+	}
+	if aux.LanguageCodeSnake != "" {
+		r.LanguageCode = aux.LanguageCodeSnake
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[RetrievalConfig](),
+		"lat_lng", "language_code")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r RetrievalConfig) MarshalJSON() ([]byte, error) {
+	type Alias RetrievalConfig
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 type LatLng struct {
@@ -315,8 +433,9 @@ func (c *GeminiThinkingConfig) SetThinkingBudget(budget int) {
 }
 
 type GeminiInlineData struct {
-	MimeType string `json:"mimeType"`
-	Data     string `json:"data"`
+	MimeType string                     `json:"mimeType"`
+	Data     string                     `json:"data"`
+	Extra    map[string]json.RawMessage `json:"-"`
 }
 
 func (d *GeminiInlineData) ToFileSource() types.FileSource {
@@ -347,16 +466,67 @@ func (g *GeminiInlineData) UnmarshalJSON(data []byte) error {
 		g.MimeType = aux.MimeType
 	}
 	// g.Data would be populated by aux.Alias.Data
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiInlineData](), "mime_type")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&g.Extra, extra)
 	return nil
+}
+
+func (g GeminiInlineData) MarshalJSON() ([]byte, error) {
+	type Alias GeminiInlineData
+	knownJSON, err := kitutil.Marshal(Alias(g))
+	if err != nil || len(g.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, g.Extra)
 }
 
 type FunctionCall struct {
 	// ID is optional in the Gemini protocol and identifies the matching function response.
-	ID           string             `json:"id,omitempty"`
-	FunctionName string             `json:"name"`
-	Arguments    any                `json:"args"`
-	PartialArgs  []GeminiPartialArg `json:"partialArgs,omitempty"`
-	WillContinue *bool              `json:"willContinue,omitempty"`
+	ID           string                     `json:"id,omitempty"`
+	FunctionName string                     `json:"name"`
+	Arguments    any                        `json:"args"`
+	PartialArgs  []GeminiPartialArg         `json:"partialArgs,omitempty"`
+	WillContinue *bool                      `json:"willContinue,omitempty"`
+	Extra        map[string]json.RawMessage `json:"-"`
+}
+
+func (f *FunctionCall) UnmarshalJSON(data []byte) error {
+	type Alias FunctionCall
+	aux := struct {
+		Alias
+		PartialArgsSnake  []GeminiPartialArg `json:"partial_args,omitempty"`
+		WillContinueSnake *bool              `json:"will_continue,omitempty"`
+	}{
+		Alias: Alias(*f),
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*f = FunctionCall(aux.Alias)
+	if len(aux.PartialArgsSnake) > 0 {
+		f.PartialArgs = aux.PartialArgsSnake
+	}
+	if aux.WillContinueSnake != nil {
+		f.WillContinue = aux.WillContinueSnake
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[FunctionCall](), "partial_args", "will_continue")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&f.Extra, extra)
+	return nil
+}
+
+func (f FunctionCall) MarshalJSON() ([]byte, error) {
+	type Alias FunctionCall
+	knownJSON, err := kitutil.Marshal(Alias(f))
+	if err != nil || len(f.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, f.Extra)
 }
 
 type GeminiPartialArg struct {
@@ -369,12 +539,45 @@ type GeminiPartialArg struct {
 }
 
 type GeminiFunctionResponse struct {
-	Name         string          `json:"name"`
-	Response     map[string]any  `json:"response"`
-	WillContinue json.RawMessage `json:"willContinue,omitempty"`
-	Scheduling   json.RawMessage `json:"scheduling,omitempty"`
-	Parts        json.RawMessage `json:"parts,omitempty"`
-	ID           json.RawMessage `json:"id,omitempty"`
+	Name         string                     `json:"name"`
+	Response     map[string]any             `json:"response"`
+	WillContinue json.RawMessage            `json:"willContinue,omitempty"`
+	Scheduling   json.RawMessage            `json:"scheduling,omitempty"`
+	Parts        json.RawMessage            `json:"parts,omitempty"`
+	ID           json.RawMessage            `json:"id,omitempty"`
+	Extra        map[string]json.RawMessage `json:"-"`
+}
+
+func (f *GeminiFunctionResponse) UnmarshalJSON(data []byte) error {
+	type Alias GeminiFunctionResponse
+	aux := struct {
+		Alias
+		WillContinueSnake json.RawMessage `json:"will_continue,omitempty"`
+	}{
+		Alias: Alias(*f),
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*f = GeminiFunctionResponse(aux.Alias)
+	if len(aux.WillContinueSnake) > 0 {
+		f.WillContinue = aux.WillContinueSnake
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiFunctionResponse](), "will_continue")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&f.Extra, extra)
+	return nil
+}
+
+func (f GeminiFunctionResponse) MarshalJSON() ([]byte, error) {
+	type Alias GeminiFunctionResponse
+	knownJSON, err := kitutil.Marshal(Alias(f))
+	if err != nil || len(f.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, f.Extra)
 }
 
 type GeminiPartExecutableCode struct {
@@ -388,8 +591,9 @@ type GeminiPartCodeExecutionResult struct {
 }
 
 type GeminiFileData struct {
-	MimeType string `json:"mimeType,omitempty"`
-	FileUri  string `json:"fileUri,omitempty"`
+	MimeType string                     `json:"mimeType,omitempty"`
+	FileUri  string                     `json:"fileUri,omitempty"`
+	Extra    map[string]json.RawMessage `json:"-"`
 }
 
 // UnmarshalJSON accepts both snake_case and camelCase fields for GeminiFileData.
@@ -414,7 +618,21 @@ func (g *GeminiFileData) UnmarshalJSON(data []byte) error {
 		g.FileUri = aux.FileUriSnake
 	}
 
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiFileData](), "mime_type", "file_uri")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&g.Extra, extra)
 	return nil
+}
+
+func (g GeminiFileData) MarshalJSON() ([]byte, error) {
+	type Alias GeminiFileData
+	knownJSON, err := kitutil.Marshal(Alias(g))
+	if err != nil || len(g.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, g.Extra)
 }
 
 type GeminiPart struct {
@@ -442,6 +660,8 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		Alias
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
+		ThoughtSignatureSnake json.RawMessage  `json:"thought_signature,omitempty"`
+		MediaResolutionSnake json.RawMessage   `json:"media_resolution,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
 		ImageMetadataSnake   json.RawMessage   `json:"image_metadata,omitempty"`
 		FileDataSnake        *GeminiFileData   `json:"file_data,omitempty"`
@@ -462,6 +682,12 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	} else if aux.InlineData != nil { // Fallback to camelCase from Alias
 		p.InlineData = aux.InlineData
 	}
+	if len(aux.ThoughtSignatureSnake) > 0 {
+		p.ThoughtSignature = aux.ThoughtSignatureSnake
+	}
+	if len(aux.MediaResolutionSnake) > 0 {
+		p.MediaResolution = aux.MediaResolutionSnake
+	}
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
 	}
@@ -474,7 +700,7 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
 
 	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiPart](),
-		"inline_data", "media_processing", "image_metadata", "file_data")
+		"inline_data", "thought_signature", "media_resolution", "media_processing", "image_metadata", "file_data")
 	if err != nil {
 		return err
 	}
@@ -520,8 +746,31 @@ func (c GeminiChatContent) MarshalJSON() ([]byte, error) {
 }
 
 type GeminiChatSafetySettings struct {
-	Category  string `json:"category"`
-	Threshold string `json:"threshold"`
+	Category  string                     `json:"category"`
+	Threshold string                     `json:"threshold"`
+	Extra     map[string]json.RawMessage `json:"-"`
+}
+
+func (s *GeminiChatSafetySettings) UnmarshalJSON(data []byte) error {
+	type Alias GeminiChatSafetySettings
+	if err := kitutil.Unmarshal(data, (*Alias)(s)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiChatSafetySettings]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&s.Extra, extra)
+	return nil
+}
+
+func (s GeminiChatSafetySettings) MarshalJSON() ([]byte, error) {
+	type Alias GeminiChatSafetySettings
+	knownJSON, err := kitutil.Marshal(Alias(s))
+	if err != nil || len(s.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, s.Extra)
 }
 
 type GeminiChatTool struct {
@@ -774,19 +1023,88 @@ type GeminiPromptTokensDetails struct {
 
 // Imagen related structs
 type GeminiImageRequest struct {
-	Instances  []GeminiImageInstance `json:"instances"`
-	Parameters GeminiImageParameters `json:"parameters"`
+	Instances  []GeminiImageInstance      `json:"instances"`
+	Parameters GeminiImageParameters      `json:"parameters"`
+	Extra      map[string]json.RawMessage `json:"-"`
+}
+
+func (r *GeminiImageRequest) UnmarshalJSON(data []byte) error {
+	type Alias GeminiImageRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiImageRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r GeminiImageRequest) MarshalJSON() ([]byte, error) {
+	type Alias GeminiImageRequest
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 type GeminiImageInstance struct {
-	Prompt string `json:"prompt"`
+	Prompt string                     `json:"prompt"`
+	Extra  map[string]json.RawMessage `json:"-"`
+}
+
+func (i *GeminiImageInstance) UnmarshalJSON(data []byte) error {
+	type Alias GeminiImageInstance
+	if err := kitutil.Unmarshal(data, (*Alias)(i)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiImageInstance]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&i.Extra, extra)
+	return nil
+}
+
+func (i GeminiImageInstance) MarshalJSON() ([]byte, error) {
+	type Alias GeminiImageInstance
+	knownJSON, err := kitutil.Marshal(Alias(i))
+	if err != nil || len(i.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, i.Extra)
 }
 
 type GeminiImageParameters struct {
-	SampleCount      int    `json:"sampleCount,omitempty"`
-	AspectRatio      string `json:"aspectRatio,omitempty"`
-	PersonGeneration string `json:"personGeneration,omitempty"`
-	ImageSize        string `json:"imageSize,omitempty"`
+	SampleCount      int                        `json:"sampleCount,omitempty"`
+	AspectRatio      string                     `json:"aspectRatio,omitempty"`
+	PersonGeneration string                     `json:"personGeneration,omitempty"`
+	ImageSize        string                     `json:"imageSize,omitempty"`
+	Extra            map[string]json.RawMessage `json:"-"`
+}
+
+func (p *GeminiImageParameters) UnmarshalJSON(data []byte) error {
+	type Alias GeminiImageParameters
+	if err := kitutil.Unmarshal(data, (*Alias)(p)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiImageParameters]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&p.Extra, extra)
+	return nil
+}
+
+func (p GeminiImageParameters) MarshalJSON() ([]byte, error) {
+	type Alias GeminiImageParameters
+	knownJSON, err := kitutil.Marshal(Alias(p))
+	if err != nil || len(p.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, p.Extra)
 }
 
 type GeminiImageResponse struct {
@@ -802,11 +1120,48 @@ type GeminiImagePrediction struct {
 
 // Embedding related structs
 type GeminiEmbeddingRequest struct {
-	Model                string            `json:"model,omitempty"`
-	Content              GeminiChatContent `json:"content"`
-	TaskType             string            `json:"taskType,omitempty"`
-	Title                string            `json:"title,omitempty"`
-	OutputDimensionality int               `json:"outputDimensionality,omitempty"`
+	Model                string                     `json:"model,omitempty"`
+	Content              GeminiChatContent          `json:"content"`
+	TaskType             string                     `json:"taskType,omitempty"`
+	Title                string                     `json:"title,omitempty"`
+	OutputDimensionality int                        `json:"outputDimensionality,omitempty"`
+	Extra                map[string]json.RawMessage `json:"-"`
+}
+
+func (r *GeminiEmbeddingRequest) UnmarshalJSON(data []byte) error {
+	type Alias GeminiEmbeddingRequest
+	aux := struct {
+		Alias
+		TaskTypeSnake             string `json:"task_type,omitempty"`
+		OutputDimensionalitySnake int    `json:"output_dimensionality,omitempty"`
+	}{
+		Alias: Alias(*r),
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*r = GeminiEmbeddingRequest(aux.Alias)
+	if aux.TaskTypeSnake != "" {
+		r.TaskType = aux.TaskTypeSnake
+	}
+	if aux.OutputDimensionalitySnake != 0 {
+		r.OutputDimensionality = aux.OutputDimensionalitySnake
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiEmbeddingRequest](), "task_type", "output_dimensionality")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r GeminiEmbeddingRequest) MarshalJSON() ([]byte, error) {
+	type Alias GeminiEmbeddingRequest
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 func (r *GeminiEmbeddingRequest) IsStream(c *http.Request) bool {
@@ -834,7 +1189,30 @@ func (r *GeminiEmbeddingRequest) SetModelName(modelName string) {
 }
 
 type GeminiBatchEmbeddingRequest struct {
-	Requests []*GeminiEmbeddingRequest `json:"requests"`
+	Requests []*GeminiEmbeddingRequest  `json:"requests"`
+	Extra    map[string]json.RawMessage `json:"-"`
+}
+
+func (r *GeminiBatchEmbeddingRequest) UnmarshalJSON(data []byte) error {
+	type Alias GeminiBatchEmbeddingRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiBatchEmbeddingRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r GeminiBatchEmbeddingRequest) MarshalJSON() ([]byte, error) {
+	type Alias GeminiBatchEmbeddingRequest
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 func (r *GeminiBatchEmbeddingRequest) IsStream(c *http.Request) bool {

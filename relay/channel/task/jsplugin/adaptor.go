@@ -216,7 +216,9 @@ func (a *TaskAdaptor) decodeUnpinnedOpenAIVideoRequest(c *gin.Context, info *rel
 			fields[key] = append([]string(nil), values...)
 		}
 		files := make([]map[string]any, 0)
-		for field, headers := range form.File {
+		fileFields := slices.Sorted(maps.Keys(form.File))
+		for _, field := range fileFields {
+			headers := form.File[field]
 			for index, header := range headers {
 				files = append(files, map[string]any{
 					"ref":      pluginruntime.FileReference(field, index),
@@ -472,7 +474,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	value := descriptor.Body
 	if descriptor.BodyText != nil {
 		if !bytes.Contains(descriptor.BodyText, []byte(`"__fileRef":`)) {
-			return bytes.NewReader(descriptor.BodyText), nil
+			body, err := applyTaskSubmitParamOverride(c, info, descriptor.BodyText)
+			if err != nil {
+				return nil, err
+			}
+			return bytes.NewReader(body), nil
 		}
 		// File placeholders resolve only in the decoded value, which writes
 		// the members sorted; uploads carry no client JSON order to keep.
@@ -488,7 +494,24 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
+	body, err = applyTaskSubmitParamOverride(c, info, body)
+	if err != nil {
+		return nil, err
+	}
 	return bytes.NewReader(body), nil
+}
+
+func applyTaskSubmitParamOverride(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, error) {
+	if info == nil || len(info.ParamOverride) == 0 || len(body) == 0 {
+		return body, nil
+	}
+	// Image protocol requests already applied channel ParamOverride before decode.
+	if c != nil {
+		if effective, exists := c.Get(pluginruntime.ContextKeyEffectiveImageRequest); exists && effective != nil {
+			return body, nil
+		}
+	}
+	return relaycommon.ApplyParamOverrideWithRelayInfo(body, info)
 }
 
 func maxInlineFileBytes() int64 {
@@ -1682,7 +1705,9 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 			if strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") {
 				if form, err := common.ParseMultipartFormReusable(c); err == nil {
 					defer form.RemoveAll()
-					for field, headers := range form.File {
+					fileFields := slices.Sorted(maps.Keys(form.File))
+					for _, field := range fileFields {
+						headers := form.File[field]
 						for index, header := range headers {
 							files = append(files, map[string]any{"ref": pluginruntime.FileReference(field, index), "field": field, "filename": header.Filename, "mimeType": header.Header.Get("Content-Type"), "size": header.Size})
 						}
@@ -2102,3 +2127,19 @@ var _ channel.TaskContentRequestProvider = (*TaskAdaptor)(nil)
 var _ channel.TaskUsageFactsProvider = (*TaskAdaptor)(nil)
 var _ channel.TaskValidatedBillingProvider = (*TaskAdaptor)(nil)
 var _ channel.TaskValidatedUsageFactsProvider = (*TaskAdaptor)(nil)
+
+func (a *TaskAdaptor) TaskBatchGroupKey(task *model.Task) string {
+	if a == nil || a.plugin == nil || task == nil {
+		return ""
+	}
+	if a.plugin.Meta.Key == "sunoapi" {
+		modelName := strings.TrimSpace(strings.ToLower(task.Properties.UpstreamModelName))
+		if modelName == "" {
+			modelName = strings.TrimSpace(strings.ToLower(task.Properties.OriginModelName))
+		}
+		if modelName != "" && modelName != "suno_music" && modelName != "suno_lyrics" {
+			return task.GetUpstreamTaskID()
+		}
+	}
+	return ""
+}

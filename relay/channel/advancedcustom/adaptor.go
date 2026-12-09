@@ -538,6 +538,11 @@ func buildRouteURL(route dto.AdvancedCustomRoute, converter string, info *relayc
 	if shouldUseGeminiStreamURL(converter, info) {
 		useGeminiStreamGenerateContentURL(parsedURL)
 	}
+	if shouldApplyClaudeHeaders(converter, info) && info != nil && (info.IsClaudeBetaQuery || info.ChannelOtherSettings.ClaudeBetaQuery) {
+		query := parsedURL.Query()
+		query.Set("beta", "true")
+		parsedURL.RawQuery = query.Encode()
+	}
 	if info != nil && info.RelayMode == relayconstant.RelayModeRealtime {
 		switch parsedURL.Scheme {
 		case "https":

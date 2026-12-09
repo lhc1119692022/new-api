@@ -47,6 +47,16 @@ function isCustomSunoModel(model) {
   return Boolean(normalized) && normalized !== "suno_music" && normalized !== "suno_lyrics";
 }
 
+function isResponsesSunoModel(model) {
+  const normalized = trimmed(model).toLowerCase();
+  return (
+    normalized === "suno_music" ||
+    normalized === "suno_lyrics" ||
+    normalized.includes("suno") ||
+    normalized.startsWith("chirp-")
+  );
+}
+
 function isSuccessCode(code) {
   return code === "success" || code === 0 || code === "0" || code === 200 || code === "200" || code === true;
 }
@@ -370,14 +380,14 @@ function responseContent(ctx, task) {
     declared === "suno_lyrics" ||
     (declared !== "suno_music" &&
       !songs.some(function (song) {
-        return song && trimmed(song.audio_url);
+        return song && songAudioUrl(song);
       }));
   if (lyricsMode) {
     return [{ type: "output_text", text: lyrics.join("\n\n") || "Lyrics generation completed.", annotations: [], logprobs: [] }];
   }
   const content = [{ type: "output_text", text: lyrics.join("\n\n") || "Music generation completed.", annotations: [], logprobs: [] }];
   for (const song of songs) {
-    if (!song || !trimmed(song.audio_url)) continue;
+    if (!song || !songAudioUrl(song)) continue;
     const key = artifactKey("audio", song);
     const artifact = ctx && ctx.artifacts && ctx.artifacts[key];
     const url = trimmed(artifact && artifact.url);
@@ -402,7 +412,9 @@ export const protocols = {
       const req = ctx.body.value;
       if (!req || typeof req !== "object" || Array.isArray(req)) throw new Error("request body must be an object");
       const declared = trimmed(ctx.upstreamModel || ctx.model).toLowerCase();
-      if (declared !== "suno_music" && declared !== "suno_lyrics") throw new Error("model must be suno_music or suno_lyrics");
+      if (!isResponsesSunoModel(declared)) {
+        throw new Error("model must be suno_music or suno_lyrics");
+      }
       if (req.input !== undefined && typeof req.input !== "string" && !Array.isArray(req.input)) throw new Error("input must be a string or array");
       if (req.metadata !== undefined && (!req.metadata || typeof req.metadata !== "object" || Array.isArray(req.metadata)))
         throw new Error("metadata must be an object");

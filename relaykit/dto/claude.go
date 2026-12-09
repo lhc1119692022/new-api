@@ -49,6 +49,75 @@ type ClaudeMediaMessage struct {
 	Input     any    `json:"input,omitempty"`
 	Content   any    `json:"content,omitempty"`
 	ToolUseId string `json:"tool_use_id,omitempty"`
+
+	// SourceString holds a string-typed "source" field (e.g. Anthropic search_result blocks).
+	SourceString string                     `json:"-"`
+	Extra        map[string]json.RawMessage `json:"-"`
+}
+
+func (c *ClaudeMediaMessage) UnmarshalJSON(data []byte) error {
+	var rawFields map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &rawFields); err != nil {
+		return err
+	}
+
+	var sourceString string
+	hasStringSource := false
+	decodeData := data
+	if rawSource, ok := rawFields["source"]; ok && kitutil.GetJsonType(rawSource) == "string" {
+		if err := kitutil.Unmarshal(rawSource, &sourceString); err != nil {
+			return err
+		}
+		hasStringSource = true
+		filtered := maps.Clone(rawFields)
+		delete(filtered, "source")
+		var err error
+		decodeData, err = kitutil.Marshal(filtered)
+		if err != nil {
+			return err
+		}
+	}
+
+	type Alias ClaudeMediaMessage
+	var decoded Alias
+	if err := kitutil.Unmarshal(decodeData, &decoded); err != nil {
+		return err
+	}
+	*c = ClaudeMediaMessage(decoded)
+	if hasStringSource {
+		c.Source = nil
+		c.SourceString = sourceString
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ClaudeMediaMessage]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
+	return nil
+}
+
+func (c ClaudeMediaMessage) MarshalJSON() ([]byte, error) {
+	type Alias ClaudeMediaMessage
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil {
+		return nil, err
+	}
+	if c.Source == nil && c.SourceString != "" {
+		encodedSource, err := kitutil.Marshal(c.SourceString)
+		if err != nil {
+			return nil, err
+		}
+		merged := make(map[string]json.RawMessage, len(c.Extra)+1)
+		for key, val := range c.Extra {
+			merged[key] = val
+		}
+		merged["source"] = encodedSource
+		return mergeExtraJSONFields(knownJSON, merged)
+	}
+	if len(c.Extra) == 0 {
+		return knownJSON, nil
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 func (c *ClaudeMediaMessage) SetText(s string) {
@@ -128,10 +197,33 @@ func (m *ClaudeMediaMessage) ToFileSource() types.FileSource {
 }
 
 type ClaudeMessageSource struct {
-	Type      string `json:"type"`
-	MediaType string `json:"media_type,omitempty"`
-	Data      any    `json:"data,omitempty"`
-	Url       string `json:"url,omitempty"`
+	Type      string                     `json:"type"`
+	MediaType string                     `json:"media_type,omitempty"`
+	Data      any                        `json:"data,omitempty"`
+	Url       string                     `json:"url,omitempty"`
+	Extra     map[string]json.RawMessage `json:"-"`
+}
+
+func (s *ClaudeMessageSource) UnmarshalJSON(data []byte) error {
+	type Alias ClaudeMessageSource
+	if err := kitutil.Unmarshal(data, (*Alias)(s)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ClaudeMessageSource]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&s.Extra, extra)
+	return nil
+}
+
+func (s ClaudeMessageSource) MarshalJSON() ([]byte, error) {
+	type Alias ClaudeMessageSource
+	knownJSON, err := kitutil.Marshal(Alias(s))
+	if err != nil || len(s.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, s.Extra)
 }
 
 type ClaudeMessage struct {
@@ -244,9 +336,32 @@ type ClaudeWebSearchUserLocation struct {
 }
 
 type ClaudeToolChoice struct {
-	Type                   string `json:"type"`
-	Name                   string `json:"name,omitempty"`
-	DisableParallelToolUse bool   `json:"disable_parallel_tool_use,omitempty"`
+	Type                   string                     `json:"type"`
+	Name                   string                     `json:"name,omitempty"`
+	DisableParallelToolUse bool                       `json:"disable_parallel_tool_use,omitempty"`
+	Extra                  map[string]json.RawMessage `json:"-"`
+}
+
+func (c *ClaudeToolChoice) UnmarshalJSON(data []byte) error {
+	type Alias ClaudeToolChoice
+	if err := kitutil.Unmarshal(data, (*Alias)(c)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ClaudeToolChoice]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
+	return nil
+}
+
+func (c ClaudeToolChoice) MarshalJSON() ([]byte, error) {
+	type Alias ClaudeToolChoice
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil || len(c.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 type ClaudeRequest struct {

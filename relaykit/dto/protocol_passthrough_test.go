@@ -154,3 +154,153 @@ func TestOpenAIAndImageRequestExtraFieldsRoundTrip(t *testing.T) {
 		assert.JSONEq(t, raw, string(encoded))
 	})
 }
+
+func TestClaudeMediaMessageStringSourceAndNestedExtras(t *testing.T) {
+	raw := `{
+		"type":"search_result",
+		"source":"https://example.com/doc",
+		"title":"Example Doc",
+		"citations":{"enabled":true},
+		"content":[{"type":"text","text":"snippet"}],
+		"custom_block_flag":7
+	}`
+	var block ClaudeMediaMessage
+	require.NoError(t, kitutil.Unmarshal([]byte(raw), &block))
+	assert.Nil(t, block.Source)
+	assert.Equal(t, "https://example.com/doc", block.SourceString)
+
+	encoded, err := kitutil.Marshal(block)
+	require.NoError(t, err)
+	assert.JSONEq(t, raw, string(encoded))
+
+	rawObjSource := `{
+		"type":"document",
+		"source":{"type":"file","file_id":"file_123","custom_src":"ok"}
+	}`
+	var docBlock ClaudeMediaMessage
+	require.NoError(t, kitutil.Unmarshal([]byte(rawObjSource), &docBlock))
+	require.NotNil(t, docBlock.Source)
+	assert.Equal(t, "file", docBlock.Source.Type)
+	encodedDoc, err := kitutil.Marshal(docBlock)
+	require.NoError(t, err)
+	assert.JSONEq(t, rawObjSource, string(encodedDoc))
+
+	rawToolChoice := `{"type":"tool","name":"lookup","disable_parallel_tool_use":true,"future_choice_flag":"yes"}`
+	var tc ClaudeToolChoice
+	require.NoError(t, kitutil.Unmarshal([]byte(rawToolChoice), &tc))
+	encodedTC, err := kitutil.Marshal(tc)
+	require.NoError(t, err)
+	assert.JSONEq(t, rawToolChoice, string(encodedTC))
+}
+
+func TestOpenAINonFunctionToolsAndNestedExtras(t *testing.T) {
+	raw := `{
+		"model":"gpt-6-astra",
+		"messages":[{"role":"user","content":"hi"}],
+		"tools":[
+			{"type":"custom","custom":{"name":"code_exec","format":{"type":"text"}},"defer_loading":true},
+			{"type":"$builtin_function","builtin_name":"web_search"},
+			{"type":"function","function":{"name":"lookup","parameters":{"type":"object"},"cache_control":{"type":"ephemeral"}}}
+		],
+		"response_format":{"type":"json_schema","json_schema":{"name":"out"},"custom_rf":1},
+		"stream_options":{"include_usage":true,"continuous_usage_stats":true},
+		"web_search_options":{"search_context_size":"high","custom_ws":"v"}
+	}`
+	var req GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(raw), &req))
+	encoded, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+
+	var out map[string]json.RawMessage
+	require.NoError(t, kitutil.Unmarshal(encoded, &out))
+	var tools []map[string]json.RawMessage
+	require.NoError(t, kitutil.Unmarshal(out["tools"], &tools))
+	require.Len(t, tools, 3)
+	assert.NotContains(t, tools[0], "function")
+	assert.JSONEq(t, `true`, string(tools[0]["defer_loading"]))
+	assert.NotContains(t, tools[1], "function")
+	assert.JSONEq(t, `"web_search"`, string(tools[1]["builtin_name"]))
+	assert.Contains(t, tools[2], "function")
+	assert.JSONEq(t, raw, string(encoded))
+}
+
+func TestEmbeddingRerankAudioExtraRoundTrip(t *testing.T) {
+	embRaw := `{"model":"text-embedding-3-large","input":"hello","truncate":"END"}`
+	var emb EmbeddingRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(embRaw), &emb))
+	embEncoded, err := kitutil.Marshal(emb)
+	require.NoError(t, err)
+	assert.JSONEq(t, embRaw, string(embEncoded))
+
+	rerankRaw := `{"model":"bge-reranker","query":"q","documents":["a","b"],"raw_scores":true}`
+	var rerank RerankRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(rerankRaw), &rerank))
+	rerankEncoded, err := kitutil.Marshal(rerank)
+	require.NoError(t, err)
+	assert.JSONEq(t, rerankRaw, string(rerankEncoded))
+
+	audioRaw := `{"model":"gpt-4o-mini-tts","input":"hi","voice":"alloy","stream":true,"custom_audio":"ok"}`
+	var audio AudioRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(audioRaw), &audio))
+	assert.True(t, audio.IsStream(nil))
+	audioEncoded, err := kitutil.Marshal(audio)
+	require.NoError(t, err)
+	assert.JSONEq(t, audioRaw, string(audioEncoded))
+}
+
+func TestGeminiNestedStructsAndPartAliasesRoundTrip(t *testing.T) {
+	raw := `{
+		"contents":[{
+			"role":"user",
+			"parts":[
+				{
+					"inline_data":{"mime_type":"image/png","data":"AQID","custom_inline":1},
+					"image_metadata":{"referenceType":"MASK"},
+					"media_resolution":{"level":"MEDIA_RESOLUTION_HIGH"},
+					"thought_signature":"c2ln"
+				},
+				{
+					"file_data":{"mime_type":"image/png","file_uri":"gs://b/a.png","custom_file":"x"}
+				},
+				{
+					"functionCall":{"name":"fn","args":{},"custom_fc":2}
+				},
+				{
+					"functionResponse":{"name":"fn","response":{"ok":true},"custom_fr":3}
+				}
+			]
+		}],
+		"safetySettings":[{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE","method":"PROBABILITY"}],
+		"tool_config":{
+			"function_calling_config":{"mode":"ANY","allowed_function_names":["fn"],"custom_fcc":true},
+			"retrieval_config":{"language_code":"en-US","custom_rc":4},
+			"custom_tc":"keep"
+		}
+	}`
+	var req GeminiChatRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(raw), &req))
+	require.Len(t, req.Contents, 1)
+	require.Len(t, req.Contents[0].Parts, 4)
+	assert.JSONEq(t, `{"referenceType":"MASK"}`, string(req.Contents[0].Parts[0].ImageMetadata))
+	assert.JSONEq(t, `{"level":"MEDIA_RESOLUTION_HIGH"}`, string(req.Contents[0].Parts[0].MediaResolution))
+	assert.JSONEq(t, `"c2ln"`, string(req.Contents[0].Parts[0].ThoughtSignature))
+	require.NotNil(t, req.ToolConfig)
+	require.NotNil(t, req.ToolConfig.FunctionCallingConfig)
+	assert.Equal(t, []string{"fn"}, req.ToolConfig.FunctionCallingConfig.AllowedFunctionNames)
+
+	encoded, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	var out map[string]json.RawMessage
+	require.NoError(t, kitutil.Unmarshal(encoded, &out))
+	assert.Contains(t, string(out["safetySettings"]), `"method":"PROBABILITY"`)
+	assert.Contains(t, string(out["toolConfig"]), `"custom_tc":"keep"`)
+	assert.Contains(t, string(out["toolConfig"]), `"custom_fcc":true`)
+	assert.Contains(t, string(out["toolConfig"]), `"custom_rc":4`)
+	assert.Contains(t, string(out["contents"]), `"imageMetadata":{"referenceType":"MASK"}`)
+	assert.Contains(t, string(out["contents"]), `"custom_inline":1`)
+	assert.Contains(t, string(out["contents"]), `"custom_file":"x"`)
+	assert.Contains(t, string(out["contents"]), `"custom_fc":2`)
+	assert.Contains(t, string(out["contents"]), `"custom_fr":3`)
+	assert.NotContains(t, string(out["contents"]), `"thought_signature"`)
+	assert.NotContains(t, string(out["contents"]), `"media_resolution"`)
+}

@@ -288,6 +288,47 @@ func ReasoningEffortFromJSON(format types.RelayFormat, data []byte) (string, boo
 		if budget := ojson.GetBytes(data, "reasoning.max_tokens"); budget.Exists() {
 			return reasoningEffortFromBudgetValue(budget)
 		}
+		if enableThinking := ojson.GetBytes(data, "enable_thinking"); enableThinking.Exists() {
+			if enableThinking.Type == ojson.False {
+				return string(kitreasoning.EffortNone), true
+			}
+			if enableThinking.Type == ojson.True {
+				if budget := ojson.GetBytes(data, "thinking_budget"); budget.Exists() {
+					return reasoningEffortFromBudgetValue(budget)
+				}
+				return string(kitreasoning.EffortHigh), true
+			}
+			return "", true
+		}
+		if thinkingType, hasThinkingType := firstStringValue(data, "thinking.type"); hasThinkingType {
+			switch thinkingType {
+			case "disabled":
+				return string(kitreasoning.EffortNone), true
+			case "enabled", "auto":
+				if budget := ojson.GetBytes(data, "thinking.budget_tokens"); budget.Exists() {
+					return reasoningEffortFromBudgetValue(budget)
+				}
+				return string(kitreasoning.EffortHigh), true
+			default:
+				return "", true
+			}
+		}
+		for _, path := range []string{"chat_template_kwargs.thinking", "chat_template_kwargs.enable_thinking"} {
+			if flag := ojson.GetBytes(data, path); flag.Exists() {
+				if flag.Type == ojson.False {
+					return string(kitreasoning.EffortNone), true
+				}
+				if flag.Type == ojson.True {
+					return string(kitreasoning.EffortHigh), true
+				}
+				return "", true
+			}
+		}
+		for _, path := range []string{"thinking_budget", "thinking_token_budget"} {
+			if budget := ojson.GetBytes(data, path); budget.Exists() {
+				return reasoningEffortFromBudgetValue(budget)
+			}
+		}
 		return "", false
 	case types.RelayFormatOpenAIResponses:
 		return firstStringValue(data, "reasoning.effort")
@@ -296,7 +337,7 @@ func ReasoningEffortFromJSON(format types.RelayFormat, data []byte) (string, boo
 			return effort, true
 		}
 		thinkingType, hasThinkingType := firstStringValue(data, "thinking.type")
-		if thinkingType == "disabled" {
+		if thinkingType == "disabled" || thinkingType == "between_tools" {
 			return string(kitreasoning.EffortNone), true
 		}
 		if budget := ojson.GetBytes(data, "thinking.budget_tokens"); budget.Exists() {

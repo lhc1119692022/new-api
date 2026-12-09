@@ -14,8 +14,31 @@ import (
 )
 
 type ResponseFormat struct {
-	Type       string          `json:"type,omitempty"`
-	JsonSchema json.RawMessage `json:"json_schema,omitempty"`
+	Type       string                     `json:"type,omitempty"`
+	JsonSchema json.RawMessage            `json:"json_schema,omitempty"`
+	Extra      map[string]json.RawMessage `json:"-"`
+}
+
+func (r *ResponseFormat) UnmarshalJSON(data []byte) error {
+	type Alias ResponseFormat
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ResponseFormat]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r ResponseFormat) MarshalJSON() ([]byte, error) {
+	type Alias ResponseFormat
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 type FormatJsonSchema struct {
@@ -445,6 +468,7 @@ type ToolCallRequest struct {
 	Type     string          `json:"type"`
 	Function FunctionRequest `json:"function"`
 	Custom   json.RawMessage `json:"custom,omitempty"`
+	Extra    map[string]json.RawMessage `json:"-"`
 	// Native is a complete vendor tool object sent instead of the fields
 	// above. Function has no omitempty, so a non-function tool would
 	// otherwise carry "function":{"name":""}, which vendor schemas with
@@ -452,12 +476,43 @@ type ToolCallRequest struct {
 	Native json.RawMessage `json:"-"`
 }
 
+func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
+	type Alias ToolCallRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(t)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ToolCallRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&t.Extra, extra)
+	return nil
+}
+
 func (t ToolCallRequest) MarshalJSON() ([]byte, error) {
 	if len(t.Native) > 0 {
 		return t.Native, nil
 	}
-	type Alias ToolCallRequest
-	return kitutil.Marshal((*Alias)(&t))
+	var knownJSON []byte
+	var err error
+	if t.Type != "" && t.Type != "function" && t.Function.isEmpty() {
+		knownJSON, err = kitutil.Marshal(struct {
+			ID     string          `json:"id,omitempty"`
+			Type   string          `json:"type"`
+			Custom json.RawMessage `json:"custom,omitempty"`
+		}{
+			ID:     t.ID,
+			Type:   t.Type,
+			Custom: t.Custom,
+		})
+	} else {
+		type Alias ToolCallRequest
+		knownJSON, err = kitutil.Marshal((*Alias)(&t))
+	}
+	if err != nil || len(t.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, t.Extra)
 }
 
 type FunctionRequest struct {
@@ -465,9 +520,14 @@ type FunctionRequest struct {
 	Name        string `json:"name"`
 	// Parameters keeps the client's schema bytes: upstreams generate
 	// arguments in schema property order, and a decoded map would sort it.
-	Parameters json.RawMessage `json:"parameters,omitempty"`
-	Arguments  string          `json:"arguments,omitempty"`
-	Strict     *bool           `json:"strict,omitempty"`
+	Parameters json.RawMessage            `json:"parameters,omitempty"`
+	Arguments  string                     `json:"arguments,omitempty"`
+	Strict     *bool                      `json:"strict,omitempty"`
+	Extra      map[string]json.RawMessage `json:"-"`
+}
+
+func (f FunctionRequest) isEmpty() bool {
+	return f.Name == "" && f.Description == "" && len(f.Parameters) == 0 && f.Arguments == "" && f.Strict == nil && len(f.Extra) == 0
 }
 
 // UnmarshalJSON leaves a null parameters value out, as the former decoded
@@ -482,7 +542,21 @@ func (f *FunctionRequest) UnmarshalJSON(data []byte) error {
 		fields.Parameters = nil
 	}
 	*f = FunctionRequest(fields)
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[FunctionRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&f.Extra, extra)
 	return nil
+}
+
+func (f FunctionRequest) MarshalJSON() ([]byte, error) {
+	type Alias FunctionRequest
+	knownJSON, err := kitutil.Marshal(Alias(f))
+	if err != nil || len(f.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, f.Extra)
 }
 
 type StreamOptions struct {
@@ -493,6 +567,29 @@ type StreamOptions struct {
 	// ContinuousUsageStats is a vLLM stream_options extension that emits
 	// usage on intermediate chunks. Optional so an explicit false is kept.
 	// ContinuousUsageStats *bool `json:"continuous_usage_stats,omitempty"`
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (s *StreamOptions) UnmarshalJSON(data []byte) error {
+	type Alias StreamOptions
+	if err := kitutil.Unmarshal(data, (*Alias)(s)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[StreamOptions]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&s.Extra, extra)
+	return nil
+}
+
+func (s StreamOptions) MarshalJSON() ([]byte, error) {
+	type Alias StreamOptions
+	knownJSON, err := kitutil.Marshal(Alias(s))
+	if err != nil || len(s.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, s.Extra)
 }
 
 func (r *GeneralOpenAIRequest) GetMaxTokens() uint {
@@ -1106,8 +1203,31 @@ func (m *Message) ParseContent() []MediaContent {
 }*/
 
 type WebSearchOptions struct {
-	SearchContextSize string          `json:"search_context_size,omitempty"`
-	UserLocation      json.RawMessage `json:"user_location,omitempty"`
+	SearchContextSize string                     `json:"search_context_size,omitempty"`
+	UserLocation      json.RawMessage            `json:"user_location,omitempty"`
+	Extra             map[string]json.RawMessage `json:"-"`
+}
+
+func (w *WebSearchOptions) UnmarshalJSON(data []byte) error {
+	type Alias WebSearchOptions
+	if err := kitutil.Unmarshal(data, (*Alias)(w)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[WebSearchOptions]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&w.Extra, extra)
+	return nil
+}
+
+func (w WebSearchOptions) MarshalJSON() ([]byte, error) {
+	type Alias WebSearchOptions
+	knownJSON, err := kitutil.Marshal(Alias(w))
+	if err != nil || len(w.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, w.Extra)
 }
 
 // https://platform.openai.com/docs/api-reference/responses/create
