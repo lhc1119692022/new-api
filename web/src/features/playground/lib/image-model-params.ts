@@ -1448,7 +1448,7 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     defaultQuality: 'auto',
     maxImageCount: 1,
     imageCountPresets: [],
-    outputFormats: [],
+    outputFormats: ['png', 'jpeg'],
     defaultOutputFormat: 'png',
     supportsOutputCompression: false,
     backgroundOptions: ['auto', 'transparent', 'opaque'],
@@ -2346,6 +2346,67 @@ function buildGeminiReferencePart(reference: string): Record<string, unknown> {
   }
 }
 
+function resolveGeminiImageOutputFormat(
+  profile: ImageModelProfile,
+  params: ImageStudioParams,
+  activeTask: GeminiImageTask
+): ImageOutputFormat {
+  if (activeTask === 'generate' && params.background === 'transparent') {
+    return 'png'
+  }
+  if (profile.outputFormats.includes(params.outputFormat)) {
+    return params.outputFormat
+  }
+  return profile.defaultOutputFormat
+}
+
+function buildGeminiImageResponseFormat(format: ImageOutputFormat): {
+  image: { mimeType: 'IMAGE_PNG' | 'IMAGE_JPEG' }
+} {
+  return {
+    image: {
+      mimeType: format === 'jpeg' ? 'IMAGE_JPEG' : 'IMAGE_PNG',
+    },
+  }
+}
+
+function parseGeminiResponseFormatMimeType(
+  rawResponseFormat: unknown
+): ImageOutputFormat | null {
+  if (
+    !rawResponseFormat ||
+    typeof rawResponseFormat !== 'object' ||
+    Array.isArray(rawResponseFormat)
+  ) {
+    return null
+  }
+  const rawImage = (rawResponseFormat as Record<string, unknown>).image
+  if (!rawImage || typeof rawImage !== 'object' || Array.isArray(rawImage)) {
+    return null
+  }
+  const imageRecord = rawImage as Record<string, unknown>
+  const rawMime = imageRecord.mimeType ?? imageRecord.mime_type
+  if (typeof rawMime !== 'string') {
+    return null
+  }
+  const normalized = rawMime.trim().toLowerCase()
+  if (
+    normalized === 'image_jpeg' ||
+    normalized === 'image/jpeg' ||
+    normalized === 'jpeg'
+  ) {
+    return 'jpeg'
+  }
+  if (
+    normalized === 'image_png' ||
+    normalized === 'image/png' ||
+    normalized === 'png'
+  ) {
+    return 'png'
+  }
+  return null
+}
+
 export function buildImageRequestPayload(options: {
   model: string
   prompt: string
@@ -2396,6 +2457,22 @@ export function buildImageRequestPayload(options: {
       const upscaleTier = allowedUpscaleTiers.includes(params.sizeTier)
         ? params.sizeTier
         : allowedUpscaleTiers[0]
+      const upscaleGenerationConfig: Record<string, unknown> = {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          task: 'UPSCALE',
+          imageSize: upscaleTier,
+        },
+      }
+      if (profile.outputFormats.length > 0) {
+        const effectiveFormat = resolveGeminiImageOutputFormat(
+          profile,
+          params,
+          activeTask
+        )
+        upscaleGenerationConfig.responseFormat =
+          buildGeminiImageResponseFormat(effectiveFormat)
+      }
       return {
         contents: [
           {
@@ -2403,13 +2480,7 @@ export function buildImageRequestPayload(options: {
             parts,
           },
         ],
-        generationConfig: {
-          responseModalities: ['IMAGE'],
-          imageConfig: {
-            task: 'UPSCALE',
-            imageSize: upscaleTier,
-          },
-        },
+        generationConfig: upscaleGenerationConfig,
       }
     }
 
@@ -2453,6 +2524,15 @@ export function buildImageRequestPayload(options: {
     const generationConfig: Record<string, unknown> = {
       responseModalities,
       imageConfig,
+    }
+    if (activeTask !== 'svg_layering' && profile.outputFormats.length > 0) {
+      const effectiveFormat = resolveGeminiImageOutputFormat(
+        profile,
+        params,
+        activeTask
+      )
+      generationConfig.responseFormat =
+        buildGeminiImageResponseFormat(effectiveFormat)
     }
 
     const thinkingConfig: Record<string, unknown> = {}
@@ -2995,6 +3075,23 @@ export function syncImageParamsFromJson(
           } else if (!('background' in rawImageConfig)) {
             next.background = profile.defaultBackground
           }
+        }
+      }
+      if (profile.outputFormats.length > 0) {
+        const rawResponseFormat =
+          rawGenConfig.responseFormat ?? rawGenConfig.response_format
+        const parsedFormat =
+          parseGeminiResponseFormatMimeType(rawResponseFormat)
+        if (parsedFormat && profile.outputFormats.includes(parsedFormat)) {
+          next.outputFormat = parsedFormat
+        } else if (
+          rawResponseFormat === undefined ||
+          rawResponseFormat === null
+        ) {
+          next.outputFormat = profile.defaultOutputFormat
+        }
+        if (next.background === 'transparent' && next.outputFormat === 'jpeg') {
+          next.outputFormat = 'png'
         }
       }
       const rawThinking = (rawGenConfig.thinkingConfig ??

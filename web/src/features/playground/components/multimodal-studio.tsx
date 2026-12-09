@@ -62,6 +62,7 @@ import {
   syncImageParamsFromJson,
   usesGeminiNativeImageEndpoint,
   validateImagePixelSize,
+  type GeminiImageTask,
   type ImageBatchPixelEvaluation,
   type ImageStudioParams,
 } from '../lib/image-model-params'
@@ -2496,11 +2497,35 @@ function MediaSession(
   const stageModeBadge = mode === 'video' ? videoStageBadge : imageStageBadge
   let imageStageSpec: string
   if (imageProfile.isGeminiImage) {
+    const geminiTask: GeminiImageTask =
+      useGeminiNative &&
+      imageProfile.geminiImageTaskOptions.includes(imageParams.geminiImageTask)
+        ? imageParams.geminiImageTask
+        : imageProfile.defaultGeminiImageTask
     const ratioDisplay =
       imageParams.aspectRatio === 'auto'
         ? t('Auto')
         : `${imageParams.aspectRatio} · ${formatPixelDisplay(activeImageSize)}`
-    imageStageSpec = [imageParams.sizeTier, ratioDisplay]
+    let effectiveFormat = imageParams.outputFormat
+    if (geminiTask === 'generate' && imageParams.background === 'transparent') {
+      effectiveFormat = 'png'
+    } else if (
+      imageProfile.outputFormats.length > 0 &&
+      !imageProfile.outputFormats.includes(effectiveFormat)
+    ) {
+      effectiveFormat = imageProfile.defaultOutputFormat
+    }
+    const formatDisplay =
+      useGeminiNative &&
+      imageProfile.outputFormats.length > 0 &&
+      geminiTask !== 'svg_layering'
+        ? effectiveFormat.toUpperCase()
+        : null
+    imageStageSpec = [
+      imageParams.sizeTier,
+      geminiTask === 'upscale' ? null : ratioDisplay,
+      formatDisplay,
+    ]
       .filter(Boolean)
       .join(' · ')
   } else if (imageProfile.isXaiImage) {

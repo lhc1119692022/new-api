@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -14,29 +15,73 @@ import (
 
 type AwsClaudeRequest struct {
 	// AnthropicVersion should be "bedrock-2023-05-31"
-	AnthropicVersion  string              `json:"anthropic_version"`
-	AnthropicBeta     json.RawMessage     `json:"anthropic_beta,omitempty"`
-	System            any                 `json:"system,omitempty"`
-	Messages          []dto.ClaudeMessage `json:"messages"`
-	MaxTokens         *uint               `json:"max_tokens,omitempty"`
-	Temperature       *float64            `json:"temperature,omitempty"`
-	TopP              *float64            `json:"top_p,omitempty"`
-	TopK              *int                `json:"top_k,omitempty"`
-	StopSequences     []string            `json:"stop_sequences,omitempty"`
-	Tools             any                 `json:"tools,omitempty"`
-	ToolChoice        any                 `json:"tool_choice,omitempty"`
-	Safeguards        json.RawMessage     `json:"safeguards,omitempty"`
-	ContextManagement json.RawMessage     `json:"context_management,omitempty"`
-	Thinking          *dto.Thinking       `json:"thinking,omitempty"`
-	OutputConfig      json.RawMessage     `json:"output_config,omitempty"`
+	AnthropicVersion  string                     `json:"anthropic_version"`
+	AnthropicBeta     json.RawMessage            `json:"anthropic_beta,omitempty"`
+	System            any                        `json:"system,omitempty"`
+	Messages          []dto.ClaudeMessage        `json:"messages"`
+	MaxTokens         *uint                      `json:"max_tokens,omitempty"`
+	Temperature       *float64                   `json:"temperature,omitempty"`
+	TopP              *float64                   `json:"top_p,omitempty"`
+	TopK              *int                       `json:"top_k,omitempty"`
+	StopSequences     []string                   `json:"stop_sequences,omitempty"`
+	Tools             any                        `json:"tools,omitempty"`
+	ToolChoice        any                        `json:"tool_choice,omitempty"`
+	Safeguards        json.RawMessage            `json:"safeguards,omitempty"`
+	ContextManagement json.RawMessage            `json:"context_management,omitempty"`
+	Thinking          *dto.Thinking              `json:"thinking,omitempty"`
+	OutputConfig      json.RawMessage            `json:"output_config,omitempty"`
+	OutputFormat      json.RawMessage            `json:"output_format,omitempty"`
+	Container         json.RawMessage            `json:"container,omitempty"`
+	McpServers        json.RawMessage            `json:"mcp_servers,omitempty"`
+	Speed             json.RawMessage            `json:"speed,omitempty"`
+	ServiceTier       string                     `json:"service_tier,omitempty"`
+	Extra             map[string]json.RawMessage `json:"-"`
 	//Metadata         json.RawMessage     `json:"metadata,omitempty"`
 }
 
+func (a AwsClaudeRequest) MarshalJSON() ([]byte, error) {
+	type Alias AwsClaudeRequest
+	knownJSON, err := common.Marshal(Alias(a))
+	if err != nil || len(a.Extra) == 0 {
+		return knownJSON, err
+	}
+	merged := make(map[string]json.RawMessage, len(a.Extra)+16)
+	maps.Copy(merged, a.Extra)
+	delete(merged, "model")
+	delete(merged, "stream")
+	delete(merged, "metadata")
+	delete(merged, "cache_control")
+	if err := common.Unmarshal(knownJSON, &merged); err != nil {
+		return nil, err
+	}
+	return common.Marshal(merged)
+}
+
 func formatRequest(requestBody io.Reader, requestHeader http.Header) (*AwsClaudeRequest, error) {
-	var awsClaudeRequest AwsClaudeRequest
-	err := common.DecodeJson(requestBody, &awsClaudeRequest)
+	rawBytes, err := io.ReadAll(requestBody)
 	if err != nil {
 		return nil, err
+	}
+	var awsClaudeRequest AwsClaudeRequest
+	err = common.Unmarshal(rawBytes, &awsClaudeRequest)
+	if err != nil {
+		return nil, err
+	}
+	var rawMap map[string]json.RawMessage
+	if err := common.Unmarshal(rawBytes, &rawMap); err == nil && len(rawMap) > 0 {
+		for _, knownKey := range []string{
+			"anthropic_version", "anthropic_beta", "system", "cache_control",
+			"messages", "max_tokens", "temperature", "top_p", "top_k",
+			"stop_sequences", "tools", "tool_choice", "safeguards",
+			"context_management", "thinking", "output_config", "output_format",
+			"container", "mcp_servers", "speed", "service_tier",
+			"model", "stream", "metadata",
+		} {
+			delete(rawMap, knownKey)
+		}
+		if len(rawMap) > 0 {
+			awsClaudeRequest.Extra = rawMap
+		}
 	}
 	awsClaudeRequest.AnthropicVersion = "bedrock-2023-05-31"
 

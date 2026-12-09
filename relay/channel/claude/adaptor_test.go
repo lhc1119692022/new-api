@@ -10,6 +10,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -330,4 +331,55 @@ func TestConvertGeminiRequestThinkingConfigUsesReasoningIntent(t *testing.T) {
 func TestConvertGeminiRequestNilRequest(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertGeminiRequest(nil, geminiToClaudeInfo(), nil)
 	require.Error(t, err)
+}
+
+func TestConvertClaudeRequestPreservesNativeMissingAndZeroMaxTokens(t *testing.T) {
+	t.Run("missing max_tokens stays nil for native Claude requests", func(t *testing.T) {
+		req := &dto.ClaudeRequest{
+			Model:    "claude-opus-5-5",
+			Messages: []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+		}
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatClaude,
+			OriginModelName: req.Model,
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: req.Model},
+		}
+		out, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, req)
+		require.NoError(t, err)
+		converted := out.(*dto.ClaudeRequest)
+		assert.Nil(t, converted.MaxTokens)
+	})
+
+	t.Run("zero max_tokens is preserved for native Claude requests", func(t *testing.T) {
+		zero := uint(0)
+		req := &dto.ClaudeRequest{
+			Model:     "claude-opus-5-5",
+			MaxTokens: &zero,
+			Messages:  []dto.ClaudeMessage{{Role: "user", Content: "hi"}},
+		}
+		info := &relaycommon.RelayInfo{
+			RelayFormat:     types.RelayFormatClaude,
+			OriginModelName: req.Model,
+			ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: req.Model},
+		}
+		out, err := (&Adaptor{}).ConvertClaudeRequest(nil, info, req)
+		require.NoError(t, err)
+		converted := out.(*dto.ClaudeRequest)
+		require.NotNil(t, converted.MaxTokens)
+		assert.Equal(t, uint(0), *converted.MaxTokens)
+		encoded, err := common.Marshal(converted)
+		require.NoError(t, err)
+		assert.Contains(t, string(encoded), `"max_tokens":0`)
+	})
+}
+
+func TestClaudeAdaptorGetRequestURLCountTokens(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		RequestURLPath:    "/v1/messages/count_tokens?beta=true",
+		IsClaudeBetaQuery: true,
+		ChannelMeta:       &relaycommon.ChannelMeta{ChannelBaseUrl: "https://api.anthropic.com"},
+	}
+	url, err := (&Adaptor{}).GetRequestURL(info)
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.anthropic.com/v1/messages/count_tokens?beta=true", url)
 }

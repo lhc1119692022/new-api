@@ -191,13 +191,15 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		if err := relaycommon.ValidateUpstreamModelForURL(info.UpstreamModelName, false); err != nil {
 			return "", err
 		}
-		if info.IsStream {
+		if strings.HasSuffix(strings.Split(info.RequestURLPath, "?")[0], ":countTokens") {
+			suffix = "countTokens"
+		} else if info.IsStream {
 			suffix = "streamGenerateContent?alt=sse"
 		} else {
 			suffix = "generateContent"
 		}
 
-		if strings.HasPrefix(info.UpstreamModelName, "imagen") {
+		if suffix != "countTokens" && strings.HasPrefix(info.UpstreamModelName, "imagen") {
 			suffix = "predict"
 		}
 		return a.getRequestUrl(info, info.UpstreamModelName, suffix)

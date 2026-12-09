@@ -38,6 +38,37 @@ type OpenAITextResponseChoice struct {
 	FinishReason string `json:"finish_reason"`
 }
 
+func (c OpenAITextResponseChoice) MarshalJSON() ([]byte, error) {
+	return kitutil.Marshal(struct {
+		Index        int     `json:"index"`
+		Message      Message `json:"message"`
+		FinishReason string  `json:"finish_reason"`
+	}{
+		Index:        c.Index,
+		Message:      c.Message,
+		FinishReason: c.FinishReason,
+	})
+}
+
+func (c *OpenAITextResponseChoice) UnmarshalJSON(data []byte) error {
+	aux := struct {
+		Index        int     `json:"index"`
+		Message      Message `json:"message"`
+		FinishReason string  `json:"finish_reason"`
+	}{
+		Index:        c.Index,
+		Message:      c.Message,
+		FinishReason: c.FinishReason,
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	c.Index = aux.Index
+	c.Message = aux.Message
+	c.FinishReason = aux.FinishReason
+	return nil
+}
+
 type OpenAITextResponse struct {
 	Id      string                     `json:"id"`
 	Model   string                     `json:"model"`

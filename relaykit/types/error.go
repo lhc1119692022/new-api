@@ -224,9 +224,19 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
+			errType := strings.TrimSpace(openAIError.Type)
+			if errType == "" && openAIError.Code != nil {
+				codeStr := strings.TrimSpace(fmt.Sprintf("%v", openAIError.Code))
+				if codeStr != "" && codeStr != "<nil>" {
+					errType = codeStr
+				}
+			}
+			if errType == "" {
+				errType = "invalid_request_error"
+			}
 			result = ClaudeError{
 				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
+				Type:    errType,
 			}
 		}
 	case ErrorTypeClaudeError:

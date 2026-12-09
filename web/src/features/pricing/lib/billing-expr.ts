@@ -29,6 +29,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import type { BillingUsageSchema } from '../types'
 import {
+  flattenBinary,
   readTokenTierChain,
   readTaskTierChain,
   readTimeTokenPricing,
@@ -39,6 +40,7 @@ import {
   splitExpressionAtTopLevel,
   unwrapExpressionParens,
 } from './billing-expression/structure'
+import type { ExpressionNode } from './billing-expression/types'
 
 // ---------------------------------------------------------------------------
 // Variable registry
@@ -203,6 +205,7 @@ export const SOURCE_HEADER = 'header'
 export const SOURCE_TIME = 'time'
 
 export const MATCH_EQ = 'eq'
+export const MATCH_NE = 'ne'
 export const MATCH_CONTAINS = 'contains'
 export const MATCH_GT = 'gt'
 export const MATCH_GTE = 'gte'
@@ -233,11 +236,14 @@ export const COMMON_TIMEZONES: { value: string; label: string }[] = [
 
 const NUMERIC_LITERAL_REGEX = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 
+export type RequestRuleMatchMode = 'all' | 'any'
+
 export type ParamHeaderCondition = {
   source: 'param' | 'header'
   path: string
   mode: string
   value: string
+  values?: string[]
 }
 
 export type TimeCondition = {
@@ -255,6 +261,7 @@ export type RequestCondition = TimeCondition | ParamHeaderCondition
 export type RequestRuleGroup = {
   conditions: RequestCondition[]
   multiplier: string
+  matchMode?: RequestRuleMatchMode
   conditionText?: string
   matched?: boolean
 }
@@ -368,19 +375,18 @@ function splitTopLevelMultiply(expr: string): string[] {
   return splitExpressionAtTopLevel(expr, '*')
 }
 
-function splitTopLevelAnd(expr: string): string[] {
-  return splitExpressionAtTopLevel(expr, '&&')
+export function splitConditionValues(raw: string): string[] {
+  return raw
+    .split(/[,，]/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
 }
 
-function parseExprLiteral(raw: string): string | null {
-  const text = raw.trim()
-  if (text === 'true' || text === 'false') return text
-  if (NUMERIC_LITERAL_REGEX.test(text)) return text
-  try {
-    return JSON.parse(text) as string
-  } catch {
-    return null
+export function getParamHeaderValues(cond: ParamHeaderCondition): string[] {
+  if (Array.isArray(cond.values) && cond.values.length > 0) {
+    return cond.values.map((item) => String(item))
   }
+  return splitConditionValues(cond.value)
 }
 
 // Time function value domains. Values outside these ranges are invalid for
@@ -402,176 +408,468 @@ function isTimeValueInRange(timeFunc: TimeFunc, text: string): boolean {
   return value >= min && value <= max
 }
 
-function tryParseTimeCondition(expr: string): RequestCondition | null {
-  let m = expr.match(
-    /^(hour|minute|weekday|month|day)\("([^"]+)"\) >= ([\d.eE+-]+) (?:&&|\|\|) \1\("\2"\) < ([\d.eE+-]+)$/
+function extractLiteralText(
+  node: ExpressionNode,
+  source: string
+): { text: string; isString: boolean } | null {
+  if (node.kind === 'literal') {
+    if (typeof node.value === 'string') {
+      return { text: node.value, isString: true }
+    }
+    if (typeof node.value === 'number') {
+      return { text: source.slice(node.start, node.end).trim(), isString: false }
+    }
+    if (typeof node.value === 'boolean') {
+      return { text: String(node.value), isString: false }
+    }
+    return null
+  }
+  if (
+    node.kind === 'unary' &&
+    node.operator === '-' &&
+    node.operand.kind === 'literal' &&
+    typeof node.operand.value === 'number'
+  ) {
+    return {
+      text: `-${source.slice(node.operand.start, node.operand.end).trim()}`,
+      isString: false,
+    }
+  }
+  return null
+}
+
+function extractParamOrHeaderCall(
+  node: ExpressionNode
+): { source: 'param' | 'header'; path: string } | null {
+  if (
+    node.kind === 'call' &&
+    (node.name === 'param' || node.name === 'header') &&
+    node.args.length === 1 &&
+    node.args[0].kind === 'literal' &&
+    typeof node.args[0].value === 'string' &&
+    node.args[0].value.length > 0
+  ) {
+    return { source: node.name, path: node.args[0].value }
+  }
+  return null
+}
+
+function extractTimeCall(
+  node: ExpressionNode
+): { timeFunc: TimeFunc; timezone: string } | null {
+  if (
+    node.kind === 'call' &&
+    isTimeFunc(node.name) &&
+    node.args.length === 1 &&
+    node.args[0].kind === 'literal' &&
+    typeof node.args[0].value === 'string' &&
+    node.args[0].value.length > 0
+  ) {
+    return { timeFunc: node.name, timezone: node.args[0].value }
+  }
+  return null
+}
+
+function tryParseScalarTimeNode(
+  node: ExpressionNode,
+  source: string
+): TimeCondition | null {
+  if (node.kind !== 'binary') return null
+  const opMap: Record<string, string> = {
+    '==': MATCH_EQ,
+    '>=': MATCH_GTE,
+    '<': MATCH_LT,
+  }
+  const mode = opMap[node.operator]
+  if (!mode) return null
+  const call = extractTimeCall(node.left)
+  if (!call) return null
+  const literal = extractLiteralText(node.right, source)
+  if (!literal || literal.isString) return null
+  if (!isTimeValueInRange(call.timeFunc, literal.text)) return null
+  return {
+    source: 'time',
+    timeFunc: call.timeFunc,
+    timezone: call.timezone,
+    mode,
+    value: literal.text,
+    rangeStart: '',
+    rangeEnd: '',
+  }
+}
+
+function mergeTimeRangePair(
+  lower: TimeCondition | null,
+  upper: TimeCondition | null,
+  operator: '&&' | '||',
+  allowAnyOrderOr: boolean
+): TimeCondition | null {
+  if (!lower || !upper) return null
+  if (lower.timeFunc !== upper.timeFunc || lower.timezone !== upper.timezone) {
+    return null
+  }
+  if (lower.mode !== MATCH_GTE || upper.mode !== MATCH_LT) return null
+  if (
+    operator === '||' &&
+    !allowAnyOrderOr &&
+    Number(lower.value) <= Number(upper.value)
+  ) {
+    return null
+  }
+  return {
+    source: 'time',
+    timeFunc: lower.timeFunc,
+    timezone: lower.timezone,
+    mode: MATCH_RANGE,
+    value: '',
+    rangeStart: lower.value,
+    rangeEnd: upper.value,
+  }
+}
+
+function tryParseTimeRangeNode(
+  node: ExpressionNode,
+  source: string,
+  allowAnyOrderOr = true
+): TimeCondition | null {
+  if (
+    node.kind !== 'binary' ||
+    (node.operator !== '&&' && node.operator !== '||')
+  ) {
+    return null
+  }
+  return mergeTimeRangePair(
+    tryParseScalarTimeNode(node.left, source),
+    tryParseScalarTimeNode(node.right, source),
+    node.operator,
+    allowAnyOrderOr
   )
-  if (!m) {
-    m = expr.match(
-      /^\((hour|minute|weekday|month|day)\("([^"]+)"\) >= ([\d.eE+-]+) (?:&&|\|\|) \1\("\2"\) < ([\d.eE+-]+)\)$/
+}
+
+function makeParamHeaderEqCondition(
+  source: 'param' | 'header',
+  path: string,
+  mode: typeof MATCH_EQ | typeof MATCH_NE,
+  text: string
+): ParamHeaderCondition {
+  if (/[,，]/.test(text)) {
+    return { source, path, mode, value: text, values: [text] }
+  }
+  return { source, path, mode, value: text }
+}
+
+function tryParseLeafParamHeaderNode(
+  node: ExpressionNode,
+  source: string
+): ParamHeaderCondition | null {
+  if (
+    node.kind === 'call' &&
+    node.name === 'has' &&
+    node.args.length === 2 &&
+    node.args[1].kind === 'literal' &&
+    typeof node.args[1].value === 'string'
+  ) {
+    const target = extractParamOrHeaderCall(node.args[0])
+    if (!target) return null
+    return {
+      source: target.source,
+      path: target.path,
+      mode: MATCH_CONTAINS,
+      value: node.args[1].value,
+    }
+  }
+
+  if (node.kind !== 'binary') return null
+  const target = extractParamOrHeaderCall(node.left)
+  if (!target) return null
+
+  if (
+    node.operator === '!=' &&
+    target.source === 'header' &&
+    node.right.kind === 'literal' &&
+    node.right.value === ''
+  ) {
+    return { source: 'header', path: target.path, mode: MATCH_EXISTS, value: '' }
+  }
+
+  if (
+    node.operator === '!=' &&
+    target.source === 'param' &&
+    node.right.kind === 'literal' &&
+    node.right.value === null
+  ) {
+    return { source: 'param', path: target.path, mode: MATCH_EXISTS, value: '' }
+  }
+
+  if (node.operator === '==' || node.operator === '!=') {
+    const literal = extractLiteralText(node.right, source)
+    if (!literal) return null
+    const mode = node.operator === '==' ? MATCH_EQ : MATCH_NE
+    return makeParamHeaderEqCondition(
+      target.source,
+      target.path,
+      mode,
+      literal.text
     )
   }
-  if (m) {
-    // Reject invalid bounds at parse time too: an unparseable rule keeps the
-    // editor in raw mode, while a leniently parsed one would be silently
-    // dropped when the visual editor rebuilds the expression.
-    if (
-      !isTimeValueInRange(m[1] as TimeFunc, m[3]) ||
-      !isTimeValueInRange(m[1] as TimeFunc, m[4])
-    ) {
+
+  const numericOpMap: Record<string, string> = {
+    '>': MATCH_GT,
+    '>=': MATCH_GTE,
+    '<': MATCH_LT,
+    '<=': MATCH_LTE,
+  }
+  const numericMode = numericOpMap[node.operator]
+  if (numericMode && target.source === 'param') {
+    const literal = extractLiteralText(node.right, source)
+    if (!literal || literal.isString || !NUMERIC_LITERAL_REGEX.test(literal.text)) {
       return null
     }
     return {
-      source: 'time',
-      timeFunc: m[1] as TimeFunc,
-      timezone: m[2],
-      mode: MATCH_RANGE,
-      value: '',
-      rangeStart: m[3],
-      rangeEnd: m[4],
-    }
-  }
-  m = expr.match(
-    /^(hour|minute|weekday|month|day)\("([^"]+)"\) (==|>=|<) ([\d.eE+-]+)$/
-  )
-  if (m) {
-    if (!isTimeValueInRange(m[1] as TimeFunc, m[4])) return null
-    const opMap: Record<string, string> = {
-      '==': MATCH_EQ,
-      '>=': MATCH_GTE,
-      '<': MATCH_LT,
-    }
-    return {
-      source: 'time',
-      timeFunc: m[1] as TimeFunc,
-      timezone: m[2],
-      mode: opMap[m[3]] || MATCH_EQ,
-      value: m[4],
-      rangeStart: '',
-      rangeEnd: '',
-    }
-  }
-  return null
-}
-
-function tryParseRequestCondition(expr: string): RequestCondition | null {
-  const tc = tryParseTimeCondition(expr)
-  if (tc) return tc
-
-  let m = expr.match(/^header\("([^"]+)"\) != ""$/)
-  if (m) return { source: 'header', path: m[1], mode: MATCH_EXISTS, value: '' }
-
-  m = expr.match(/^param\("([^"]+)"\) != nil$/)
-  if (m) return { source: 'param', path: m[1], mode: MATCH_EXISTS, value: '' }
-
-  m = expr.match(/^has\(header\("([^"]+)"\), ((?:"(?:[^"\\]|\\.)*"))\)$/)
-  if (m) {
-    return {
-      source: 'header',
-      path: m[1],
-      mode: MATCH_CONTAINS,
-      value: JSON.parse(m[2]) as string,
-    }
-  }
-
-  m = expr.match(
-    /^param\("([^"]+)"\) != nil && has\(param\("([^"]+)"\), ((?:"(?:[^"\\]|\\.)*"))\)$/
-  )
-  if (m && m[1] === m[2]) {
-    return {
       source: 'param',
-      path: m[1],
-      mode: MATCH_CONTAINS,
-      value: JSON.parse(m[3]) as string,
-    }
-  }
-
-  m = expr.match(
-    /^param\("([^"]+)"\) != nil && param\("([^"]+)"\) (>|>=|<|<=) ([\d.eE+-]+)$/
-  )
-  if (m && m[1] === m[2]) {
-    const opMap: Record<string, string> = {
-      '>': MATCH_GT,
-      '>=': MATCH_GTE,
-      '<': MATCH_LT,
-      '<=': MATCH_LTE,
-    }
-    return { source: 'param', path: m[1], mode: opMap[m[3]], value: m[4] }
-  }
-
-  m = expr.match(/^(param|header)\("([^"]+)"\) == (.+)$/)
-  if (m) {
-    const parsedValue = parseExprLiteral(m[3])
-    if (parsedValue === null) return null
-    return {
-      source: m[1] as 'param' | 'header',
-      path: m[2],
-      mode: MATCH_EQ,
-      value: String(parsedValue),
+      path: target.path,
+      mode: numericMode,
+      value: literal.text,
     }
   }
 
   return null
 }
 
-function tryParseTimeRangePair(
-  lower: string,
-  upper: string
-): RequestCondition | null {
-  const a = tryParseTimeCondition(lower)
-  const b = tryParseTimeCondition(upper)
-  if (!a || !b || a.source !== 'time' || b.source !== 'time') return null
-  const ta = a as TimeCondition
-  const tb = b as TimeCondition
-  if (ta.timeFunc !== tb.timeFunc || ta.timezone !== tb.timezone) return null
-  if (ta.mode !== MATCH_GTE || tb.mode !== MATCH_LT) return null
+function tryParseGuardedParamPair(
+  first: ExpressionNode,
+  second: ExpressionNode,
+  source: string
+): ParamHeaderCondition | null {
+  const guard = tryParseLeafParamHeaderNode(first, source)
+  if (!guard || guard.source !== 'param' || guard.mode !== MATCH_EXISTS) {
+    return null
+  }
+  const checked = tryParseLeafParamHeaderNode(second, source)
+  if (!checked || checked.source !== 'param' || checked.path !== guard.path) {
+    return null
+  }
+  if (
+    checked.mode === MATCH_CONTAINS ||
+    checked.mode === MATCH_GT ||
+    checked.mode === MATCH_GTE ||
+    checked.mode === MATCH_LT ||
+    checked.mode === MATCH_LTE
+  ) {
+    return checked
+  }
+  return null
+}
+
+function tryParseMultiValueNode(
+  node: ExpressionNode,
+  source: string
+): ParamHeaderCondition | null {
+  if (
+    node.kind !== 'binary' ||
+    (node.operator !== '||' && node.operator !== '&&')
+  ) {
+    return null
+  }
+  const expectedMode = node.operator === '||' ? MATCH_EQ : MATCH_NE
+  const leaves = flattenBinary(node, node.operator)
+  if (leaves.length < 2) return null
+  let targetSource: 'param' | 'header' | null = null
+  let targetPath: string | null = null
+  const values: string[] = []
+  for (const leaf of leaves) {
+    const parsed = tryParseLeafParamHeaderNode(leaf, source)
+    if (!parsed || parsed.mode !== expectedMode) return null
+    const parsedValues = getParamHeaderValues(parsed)
+    if (parsedValues.length === 0) return null
+    if (targetSource === null) {
+      targetSource = parsed.source
+      targetPath = parsed.path
+    } else if (parsed.source !== targetSource || parsed.path !== targetPath) {
+      return null
+    }
+    for (const val of parsedValues) {
+      if (!values.includes(val)) values.push(val)
+    }
+  }
+  if (!targetSource || !targetPath || values.length === 0) return null
   return {
-    source: 'time',
-    timeFunc: ta.timeFunc,
-    timezone: ta.timezone,
-    mode: MATCH_RANGE,
-    value: '',
-    rangeStart: ta.value,
-    rangeEnd: tb.value,
+    source: targetSource,
+    path: targetPath,
+    mode: expectedMode,
+    value: values.join(', '),
+    values,
   }
 }
 
-function tryParseRequestConditions(
-  conditionStr: string
-): RequestCondition[] | null {
-  // A single time range like hour(tz) >= 9 && hour(tz) < 12 must stay one
-  // MATCH_RANGE condition instead of being split into two scalar conditions.
-  const wholeTimeCond = tryParseTimeCondition(conditionStr.trim())
-  if (wholeTimeCond) return [wholeTimeCond]
+function tryParseSingleConditionNode(
+  node: ExpressionNode,
+  source: string
+): RequestCondition | null {
+  const timeRange = tryParseTimeRangeNode(node, source, true)
+  if (timeRange) return timeRange
 
-  const andParts = splitTopLevelAnd(conditionStr)
-  const conditions: RequestCondition[] = []
-  for (let i = 0; i < andParts.length; i += 1) {
-    const part = andParts[i].trim()
-    // Adjacent matching time bounds (fn >= X && fn < Y) form one range; merge
-    // them so the visual editor keeps a single MATCH_RANGE row even when
-    // other conditions follow in the same group.
-    const next = i + 1 < andParts.length ? andParts[i + 1].trim() : ''
-    const merged = next ? tryParseTimeRangePair(part, next) : null
-    if (merged) {
-      conditions.push(merged)
-      i += 1
+  const scalarTime = tryParseScalarTimeNode(node, source)
+  if (scalarTime) return scalarTime
+
+  const leaf = tryParseLeafParamHeaderNode(node, source)
+  if (leaf) return leaf
+
+  if (node.kind === 'binary' && node.operator === '&&') {
+    const guarded = tryParseGuardedParamPair(node.left, node.right, source)
+    if (guarded) return guarded
+    const multiNe = tryParseMultiValueNode(node, source)
+    if (multiNe) return multiNe
+  }
+
+  if (node.kind === 'binary' && node.operator === '||') {
+    const multiEq = tryParseMultiValueNode(node, source)
+    if (multiEq) return multiEq
+  }
+
+  return null
+}
+
+function collapseMultiValueConditions(
+  conditions: RequestCondition[],
+  targetMode: typeof MATCH_EQ | typeof MATCH_NE
+): RequestCondition[] {
+  const collapsed: RequestCondition[] = []
+  const groupedIndices = new Map<string, number>()
+  for (const cond of conditions) {
+    if (cond.source === 'time' || cond.mode !== targetMode) {
+      collapsed.push(cond)
       continue
     }
-    const condition = tryParseRequestCondition(part)
-    if (!condition) return null
-    conditions.push(condition)
+    const key = `${cond.source}\u0000${cond.path}`
+    const existingIndex = groupedIndices.get(key)
+    const incomingValues = getParamHeaderValues(cond)
+    if (incomingValues.length === 0) {
+      collapsed.push(cond)
+      continue
+    }
+    if (existingIndex === undefined) {
+      groupedIndices.set(key, collapsed.length)
+      collapsed.push(cond)
+      continue
+    }
+    const existing = collapsed[existingIndex] as ParamHeaderCondition
+    const mergedValues = [...getParamHeaderValues(existing)]
+    for (const val of incomingValues) {
+      if (!mergedValues.includes(val)) mergedValues.push(val)
+    }
+    collapsed[existingIndex] = {
+      ...existing,
+      value: mergedValues.join(', '),
+      values: mergedValues,
+    }
   }
-  return conditions.length > 0 ? conditions : null
+  return collapsed
+}
+
+function tryParseConditionGroupAst(
+  node: ExpressionNode,
+  source: string
+): { conditions: RequestCondition[]; matchMode: RequestRuleMatchMode } | null {
+  const wholeTimeRange = tryParseTimeRangeNode(node, source, true)
+  if (wholeTimeRange) {
+    return { conditions: [wholeTimeRange], matchMode: 'all' }
+  }
+
+  if (node.kind === 'binary' && node.operator === '&&') {
+    const wholeGuarded = tryParseGuardedParamPair(node.left, node.right, source)
+    if (wholeGuarded) {
+      return { conditions: [wholeGuarded], matchMode: 'all' }
+    }
+  }
+
+  if (
+    node.kind === 'binary' &&
+    (node.operator === '&&' || node.operator === '||')
+  ) {
+    const operator = node.operator
+    const matchMode: RequestRuleMatchMode = operator === '||' ? 'any' : 'all'
+    const parts = flattenBinary(node, operator)
+    const conditions: RequestCondition[] = []
+    for (let index = 0; index < parts.length; index += 1) {
+      const current = parts[index]
+      const next = index + 1 < parts.length ? parts[index + 1] : null
+      if (next && operator === '&&') {
+        const guarded = tryParseGuardedParamPair(current, next, source)
+        if (guarded) {
+          conditions.push(guarded)
+          index += 1
+          continue
+        }
+      }
+      if (next) {
+        const mergedTime = mergeTimeRangePair(
+          tryParseScalarTimeNode(current, source),
+          tryParseScalarTimeNode(next, source),
+          operator,
+          false
+        )
+        if (mergedTime) {
+          conditions.push(mergedTime)
+          index += 1
+          continue
+        }
+      }
+      const single = tryParseSingleConditionNode(current, source)
+      if (!single) return null
+      conditions.push(single)
+    }
+    if (conditions.length === 0) return null
+    const mergedConditions = collapseMultiValueConditions(
+      conditions,
+      matchMode === 'any' ? MATCH_EQ : MATCH_NE
+    )
+    return { conditions: mergedConditions, matchMode }
+  }
+
+  const single = tryParseSingleConditionNode(node, source)
+  if (!single) return null
+  return { conditions: [single], matchMode: 'all' }
+}
+
+function tryParseRequestRuleConditionGroup(
+  conditionStr: string
+): { conditions: RequestCondition[]; matchMode: RequestRuleMatchMode } | null {
+  const trimmed = (conditionStr || '').trim()
+  if (!trimmed) return null
+  const compiled = compileBillingExpression(trimmed)
+  if (compiled.status !== 'ready') return null
+  return tryParseConditionGroupAst(compiled.ast, trimmed)
 }
 
 function tryParseRuleGroupFactor(part: string): RequestRuleGroup | null {
-  const m = part.match(/^\((.+) \? ([\d.eE+-]+) : 1\)$/s)
-  if (!m) return null
-
-  const conditions = tryParseRequestConditions(m[1])
-  if (!conditions) return null
-  return { conditions, multiplier: m[2] }
+  const trimmed = (part || '').trim()
+  if (!trimmed) return null
+  const compiled = compileBillingExpression(trimmed)
+  if (compiled.status !== 'ready') return null
+  const ast = compiled.ast
+  if (
+    ast.kind !== 'conditional' ||
+    ast.yes.kind !== 'literal' ||
+    typeof ast.yes.value !== 'number' ||
+    !Number.isFinite(ast.yes.value) ||
+    ast.yes.value < 0 ||
+    ast.no.kind !== 'literal' ||
+    ast.no.value !== 1
+  ) {
+    return null
+  }
+  const parsedGroup = tryParseConditionGroupAst(ast.condition, trimmed)
+  if (!parsedGroup) return null
+  const rawMultiplier = trimmed.slice(ast.yes.start, ast.yes.end).trim()
+  const multiplier = NUMERIC_LITERAL_REGEX.test(rawMultiplier)
+    ? rawMultiplier
+    : String(ast.yes.value)
+  return {
+    conditions: parsedGroup.conditions,
+    matchMode: parsedGroup.matchMode,
+    multiplier,
+  }
 }
 
 export function requestRuleGroupsFromTrace(
@@ -579,8 +877,10 @@ export function requestRuleGroupsFromTrace(
 ): RequestRuleGroup[] {
   return requestRules.map((rule) => {
     const conditionText = rule.cond.trim()
+    const parsed = tryParseRequestRuleConditionGroup(conditionText)
     return {
-      conditions: tryParseRequestConditions(conditionText) || [],
+      conditions: parsed?.conditions || [],
+      matchMode: parsed?.matchMode,
       multiplier: String(rule.multiplier),
       conditionText,
       matched: rule.matched,
@@ -638,9 +938,10 @@ export function splitBillingExprAndRequestRules(expr: string): {
     }
   })
 
-  const quantityParts = baseParts.filter(
-    (part) => unwrapOuterParens(part) === 'image_count'
-  )
+  const quantityParts = baseParts.filter((part) => {
+    const unwrapped = unwrapOuterParens(part)
+    return unwrapped === 'image_count' || unwrapped === 'video_seconds'
+  })
   if (ruleParts.length === 0 || baseParts.length - quantityParts.length !== 1) {
     return { billingExpr: trimmed, requestRuleExpr: '' }
   }
@@ -683,11 +984,19 @@ export function createEmptyTimeCondition(): TimeCondition {
 }
 
 export function createEmptyRuleGroup(): RequestRuleGroup {
-  return { conditions: [createEmptyCondition()], multiplier: '' }
+  return {
+    conditions: [createEmptyCondition()],
+    matchMode: 'all',
+    multiplier: '',
+  }
 }
 
 export function createEmptyTimeRuleGroup(): RequestRuleGroup {
-  return { conditions: [createEmptyTimeCondition()], multiplier: '' }
+  return {
+    conditions: [createEmptyTimeCondition()],
+    matchMode: 'all',
+    multiplier: '',
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -707,6 +1016,7 @@ export function getRequestRuleMatchOptions(source: string): MatchOption[] {
   }
   const base: MatchOption[] = [
     { value: MATCH_EQ, labelKey: 'Equals' },
+    { value: MATCH_NE, labelKey: 'Not Equals' },
     { value: MATCH_CONTAINS, labelKey: 'Contains' },
     { value: MATCH_EXISTS, labelKey: 'Exists' },
   ]
@@ -764,11 +1074,17 @@ export function normalizeCondition(
   const mode = options.some((item) => item.value === phCond?.mode)
     ? (phCond?.mode as string)
     : MATCH_EQ
+  const supportsMultiValue = mode === MATCH_EQ || mode === MATCH_NE
+  const values =
+    supportsMultiValue && Array.isArray(phCond?.values) && phCond.values.length > 0
+      ? phCond.values.map((item) => String(item))
+      : undefined
   return {
     source,
     path: phCond?.path || '',
     mode,
     value: phCond?.value == null ? '' : String(phCond.value),
+    ...(values ? { values } : {}),
   }
 }
 
@@ -776,9 +1092,15 @@ export function normalizeCondition(
 // Editor: build expression strings
 // ---------------------------------------------------------------------------
 
-function buildExprLiteral(mode: string, value: string): string {
+function buildExprLiteral(
+  source: 'param' | 'header',
+  mode: string,
+  value: string
+): string {
   const text = String(value || '').trim()
-  if (mode === MATCH_CONTAINS) return JSON.stringify(text)
+  if (source === 'header' || mode === MATCH_CONTAINS) {
+    return JSON.stringify(text)
+  }
   if (text === 'true' || text === 'false') return text
   if (NUMERIC_LITERAL_REGEX.test(text)) return text
   return JSON.stringify(text)
@@ -834,8 +1156,8 @@ function buildRequestConditionExpr(cond: RequestCondition): string {
         : `${sourceExpr} != nil`
     case MATCH_CONTAINS:
       return normalized.source === 'header'
-        ? `has(${sourceExpr}, ${buildExprLiteral(normalized.mode, normalized.value)})`
-        : `${sourceExpr} != nil && has(${sourceExpr}, ${buildExprLiteral(normalized.mode, normalized.value)})`
+        ? `has(${sourceExpr}, ${buildExprLiteral(normalized.source, normalized.mode, normalized.value)})`
+        : `${sourceExpr} != nil && has(${sourceExpr}, ${buildExprLiteral(normalized.source, normalized.mode, normalized.value)})`
     case MATCH_GT:
     case MATCH_GTE:
     case MATCH_LT:
@@ -850,24 +1172,67 @@ function buildRequestConditionExpr(cond: RequestCondition): string {
       if (!NUMERIC_LITERAL_REGEX.test(numText)) return ''
       return `${sourceExpr} != nil && ${sourceExpr} ${opMap[normalized.mode]} ${numText}`
     }
+    case MATCH_NE: {
+      const values = getParamHeaderValues(normalized).filter(
+        (item) => !(normalized.source === 'header' && item === '')
+      )
+      if (values.length === 0) return ''
+      return values
+        .map(
+          (item) =>
+            `${sourceExpr} != ${buildExprLiteral(normalized.source, normalized.mode, item)}`
+        )
+        .join(' && ')
+    }
     case MATCH_EQ:
     default:
-      return `${sourceExpr} == ${buildExprLiteral(normalized.mode, normalized.value)}`
+      {
+        const values = getParamHeaderValues(normalized)
+        if (values.length === 0) {
+          return `${sourceExpr} == ${buildExprLiteral(normalized.source, normalized.mode, '')}`
+        }
+        return values
+          .map(
+            (item) =>
+              `${sourceExpr} == ${buildExprLiteral(normalized.source, normalized.mode, item)}`
+          )
+          .join(' || ')
+      }
   }
 }
 
 function buildRuleGroupFactor(group: RequestRuleGroup): string {
-  const multiplier = (group.multiplier || '').trim()
-  if (!NUMERIC_LITERAL_REGEX.test(multiplier)) return ''
+  const rawMultiplier = (group.multiplier || '').trim()
+  if (!NUMERIC_LITERAL_REGEX.test(rawMultiplier)) return ''
+  const multiplierNum = Number(rawMultiplier)
+  if (!Number.isFinite(multiplierNum) || multiplierNum < 0) return ''
+  const multiplier =
+    rawMultiplier.startsWith('.') || rawMultiplier.endsWith('.')
+      ? String(multiplierNum)
+      : rawMultiplier
   const condExprs = (group.conditions || [])
     .map(buildRequestConditionExpr)
     .filter(Boolean)
   if (condExprs.length === 0) return ''
 
-  const combined =
-    condExprs.length === 1
-      ? condExprs[0]
-      : condExprs.map((e) => (e.includes(' || ') ? `(${e})` : e)).join(' && ')
+  const matchMode: RequestRuleMatchMode =
+    group.matchMode === 'any' ? 'any' : 'all'
+  let combined = condExprs[0]
+  if (condExprs.length > 1) {
+    if (matchMode === 'any') {
+      combined = condExprs
+        .map((expr) =>
+          splitExpressionAtTopLevel(expr, '&&').length > 1 ? `(${expr})` : expr
+        )
+        .join(' || ')
+    } else {
+      combined = condExprs
+        .map((expr) =>
+          splitExpressionAtTopLevel(expr, '||').length > 1 ? `(${expr})` : expr
+        )
+        .join(' && ')
+    }
+  }
   return `(${combined} ? ${multiplier} : 1)`
 }
 

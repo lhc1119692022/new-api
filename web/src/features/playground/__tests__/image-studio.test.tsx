@@ -1527,10 +1527,30 @@ describe('Image Playground Studio', () => {
       '10880 × 6120 px'
     )
 
+    const formatGroup = screen.getByRole('group', { name: 'Output format' })
+    expect(
+      within(formatGroup).getByRole('button', { name: 'PNG' })
+    ).toHaveClass('is-active')
+    await user.click(within(formatGroup).getByRole('button', { name: 'JPEG' }))
+    expect(
+      within(formatGroup).getByRole('button', { name: 'JPEG' })
+    ).toHaveClass('is-active')
+    expect(screen.getByText('8K · 16:9 · 10880 × 6120 · JPEG')).toBeVisible()
+
     const bgGroup = screen.getByRole('group', { name: 'Background alpha' })
     await user.click(
       within(bgGroup).getByRole('button', { name: 'Transparent (RGBA)' })
     )
+    expect(
+      within(formatGroup).getByRole('button', { name: 'PNG' })
+    ).toHaveClass('is-active')
+    expect(
+      within(formatGroup).getByRole('button', { name: 'JPEG' })
+    ).toBeDisabled()
+    expect(
+      screen.getByText('Outputs an RGBA PNG with native alpha transparency.')
+    ).toBeVisible()
+    expect(screen.getByText('8K · 16:9 · 10880 × 6120 · PNG')).toBeVisible()
 
     const thinkingGroup = screen.getByRole('group', { name: 'Thinking level' })
     expect(
@@ -1565,6 +1585,92 @@ describe('Image Playground Studio', () => {
           imageSize: '8K',
           aspectRatio: '16:9',
           background: 'TRANSPARENT',
+        },
+        responseFormat: {
+          image: {
+            mimeType: 'IMAGE_PNG',
+          },
+        },
+        thinkingConfig: {
+          thinkingLevel: 'medium',
+        },
+      },
+    })
+  })
+
+  it('sends IMAGE_JPEG for Nano Banana 3 standard generation and re-enables JPEG when leaving transparent background', async () => {
+    const user = await renderImagePlayground('gemini-nano-banana-3', {
+      supportedEndpointTypes: ['gemini'],
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'gemini-nb3-jpeg-key' } },
+    })
+    const gateway = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: 'image/jpeg',
+                      data: '/9j/4AAQ',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+      )
+    )
+    vi.stubGlobal('fetch', gateway)
+
+    const bgGroup = screen.getByRole('group', { name: 'Background alpha' })
+    const formatGroup = screen.getByRole('group', { name: 'Output format' })
+    await user.click(
+      within(bgGroup).getByRole('button', { name: 'Transparent (RGBA)' })
+    )
+    expect(
+      within(formatGroup).getByRole('button', { name: 'JPEG' })
+    ).toBeDisabled()
+
+    await user.click(
+      within(bgGroup).getByRole('button', { name: 'Opaque (RGB)' })
+    )
+    expect(
+      within(formatGroup).getByRole('button', { name: 'JPEG' })
+    ).toBeEnabled()
+    await user.click(within(formatGroup).getByRole('button', { name: 'JPEG' }))
+
+    await user.type(
+      screen.getByRole('textbox', { name: /Prompt/ }),
+      'Editorial studio portrait'
+    )
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+
+    await waitFor(() => expect(gateway).toHaveBeenCalledTimes(1))
+    const sentPayload = JSON.parse(
+      String(gateway.mock.calls[0]?.[1]?.body ?? '{}')
+    ) as Record<string, unknown>
+    expect(sentPayload).toEqual({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Editorial studio portrait' }],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: {
+          imageSize: '1K',
+          background: 'OPAQUE',
+        },
+        responseFormat: {
+          image: {
+            mimeType: 'IMAGE_JPEG',
+          },
         },
         thinkingConfig: {
           thinkingLevel: 'medium',
@@ -1645,6 +1751,18 @@ describe('Image Playground Studio', () => {
     expect(screen.queryByRole('group', { name: 'Thinking level' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Web search' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Image search' })).toBeNull()
+    const upscaleFormatGroup = screen.getByRole('group', {
+      name: 'Output format',
+    })
+    expect(
+      within(upscaleFormatGroup).getByRole('button', { name: 'PNG' })
+    ).toHaveClass('is-active')
+    await user.click(
+      within(upscaleFormatGroup).getByRole('button', { name: 'JPEG' })
+    )
+    expect(
+      within(upscaleFormatGroup).getByRole('button', { name: 'JPEG' })
+    ).toHaveClass('is-active')
 
     expect(
       screen.getByText(
@@ -1654,6 +1772,7 @@ describe('Image Playground Studio', () => {
     expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
 
     await user.click(within(tierGroup).getByRole('button', { name: '4K' }))
+    expect(screen.getByText('4K · JPEG')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Add image URL' }))
     await user.type(
       screen.getByPlaceholderText('Paste image URL and press Enter'),
@@ -1689,6 +1808,11 @@ describe('Image Playground Studio', () => {
           task: 'UPSCALE',
           imageSize: '4K',
         },
+        responseFormat: {
+          image: {
+            mimeType: 'IMAGE_JPEG',
+          },
+        },
       },
     })
 
@@ -1696,6 +1820,7 @@ describe('Image Playground Studio', () => {
     await user.click(
       within(taskGroup).getByRole('button', { name: 'Layered SVG' })
     )
+    expect(screen.queryByRole('group', { name: 'Output format' })).toBeNull()
     expect(screen.queryByRole('group', { name: 'Background alpha' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Web search' })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Image search' })).toBeNull()

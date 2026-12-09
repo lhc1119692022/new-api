@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -132,8 +133,23 @@ type GeneralOpenAIRequest struct {
 	ContinueFinalMessage json.RawMessage `json:"continue_final_message,omitempty"`
 	CacheSalt            json.RawMessage `json:"cache_salt,omitempty"`
 
+	Extra map[string]json.RawMessage `json:"-"`
+
 	// Internal conversion state; never serialized to an upstream protocol.
 	ReasoningConversion *ReasoningConversionState `json:"-"`
+}
+
+func (r *GeneralOpenAIRequest) UnmarshalJSON(data []byte) error {
+	type Alias GeneralOpenAIRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeneralOpenAIRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
 }
 
 func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
@@ -150,14 +166,19 @@ func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
 		}
 	}
 	if !hasToolLoadingMessage {
-		return kitutil.Marshal((*Alias)(&r))
+		knownJSON, err := kitutil.Marshal((*Alias)(&r))
+		if err != nil || len(r.Extra) == 0 {
+			return knownJSON, err
+		}
+		return mergeExtraJSONFields(knownJSON, r.Extra)
 	}
 
 	// Kimi K3 dynamic tool loading: a system message that carries tools must not
 	// carry a content key at all, otherwise the upstream rejects it. Only those
 	// messages drop the key; every other message keeps emitting "content": null.
+	type messageAlias Message
 	type toolLoadingMessage struct {
-		Message
+		messageAlias
 		Content any `json:"content,omitempty"`
 	}
 	messages := make([]json.RawMessage, 0, len(r.Messages))
@@ -165,7 +186,10 @@ func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
 		var encoded []byte
 		var err error
 		if len(message.Tools) > 0 && message.Content == nil {
-			encoded, err = kitutil.Marshal(toolLoadingMessage{Message: message})
+			encoded, err = kitutil.Marshal(toolLoadingMessage{messageAlias: messageAlias(message)})
+			if err == nil && len(message.Extra) > 0 {
+				encoded, err = mergeExtraJSONFields(encoded, message.Extra)
+			}
 		} else {
 			encoded, err = kitutil.Marshal(message)
 		}
@@ -174,10 +198,14 @@ func (r GeneralOpenAIRequest) MarshalJSON() ([]byte, error) {
 		}
 		messages = append(messages, encoded)
 	}
-	return kitutil.Marshal(struct {
+	knownJSON, err := kitutil.Marshal(struct {
 		*Alias
 		Messages []json.RawMessage `json:"messages,omitempty"`
 	}{Alias: (*Alias)(&r), Messages: messages})
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
@@ -509,8 +537,31 @@ type Message struct {
 	// Annotations is an official Chat response field. Keeping it on the shared
 	// message type also preserves annotations when clients replay assistant output.
 	Annotations   json.RawMessage `json:"annotations,omitempty"`
+	Extra         map[string]json.RawMessage `json:"-"`
 	parsedContent []MediaContent
 	//parsedStringContent *string
+}
+
+func (m *Message) UnmarshalJSON(data []byte) error {
+	type Alias Message
+	if err := kitutil.Unmarshal(data, (*Alias)(m)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[Message]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&m.Extra, extra)
+	return nil
+}
+
+func (m Message) MarshalJSON() ([]byte, error) {
+	type Alias Message
+	knownJSON, err := kitutil.Marshal(Alias(m))
+	if err != nil || len(m.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, m.Extra)
 }
 
 type MediaContent struct {
@@ -1121,8 +1172,24 @@ type OpenAIResponsesRequest struct {
 	// perplexity
 	Preset json.RawMessage `json:"preset,omitempty"`
 
+	Extra map[string]json.RawMessage `json:"-"`
+
 	// Internal conversion state; never serialized to an upstream protocol.
 	ReasoningConversion *ReasoningConversionState `json:"-"`
+}
+
+func (r *OpenAIResponsesRequest) UnmarshalJSON(data []byte) error {
+	type Alias OpenAIResponsesRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[OpenAIResponsesRequest](),
+		"generate", "stream_id", "background")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
 }
 
 func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
@@ -1130,7 +1197,11 @@ func (r OpenAIResponsesRequest) MarshalJSON() ([]byte, error) {
 	if !IsQwenThinkingBudgetModel(r.Model) {
 		r.ThinkingBudget = nil
 	}
-	return kitutil.Marshal((*Alias)(&r))
+	knownJSON, err := kitutil.Marshal((*Alias)(&r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
@@ -1220,6 +1291,29 @@ type Reasoning struct {
 	Summary string          `json:"summary,omitempty"`
 	Mode    json.RawMessage `json:"mode,omitempty"`
 	Context json.RawMessage `json:"context,omitempty"`
+	Extra   map[string]json.RawMessage `json:"-"`
+}
+
+func (r *Reasoning) UnmarshalJSON(data []byte) error {
+	type Alias Reasoning
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[Reasoning]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r Reasoning) MarshalJSON() ([]byte, error) {
+	type Alias Reasoning
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 type Input struct {

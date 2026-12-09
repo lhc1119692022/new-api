@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Copy, Plus, Trash2 } from 'lucide-react'
+import { Copy } from 'lucide-react'
 import {
   memo,
   useCallback,
@@ -59,28 +59,15 @@ import {
   BILLING_EXTRA_VARS,
   MATCH_CONTAINS,
   MATCH_EQ,
-  MATCH_EXISTS,
-  MATCH_GT,
-  MATCH_GTE,
-  MATCH_LT,
-  MATCH_LTE,
   MATCH_RANGE,
   SOURCE_HEADER,
   SOURCE_PARAM,
   SOURCE_TIME,
   buildRequestRuleExpr,
   combineBillingExpr,
-  createEmptyCondition,
-  createEmptyRuleGroup,
-  createEmptyTimeCondition,
-  getRequestRuleMatchOptions,
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,
-  type ParamHeaderCondition,
-  type RequestCondition,
   type RequestRuleGroup,
-  type TimeCondition,
-  type TimeFunc,
 } from '@/features/pricing/lib/billing-expr'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import {
@@ -102,11 +89,13 @@ import {
 } from '@/features/pricing/lib/tier-expr'
 import { cn } from '@/lib/utils'
 
-import {
-  BillingTimeProbeFields,
-  BillingTimeRangeFields,
-} from './billing-time-fields'
 import { DraftNumberInput } from './draft-number-input'
+import {
+  extractSingleBaseUnitPrice,
+  toEditableRuleGroups,
+  type EditableRequestRuleGroup,
+} from './request-rule-helpers'
+import { RequestRuleVisualEditor } from './request-rule-visual-editor'
 import { RequestSimulation } from './request-simulation'
 import { VisualBillingDocumentEditor } from './visual-billing-document-editor'
 
@@ -363,314 +352,6 @@ function RawExprEditor({ exprString, onChange }: RawExprEditorProps) {
         className='font-mono text-xs'
         spellCheck={false}
       />
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Request rule condition row
-// ---------------------------------------------------------------------------
-
-type RuleConditionRowProps = {
-  condition: RequestCondition
-  onChange: (next: RequestCondition) => void
-  onRemove: () => void
-}
-
-function RuleConditionRow({
-  condition,
-  onChange,
-  onRemove,
-}: RuleConditionRowProps) {
-  const { t } = useTranslation()
-  const matchOptions = getRequestRuleMatchOptions(condition.source)
-  const getMatchLabel = (mode: string) => {
-    switch (mode) {
-      case MATCH_EQ:
-        return t('Equals')
-      case MATCH_CONTAINS:
-        return t('Contains')
-      case MATCH_EXISTS:
-        return t('Exists')
-      case MATCH_GT:
-        return t('Greater than')
-      case MATCH_GTE:
-        return t('Greater than or equal')
-      case MATCH_LT:
-        return t('Less than')
-      case MATCH_LTE:
-        return t('Less than or equal')
-      case MATCH_RANGE:
-        return t('Time range')
-      default:
-        return mode
-    }
-  }
-  let sourceLabel = t('Time')
-  if (condition.source === SOURCE_PARAM) sourceLabel = t('Body param')
-  else if (condition.source === SOURCE_HEADER) sourceLabel = t('Header')
-
-  const handleSourceChange = (source: string) => {
-    if (source === SOURCE_TIME) {
-      onChange(createEmptyTimeCondition())
-    } else if (source === SOURCE_HEADER || source === SOURCE_PARAM) {
-      onChange({
-        ...createEmptyCondition(),
-        source: source as 'param' | 'header',
-      })
-    }
-  }
-
-  const handleModeChange = (mode: string) => {
-    onChange({ ...condition, mode } as RequestCondition)
-  }
-
-  const renderTimeCondition = (timeCond: TimeCondition) => (
-    <>
-      <BillingTimeProbeFields
-        probe={timeCond.timeFunc}
-        timezone={timeCond.timezone}
-        onChange={(timeFunc, timezone) =>
-          onChange({ ...timeCond, timeFunc: timeFunc as TimeFunc, timezone })
-        }
-      />
-      <Select
-        items={matchOptions.map((option) => ({
-          value: option.value,
-          label: getMatchLabel(option.value),
-        }))}
-        value={timeCond.mode}
-        onValueChange={(v) => v !== null && handleModeChange(v)}
-      >
-        <SelectTrigger className='w-32' size='sm'>
-          <SelectValue>{getMatchLabel(timeCond.mode)}</SelectValue>
-        </SelectTrigger>
-        <SelectContent alignItemWithTrigger={false}>
-          <SelectGroup>
-            {matchOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {getMatchLabel(option.value)}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-      {timeCond.mode === MATCH_RANGE ? (
-        <BillingTimeRangeFields
-          normalizeNumberDrafts
-          start={timeCond.rangeStart}
-          end={timeCond.rangeEnd}
-          onChange={(rangeStart, rangeEnd) =>
-            onChange({ ...timeCond, rangeStart, rangeEnd })
-          }
-        />
-      ) : (
-        <DraftNumberInput
-          value={timeCond.value}
-          onValueChange={(value) =>
-            onChange({ ...timeCond, value: String(value) })
-          }
-          placeholder={t('Value')}
-          className='w-24'
-        />
-      )}
-    </>
-  )
-
-  const renderParamHeaderCondition = (phCond: ParamHeaderCondition) => (
-    <>
-      <Input
-        value={phCond.path}
-        onChange={(event) => onChange({ ...phCond, path: event.target.value })}
-        placeholder={
-          phCond.source === SOURCE_HEADER ? 'X-Header-Name' : 'service_tier'
-        }
-        className='w-44'
-      />
-      <Select
-        items={matchOptions.map((option) => ({
-          value: option.value,
-          label: getMatchLabel(option.value),
-        }))}
-        value={phCond.mode}
-        onValueChange={(v) => v !== null && handleModeChange(v)}
-      >
-        <SelectTrigger className='w-32' size='sm'>
-          <SelectValue>{getMatchLabel(phCond.mode)}</SelectValue>
-        </SelectTrigger>
-        <SelectContent alignItemWithTrigger={false}>
-          <SelectGroup>
-            {matchOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {getMatchLabel(option.value)}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-      {phCond.mode !== MATCH_EXISTS && (
-        <Input
-          value={phCond.value}
-          onChange={(event) =>
-            onChange({ ...phCond, value: event.target.value })
-          }
-          placeholder={t('Value')}
-          className='w-44'
-        />
-      )}
-    </>
-  )
-
-  return (
-    <div className='flex flex-wrap items-center gap-2'>
-      <Select
-        items={[
-          { value: SOURCE_PARAM, label: t('Body param') },
-          { value: SOURCE_HEADER, label: t('Header') },
-          { value: SOURCE_TIME, label: t('Time') },
-        ]}
-        value={condition.source}
-        onValueChange={(v) => v !== null && handleSourceChange(v)}
-      >
-        <SelectTrigger className='w-28' size='sm'>
-          <SelectValue>{sourceLabel}</SelectValue>
-        </SelectTrigger>
-        <SelectContent alignItemWithTrigger={false}>
-          <SelectGroup>
-            <SelectItem value={SOURCE_PARAM}>{t('Body param')}</SelectItem>
-            <SelectItem value={SOURCE_HEADER}>{t('Header')}</SelectItem>
-            <SelectItem value={SOURCE_TIME}>{t('Time')}</SelectItem>
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-      {condition.source === SOURCE_TIME
-        ? renderTimeCondition(condition as TimeCondition)
-        : renderParamHeaderCondition(condition as ParamHeaderCondition)}
-      <Button
-        variant='ghost'
-        size='icon'
-        onClick={onRemove}
-        aria-label={t('Remove condition')}
-        className='ml-auto'
-      >
-        <Trash2 className='text-destructive h-4 w-4' />
-      </Button>
-      {condition.source === SOURCE_TIME && condition.mode === MATCH_RANGE && (
-        <p className='text-muted-foreground w-full text-xs'>
-          {t('Start ≤ end: within the day; start > end: across midnight')}
-        </p>
-      )}
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Request rule group card
-// ---------------------------------------------------------------------------
-
-type RuleGroupCardProps = {
-  group: RequestRuleGroup
-  index: number
-  onChange: (next: RequestRuleGroup) => void
-  onRemove: () => void
-}
-
-function RuleGroupCard({
-  group,
-  index,
-  onChange,
-  onRemove,
-}: RuleGroupCardProps) {
-  const { t } = useTranslation()
-
-  const handleConditionChange = (
-    conditionIndex: number,
-    next: RequestCondition
-  ) => {
-    const conditions = [...group.conditions]
-    conditions[conditionIndex] = next
-    onChange({ ...group, conditions })
-  }
-
-  const handleAddCondition = (timeMode: boolean) => {
-    onChange({
-      ...group,
-      conditions: [
-        ...group.conditions,
-        timeMode ? createEmptyTimeCondition() : createEmptyCondition(),
-      ],
-    })
-  }
-
-  return (
-    <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
-      <div className='flex items-center justify-between gap-2'>
-        <Badge variant='outline'>
-          {t('Rule group')} #{index + 1}
-        </Badge>
-        <Button
-          variant='ghost'
-          size='icon'
-          onClick={onRemove}
-          aria-label={t('Remove rule group')}
-        >
-          <Trash2 className='text-destructive h-4 w-4' />
-        </Button>
-      </div>
-
-      <div className='space-y-2'>
-        {group.conditions.map((condition, conditionIndex) => (
-          <RuleConditionRow
-            // eslint-disable-next-line react/no-array-index-key -- Parsed editor rows have no IDs; preserve input identity while their editable labels and values change.
-            key={conditionIndex}
-            condition={condition}
-            onChange={(next) => handleConditionChange(conditionIndex, next)}
-            onRemove={() =>
-              onChange({
-                ...group,
-                conditions: group.conditions.filter(
-                  (_, i) => i !== conditionIndex
-                ),
-              })
-            }
-          />
-        ))}
-        <div className='flex flex-wrap gap-2'>
-          <Button
-            variant='ghost'
-            size='sm'
-            onClick={() => handleAddCondition(false)}
-          >
-            <Plus className='mr-1 h-3 w-3' />
-            {t('Add param/header')}
-          </Button>
-          <Button
-            variant='ghost'
-            size='sm'
-            onClick={() => handleAddCondition(true)}
-          >
-            <Plus className='mr-1 h-3 w-3' />
-            {t('Add time condition')}
-          </Button>
-        </div>
-      </div>
-
-      <div className='flex items-center gap-2'>
-        <Label className='text-xs'>{t('Multiplier')}</Label>
-        <DraftNumberInput
-          min={0}
-          step={0.000001}
-          value={group.multiplier}
-          onValueChange={(value) =>
-            onChange({ ...group, multiplier: String(value) })
-          }
-          className='w-32'
-          placeholder='1.0'
-        />
-        <span className='text-muted-foreground text-xs'>
-          {t('Final cost = base × multiplier when conditions match')}
-        </span>
-      </div>
     </div>
   )
 }
@@ -1169,8 +850,10 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
     combineBillingExpr(currentExpr, currentRequestRuleExpr)
   )
   const [requestRuleGroups, setRequestRuleGroups] = useState<
-    RequestRuleGroup[]
-  >(() => tryParseRequestRuleExpr(currentRequestRuleExpr) || [])
+    EditableRequestRuleGroup[]
+  >(() =>
+    toEditableRuleGroups(tryParseRequestRuleExpr(currentRequestRuleExpr) || [])
+  )
   const loadedModel = useRef(modelName)
   useEffect(() => {
     if (loadedModel.current === modelName) return
@@ -1181,12 +864,20 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
     setBaseExpr(currentExpr)
     setRuleExpr(currentRequestRuleExpr)
     setRawExpr(combineBillingExpr(currentExpr, currentRequestRuleExpr))
-    setRequestRuleGroups(tryParseRequestRuleExpr(currentRequestRuleExpr) || [])
+    setRequestRuleGroups(
+      toEditableRuleGroups(
+        tryParseRequestRuleExpr(currentRequestRuleExpr) || []
+      )
+    )
   }, [modelName, currentExpr, currentRequestRuleExpr])
 
   const serialized = useMemo(
     () =>
       visualDocument ? serializeVisualBillingDocument(visualDocument) : null,
+    [visualDocument]
+  )
+  const baseUnitPrice = useMemo(
+    () => extractSingleBaseUnitPrice(visualDocument),
     [visualDocument]
   )
   const invalidDraft = editorMode === 'visual' && serialized?.ok === false
@@ -1233,7 +924,9 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
           return
         }
         setVisualDocument(document)
-        setRequestRuleGroups(tryParseRequestRuleExpr(ruleExpr) || [])
+        setRequestRuleGroups(
+          toEditableRuleGroups(tryParseRequestRuleExpr(ruleExpr) || [])
+        )
       } else {
         setRawExpr(combineBillingExpr(baseExpr, ruleExpr))
       }
@@ -1252,7 +945,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
       setRuleExpr(rules)
       setVisualDocument(document)
       setEditorMode(document ? 'visual' : 'raw')
-      setRequestRuleGroups(groups)
+      setRequestRuleGroups(toEditableRuleGroups(groups))
       onBillingExprChange(preset.expr)
       onRequestRuleExprChange(rules)
     },
@@ -1260,7 +953,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
   )
 
   const handleRuleGroupsChange = useCallback(
-    (next: RequestRuleGroup[]) => {
+    (next: EditableRequestRuleGroup[]) => {
       setRequestRuleGroups(next)
       const rules = buildRequestRuleExpr(next)
       setRuleExpr(rules)
@@ -1339,7 +1032,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
           <div className='space-y-3 border-t pt-3'>
             <div className='space-y-1'>
               <h4 className='text-sm font-medium'>
-                {t('Request rule pricing')}
+                {t('Conditional multipliers')}
               </h4>
               <p className='text-muted-foreground text-xs'>
                 {t(
@@ -1357,40 +1050,12 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
                 </AlertDescription>
               </Alert>
             ) : (
-              <>
-                {requestRuleGroups.map((group, groupIndex) => (
-                  <RuleGroupCard
-                    // eslint-disable-next-line react/no-array-index-key -- Parsed editor rows have no IDs; preserve input identity while their editable labels and values change.
-                    key={groupIndex}
-                    group={group}
-                    index={groupIndex}
-                    onChange={(next) => {
-                      const updated = [...requestRuleGroups]
-                      updated[groupIndex] = next
-                      handleRuleGroupsChange(updated)
-                    }}
-                    onRemove={() =>
-                      handleRuleGroupsChange(
-                        requestRuleGroups.filter((_, i) => i !== groupIndex)
-                      )
-                    }
-                  />
-                ))}
-                <Button
-                  variant='outline'
-                  size='sm'
-                  className='h-9 w-36 justify-center'
-                  onClick={() =>
-                    handleRuleGroupsChange([
-                      ...requestRuleGroups,
-                      createEmptyRuleGroup(),
-                    ])
-                  }
-                >
-                  <Plus className='mr-2 h-4 w-4' />
-                  {t('Add rule group')}
-                </Button>
-              </>
+              <RequestRuleVisualEditor
+                groups={requestRuleGroups}
+                currency={currency}
+                baseUnitPrice={baseUnitPrice}
+                onChange={handleRuleGroupsChange}
+              />
             )}
           </div>
         )}

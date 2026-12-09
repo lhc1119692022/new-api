@@ -3,8 +3,10 @@ package dto
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -24,6 +26,29 @@ type OpenAIResponsesCompactionRequest struct {
 	PromptCacheOptions   json.RawMessage `json:"prompt_cache_options,omitempty"`
 	PromptCacheRetention json.RawMessage `json:"prompt_cache_retention,omitempty"`
 	Text                 json.RawMessage `json:"text,omitempty"`
+	Extra                map[string]json.RawMessage `json:"-"`
+}
+
+func (r *OpenAIResponsesCompactionRequest) UnmarshalJSON(data []byte) error {
+	type Alias OpenAIResponsesCompactionRequest
+	if err := kitutil.Unmarshal(data, (*Alias)(r)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[OpenAIResponsesCompactionRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
+	return nil
+}
+
+func (r OpenAIResponsesCompactionRequest) MarshalJSON() ([]byte, error) {
+	type Alias OpenAIResponsesCompactionRequest
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 func (r *OpenAIResponsesCompactionRequest) GetTokenCountMeta() *types.TokenCountMeta {

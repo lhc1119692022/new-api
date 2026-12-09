@@ -82,7 +82,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if request.SystemInstructions != nil {
 		hasContent := false
 		for _, part := range request.SystemInstructions.Parts {
-			if part.Text != "" {
+			if part.Text != "" || part.InlineData != nil || part.FileData != nil || len(part.Extra) > 0 {
 				hasContent = true
 				break
 			}

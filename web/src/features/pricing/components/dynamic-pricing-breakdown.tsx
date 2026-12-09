@@ -27,21 +27,12 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   BILLING_PRICING_VARS,
-  MATCH_CONTAINS,
-  MATCH_EQ,
-  MATCH_EXISTS,
-  MATCH_GTE,
-  MATCH_LT,
-  MATCH_RANGE,
-  SOURCE_TIME,
   parseTiersFromExpr,
   requestRuleGroupsFromTrace,
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,
   type ParsedTaskTier,
   type ParsedTier,
-  type RequestCondition,
-  type RequestRuleGroup,
   type RequestRuleTrace,
   type TierCondition,
 } from '../lib/billing-expr'
@@ -58,6 +49,7 @@ import {
   type DynamicPriceLabelKind,
   type DynamicPriceOptions,
 } from '../lib/dynamic-price'
+import { describeRequestRuleGroup } from '../lib/request-rule-display'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import {
   taskPriceLabel,
@@ -183,13 +175,6 @@ const OP_LABELS: Record<string, string> = {
   '>': '>',
   '>=': '≥',
 }
-const TIME_FUNC_LABELS: Record<string, string> = {
-  hour: 'Hour',
-  minute: 'Minute',
-  weekday: 'Weekday',
-  month: 'Month',
-  day: 'Day',
-}
 
 function formatTokenHint(value: string | number): string {
   const n = Number(value)
@@ -270,54 +255,6 @@ function formatBreakdownPrice(
   if (field.unit === 'request') return `${amount}/${t('request')}`
   if (field.unit === 'image') return `${amount}/${t('image')}`
   return amount
-}
-
-function describeCondition(
-  cond: RequestCondition,
-  t: (key: string) => string
-): string {
-  if (cond.source === SOURCE_TIME) {
-    const fn = t(TIME_FUNC_LABELS[cond.timeFunc] || cond.timeFunc)
-    const tz = cond.timezone || 'UTC'
-    if (cond.mode === MATCH_RANGE) {
-      return `${fn} ${cond.rangeStart}:00~${cond.rangeEnd}:00 (${tz})`
-    }
-    const opMap: Record<string, string> = {
-      [MATCH_EQ]: '=',
-      [MATCH_GTE]: '≥',
-      [MATCH_LT]: '<',
-    }
-    return `${fn} ${opMap[cond.mode] || '='} ${cond.value} (${tz})`
-  }
-  const src = cond.source === 'header' ? t('Header') : t('Body param')
-  const path = cond.path || ''
-  if (cond.mode === MATCH_EXISTS) return `${src} ${path} ${t('Exists')}`
-  if (cond.mode === MATCH_CONTAINS) {
-    return `${src} ${path} ${t('Contains')} "${cond.value}"`
-  }
-  const opMap: Record<string, string> = {
-    eq: '=',
-    gt: '>',
-    gte: '≥',
-    lt: '<',
-    lte: '≤',
-  }
-  return `${src} ${path} ${opMap[cond.mode] || '='} ${cond.value}`
-}
-
-function describeGroup(
-  group: RequestRuleGroup,
-  t: (key: string) => string,
-  locale: string
-): string {
-  if (group.conditionText) {
-    const formatted = formatBillingCondition(group.conditionText, t, locale)
-    if (formatted) return formatted
-  }
-  const description = (group.conditions || [])
-    .map((condition) => describeCondition(condition, t))
-    .join(' && ')
-  return description || group.conditionText || ''
 }
 
 function nextOccurrenceKey(
@@ -807,11 +744,15 @@ export function DynamicPricingBreakdown({
                 >
                   <span
                     className={cn(
-                      'text-foreground break-all',
+                      'text-foreground break-words',
                       compact ? 'text-xs' : 'text-sm'
                     )}
                   >
-                    {describeGroup(group, t, i18n.language)}
+                    {describeRequestRuleGroup(
+                      group,
+                      t,
+                      i18n.resolvedLanguage || i18n.language
+                    )}
                   </span>
                   <Badge
                     variant='secondary'

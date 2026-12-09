@@ -71,3 +71,49 @@ func TestCountClaudeTokensRejectsMissingMessages(t *testing.T) {
 	assert.Equal(t, "invalid_request_error", response.Error.Type)
 	assert.Contains(t, response.Error.Message, "messages")
 }
+
+func TestCountOpenAIResponsesInputTokensFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1/responses/input_tokens",
+		strings.NewReader(`{"model":"gpt-5.4","input":"hello responses"}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gpt-5.4")
+
+	CountOpenAIResponsesInputTokens(ctx)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Object      string `json:"object"`
+		InputTokens int    `json:"input_tokens"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.Equal(t, "response.input_tokens", response.Object)
+	assert.Positive(t, response.InputTokens)
+}
+
+func TestCountGeminiTokensFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(
+		http.MethodPost,
+		"/v1beta/models/gemini-2.5-pro:countTokens",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello gemini"}]}]}`),
+	)
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(ctx, constant.ContextKeyOriginalModel, "gemini-2.5-pro")
+
+	CountGeminiTokens(ctx)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		TotalTokens int `json:"totalTokens"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.Positive(t, response.TotalTokens)
+}

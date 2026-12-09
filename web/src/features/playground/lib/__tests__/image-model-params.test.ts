@@ -1013,6 +1013,7 @@ describe('lossless PNG defaults and image delivery mode', () => {
       'seedream-5.5',
       'seedream-5.0-pro',
       'seedream-5.0-flash',
+      'gemini-nano-banana-3',
       'gpt-image-2.6-flare',
       'gpt-image-2.5-flare',
       'gpt-image-2',
@@ -1281,6 +1282,8 @@ describe('lossless PNG defaults and image delivery mode', () => {
     expect(nb3.maxReferences).toBe(14)
     expect(nb3.resolutionTiers).toEqual(['1K', '2K', '4K', '8K'])
     expect(nb3.upscaleResolutionTiers).toEqual(['2K', '4K', '8K'])
+    expect(nb3.outputFormats).toEqual(['png', 'jpeg'])
+    expect(nb3.defaultOutputFormat).toBe('png')
     expect(nb3.backgroundOptions).toEqual(['auto', 'transparent', 'opaque'])
     expect(nb3.geminiImageTaskOptions).toEqual([
       'generate',
@@ -1305,6 +1308,7 @@ describe('lossless PNG defaults and image delivery mode', () => {
     const defaults = createDefaultImageParams(nb3)
     expect(defaults.sizeTier).toBe('1K')
     expect(defaults.aspectRatio).toBe('auto')
+    expect(defaults.outputFormat).toBe('png')
     expect(defaults.background).toBe('auto')
     expect(defaults.geminiImageTask).toBe('generate')
     expect(defaults.thinkingLevel).toBe('medium')
@@ -1338,6 +1342,11 @@ describe('lossless PNG defaults and image delivery mode', () => {
           imageSize: '8K',
           aspectRatio: '16:9',
           background: 'TRANSPARENT',
+        },
+        responseFormat: {
+          image: {
+            mimeType: 'IMAGE_PNG',
+          },
         },
         thinkingConfig: {
           thinkingLevel: 'high',
@@ -1395,6 +1404,11 @@ describe('lossless PNG defaults and image delivery mode', () => {
         imageConfig: {
           task: 'UPSCALE',
           imageSize: '2K',
+        },
+        responseFormat: {
+          image: {
+            mimeType: 'IMAGE_PNG',
+          },
         },
       },
     })
@@ -1514,5 +1528,187 @@ describe('lossless PNG defaults and image delivery mode', () => {
     expect(syncedSvg.geminiImageTask).toBe('svg_layering')
     expect(syncedSvg.sizeTier).toBe('4K')
     expect(syncedSvg.aspectRatio).toBe('3:4')
+  })
+
+  it('builds and syncs Nano Banana 3 PNG/JPEG responseFormat across standard, transparent, upscale, and svg_layering tasks', () => {
+    const nb3 = resolveImageModelProfile('gemini-nano-banana-3')
+    const defaults = createDefaultImageParams(nb3)
+
+    const jpegStandard = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: 'Sunlit ceramic vase',
+      references: [],
+      profile: nb3,
+      params: {
+        ...defaults,
+        sizeTier: '2K',
+        aspectRatio: '4:3',
+        outputFormat: 'jpeg',
+        background: 'opaque',
+      },
+      useGeminiNative: true,
+    })
+    expect(jpegStandard.generationConfig).toMatchObject({
+      imageConfig: {
+        imageSize: '2K',
+        aspectRatio: '4:3',
+        background: 'OPAQUE',
+      },
+      responseFormat: {
+        image: {
+          mimeType: 'IMAGE_JPEG',
+        },
+      },
+    })
+
+    const transparentOverridesJpeg = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: 'Isolated glass bottle',
+      references: [],
+      profile: nb3,
+      params: {
+        ...defaults,
+        outputFormat: 'jpeg',
+        background: 'transparent',
+      },
+      useGeminiNative: true,
+    })
+    expect(transparentOverridesJpeg.generationConfig).toMatchObject({
+      imageConfig: {
+        imageSize: '1K',
+        background: 'TRANSPARENT',
+      },
+      responseFormat: {
+        image: {
+          mimeType: 'IMAGE_PNG',
+        },
+      },
+    })
+
+    const jpegUpscale = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: '',
+      references: ['data:image/png;base64,AAAA'],
+      profile: nb3,
+      params: {
+        ...defaults,
+        geminiImageTask: 'upscale',
+        sizeTier: '4K',
+        outputFormat: 'jpeg',
+        background: 'transparent',
+      },
+      useGeminiNative: true,
+    })
+    expect(jpegUpscale.generationConfig).toEqual({
+      responseModalities: ['IMAGE'],
+      imageConfig: {
+        task: 'UPSCALE',
+        imageSize: '4K',
+      },
+      responseFormat: {
+        image: {
+          mimeType: 'IMAGE_JPEG',
+        },
+      },
+    })
+
+    const svgOmitsResponseFormat = buildImageRequestPayload({
+      model: 'gemini-nano-banana-3',
+      prompt: 'Layered Bauhaus poster',
+      references: [],
+      profile: nb3,
+      params: {
+        ...defaults,
+        geminiImageTask: 'svg_layering',
+        outputFormat: 'jpeg',
+      },
+      useGeminiNative: true,
+    })
+    expect(svgOmitsResponseFormat.generationConfig).not.toHaveProperty(
+      'responseFormat'
+    )
+
+    const syncedCamelJpeg = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: { imageSize: '2K' },
+          responseFormat: { image: { mimeType: 'IMAGE_JPEG' } },
+        },
+      },
+      nb3,
+      defaults
+    )
+    expect(syncedCamelJpeg.outputFormat).toBe('jpeg')
+
+    const syncedSnakeJpeg = syncImageParamsFromJson(
+      {
+        generation_config: {
+          image_config: { image_size: '2K' },
+          response_format: { image: { mime_type: 'image/jpeg' } },
+        },
+      },
+      nb3,
+      defaults
+    )
+    expect(syncedSnakeJpeg.outputFormat).toBe('jpeg')
+
+    const syncedShortPng = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          responseFormat: { image: { mimeType: 'png' } },
+        },
+      },
+      nb3,
+      { ...defaults, outputFormat: 'jpeg' }
+    )
+    expect(syncedShortPng.outputFormat).toBe('png')
+
+    const syncedOmittedDefaultsPng = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: { imageSize: '4K' },
+        },
+      },
+      nb3,
+      { ...defaults, outputFormat: 'jpeg' }
+    )
+    expect(syncedOmittedDefaultsPng.outputFormat).toBe('png')
+
+    const syncedTransparentNormalizesJpeg = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: {
+            imageSize: '4K',
+            background: 'TRANSPARENT',
+          },
+          responseFormat: {
+            image: { mimeType: 'IMAGE_JPEG' },
+          },
+        },
+      },
+      nb3,
+      defaults
+    )
+    expect(syncedTransparentNormalizesJpeg.background).toBe('transparent')
+    expect(syncedTransparentNormalizesJpeg.outputFormat).toBe('png')
+
+    const syncedUpscaleJpeg = syncImageParamsFromJson(
+      {
+        generationConfig: {
+          imageConfig: {
+            task: 'UPSCALE',
+            imageSize: '4K',
+          },
+          responseFormat: {
+            image: { mimeType: 'jpeg' },
+          },
+        },
+      },
+      nb3,
+      { ...defaults, background: 'transparent', outputFormat: 'png' }
+    )
+    expect(syncedUpscaleJpeg.geminiImageTask).toBe('upscale')
+    expect(syncedUpscaleJpeg.background).toBe('auto')
+    expect(syncedUpscaleJpeg.outputFormat).toBe('jpeg')
   })
 })

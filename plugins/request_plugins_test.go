@@ -29,15 +29,23 @@ import (
 // does when an instance is saved, and runs one stage hook of a built-in
 // request processing plugin.
 func runRequestPlugin(t *testing.T, key, stage, config string, req jsplugin.TransformRequest) jsplugin.TransformResult {
+	return runRequestPluginWithFormat(t, key, stage, "openai", config, req)
+}
+
+func runRequestPluginWithFormat(t *testing.T, key, stage, format, config string, req jsplugin.TransformRequest) jsplugin.TransformResult {
 	t.Helper()
 	plugin, found := jsplugin.DefaultRegistry.Generation().Get(key)
 	require.True(t, found, key)
 	validated, err := plugin.ValidateConfig(json.RawMessage(config))
 	require.NoError(t, err)
+	path := "/v1/chat/completions"
+	if format == "claude" {
+		path = "/v1/messages"
+	}
 	result, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{
 		Stage:         stage,
-		Format:        "openai",
-		Path:          "/v1/chat/completions",
+		Format:        format,
+		Path:          path,
 		Model:         "gpt-test",
 		UpstreamModel: "gpt-test",
 		Group:         "default",
@@ -467,6 +475,27 @@ func TestAutoReasoningPlugin(t *testing.T) {
 			assert.Equal(t, tc.override, effects[0].Override)
 		})
 	}
+
+	t.Run("claude requests with explicit sampling skip reasoning unless overrideClient is set", func(t *testing.T) {
+		summary := jsplugin.TransformSummary{ToolCount: 2}
+		skipped := runRequestPluginWithFormat(t, "auto-reasoning", "request", "claude", `{"rules": `+rules+`}`, jsplugin.TransformRequest{
+			Body:    json.RawMessage(`{"model": "claude-opus-5-5", "temperature": 0.7, "messages": []}`),
+			Summary: &summary,
+		})
+		require.Equal(t, "continue", skipped.Action)
+		assert.Nil(t, skipped.Effects)
+
+		overridden := runRequestPluginWithFormat(t, "auto-reasoning", "request", "claude", `{"rules": `+rules+`, "overrideClient": true}`, jsplugin.TransformRequest{
+			Body:    json.RawMessage(`{"model": "claude-opus-5-5", "temperature": 0.7, "messages": []}`),
+			Summary: &summary,
+		})
+		require.Equal(t, "continue", overridden.Action)
+		effects, err := requestpatch.DecodeTransformEffects(overridden.Effects, requestpatch.EffectReasoningSet)
+		require.NoError(t, err)
+		require.Len(t, effects, 1)
+		assert.Equal(t, "high", effects[0].Effort)
+		assert.True(t, effects[0].Override)
+	})
 }
 
 func TestImageCompressPlugin(t *testing.T) {

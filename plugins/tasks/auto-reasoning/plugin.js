@@ -247,6 +247,11 @@ export function request(ctx, req) {
   const summary = req.summary || {};
   const overrideClient = config.overrideClient === true;
   if (summary.reasoningEffort && !overrideClient) return { action: "continue" };
+  if (!overrideClient && ctx.format === "claude" && req.body && typeof req.body === "object") {
+    if (req.body.temperature !== undefined || req.body.top_p !== undefined || req.body.top_k !== undefined) {
+      return { action: "continue" };
+    }
+  }
   const maxOut = requestedMaxOutputTokens(req.body);
 
   let effort = config.defaultEffort || "";

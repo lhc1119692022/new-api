@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -21,15 +22,22 @@ type GeminiChatRequest struct {
 	SystemInstructions *GeminiChatContent         `json:"systemInstruction,omitempty"`
 	CachedContent      string                     `json:"cachedContent,omitempty"`
 	ContinuationToken  json.RawMessage            `json:"continuationToken,omitempty"`
+	Extra              map[string]json.RawMessage `json:"-"`
 }
 
 // UnmarshalJSON allows GeminiChatRequest to accept both snake_case and camelCase fields.
 func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	type Alias GeminiChatRequest
-	var aux struct {
+	aux := struct {
 		Alias
-		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
-		ContinuationTokenSnake json.RawMessage    `json:"continuation_token,omitempty"`
+		SafetySettingsSnake    []GeminiChatSafetySettings `json:"safety_settings,omitempty"`
+		GenerationConfigSnake  json.RawMessage            `json:"generation_config,omitempty"`
+		ToolConfigSnake        *ToolConfig                `json:"tool_config,omitempty"`
+		SystemInstructionSnake *GeminiChatContent         `json:"system_instruction,omitempty"`
+		CachedContentSnake     string                     `json:"cached_content,omitempty"`
+		ContinuationTokenSnake json.RawMessage            `json:"continuation_token,omitempty"`
+	}{
+		Alias: Alias(*r),
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -38,14 +46,45 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 
 	*r = GeminiChatRequest(aux.Alias)
 
+	if len(aux.SafetySettingsSnake) > 0 {
+		r.SafetySettings = aux.SafetySettingsSnake
+	}
+	if len(aux.GenerationConfigSnake) > 0 && kitutil.GetJsonType(aux.GenerationConfigSnake) != "null" {
+		var genConfig GeminiChatGenerationConfig
+		if err := kitutil.Unmarshal(aux.GenerationConfigSnake, &genConfig); err != nil {
+			return err
+		}
+		r.GenerationConfig = genConfig
+	}
+	if aux.ToolConfigSnake != nil {
+		r.ToolConfig = aux.ToolConfigSnake
+	}
 	if aux.SystemInstructionSnake != nil {
 		r.SystemInstructions = aux.SystemInstructionSnake
+	}
+	if aux.CachedContentSnake != "" {
+		r.CachedContent = aux.CachedContentSnake
 	}
 	if aux.ContinuationTokenSnake != nil {
 		r.ContinuationToken = aux.ContinuationTokenSnake
 	}
 
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiChatRequest](),
+		"safety_settings", "generation_config", "tool_config", "system_instruction", "cached_content", "continuation_token")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&r.Extra, extra)
 	return nil
+}
+
+func (r GeminiChatRequest) MarshalJSON() ([]byte, error) {
+	type Alias GeminiChatRequest
+	knownJSON, err := kitutil.Marshal(Alias(r))
+	if err != nil || len(r.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, r.Extra)
 }
 
 type ToolConfig struct {
@@ -220,16 +259,19 @@ type GeminiThinkingConfig struct {
 	ThinkingBudget  *int  `json:"thinkingBudget,omitempty"`
 	// TODO Conflict with thinkingbudget.
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	Extra         map[string]json.RawMessage `json:"-"`
 }
 
 // UnmarshalJSON allows GeminiThinkingConfig to accept both snake_case and camelCase fields.
 func (c *GeminiThinkingConfig) UnmarshalJSON(data []byte) error {
 	type Alias GeminiThinkingConfig
-	var aux struct {
+	aux := struct {
 		Alias
 		IncludeThoughtsSnake *bool  `json:"include_thoughts,omitempty"`
 		ThinkingBudgetSnake  *int   `json:"thinking_budget,omitempty"`
 		ThinkingLevelSnake   string `json:"thinking_level,omitempty"`
+	}{
+		Alias: Alias(*c),
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -250,7 +292,22 @@ func (c *GeminiThinkingConfig) UnmarshalJSON(data []byte) error {
 		c.ThinkingLevel = aux.ThinkingLevelSnake
 	}
 
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiThinkingConfig](),
+		"include_thoughts", "thinking_budget", "thinking_level")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
 	return nil
+}
+
+func (c GeminiThinkingConfig) MarshalJSON() ([]byte, error) {
+	type Alias GeminiThinkingConfig
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil || len(c.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 func (c *GeminiThinkingConfig) SetThinkingBudget(budget int) {
@@ -375,18 +432,21 @@ type GeminiPart struct {
 	FileData            *GeminiFileData                `json:"fileData,omitempty"`
 	ExecutableCode      *GeminiPartExecutableCode      `json:"executableCode,omitempty"`
 	CodeExecutionResult *GeminiPartCodeExecutionResult `json:"codeExecutionResult,omitempty"`
+	Extra               map[string]json.RawMessage     `json:"-"`
 }
 
 // UnmarshalJSON accepts snake_case aliases for inline data, file data, media processing, and image metadata.
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Alias to avoid recursion during unmarshalling
 	type Alias GeminiPart
-	var aux struct {
+	aux := struct {
 		Alias
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
 		ImageMetadataSnake   json.RawMessage   `json:"image_metadata,omitempty"`
 		FileDataSnake        *GeminiFileData   `json:"file_data,omitempty"`
+	}{
+		Alias: Alias(*p),
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -413,12 +473,50 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	}
 	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
 
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiPart](),
+		"inline_data", "media_processing", "image_metadata", "file_data")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&p.Extra, extra)
 	return nil
 }
 
+func (p GeminiPart) MarshalJSON() ([]byte, error) {
+	type Alias GeminiPart
+	knownJSON, err := kitutil.Marshal(Alias(p))
+	if err != nil || len(p.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, p.Extra)
+}
+
 type GeminiChatContent struct {
-	Role  string       `json:"role,omitempty"`
-	Parts []GeminiPart `json:"parts"`
+	Role  string                     `json:"role,omitempty"`
+	Parts []GeminiPart               `json:"parts"`
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (c *GeminiChatContent) UnmarshalJSON(data []byte) error {
+	type Alias GeminiChatContent
+	if err := kitutil.Unmarshal(data, (*Alias)(c)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiChatContent]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
+	return nil
+}
+
+func (c GeminiChatContent) MarshalJSON() ([]byte, error) {
+	type Alias GeminiChatContent
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil || len(c.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 type GeminiChatSafetySettings struct {
@@ -449,6 +547,7 @@ type GeminiChatGenerationConfig struct {
 	ResponseMimeType           string                `json:"responseMimeType,omitempty"`
 	ResponseSchema             any                   `json:"responseSchema,omitempty"`
 	ResponseJsonSchema         json.RawMessage       `json:"responseJsonSchema,omitempty"`
+	ResponseFormat             json.RawMessage       `json:"responseFormat,omitempty"`
 	PresencePenalty            *float32              `json:"presencePenalty,omitempty"`
 	FrequencyPenalty           *float32              `json:"frequencyPenalty,omitempty"`
 	ResponseLogprobs           *bool                 `json:"responseLogprobs,omitempty"`
@@ -461,12 +560,13 @@ type GeminiChatGenerationConfig struct {
 	ThinkingConfig             *GeminiThinkingConfig `json:"thinkingConfig,omitempty"`
 	SpeechConfig               json.RawMessage       `json:"speechConfig,omitempty"` // RawMessage to allow flexible speech config
 	ImageConfig                json.RawMessage       `json:"imageConfig,omitempty"`  // RawMessage to allow flexible image config
+	Extra                      map[string]json.RawMessage `json:"-"`
 }
 
 // UnmarshalJSON allows GeminiChatGenerationConfig to accept both snake_case and camelCase fields.
 func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	type Alias GeminiChatGenerationConfig
-	var aux struct {
+	aux := struct {
 		Alias
 		TopPSnake                       *float64              `json:"top_p,omitempty"`
 		TopKSnake                       *float64              `json:"top_k,omitempty"`
@@ -476,6 +576,7 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 		ResponseMimeTypeSnake           string                `json:"response_mime_type,omitempty"`
 		ResponseSchemaSnake             any                   `json:"response_schema,omitempty"`
 		ResponseJsonSchemaSnake         json.RawMessage       `json:"response_json_schema,omitempty"`
+		ResponseFormatSnake             json.RawMessage       `json:"response_format,omitempty"`
 		PresencePenaltySnake            *float32              `json:"presence_penalty,omitempty"`
 		FrequencyPenaltySnake           *float32              `json:"frequency_penalty,omitempty"`
 		ResponseLogprobsSnake           *bool                 `json:"response_logprobs,omitempty"`
@@ -486,6 +587,8 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 		ThinkingConfigSnake             *GeminiThinkingConfig `json:"thinking_config,omitempty"`
 		SpeechConfigSnake               json.RawMessage       `json:"speech_config,omitempty"`
 		ImageConfigSnake                json.RawMessage       `json:"image_config,omitempty"`
+	}{
+		Alias: Alias(*c),
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -519,6 +622,9 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	if len(aux.ResponseJsonSchemaSnake) > 0 {
 		c.ResponseJsonSchema = aux.ResponseJsonSchemaSnake
 	}
+	if len(aux.ResponseFormatSnake) > 0 {
+		c.ResponseFormat = aux.ResponseFormatSnake
+	}
 	if aux.PresencePenaltySnake != nil {
 		c.PresencePenalty = aux.PresencePenaltySnake
 	}
@@ -550,7 +656,26 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 		c.ImageConfig = aux.ImageConfigSnake
 	}
 
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiChatGenerationConfig](),
+		"top_p", "top_k", "max_output_tokens", "candidate_count", "stop_sequences",
+		"response_mime_type", "response_schema", "response_json_schema", "response_format",
+		"presence_penalty", "frequency_penalty", "response_logprobs", "enable_enhanced_civic_answers",
+		"media_resolution", "media_processing", "response_modalities", "thinking_config",
+		"speech_config", "image_config")
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
 	return nil
+}
+
+func (c GeminiChatGenerationConfig) MarshalJSON() ([]byte, error) {
+	type Alias GeminiChatGenerationConfig
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil || len(c.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 type MediaResolution string

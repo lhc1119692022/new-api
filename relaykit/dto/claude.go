@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -139,6 +140,29 @@ type ClaudeMessage struct {
 	// OutputConfig carries per-message effort (beta): an effort-only system
 	// message has empty content and the new level in output_config.effort.
 	OutputConfig json.RawMessage `json:"output_config,omitempty"`
+	Extra        map[string]json.RawMessage `json:"-"`
+}
+
+func (c *ClaudeMessage) UnmarshalJSON(data []byte) error {
+	type Alias ClaudeMessage
+	if err := kitutil.Unmarshal(data, (*Alias)(c)); err != nil {
+		return err
+	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ClaudeMessage]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
+	return nil
+}
+
+func (c ClaudeMessage) MarshalJSON() ([]byte, error) {
+	type Alias ClaudeMessage
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil || len(c.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 func (c *ClaudeMessage) IsStringContent() bool {
@@ -259,6 +283,7 @@ type ClaudeRequest struct {
 	// ServiceTier specifies upstream service level and may affect billing.
 	// This field is filtered by default and can be enabled via channel setting allow_service_tier.
 	ServiceTier string `json:"service_tier,omitempty"`
+	Extra       map[string]json.RawMessage `json:"-"`
 }
 
 // UnmarshalJSON keeps client tools as raw JSON: Claude keeps schema property
@@ -266,9 +291,11 @@ type ClaudeRequest struct {
 // null tools value stays absent, as the former decoded value did.
 func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 	type requestFields ClaudeRequest
-	var fields struct {
+	fields := struct {
 		requestFields
 		Tools json.RawMessage `json:"tools,omitempty"`
+	}{
+		requestFields: requestFields(*c),
 	}
 	if err := kitutil.Unmarshal(data, &fields); err != nil {
 		return err
@@ -277,7 +304,21 @@ func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 	if len(fields.Tools) > 0 && kitutil.GetJsonType(fields.Tools) != "null" {
 		c.Tools = fields.Tools
 	}
+	extra, err := extractExtraJSONFields(data, reflect.TypeFor[ClaudeRequest]())
+	if err != nil {
+		return err
+	}
+	assignExtraJSONFields(&c.Extra, extra)
 	return nil
+}
+
+func (c ClaudeRequest) MarshalJSON() ([]byte, error) {
+	type Alias ClaudeRequest
+	knownJSON, err := kitutil.Marshal(Alias(c))
+	if err != nil || len(c.Extra) == 0 {
+		return knownJSON, err
+	}
+	return mergeExtraJSONFields(knownJSON, c.Extra)
 }
 
 // OutputConfigForEffort just for extract effort

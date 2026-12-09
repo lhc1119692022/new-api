@@ -141,6 +141,34 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					geminiRequest.GenerationConfig.ImageConfig = imageConfigBytes
 				}
 			}
+
+			if responseFormat, ok := googleBody["response_format"].(map[string]any); ok {
+				normalizedResponseFormat := make(map[string]any, len(responseFormat))
+				for key, val := range responseFormat {
+					if key == "image" {
+						if imageMap, ok := val.(map[string]any); ok {
+							normalizedImage := make(map[string]any, len(imageMap))
+							for imgKey, imgVal := range imageMap {
+								if imgKey == "mime_type" {
+									normalizedImage["mimeType"] = imgVal
+								} else {
+									normalizedImage[imgKey] = imgVal
+								}
+							}
+							normalizedResponseFormat["image"] = normalizedImage
+							continue
+						}
+					}
+					normalizedResponseFormat[key] = val
+				}
+				if len(normalizedResponseFormat) > 0 {
+					responseFormatBytes, err := kitutil.Marshal(normalizedResponseFormat)
+					if err != nil {
+						return nil, fmt.Errorf("failed to marshal response_format: %w", err)
+					}
+					geminiRequest.GenerationConfig.ResponseFormat = responseFormatBytes
+				}
+			}
 		}
 	}
 

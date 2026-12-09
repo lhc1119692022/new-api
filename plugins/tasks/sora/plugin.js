@@ -105,10 +105,13 @@ export function buildSubmitRequest(ctx) {
     const parts = [];
     const values = requestValues(req, ctx.upstreamModel);
     for (const key of Object.keys(values)) {
-      if (values[key] !== undefined && values[key] !== null && typeof values[key] !== "object") parts.push({ name: key, value: values[key] });
-    }
-    if (values.metadata && typeof values.metadata === "object" && !Array.isArray(values.metadata)) {
-      parts.push({ name: "metadata", value: JSON.stringify(values.metadata) });
+      const value = values[key];
+      if (value === undefined || value === null) continue;
+      if (typeof value === "object") {
+        parts.push({ name: key, value: JSON.stringify(value) });
+      } else {
+        parts.push({ name: key, value: value });
+      }
     }
     for (const file of ctx.files) parts.push({ name: file.field, fileRef: file.ref, filename: file.filename });
     return { url: ctx.baseUrl + "/v1/videos", method: "POST", headers, bodyType: "multipart", parts };

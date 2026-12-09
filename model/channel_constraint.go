@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
@@ -117,7 +118,23 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 			return true
 		}
 		config := ch.GetOtherSettings().AdvancedCustom
-		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
+		if config == nil {
+			return false
+		}
+		if config.SupportsPathForModel(filter.RequestPath, modelName) {
+			return true
+		}
+		switch {
+		case filter.RequestPath == "/v1/messages/count_tokens":
+			return config.SupportsPathForModel("/v1/messages", modelName)
+		case filter.RequestPath == "/v1/responses/input_tokens":
+			return config.SupportsPathForModel("/v1/responses", modelName)
+		case strings.HasSuffix(filter.RequestPath, ":countTokens"):
+			fallbackPath := strings.TrimSuffix(filter.RequestPath, ":countTokens") + ":generateContent"
+			return config.SupportsPathForModel(fallbackPath, modelName)
+		default:
+			return false
+		}
 	case dto.FilterTaskPluginIdentity:
 		if filter.TaskPluginKey == "" {
 			return ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter.RequestPath, modelName)

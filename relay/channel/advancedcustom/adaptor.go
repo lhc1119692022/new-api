@@ -408,6 +408,9 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 
 	incomingPath := incomingRequestPath(c, info)
 	route, ok := config.MatchPathForModel(incomingPath, info.OriginModelName)
+	if !ok {
+		route, ok = matchFallbackCountTokensRoute(config, incomingPath, info.OriginModelName)
+	}
 	if ok {
 		route.Converter = strings.TrimSpace(route.Converter)
 		if route.Converter == "" {
@@ -419,6 +422,55 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 		return nil
 	}
 	return fmt.Errorf("advanced custom channel does not support request path %s for model %s", incomingPath, info.OriginModelName)
+}
+
+func matchFallbackCountTokensRoute(config *dto.AdvancedCustomConfig, incomingPath string, modelName string) (dto.AdvancedCustomRoute, bool) {
+	switch {
+	case incomingPath == "/v1/messages/count_tokens":
+		route, matched := config.MatchPathForModel("/v1/messages", modelName)
+		if !matched || !route.IsNative() {
+			return dto.AdvancedCustomRoute{}, false
+		}
+		route.UpstreamPath = appendPathSuffixToRoute(route.UpstreamPath, "/count_tokens")
+		return route, true
+	case incomingPath == "/v1/responses/input_tokens":
+		route, matched := config.MatchPathForModel("/v1/responses", modelName)
+		if !matched || !route.IsNative() {
+			return dto.AdvancedCustomRoute{}, false
+		}
+		route.UpstreamPath = appendPathSuffixToRoute(route.UpstreamPath, "/input_tokens")
+		return route, true
+	case strings.HasSuffix(incomingPath, ":countTokens"):
+		fallbackPath := strings.TrimSuffix(incomingPath, ":countTokens") + ":generateContent"
+		route, matched := config.MatchPathForModel(fallbackPath, modelName)
+		if !matched || !route.IsNative() {
+			return dto.AdvancedCustomRoute{}, false
+		}
+		route.UpstreamPath = replaceGeminiActionOnRoute(route.UpstreamPath, ":countTokens")
+		return route, true
+	default:
+		return dto.AdvancedCustomRoute{}, false
+	}
+}
+
+func appendPathSuffixToRoute(rawPath string, suffix string) string {
+	base, query, hasQuery := strings.Cut(strings.TrimSpace(rawPath), "?")
+	base = strings.TrimRight(base, "/") + suffix
+	if hasQuery {
+		return base + "?" + query
+	}
+	return base
+}
+
+func replaceGeminiActionOnRoute(rawPath string, action string) string {
+	base, query, hasQuery := strings.Cut(strings.TrimSpace(rawPath), "?")
+	if idx := strings.LastIndex(base, ":"); idx > strings.LastIndex(base, "/") {
+		base = base[:idx] + action
+	}
+	if hasQuery {
+		return base + "?" + query
+	}
+	return base
 }
 
 func incomingRequestPath(c *gin.Context, info *relaycommon.RelayInfo) string {

@@ -53,6 +53,7 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 			}
 			req.Set("anthropic-version", anthropicVersion)
 		}
+		claude.CommonClaudeHeadersOperation(c, req, info)
 	case types.RelayFormatGemini:
 		req.Set("x-goog-api-key", info.ApiKey)
 	}

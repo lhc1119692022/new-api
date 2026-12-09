@@ -167,6 +167,10 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     !layerMode &&
     !geminiUpscaleMode &&
     !geminiSvgMode
+  const showOutputFormatControl =
+    props.profile.outputFormats.length > 0 &&
+    !geminiSvgMode &&
+    (!props.profile.isGeminiImage || isGeminiNative)
 
   const handleGeminiImageTaskChange = (task: GeminiImageTask) => {
     const patch: Partial<ImageStudioParams> = { geminiImageTask: task }
@@ -178,6 +182,13 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       if (!upscaleTiers.includes(props.params.sizeTier)) {
         patch.sizeTier = upscaleTiers[0]
       }
+    } else if (
+      task === 'generate' &&
+      props.params.background === 'transparent' &&
+      props.profile.outputFormats.length > 0 &&
+      !formatSupportsTransparency(props.params.outputFormat)
+    ) {
+      patch.outputFormat = 'png'
     }
     props.onChange(patch)
   }
@@ -830,7 +841,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
         </div>
       )}
 
-      {props.profile.outputFormats.length > 0 && (
+      {showOutputFormatControl && (
         <div className='pg-field'>
           <span className='pg-field-label'>{t('Output format')}</span>
           <div
@@ -840,18 +851,29 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
           >
             {props.profile.outputFormats.map((fmt) => {
               const svgBlocked = fmt === 'svg' && props.referenceCount > 0
+              const jpegBlockedByTransparent =
+                fmt === 'jpeg' &&
+                isGeminiNative &&
+                !geminiUpscaleMode &&
+                props.params.background === 'transparent'
+              let blockedTitle: string | undefined
+              if (svgBlocked) {
+                blockedTitle = t(
+                  'SVG output is only supported without reference images.'
+                )
+              } else if (jpegBlockedByTransparent) {
+                blockedTitle = t(
+                  'Outputs an RGBA PNG with native alpha transparency.'
+                )
+              }
               return (
                 <button
                   key={fmt}
                   type='button'
-                  disabled={props.disabled || svgBlocked}
-                  title={
-                    svgBlocked
-                      ? t(
-                          'SVG output is only supported without reference images.'
-                        )
-                      : undefined
+                  disabled={
+                    props.disabled || svgBlocked || jpegBlockedByTransparent
                   }
+                  title={blockedTitle}
                   onClick={() => handleOutputFormatChange(fmt)}
                   className={cn(
                     'pg-seg-btn',
@@ -977,13 +999,11 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 {t('Transparent background requires PNG or WEBP output.')}
               </span>
             )}
-          {props.params.background === 'transparent' &&
-            isGeminiNative &&
-            props.profile.outputFormats.length === 0 && (
-              <span className='pg-field-hint'>
-                {t('Outputs an RGBA PNG with native alpha transparency.')}
-              </span>
-            )}
+          {props.params.background === 'transparent' && isGeminiNative && (
+            <span className='pg-field-hint'>
+              {t('Outputs an RGBA PNG with native alpha transparency.')}
+            </span>
+          )}
         </div>
       )}
 

@@ -119,13 +119,14 @@ func (r ImageRequest) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	// 不能合并ExtraFields！！！！！！！！
-	// 合并 ExtraFields
-	//for k, v := range r.Extra {
-	//	if _, exists := baseMap[k]; !exists {
-	//		baseMap[k] = v
-	//	}
-	//}
+	for key, val := range r.Extra {
+		if key == "async" || key == "extra_fields" {
+			continue
+		}
+		if _, exists := baseMap[key]; !exists {
+			baseMap[key] = val
+		}
+	}
 
 	return kitutil.Marshal(baseMap)
 }

@@ -8,6 +8,7 @@ import {
   resolveComparisonFacts,
   resolveComparisonFormats,
 } from '../comparison-metadata'
+import { resolveImageModelProfile } from '../image-model-params'
 
 const identityT = ((key: string) => key) as unknown as TFunction
 
@@ -127,6 +128,9 @@ describe('Playground comparison metadata auto-recognition', () => {
       model_name: 'gemini-nano-banana-3',
       supported_endpoint_types: ['gemini', 'openai'],
     })
+    expect(
+      resolveImageModelProfile('gemini-nano-banana-3').outputFormats
+    ).toEqual(['png', 'jpeg'])
     expect(
       resolveComparisonFacts(nanoBanana3, 'image', {
         t: identityT,

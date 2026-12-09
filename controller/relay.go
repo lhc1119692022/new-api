@@ -351,8 +351,8 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 }
 
 // CountClaudeTokens implements Anthropic's token-counting utility endpoint.
-// It deliberately skips upstream generation and billing; callers use this
-// endpoint to size prompts before creating a Message.
+// When routed to a natively compatible upstream channel it proxies directly to
+// upstream /v1/messages/count_tokens; otherwise it falls back to local counting.
 func CountClaudeTokens(c *gin.Context) {
 	request, err := helper.GetAndValidateClaudeRequest(c)
 	if err != nil {
@@ -367,6 +367,20 @@ func CountClaudeTokens(c *gin.Context) {
 	}
 
 	info := relaycommon.GenRelayInfoClaude(c, request)
+	if handled, apiErr := relay.ProxyCountTokens(c, info, request); handled {
+		if apiErr != nil {
+			statusCode := apiErr.StatusCode
+			if statusCode <= 0 {
+				statusCode = http.StatusInternalServerError
+			}
+			c.JSON(statusCode, gin.H{
+				"type":  "error",
+				"error": service.SanitizeClientClaudeError(apiErr, c.GetString(common.RequestIdKey), common.UpstreamAddresses(c)...),
+			})
+		}
+		return
+	}
+
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -380,6 +394,122 @@ func CountClaudeTokens(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"input_tokens": inputTokens})
+}
+
+// CountOpenAIResponsesInputTokens implements OpenAI's /v1/responses/input_tokens endpoint.
+// It proxies to compatible upstreams and falls back to local estimation otherwise.
+func CountOpenAIResponsesInputTokens(c *gin.Context) {
+	request := &dto.OpenAIResponsesRequest{}
+	if err := common.UnmarshalBodyReusableNoCopy(c, request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": gin.H{
+				"type":    "invalid_request_error",
+				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
+			},
+		})
+		return
+	}
+	if request.Model == "" {
+		request.Model = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	}
+	if request.Model == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": gin.H{
+				"type":    "invalid_request_error",
+				"message": common.MessageWithRequestId("model is required", c.GetString(common.RequestIdKey)),
+			},
+		})
+		return
+	}
+
+	info := relaycommon.GenRelayInfoResponses(c, request)
+	if handled, apiErr := relay.ProxyCountTokens(c, info, request); handled {
+		if apiErr != nil {
+			statusCode := apiErr.StatusCode
+			if statusCode <= 0 {
+				statusCode = http.StatusInternalServerError
+			}
+			c.JSON(statusCode, gin.H{
+				"error": service.SanitizeClientOpenAIError(apiErr, c.GetString(common.RequestIdKey), common.UpstreamAddresses(c)...),
+			})
+		}
+		return
+	}
+
+	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": gin.H{
+				"type":    "api_error",
+				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
+			},
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"object":       "response.input_tokens",
+		"input_tokens": inputTokens,
+	})
+}
+
+// CountGeminiTokens implements Google Gemini's :countTokens endpoint.
+// It proxies to compatible Gemini/Vertex/NewAPI upstreams and falls back to local estimation.
+func CountGeminiTokens(c *gin.Context) {
+	request := &dto.GeminiChatRequest{}
+	if err := common.UnmarshalBodyReusableNoCopy(c, request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": gin.H{
+				"code":    http.StatusBadRequest,
+				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
+				"status":  "INVALID_ARGUMENT",
+			},
+		})
+		return
+	}
+	if len(request.Contents) == 0 && len(request.Requests) == 0 && len(request.Extra["generateContentRequest"]) == 0 && len(request.Extra["generate_content_request"]) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": gin.H{
+				"code":    http.StatusBadRequest,
+				"message": common.MessageWithRequestId("contents is required", c.GetString(common.RequestIdKey)),
+				"status":  "INVALID_ARGUMENT",
+			},
+		})
+		return
+	}
+
+	info := relaycommon.GenRelayInfoGemini(c, request)
+	if handled, apiErr := relay.ProxyCountTokens(c, info, request); handled {
+		if apiErr != nil {
+			statusCode := apiErr.StatusCode
+			if statusCode <= 0 {
+				statusCode = http.StatusInternalServerError
+			}
+			sanitized := service.SanitizeClientOpenAIError(apiErr, c.GetString(common.RequestIdKey), common.UpstreamAddresses(c)...)
+			c.JSON(statusCode, gin.H{
+				"error": gin.H{
+					"code":    statusCode,
+					"message": sanitized.Message,
+					"status":  sanitized.Type,
+				},
+			})
+		}
+		return
+	}
+
+	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": gin.H{
+				"code":    http.StatusInternalServerError,
+				"message": common.MessageWithRequestId(err.Error(), c.GetString(common.RequestIdKey)),
+				"status":  "INTERNAL",
+			},
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"totalTokens": inputTokens})
 }
 
 var upgrader = websocket.Upgrader{

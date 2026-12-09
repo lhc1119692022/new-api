@@ -448,7 +448,7 @@ func TestUnversionedV1CompatRoutesThroughFullRelayAndWebFallback(t *testing.T) {
 
 	t.Run("unimplemented unversioned subpaths return JSON 404 instead of HTML", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/messages/count_tokens", strings.NewReader(`{}`))
+		request := httptest.NewRequest(http.MethodPost, "/messages/not_supported_subpath", strings.NewReader(`{}`))
 		handler.ServeHTTP(recorder, request)
 
 		assert.Equal(t, http.StatusNotFound, recorder.Code)

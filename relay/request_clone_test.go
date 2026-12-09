@@ -108,6 +108,23 @@ func populateResponsesCloneFixture(t *testing.T, value reflect.Value, raw json.R
 			value.Index(0).SetUint('!')
 		}
 		value.Set(reflect.ValueOf(json.RawMessage(bytes.Clone(raw))))
+	case reflect.Map:
+		require.Equal(t, reflect.TypeFor[map[string]json.RawMessage](), value.Type())
+		if existing, ok := value.Interface().(map[string]json.RawMessage); ok && existing != nil {
+			for key, val := range existing {
+				if len(val) > 0 {
+					val[0] = '!'
+				}
+				existing[key] = val
+			}
+		}
+		if raw == nil {
+			value.Set(reflect.Zero(value.Type()))
+		} else {
+			value.Set(reflect.ValueOf(map[string]json.RawMessage{
+				"extra_field": json.RawMessage(bytes.Clone(raw)),
+			}))
+		}
 	case reflect.String:
 		value.SetString(value.String() + "gpt-4.1")
 	case reflect.Bool:

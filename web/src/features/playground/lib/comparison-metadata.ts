@@ -238,18 +238,16 @@ function resolveImageComparisonFacts(
     outputs = [t('Image')]
   }
   let outputText = outputs.join(' · ')
-  if (knownProfile && profile.outputFormats.length > 0) {
+  const visibleTiers = profile.resolutionTiers.filter((tier) => tier !== 'auto')
+  if (knownProfile && profile.isGeminiImage && visibleTiers.length > 0) {
+    outputText = `${outputText} (${visibleTiers.join(' / ')})`
+  } else if (knownProfile && profile.outputFormats.length > 0) {
     const formats = profile.outputFormats
       .map((format) => format.toUpperCase())
       .join(' / ')
     outputText = `${outputText} (${formats})`
-  } else if (knownProfile && profile.resolutionTiers.length > 0) {
-    const visibleTiers = profile.resolutionTiers.filter(
-      (tier) => tier !== 'auto'
-    )
-    if (visibleTiers.length > 0) {
-      outputText = `${outputText} (${visibleTiers.join(' / ')})`
-    }
+  } else if (knownProfile && visibleTiers.length > 0) {
+    outputText = `${outputText} (${visibleTiers.join(' / ')})`
   }
 
   let capabilities = localizeCapabilities(model.capabilities, t)

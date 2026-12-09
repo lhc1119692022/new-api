@@ -159,6 +159,8 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			// compact 模式追加 /compact
 			if info.RelayMode == relayconstant.RelayModeResponsesCompact {
 				subUrl = subUrl + "/compact"
+			} else if strings.HasSuffix(strings.Split(info.RequestURLPath, "?")[0], "/responses/input_tokens") {
+				subUrl = subUrl + "/input_tokens"
 			}
 
 			requestURL = fmt.Sprintf("%s?api-version=%s", subUrl, url.QueryEscape(responsesApiVersion))
