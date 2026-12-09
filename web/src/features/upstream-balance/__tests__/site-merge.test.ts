@@ -168,4 +168,42 @@ describe('site-merge utilities', () => {
     expect(merged[0].snapshot.balance_cny).toBe(125.5)
     expect(merged[0].snapshot.balance_usd).toBe(62.75)
   })
+
+  it('keeps preserved balance, error details, and failing last_success_at when merging an errored subdomain', () => {
+    const healthy = makeSite({
+      site_key: 'https://hk.relay.io',
+      snapshot: {
+        site_key: 'https://hk.relay.io',
+        provider_type: 'sub2api',
+        status: 'low',
+        balance_cny: 100,
+        balance_usd: 100,
+        currency_rate: 1,
+        checked_at: 1796817000,
+        last_success_at: 1796817000,
+      },
+    })
+    const errored = makeSite({
+      site_key: 'https://us.relay.io',
+      snapshot: {
+        site_key: 'https://us.relay.io',
+        provider_type: 'sub2api',
+        status: 'error',
+        error: 'query /v1/usage failed: context deadline exceeded',
+        balance_cny: 45.5,
+        balance_usd: 45.5,
+        currency_rate: 1,
+        checked_at: 1796817000,
+        last_success_at: 1796815200,
+      },
+    })
+
+    const merged = mergeUpstreamSitesByOrigin([healthy, errored])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].snapshot.status).toBe('error')
+    expect(merged[0].snapshot.error).toContain('context deadline exceeded')
+    expect(merged[0].snapshot.balance_cny).toBe(145.5)
+    expect(merged[0].snapshot.balance_usd).toBe(145.5)
+    expect(merged[0].snapshot.last_success_at).toBe(1796815200)
+  })
 })

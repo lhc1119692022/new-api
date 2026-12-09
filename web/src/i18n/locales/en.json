@@ -10570,6 +10570,8 @@
     "Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.": "Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.",
     "Outputs an RGBA PNG with native alpha transparency.": "Outputs an RGBA PNG with native alpha transparency.",
     "Direct upsampling uses reference images only; text prompts are omitted.": "Direct upsampling uses reference images only; text prompts are omitted.",
-    "Please add at least one reference image for direct upsampling.": "Please add at least one reference image for direct upsampling."
+    "Please add at least one reference image for direct upsampling.": "Please add at least one reference image for direct upsampling.",
+    "Last known balance": "Last known balance",
+    "Last known balance · {{time}}": "Last known balance · {{time}}"
   }
 }

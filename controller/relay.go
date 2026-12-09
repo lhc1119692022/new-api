@@ -203,6 +203,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	errorLogRecorded := false
 	lastChannelID := 0
+	var rateLimitBackoff rateLimitRetryBackoff
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		if c.Request != nil {
 			if reqErr := c.Request.Context().Err(); reqErr != nil {
@@ -227,6 +228,22 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
 			break
+		}
+		channelKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+		if retryParam.GetRetry() > 0 {
+			waited, budgetExceeded, waitErr := rateLimitBackoff.wait(c, channel.Id, channelKey, retryParam.GetRetry())
+			if waitErr != nil {
+				newAPIError = requestContextDoneAPIError(waitErr)
+				recordRequestContextStopPolicy(c, channel.Id, waitErr, newAPIError)
+				break
+			}
+			if budgetExceeded {
+				recordRetryTimeBudgetExhaustedPolicy(c, channel.Id, newAPIError)
+				break
+			}
+			if waited {
+				relayInfo.ResetAttemptTiming()
+			}
 		}
 		lastChannelID = channel.Id
 		service.AppendUsedChannel(c, channel.Id)
@@ -307,8 +324,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
-		channelErrSnapshot := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
+		channelErrSnapshot := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, channelKey, channel.GetAutoBan())
 		if decision.Action == "retry" {
+			rateLimitBackoff.record(channel.Id, channelKey, newAPIError.StatusCode)
 			service.ClearCurrentChannelAffinityCache(c)
 			service.HandleChannelError(c, channelErrSnapshot, newAPIError)
 			continue
@@ -911,6 +929,7 @@ func executeTaskSubmissionWith(
 
 	errorLogRecorded := false
 	lastChannelID := 0
+	var rateLimitBackoff rateLimitRetryBackoff
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		relayInfo.RuntimeHeadersOverride = nil
@@ -939,6 +958,19 @@ func executeTaskSubmissionWith(
 			if channelErr != nil {
 				logger.LogError(c, channelErr.Error())
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
+				break
+			}
+		}
+		channelKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+		if retryParam.GetRetry() > 0 {
+			_, budgetExceeded, waitErr := rateLimitBackoff.wait(c, channel.Id, channelKey, retryParam.GetRetry())
+			if waitErr != nil {
+				diagnostics.cancelled("backoff", retryParam.GetRetry()+1)
+				taskErr = service.TaskErrorWrapperLocal(waitErr, "request_cancelled", http.StatusRequestTimeout)
+				break
+			}
+			if budgetExceeded {
+				recordRetryTimeBudgetExhaustedPolicy(c, channel.Id, taskSubmissionAPIError(taskErr))
 				break
 			}
 		}
@@ -1028,6 +1060,7 @@ func executeTaskSubmissionWith(
 		if !willRetry {
 			break
 		}
+		rateLimitBackoff.record(channel.Id, channelKey, taskErr.StatusCode)
 	}
 	if taskErr != nil && !errorLogRecorded && (lastChannelID > 0 || len(c.GetStringSlice("use_channel")) > 0 || retryParam.GetRetry() > 0) {
 		taskAPIError := taskSubmissionAPIError(taskErr)

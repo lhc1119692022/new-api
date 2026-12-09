@@ -555,4 +555,52 @@ describe('UpstreamBalance page', () => {
       container.querySelectorAll('[data-slot="upstream-balance-site-card"]')
     ).toHaveLength(2)
   })
+
+  it('displays preserved last known site and channel balances alongside errors while keeping fixed card height', async () => {
+    const fixture = buildOverviewFixture()
+    fixture.summary.error_sites = 1
+    fixture.sites[0].snapshot = {
+      ...fixture.sites[0].snapshot,
+      status: 'error',
+      error: 'query /v1/usage failed: context deadline exceeded',
+      checked_at: 1795671227,
+      last_success_at: 1795669427,
+    }
+    fixture.sites[0].channels[1].snapshot = {
+      ...fixture.sites[0].channels[1].snapshot,
+      status: 'error',
+      error: 'token probe timeout',
+      checked_at: 1795671227,
+      last_success_at: 1795669427,
+    }
+    fixture.sites[1].effective_provider = 'sub2api'
+    fixture.sites[1].snapshot = {
+      site_key: fixture.sites[1].site_key,
+      provider_type: 'sub2api',
+      status: 'error',
+      error: 'initial query failed',
+      currency_rate: 1,
+      checked_at: 1795671227,
+    }
+
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, message: '', data: fixture },
+    })
+
+    const { container } = renderWithQuery(<UpstreamBalance />)
+
+    await screen.findByText('query /v1/usage failed: context deadline exceeded')
+    expect(screen.getAllByText(/¥200\.00/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/Last known balance ·/).length).toBe(2)
+    expect(screen.getByText('token probe timeout')).toBeInTheDocument()
+    expect(screen.getByText('initial query failed')).toBeInTheDocument()
+
+    const summaries = container.querySelectorAll(
+      '[data-slot="upstream-balance-site-summary"]'
+    )
+    expect(summaries).toHaveLength(2)
+    for (const summary of summaries) {
+      expect(summary).toHaveClass('h-[316px]')
+    }
+  })
 })

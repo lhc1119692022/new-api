@@ -63,6 +63,33 @@ it('requires both a supported operation and an actual compatible endpoint; never
   } as PricingModel
   expect(supportsStudioTask(geminiChatOnly, 'image', 'generate')).toBe(false)
 
+  const catalogGeminiImage = {
+    model_name: 'gemini-nano-banana-3',
+    tags: '推理,多模态,8K,@mr:catalog:v1=image',
+    supported_endpoint_types: ['gemini'],
+  } as PricingModel
+  expect(supportsStudioTask(catalogGeminiImage, 'image', 'generate')).toBe(true)
+  expect(supportsStudioTask(catalogGeminiImage, 'image', 'edit')).toBe(true)
+  expect(supportsStudioTask(catalogGeminiImage, 'chat')).toBe(false)
+  expect(
+    supportsStudioTask(
+      { ...catalogGeminiImage, supported_endpoint_types: ['openai'] },
+      'image',
+      'generate'
+    )
+  ).toBe(false)
+  expect(
+    supportsStudioTask(
+      {
+        model_name: 'gemini-4-neon',
+        tags: '推理,@mr:catalog:v1=text',
+        supported_endpoint_types: ['gemini'],
+      } as PricingModel,
+      'image',
+      'generate'
+    )
+  ).toBe(false)
+
   const unifiedVideoModel = {
     model_name: 'veo-3.1-generate-preview',
     supported_endpoint_types: ['openai-video'],

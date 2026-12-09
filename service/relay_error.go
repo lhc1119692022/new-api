@@ -91,14 +91,21 @@ func relayRequestElapsed(c *gin.Context) time.Duration {
 	return 0
 }
 
+// RemainingRetryTimeBudget reports how much retry time budget remains under
+// common.RelayRetryMaxElapsed. limited is false when the budget is disabled.
+func RemainingRetryTimeBudget(c *gin.Context) (time.Duration, bool) {
+	if common.RelayRetryMaxElapsed <= 0 {
+		return 0, false
+	}
+	return time.Duration(common.RelayRetryMaxElapsed)*time.Second - relayRequestElapsed(c), true
+}
+
 // IsRetryTimeBudgetExceeded reports whether the request has already spent at
 // least common.RelayRetryMaxElapsed seconds, preventing slow upstream failures
 // from cascading into multi-minute retry loops.
 func IsRetryTimeBudgetExceeded(c *gin.Context) bool {
-	if common.RelayRetryMaxElapsed <= 0 {
-		return false
-	}
-	return relayRequestElapsed(c) >= time.Duration(common.RelayRetryMaxElapsed)*time.Second
+	remaining, limited := RemainingRetryTimeBudget(c)
+	return limited && remaining <= 0
 }
 
 func ShouldRetryRelayError(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {

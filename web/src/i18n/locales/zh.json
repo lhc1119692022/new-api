@@ -10570,6 +10570,8 @@
     "Generates a layered SVG alongside a PNG preview. Search grounding tools are not supported in this mode.": "生成可编辑分层 SVG 及 PNG 预览图；该模式不支持搜索联网工具。",
     "Outputs an RGBA PNG with native alpha transparency.": "输出带原生 Alpha 透明通道的 RGBA PNG 图像。",
     "Direct upsampling uses reference images only; text prompts are omitted.": "直接超分仅使用参考图，不会发送文本提示词。",
-    "Please add at least one reference image for direct upsampling.": "直接超分至少需要添加 1 张参考图。"
+    "Please add at least one reference image for direct upsampling.": "直接超分至少需要添加 1 张参考图。",
+    "Last known balance": "上次成功余额",
+    "Last known balance · {{time}}": "上次成功余额 · {{time}}"
   }
 }

@@ -1881,4 +1881,29 @@ describe('Image Playground Studio', () => {
       'magirouter-image.svg'
     )
   })
+
+  it('accepts Gemini native image models tagged with @mr:catalog:v1=image when /api/pricing omits modalities', async () => {
+    await renderImagePlayground('gemini-nano-banana-3', {
+      supportedEndpointTypes: ['gemini'],
+      pricingOverride: {
+        tags: '推理,多模态,8K,@mr:catalog:v1=image',
+        input_modalities: undefined,
+        output_modalities: undefined,
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          'tier("6.8 汇率", p * 10.2 + cr * 1.02 + c * 51 + img_o * 204)',
+      },
+    })
+
+    expect(
+      screen.queryByText(
+        'This model does not have /v1beta/models/gemini-nano-banana-3:generateContent configured.'
+      )
+    ).toBeNull()
+    expect(
+      screen.getByText(
+        'POST /v1beta/models/gemini-nano-banana-3:generateContent'
+      )
+    ).toBeVisible()
+  })
 })

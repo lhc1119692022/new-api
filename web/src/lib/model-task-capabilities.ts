@@ -253,6 +253,7 @@ export function getModelTaskCapabilities(
 ): ModelTaskCapability[] {
   const declared = getConfiguredTaskCapabilities(model.tags)
   if (declared !== undefined) return declared
+  const configuredCategories = getConfiguredModelCategories(model.tags)
   const inputs = new Set(model.input_modalities)
   const outputs = new Set(model.output_modalities)
   const endpoints = new Set(
@@ -260,6 +261,9 @@ export function getModelTaskCapabilities(
   )
   const hasEndpoint = (...keys: string[]) =>
     keys.some((key) => endpoints.has(key))
+  const hasGeminiImageCategory =
+    Boolean(configuredCategories?.includes('image')) &&
+    hasEndpoint('gemini', '/v1beta/models/{model}:generatecontent')
   const tasks = new Set<ModelTaskCapability>()
   const permits = (values: Set<string>, value: string) =>
     !values.size || values.has(value)
@@ -290,13 +294,15 @@ export function getModelTaskCapabilities(
     'text-to-image',
     'text',
     'image',
-    hasEndpoint('image-generation', '/v1/images/generations')
+    hasEndpoint('image-generation', '/v1/images/generations') ||
+      hasGeminiImageCategory
   )
   direction(
     'image-to-image',
     'image',
     'image',
-    hasEndpoint('image-edit', 'image-edits', '/v1/images/edits')
+    hasEndpoint('image-edit', 'image-edits', '/v1/images/edits') ||
+      hasGeminiImageCategory
   )
   direction(
     'text-to-video',

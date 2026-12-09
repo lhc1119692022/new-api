@@ -86,6 +86,7 @@ export interface UpstreamBalanceSiteSnapshot {
   currency_rate: number
   unlimited?: boolean
   checked_at?: number
+  last_success_at?: number
   alert_active?: boolean
   alert_reasons?: UpstreamAlertReason[]
   last_alert_at?: number
@@ -113,6 +114,7 @@ export interface UpstreamBalanceChannelSnapshot {
   expires_at?: number
   windows?: UpstreamBalanceWindow[]
   checked_at?: number
+  last_success_at?: number
   alert_active?: boolean
   alert_reasons?: UpstreamAlertReason[]
   last_alert_at?: number

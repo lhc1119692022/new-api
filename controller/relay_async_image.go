@@ -529,6 +529,7 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 
 	errorLogRecorded := false
 	lastChannelID := 0
+	var rateLimitBackoff rateLimitRetryBackoff
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		if bgCtx.Request != nil {
 			if reqErr := bgCtx.Request.Context().Err(); reqErr != nil {
@@ -555,6 +556,26 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		if channelErr != nil {
 			attemptErr = channelErr
 			break
+		}
+		channelKey := common.GetContextKeyString(bgCtx, constant.ContextKeyChannelKey)
+		if retryParam.GetRetry() > 0 {
+			waited, budgetExceeded, waitErr := rateLimitBackoff.wait(bgCtx, channel.Id, channelKey, retryParam.GetRetry())
+			if waitErr != nil {
+				if errors.Is(context.Cause(bgCtx.Request.Context()), errAsyncImageServerShutdown) {
+					attemptErr = types.NewErrorWithStatusCode(errAsyncImageServerShutdown, types.ErrorCodeBadResponse, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+				} else {
+					attemptErr = requestContextDoneAPIError(waitErr)
+					recordRequestContextStopPolicy(bgCtx, channel.Id, waitErr, attemptErr)
+				}
+				break
+			}
+			if budgetExceeded {
+				recordRetryTimeBudgetExhaustedPolicy(bgCtx, channel.Id, attemptErr)
+				break
+			}
+			if waited {
+				relayInfo.ResetAttemptTiming()
+			}
 		}
 		lastChannelID = channel.Id
 		service.AppendUsedChannel(bgCtx, channel.Id)
@@ -639,8 +660,9 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		relayInfo.LastError = attemptErr
 		decision := service.DecideRelayRetry(bgCtx, attemptErr, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(bgCtx, channel.Id, attemptErr, decision)
-		channelErrSnapshot := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(bgCtx, constant.ContextKeyChannelKey), channel.GetAutoBan())
+		channelErrSnapshot := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, channelKey, channel.GetAutoBan())
 		if decision.Action == "retry" {
+			rateLimitBackoff.record(channel.Id, channelKey, attemptErr.StatusCode)
 			service.ClearCurrentChannelAffinityCache(bgCtx)
 			service.HandleChannelError(bgCtx, channelErrSnapshot, attemptErr)
 			continue

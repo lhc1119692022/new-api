@@ -181,6 +181,9 @@ export function mergeUpstreamSitesByOrigin(
       let totalCny = 0
       let allHaveTotalCny = true
       let latestCheckedAt = 0
+      let latestLastSuccessAt = 0
+      let earliestErrorLastSuccessAt = 0
+      let firstError: string | undefined
       const alertReasons = new Set<'amount' | 'percent'>()
 
       for (const site of monitored) {
@@ -210,14 +213,35 @@ export function mergeUpstreamSitesByOrigin(
         if ((site.snapshot.checked_at ?? 0) > latestCheckedAt) {
           latestCheckedAt = site.snapshot.checked_at ?? 0
         }
+        const siteLastSuccessAt = site.snapshot.last_success_at ?? 0
+        if (siteLastSuccessAt > latestLastSuccessAt) {
+          latestLastSuccessAt = siteLastSuccessAt
+        }
+        if (
+          site.snapshot.status === 'error' &&
+          siteLastSuccessAt > 0 &&
+          (earliestErrorLastSuccessAt === 0 ||
+            siteLastSuccessAt < earliestErrorLastSuccessAt)
+        ) {
+          earliestErrorLastSuccessAt = siteLastSuccessAt
+        }
+        if (!firstError && site.snapshot.error) {
+          firstError = site.snapshot.error
+        }
         for (const reason of site.snapshot.alert_reasons ?? []) {
           alertReasons.add(reason)
         }
       }
 
+      const mergedStatus = mergeStatus(
+        monitored.map((site) => site.snapshot.status)
+      )
       snapshot = {
         ...primary.snapshot,
-        status: mergeStatus(monitored.map((site) => site.snapshot.status)),
+        status: mergedStatus,
+        error:
+          primary.snapshot.error ||
+          (mergedStatus === 'error' ? firstError : undefined),
         balance_cny: hasCny
           ? Math.round(balanceCny * 10000) / 10000
           : undefined,
@@ -236,6 +260,12 @@ export function mergeUpstreamSitesByOrigin(
             : undefined,
         used_usd: undefined,
         checked_at: latestCheckedAt || primary.snapshot.checked_at,
+        last_success_at:
+          mergedStatus === 'error'
+            ? earliestErrorLastSuccessAt ||
+              latestLastSuccessAt ||
+              primary.snapshot.last_success_at
+            : latestLastSuccessAt || primary.snapshot.last_success_at,
         alert_reasons:
           alertReasons.size > 0
             ? [...alertReasons]

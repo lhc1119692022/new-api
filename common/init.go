@@ -117,6 +117,8 @@ func InitEnv() {
 	RelayHTTP2PingTimeout = GetEnvOrDefault("RELAY_HTTP2_PING_TIMEOUT", 15)
 	RelayResponseHeaderTimeout = GetEnvOrDefault("RELAY_RESPONSE_HEADER_TIMEOUT", 1800)
 	RelayRetryMaxElapsed = GetEnvOrDefault("RELAY_RETRY_MAX_ELAPSED", 180)
+	RelayRateLimitRetryMinDelay = GetEnvOrDefault("RELAY_RATE_LIMIT_RETRY_MIN_DELAY", 15)
+	RelayRateLimitRetryMaxDelay = GetEnvOrDefault("RELAY_RATE_LIMIT_RETRY_MAX_DELAY", 30)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
 

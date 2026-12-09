@@ -553,3 +553,205 @@ func TestUpstreamBalanceManualBalanceSite(t *testing.T) {
 	require.NotNil(t, chView.Snapshot.RemainingPercent)
 	assert.InDelta(t, 35.0, *chView.Snapshot.RemainingPercent, 1e-6)
 }
+
+func TestUpstreamBalancePreservesLastKnownBalanceOnQueryError(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+
+	var shouldFail atomic.Bool
+	var walletBalance atomic.Int64
+	walletBalance.Store(100)
+
+	sub2APIServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shouldFail.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`upstream gateway timeout`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(fmt.Sprintf(`{
+			"balance": %d,
+			"remaining": 8.0,
+			"isValid": true,
+			"subscription": {
+				"daily_limit_usd": 50.0,
+				"daily_used_usd": 42.0
+			}
+		}`, walletBalance.Load())))
+	}))
+	defer sub2APIServer.Close()
+
+	sub2URL := sub2APIServer.URL
+	chSub2 := &model.Channel{
+		Name:    "Sub2API Primary",
+		Type:    constant.ChannelTypeSub2API,
+		Status:  common.ChannelStatusEnabled,
+		BaseURL: &sub2URL,
+		Key:     "sk-sub2-keep",
+		Group:   "default",
+	}
+	require.NoError(t, model.DB.Create(chSub2).Error)
+
+	refTotalCNY := 1000.0
+	saveTestUpstreamSetting(t, operation_setting.UpstreamBalanceSetting{
+		Enabled:              true,
+		CheckIntervalMinutes: 30,
+		AlertCooldownMinutes: 1440,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+			sub2APIServer.URL: {
+				Name:              "Sub2API Site",
+				ProviderType:      operation_setting.UpstreamBalanceProviderSub2API,
+				ReferenceTotalCNY: &refTotalCNY,
+			},
+		},
+		Channels: map[string]operation_setting.UpstreamBalanceChannelConfig{},
+	})
+
+	_, err := RefreshUpstreamBalances(context.Background(), UpstreamBalanceRefreshOptions{SendAlerts: false})
+	require.NoError(t, err)
+
+	okOverview, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, okOverview.Sites, 1)
+	okSite := okOverview.Sites[0]
+	assert.Equal(t, UpstreamBalanceStatusOK, okSite.Snapshot.Status)
+	require.NotNil(t, okSite.Snapshot.BalanceCNY)
+	assert.InDelta(t, 700.0, *okSite.Snapshot.BalanceCNY, 1e-6)
+	assert.Greater(t, okSite.Snapshot.LastSuccessAt, int64(0))
+	assert.Equal(t, okSite.Snapshot.CheckedAt, okSite.Snapshot.LastSuccessAt)
+
+	initialSuccessAt := int64(1700000100)
+	state := loadUpstreamBalanceState()
+	siteState := state.Sites[sub2APIServer.URL]
+	siteState.CheckedAt = initialSuccessAt
+	siteState.LastSuccessAt = 0
+	state.Sites[sub2APIServer.URL] = siteState
+	chKey := strconv.Itoa(chSub2.Id)
+	chState := state.Channels[chKey]
+	chState.CheckedAt = initialSuccessAt
+	chState.LastSuccessAt = 0
+	state.Channels[chKey] = chState
+	require.NoError(t, saveUpstreamBalanceState(state))
+
+	shouldFail.Store(true)
+	failSummary1, err := RefreshUpstreamBalances(context.Background(), UpstreamBalanceRefreshOptions{SendAlerts: true})
+	require.NoError(t, err)
+	assert.Equal(t, 0, failSummary1.AlertsTriggered)
+
+	errOverview1, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, errOverview1.Sites, 1)
+	errSite1 := errOverview1.Sites[0]
+	assert.Equal(t, UpstreamBalanceStatusError, errSite1.Snapshot.Status)
+	assert.NotEmpty(t, errSite1.Snapshot.Error)
+	assert.Equal(t, UpstreamBalanceSourceSub2APIWallet, errSite1.Snapshot.BalanceSource)
+	require.NotNil(t, errSite1.Snapshot.BalanceUSD)
+	assert.InDelta(t, 100.0, *errSite1.Snapshot.BalanceUSD, 1e-6)
+	require.NotNil(t, errSite1.Snapshot.BalanceCNY)
+	assert.InDelta(t, 700.0, *errSite1.Snapshot.BalanceCNY, 1e-6)
+	require.NotNil(t, errSite1.Snapshot.RemainingPercent)
+	assert.InDelta(t, 70.0, *errSite1.Snapshot.RemainingPercent, 1e-6)
+	assert.Equal(t, initialSuccessAt, errSite1.Snapshot.LastSuccessAt)
+	assert.Greater(t, errSite1.Snapshot.CheckedAt, initialSuccessAt)
+	assert.InDelta(t, 700.0, errOverview1.Summary.TotalBalanceCNY, 1e-6)
+	assert.Equal(t, 1, errOverview1.Summary.ErrorSites)
+
+	require.Len(t, errSite1.Channels, 1)
+	errCh1 := errSite1.Channels[0].Snapshot
+	assert.Equal(t, UpstreamBalanceStatusError, errCh1.Status)
+	assert.NotEmpty(t, errCh1.Error)
+	assert.True(t, errCh1.HasIndependentLimit)
+	require.NotNil(t, errCh1.BalanceUSD)
+	assert.InDelta(t, 8.0, *errCh1.BalanceUSD, 1e-6)
+	require.NotNil(t, errCh1.BalanceCNY)
+	assert.InDelta(t, 56.0, *errCh1.BalanceCNY, 1e-6)
+	require.Len(t, errCh1.Windows, 1)
+	assert.Equal(t, "daily", errCh1.Windows[0].Period)
+	assert.Equal(t, initialSuccessAt, errCh1.LastSuccessAt)
+
+	_, err = RefreshUpstreamBalances(context.Background(), UpstreamBalanceRefreshOptions{SendAlerts: false})
+	require.NoError(t, err)
+	errOverview2, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	errSite2 := errOverview2.Sites[0]
+	assert.Equal(t, UpstreamBalanceStatusError, errSite2.Snapshot.Status)
+	require.NotNil(t, errSite2.Snapshot.BalanceCNY)
+	assert.InDelta(t, 700.0, *errSite2.Snapshot.BalanceCNY, 1e-6)
+	assert.Equal(t, initialSuccessAt, errSite2.Snapshot.LastSuccessAt)
+	assert.Equal(t, initialSuccessAt, errSite2.Channels[0].Snapshot.LastSuccessAt)
+
+	shouldFail.Store(false)
+	walletBalance.Store(85)
+	_, err = RefreshUpstreamBalances(context.Background(), UpstreamBalanceRefreshOptions{SendAlerts: false})
+	require.NoError(t, err)
+	recoveredOverview, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	recoveredSite := recoveredOverview.Sites[0]
+	assert.Equal(t, UpstreamBalanceStatusOK, recoveredSite.Snapshot.Status)
+	assert.Empty(t, recoveredSite.Snapshot.Error)
+	require.NotNil(t, recoveredSite.Snapshot.BalanceCNY)
+	assert.InDelta(t, 595.0, *recoveredSite.Snapshot.BalanceCNY, 1e-6)
+	assert.Equal(t, recoveredSite.Snapshot.CheckedAt, recoveredSite.Snapshot.LastSuccessAt)
+	assert.Greater(t, recoveredSite.Snapshot.LastSuccessAt, initialSuccessAt)
+}
+
+func TestUpstreamBalanceDoesNotCarryManualBalanceAcrossProviderSwitchError(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+
+	failingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`server error`))
+	}))
+	defer failingServer.Close()
+
+	serverURL := failingServer.URL
+	ch := &model.Channel{
+		Name:    "Switched Provider Channel",
+		Type:    constant.ChannelTypeOpenAI,
+		Status:  common.ChannelStatusEnabled,
+		BaseURL: &serverURL,
+		Key:     "sk-switch",
+		Group:   "default",
+	}
+	require.NoError(t, model.DB.Create(ch).Error)
+
+	manualBal := 120.0
+	saveTestUpstreamSetting(t, operation_setting.UpstreamBalanceSetting{
+		Enabled:              true,
+		CheckIntervalMinutes: 30,
+		AlertCooldownMinutes: 1440,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+			failingServer.URL: {
+				Name:             "Switched Site",
+				ProviderType:     operation_setting.UpstreamBalanceProviderManual,
+				ManualBalanceCNY: &manualBal,
+			},
+		},
+		Channels: map[string]operation_setting.UpstreamBalanceChannelConfig{},
+	})
+	_, err := RefreshUpstreamBalances(context.Background(), UpstreamBalanceRefreshOptions{SendAlerts: false})
+	require.NoError(t, err)
+
+	saveTestUpstreamSetting(t, operation_setting.UpstreamBalanceSetting{
+		Enabled:              true,
+		CheckIntervalMinutes: 30,
+		AlertCooldownMinutes: 1440,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+			failingServer.URL: {
+				Name:         "Switched Site",
+				ProviderType: operation_setting.UpstreamBalanceProviderSub2API,
+			},
+		},
+		Channels: map[string]operation_setting.UpstreamBalanceChannelConfig{},
+	})
+	_, err = RefreshUpstreamBalances(context.Background(), UpstreamBalanceRefreshOptions{SendAlerts: false})
+	require.NoError(t, err)
+
+	overview, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, overview.Sites, 1)
+	site := overview.Sites[0]
+	assert.Equal(t, UpstreamBalanceStatusError, site.Snapshot.Status)
+	assert.Nil(t, site.Snapshot.BalanceCNY)
+	assert.Nil(t, site.Snapshot.BalanceUSD)
+	assert.Equal(t, int64(0), site.Snapshot.LastSuccessAt)
+}

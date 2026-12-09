@@ -81,6 +81,7 @@ type UpstreamBalanceSiteSnapshot struct {
 	CurrencyRate     float64  `json:"currency_rate"`
 	Unlimited        bool     `json:"unlimited,omitempty"`
 	CheckedAt        int64    `json:"checked_at,omitempty"`
+	LastSuccessAt    int64    `json:"last_success_at,omitempty"`
 	AlertActive      bool     `json:"alert_active,omitempty"`
 	AlertReasons     []string `json:"alert_reasons,omitempty"`
 	LastAlertAt      int64    `json:"last_alert_at,omitempty"`
@@ -108,6 +109,7 @@ type UpstreamBalanceChannelSnapshot struct {
 	ExpiresAt           int64                   `json:"expires_at,omitempty"`
 	Windows             []UpstreamBalanceWindow `json:"windows,omitempty"`
 	CheckedAt           int64                   `json:"checked_at,omitempty"`
+	LastSuccessAt       int64                   `json:"last_success_at,omitempty"`
 	AlertActive         bool                    `json:"alert_active,omitempty"`
 	AlertReasons        []string                `json:"alert_reasons,omitempty"`
 	LastAlertAt         int64                   `json:"last_alert_at,omitempty"`
@@ -447,6 +449,147 @@ func roundPercent(val float64) float64 {
 func floatPtr(val float64) *float64 {
 	v := val
 	return &v
+}
+
+func cloneFloatPtr(val *float64) *float64 {
+	if val == nil {
+		return nil
+	}
+	copied := *val
+	return &copied
+}
+
+func preserveSiteBalanceOnError(
+	dst *UpstreamBalanceSiteSnapshot,
+	prev UpstreamBalanceSiteSnapshot,
+	siteCfg operation_setting.UpstreamBalanceSiteConfig,
+	cnyRate float64,
+) {
+	if dst == nil {
+		return
+	}
+	if prev.BalanceUSD == nil && prev.BalanceCNY == nil && !prev.Unlimited {
+		return
+	}
+	if prev.ProviderType != "" && dst.ProviderType != "" && prev.ProviderType != dst.ProviderType {
+		return
+	}
+	dst.BalanceSource = prev.BalanceSource
+	dst.Unlimited = prev.Unlimited
+	dst.BalanceUSD = cloneFloatPtr(prev.BalanceUSD)
+	dst.UsedUSD = cloneFloatPtr(prev.UsedUSD)
+	dst.TotalUSD = cloneFloatPtr(prev.TotalUSD)
+	if dst.BalanceUSD != nil {
+		upstreamSrc := prev.PercentSource
+		if upstreamSrc == UpstreamPercentSourceReferenceTotal {
+			switch prev.BalanceSource {
+			case UpstreamBalanceSourceUserSelf, UpstreamBalanceSourceTokenUserQuota:
+				upstreamSrc = UpstreamPercentSourceAccountTotal
+			case UpstreamBalanceSourceTokenQuota:
+				upstreamSrc = UpstreamPercentSourceTokenTotal
+			default:
+				upstreamSrc = ""
+			}
+		}
+		balCNY, totCNY, remPct, pctSrc := computeBalanceMetrics(dst.BalanceUSD, dst.TotalUSD, cnyRate, siteCfg.ReferenceTotalCNY, upstreamSrc)
+		dst.BalanceCNY = balCNY
+		dst.TotalCNY = totCNY
+		dst.RemainingPercent = remPct
+		dst.PercentSource = pctSrc
+	} else {
+		dst.BalanceCNY = cloneFloatPtr(prev.BalanceCNY)
+		dst.TotalCNY = cloneFloatPtr(prev.TotalCNY)
+		dst.RemainingPercent = cloneFloatPtr(prev.RemainingPercent)
+		dst.PercentSource = prev.PercentSource
+	}
+	if prev.LastSuccessAt > 0 {
+		dst.LastSuccessAt = prev.LastSuccessAt
+	} else if prev.CheckedAt > 0 {
+		dst.LastSuccessAt = prev.CheckedAt
+	}
+}
+
+func preserveChannelBalanceOnError(
+	dst *UpstreamBalanceChannelSnapshot,
+	prev UpstreamBalanceChannelSnapshot,
+	chCfg operation_setting.UpstreamBalanceChannelConfig,
+	cnyRate float64,
+) {
+	if dst == nil {
+		return
+	}
+	hasPriorData := prev.HasIndependentLimit ||
+		prev.FollowsSiteBalance ||
+		prev.Unlimited ||
+		prev.BalanceUSD != nil ||
+		prev.BalanceCNY != nil ||
+		len(prev.Windows) > 0
+	if !hasPriorData {
+		return
+	}
+	if prev.ProviderType != "" && dst.ProviderType != "" && prev.ProviderType != dst.ProviderType {
+		return
+	}
+	dst.HasIndependentLimit = prev.HasIndependentLimit
+	dst.FollowsSiteBalance = prev.FollowsSiteBalance
+	dst.Unlimited = prev.Unlimited
+	dst.BalanceUSD = cloneFloatPtr(prev.BalanceUSD)
+	dst.UsedUSD = cloneFloatPtr(prev.UsedUSD)
+	dst.TotalUSD = cloneFloatPtr(prev.TotalUSD)
+	dst.EffectiveBalanceUSD = cloneFloatPtr(prev.EffectiveBalanceUSD)
+	dst.EffectiveBalanceCNY = cloneFloatPtr(prev.EffectiveBalanceCNY)
+	dst.ExpiresAt = prev.ExpiresAt
+	if len(prev.Windows) > 0 {
+		clonedWindows := make([]UpstreamBalanceWindow, len(prev.Windows))
+		for idx, window := range prev.Windows {
+			window.UsedUSD = cloneFloatPtr(window.UsedUSD)
+			window.RemainingUSD = cloneFloatPtr(window.RemainingUSD)
+			window.LimitCNY = roundMoney(window.LimitUSD * cnyRate)
+			if window.UsedUSD != nil {
+				window.UsedCNY = floatPtr(roundMoney(*window.UsedUSD * cnyRate))
+			} else {
+				window.UsedCNY = cloneFloatPtr(window.UsedCNY)
+			}
+			if window.RemainingUSD != nil {
+				window.RemainingCNY = floatPtr(roundMoney(*window.RemainingUSD * cnyRate))
+			} else {
+				window.RemainingCNY = cloneFloatPtr(window.RemainingCNY)
+			}
+			window.RemainPct = cloneFloatPtr(window.RemainPct)
+			clonedWindows[idx] = window
+		}
+		dst.Windows = clonedWindows
+	}
+	if dst.HasIndependentLimit && dst.BalanceUSD != nil {
+		upstreamSrc := prev.PercentSource
+		if upstreamSrc == UpstreamPercentSourceReferenceTotal {
+			if dst.ProviderType == operation_setting.UpstreamBalanceProviderSub2API {
+				upstreamSrc = UpstreamPercentSourceSubscriptionLimit
+			} else {
+				upstreamSrc = UpstreamPercentSourceTokenTotal
+			}
+		}
+		balCNY, totCNY, remPct, pctSrc := computeBalanceMetrics(dst.BalanceUSD, dst.TotalUSD, cnyRate, chCfg.ReferenceTotalCNY, upstreamSrc)
+		dst.BalanceCNY = balCNY
+		dst.TotalCNY = totCNY
+		if chCfg.ReferenceTotalCNY != nil || prev.RemainingPercent == nil || dst.ProviderType != operation_setting.UpstreamBalanceProviderSub2API {
+			dst.RemainingPercent = remPct
+			dst.PercentSource = pctSrc
+		} else {
+			dst.RemainingPercent = cloneFloatPtr(prev.RemainingPercent)
+			dst.PercentSource = prev.PercentSource
+		}
+	} else {
+		dst.BalanceCNY = cloneFloatPtr(prev.BalanceCNY)
+		dst.TotalCNY = cloneFloatPtr(prev.TotalCNY)
+		dst.RemainingPercent = cloneFloatPtr(prev.RemainingPercent)
+		dst.PercentSource = prev.PercentSource
+	}
+	if prev.LastSuccessAt > 0 {
+		dst.LastSuccessAt = prev.LastSuccessAt
+	} else if prev.CheckedAt > 0 {
+		dst.LastSuccessAt = prev.CheckedAt
+	}
 }
 
 func firstActiveChannelKey(channel *model.Channel) (string, int) {
@@ -910,6 +1053,7 @@ func buildManualSiteSnapshot(
 	balCNY := roundMoney(*siteCfg.ManualBalanceCNY)
 	snap.BalanceSource = UpstreamBalanceSourceManual
 	snap.BalanceCNY = &balCNY
+	snap.LastSuccessAt = checkedAt
 	if cnyRate > 0 {
 		balUSD := roundMoney(balCNY / cnyRate)
 		snap.BalanceUSD = &balUSD
@@ -950,8 +1094,12 @@ func buildManualChannelSnapshot(
 ) UpstreamBalanceChannelSnapshot {
 	if chCfg.ManualBalanceCNY == nil {
 		chStatus := UpstreamBalanceStatusFollowsSite
+		lastSuccessAt := siteSnap.LastSuccessAt
 		if siteSnap.Status == UpstreamBalanceStatusUnconfigured {
 			chStatus = UpstreamBalanceStatusUnconfigured
+			lastSuccessAt = 0
+		} else if lastSuccessAt == 0 {
+			lastSuccessAt = checkedAt
 		}
 		return UpstreamBalanceChannelSnapshot{
 			ChannelID:          channel.Id,
@@ -960,6 +1108,7 @@ func buildManualChannelSnapshot(
 			Status:             chStatus,
 			FollowsSiteBalance: siteSnap.Status != UpstreamBalanceStatusUnconfigured,
 			CheckedAt:          checkedAt,
+			LastSuccessAt:      lastSuccessAt,
 			AlertActive:        prev.AlertActive,
 			LastAlertAt:        prev.LastAlertAt,
 			LastAlertError:     prev.LastAlertError,
@@ -977,6 +1126,7 @@ func buildManualChannelSnapshot(
 		BalanceCNY:          &balCNY,
 		EffectiveBalanceCNY: floatPtr(balCNY),
 		CheckedAt:           checkedAt,
+		LastSuccessAt:       checkedAt,
 		LastAlertAt:         prev.LastAlertAt,
 		LastAlertError:      prev.LastAlertError,
 	}
@@ -1223,7 +1373,7 @@ func probeSiteGroup(
 				if firstNewAPIError == "" {
 					firstNewAPIError = errText
 				}
-				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+				chSnap := UpstreamBalanceChannelSnapshot{
 					ChannelID:      channel.Id,
 					SiteKey:        siteKey,
 					ProviderType:   chProvider,
@@ -1234,6 +1384,8 @@ func probeSiteGroup(
 					LastAlertAt:    prevCh.LastAlertAt,
 					LastAlertError: prevCh.LastAlertError,
 				}
+				preserveChannelBalanceOnError(&chSnap, prevCh, chCfg, cnyRate)
+				channelResults[idKey] = chSnap
 				continue
 			}
 			probe, cached := newAPIKeyCache[apiKey]
@@ -1246,7 +1398,7 @@ func probeSiteGroup(
 				if firstNewAPIError == "" {
 					firstNewAPIError = errText
 				}
-				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+				chSnap := UpstreamBalanceChannelSnapshot{
 					ChannelID:      channel.Id,
 					SiteKey:        siteKey,
 					ProviderType:   chProvider,
@@ -1257,6 +1409,8 @@ func probeSiteGroup(
 					LastAlertAt:    prevCh.LastAlertAt,
 					LastAlertError: prevCh.LastAlertError,
 				}
+				preserveChannelBalanceOnError(&chSnap, prevCh, chCfg, cnyRate)
+				channelResults[idKey] = chSnap
 				continue
 			}
 			newAPIProbedCount++
@@ -1277,6 +1431,7 @@ func probeSiteGroup(
 					Unlimited:          true,
 					ExpiresAt:          probe.ExpiresAt,
 					CheckedAt:          now,
+					LastSuccessAt:      now,
 				}
 				continue
 			}
@@ -1307,6 +1462,7 @@ func probeSiteGroup(
 				PercentSource:       pctSource,
 				ExpiresAt:           probe.ExpiresAt,
 				CheckedAt:           now,
+				LastSuccessAt:       now,
 				AlertActive:         prevCh.AlertActive,
 				LastAlertAt:         prevCh.LastAlertAt,
 				LastAlertError:      prevCh.LastAlertError,
@@ -1323,7 +1479,7 @@ func probeSiteGroup(
 				if firstSub2APIError == "" {
 					firstSub2APIError = errText
 				}
-				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+				chSnap := UpstreamBalanceChannelSnapshot{
 					ChannelID:      channel.Id,
 					SiteKey:        siteKey,
 					ProviderType:   chProvider,
@@ -1334,6 +1490,8 @@ func probeSiteGroup(
 					LastAlertAt:    prevCh.LastAlertAt,
 					LastAlertError: prevCh.LastAlertError,
 				}
+				preserveChannelBalanceOnError(&chSnap, prevCh, chCfg, cnyRate)
+				channelResults[idKey] = chSnap
 				continue
 			}
 			if probe.HasBalance && !sub2apiWalletFound {
@@ -1347,13 +1505,14 @@ func probeSiteGroup(
 			if probe.Unlimited {
 				sub2apiUnlimitedFound = true
 				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
-					ChannelID:    channel.Id,
-					SiteKey:      siteKey,
-					ProviderType: chProvider,
-					Status:       UpstreamBalanceStatusUnlimited,
-					Unlimited:    true,
-					ExpiresAt:    probe.ExpiresAt,
-					CheckedAt:    now,
+					ChannelID:     channel.Id,
+					SiteKey:       siteKey,
+					ProviderType:  chProvider,
+					Status:        UpstreamBalanceStatusUnlimited,
+					Unlimited:     true,
+					ExpiresAt:     probe.ExpiresAt,
+					CheckedAt:     now,
+					LastSuccessAt: now,
 				}
 				continue
 			}
@@ -1422,6 +1581,7 @@ func probeSiteGroup(
 					ExpiresAt:           probe.ExpiresAt,
 					Windows:             probe.Windows,
 					CheckedAt:           now,
+					LastSuccessAt:       now,
 					AlertActive:         prevCh.AlertActive,
 					LastAlertAt:         prevCh.LastAlertAt,
 					LastAlertError:      prevCh.LastAlertError,
@@ -1437,6 +1597,7 @@ func probeSiteGroup(
 				FollowsSiteBalance: true,
 				ExpiresAt:          probe.ExpiresAt,
 				CheckedAt:          now,
+				LastSuccessAt:      now,
 			}
 		}
 	}
@@ -1474,6 +1635,7 @@ func probeSiteGroup(
 		if newAPIStatusErr != nil {
 			siteSnap.Status = UpstreamBalanceStatusError
 			siteSnap.Error = sanitizeUpstreamError(newAPIStatusErr, siteCfg.AccessToken)
+			preserveSiteBalanceOnError(&siteSnap, prevSite, siteCfg, cnyRate)
 		} else {
 			var userSelfErr error
 			resolved := false
@@ -1493,6 +1655,7 @@ func probeSiteGroup(
 					siteSnap.TotalCNY = totCNY
 					siteSnap.RemainingPercent = remPct
 					siteSnap.PercentSource = pctSrc
+					siteSnap.LastSuccessAt = now
 					resolved = true
 				} else {
 					userSelfErr = err
@@ -1514,6 +1677,7 @@ func probeSiteGroup(
 					siteSnap.TotalCNY = totCNY
 					siteSnap.RemainingPercent = remPct
 					siteSnap.PercentSource = pctSrc
+					siteSnap.LastSuccessAt = now
 				} else if canFallbackFromUserSelf && len(finiteNewAPIKeys) > 0 {
 					var sumAvail, sumUsed, sumTotal float64
 					for _, item := range finiteNewAPIKeys {
@@ -1534,15 +1698,19 @@ func probeSiteGroup(
 					siteSnap.TotalCNY = totCNY
 					siteSnap.RemainingPercent = remPct
 					siteSnap.PercentSource = pctSrc
+					siteSnap.LastSuccessAt = now
 				} else if userSelfErr != nil {
 					siteSnap.Status = UpstreamBalanceStatusError
 					siteSnap.Error = sanitizeUpstreamError(userSelfErr, siteCfg.AccessToken)
+					preserveSiteBalanceOnError(&siteSnap, prevSite, siteCfg, cnyRate)
 				} else if newAPIProbedCount > 0 && newAPIUnlimitedCount == newAPIProbedCount {
 					siteSnap.Status = UpstreamBalanceStatusError
 					siteSnap.Error = `Upstream token has unlimited quota without user_quota. Enable "Allow querying user quota" on upstream or configure System Access Token for this site.`
+					preserveSiteBalanceOnError(&siteSnap, prevSite, siteCfg, cnyRate)
 				} else if firstNewAPIError != "" {
 					siteSnap.Status = UpstreamBalanceStatusError
 					siteSnap.Error = firstNewAPIError
+					preserveSiteBalanceOnError(&siteSnap, prevSite, siteCfg, cnyRate)
 				} else {
 					siteSnap.Status = UpstreamBalanceStatusUnconfigured
 				}
@@ -1560,6 +1728,7 @@ func probeSiteGroup(
 			siteSnap.TotalCNY = totCNY
 			siteSnap.RemainingPercent = remPct
 			siteSnap.PercentSource = pctSrc
+			siteSnap.LastSuccessAt = now
 		} else if sub2apiRemainingFound {
 			balUSD := roundMoney(sub2apiRemainingUSD)
 			balCNY, totCNY, remPct, pctSrc := computeBalanceMetrics(&balUSD, nil, cnyRate, siteCfg.ReferenceTotalCNY, "")
@@ -1570,12 +1739,15 @@ func probeSiteGroup(
 			siteSnap.TotalCNY = totCNY
 			siteSnap.RemainingPercent = remPct
 			siteSnap.PercentSource = pctSrc
+			siteSnap.LastSuccessAt = now
 		} else if sub2apiUnlimitedFound {
 			siteSnap.Status = UpstreamBalanceStatusUnlimited
 			siteSnap.Unlimited = true
+			siteSnap.LastSuccessAt = now
 		} else if firstSub2APIError != "" {
 			siteSnap.Status = UpstreamBalanceStatusError
 			siteSnap.Error = firstSub2APIError
+			preserveSiteBalanceOnError(&siteSnap, prevSite, siteCfg, cnyRate)
 		} else {
 			siteSnap.Status = UpstreamBalanceStatusUnconfigured
 		}
@@ -1957,6 +2129,12 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 					}
 				}
 			}
+			if siteSnap.LastSuccessAt == 0 && siteSnap.CheckedAt > 0 &&
+				(siteSnap.Status == UpstreamBalanceStatusOK ||
+					siteSnap.Status == UpstreamBalanceStatusLow ||
+					siteSnap.Status == UpstreamBalanceStatusUnlimited) {
+				siteSnap.LastSuccessAt = siteSnap.CheckedAt
+			}
 		}
 
 		siteView := UpstreamBalanceSiteView{
@@ -2052,6 +2230,13 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 							chSnap.Status = UpstreamBalanceStatusOK
 						}
 					}
+				}
+				if chSnap.LastSuccessAt == 0 && chSnap.CheckedAt > 0 &&
+					(chSnap.Status == UpstreamBalanceStatusOK ||
+						chSnap.Status == UpstreamBalanceStatusLow ||
+						chSnap.Status == UpstreamBalanceStatusUnlimited ||
+						chSnap.Status == UpstreamBalanceStatusFollowsSite) {
+					chSnap.LastSuccessAt = chSnap.CheckedAt
 				}
 			}
 

@@ -142,6 +142,14 @@ function SiteChannelItem(props: SiteChannelItemProps) {
   const channel = props.channel
   const chSnap = channel.snapshot
   const chPercentSrc = getPercentSourceLabel(chSnap.percent_source, t)
+  const isChannelStaleBalance =
+    chSnap.status === 'error' &&
+    (chSnap.balance_cny != null || chSnap.balance_usd != null)
+  const channelStaleLabel = chSnap.last_success_at
+    ? t('Last known balance · {{time}}', {
+        time: formatCheckTime(chSnap.last_success_at, props.locale),
+      })
+    : t('Last known balance')
 
   return (
     <div
@@ -220,7 +228,8 @@ function SiteChannelItem(props: SiteChannelItemProps) {
           <span
             className={cn(
               'font-semibold tabular-nums',
-              chSnap.status === 'low' && 'text-destructive'
+              chSnap.status === 'low' && 'text-destructive',
+              isChannelStaleBalance && 'text-muted-foreground'
             )}
           >
             {t('Channel quota: {{cny}}', {
@@ -230,6 +239,11 @@ function SiteChannelItem(props: SiteChannelItemProps) {
               ? ` (${formatUSD(chSnap.balance_usd, props.locale)})`
               : ''}
           </span>
+          {isChannelStaleBalance ? (
+            <span className='text-amber-600 tabular-nums dark:text-amber-400'>
+              {channelStaleLabel}
+            </span>
+          ) : null}
           {chSnap.total_cny != null ? (
             <span className='text-muted-foreground tabular-nums'>
               {t('Limit: {{cny}}', {
@@ -266,6 +280,7 @@ function SiteChannelItem(props: SiteChannelItemProps) {
           value={Math.max(0, Math.min(100, chSnap.remaining_percent))}
           className={cn(
             'pt-0.5',
+            isChannelStaleBalance && 'opacity-60',
             chSnap.status === 'low' &&
               '[&_[data-slot=progress-indicator]]:bg-destructive'
           )}
@@ -314,6 +329,9 @@ export function SiteCard(props: SiteCardProps) {
   const isUnconfigured = snap.status === 'unconfigured'
   const isIgnored = snap.status === 'ignored'
   const isLow = snap.status === 'low' || site.low_channel_count > 0
+  const isStaleBalance =
+    snap.status === 'error' &&
+    (snap.unlimited || snap.balance_cny != null || snap.balance_usd != null)
   const constituentSites = props.constituentSites ?? [site]
   const isMergedOrigin = constituentSites.length > 1
   const pendingManualSites = isMergedOrigin
@@ -446,6 +464,27 @@ export function SiteCard(props: SiteCardProps) {
       )
     }
 
+    const usedText =
+      snap.used_usd != null
+        ? `${t('Used: {{amount}}', {
+            amount: formatCNY(
+              snap.used_usd * site.effective_cny_rate,
+              props.locale
+            ),
+          })} (${formatUSD(snap.used_usd, props.locale)})`
+        : ''
+    const staleBalanceLabel = snap.last_success_at
+      ? t('Last known balance · {{time}}', {
+          time: formatCheckTime(snap.last_success_at, props.locale),
+        })
+      : t('Last known balance')
+    let balanceCaption = usedText
+    if (isStaleBalance) {
+      balanceCaption = usedText
+        ? `${staleBalanceLabel} · ${usedText}`
+        : staleBalanceLabel
+    }
+
     return (
       <>
         <div className='flex h-[60px] flex-col justify-between'>
@@ -461,7 +500,8 @@ export function SiteCard(props: SiteCardProps) {
             <span
               className={cn(
                 'truncate text-2xl leading-7 font-bold tracking-tight tabular-nums',
-                snap.status === 'low' && 'text-destructive'
+                snap.status === 'low' && 'text-destructive',
+                isStaleBalance && 'text-muted-foreground'
               )}
             >
               {snap.unlimited
@@ -474,20 +514,16 @@ export function SiteCard(props: SiteCardProps) {
               </span>
             ) : null}
           </div>
-          <p className='text-muted-foreground h-4 truncate text-xs leading-4 tabular-nums'>
-            {snap.used_usd != null ? (
-              <>
-                {t('Used: {{amount}}', {
-                  amount: formatCNY(
-                    snap.used_usd * site.effective_cny_rate,
-                    props.locale
-                  ),
-                })}{' '}
-                ({formatUSD(snap.used_usd, props.locale)})
-              </>
-            ) : (
-              '\u00A0'
+          <p
+            className={cn(
+              'h-4 truncate text-xs leading-4 tabular-nums',
+              isStaleBalance
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-muted-foreground'
             )}
+            title={balanceCaption || undefined}
+          >
+            {balanceCaption || '\u00A0'}
           </p>
         </div>
 

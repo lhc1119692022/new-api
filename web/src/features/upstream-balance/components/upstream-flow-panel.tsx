@@ -167,7 +167,12 @@ function formatFlowBalanceSummary(
   locale: string | undefined,
   t: (key: string) => string
 ): string {
-  if (status === 'error') return t('Query failed')
+  if (status === 'error') {
+    if (balanceCny != null && Number.isFinite(balanceCny)) {
+      return `${formatCNY(balanceCny, locale)} (${t('Query failed')})`
+    }
+    return t('Query failed')
+  }
   if (status === 'unlimited') return t('Unlimited')
   if (status === 'ignored') return t('Ignored')
   if (status === 'unconfigured') return t('Unconfigured')
