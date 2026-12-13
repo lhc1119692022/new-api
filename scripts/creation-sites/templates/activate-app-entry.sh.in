@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+role=${1:?Expected hk or us}
+case "$role" in hk|us) ;; *) exit 1 ;; esac
+test "$(id -u)" = 0
+candidate="/opt/magirouter/nginx-app-$role.conf"
+target=/etc/nginx/sites-available/magirouter-public
+guard=/etc/nginx/conf.d/magirouter-entry-guard.conf
+guard_candidate=/opt/magirouter/nginx-entry-guard.conf
+test -s "$candidate"
+test -s "$guard_candidate"
+test -s "$guard"
+test -f "$target"
+if grep -Eq '^[[:space:]]*auth_basic|proxy_set_header Authorization "";' "$candidate"; then
+    printf 'Candidate still contains the temporary gate\n' >&2
+    exit 1
+fi
+nginx -t
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+backup="/opt/magirouter/rollback-app-entry-$role-$stamp"
+install -d -m 0700 "$backup"
+cp -a "$target" "$backup/magirouter-public"
+cp -a "$guard" "$backup/magirouter-entry-guard.conf"
+restore_entry() {
+    cp -a "$backup/magirouter-public" "$target"
+    cp -a "$backup/magirouter-entry-guard.conf" "$guard"
+}
+if ! install -m 0644 "$guard_candidate" "$guard" ||
+   ! install -m 0644 "$candidate" "$target" ||
+   ! nginx -t; then
+    restore_entry
+    exit 1
+fi
+if ! systemctl reload nginx; then
+    restore_entry
+    nginx -t && systemctl reload nginx
+    exit 1
+fi
+systemctl is-active nginx
+printf 'APP_ENTRY_ACTIVE_%s backup=%s\n' "$role" "$backup"

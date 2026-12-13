@@ -1,0 +1,108 @@
+# Shared non-JS semantic HTML fallback for public pages (@DOMAIN@, hk.@DOMAIN@, and us.@DOMAIN@).
+# Requires server-level $mr_proxy_host and $mr_proxy_ip variables.
+# Preserves empty <div id="root"> for React mount and hides [data-ssr-fallback] before paint in JS browsers.
+
+location = / {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter — 企业级多协议 AI 模型 API 网关</h1><p>MagiRouter 提供统一的大模型与多模态 API 路由网关，支持 OpenAI Responses、OpenAI Chat Completions、Anthropic Messages 与 Google Gemini 原生协议，覆盖主流对话、图像与视频生成模型。</p><h2>接入入口</h2><ul><li>亚太接口专线：https://api.@DOMAIN@/v1（HTTPS TLS 1.3 + HSTS）</li><li>美国直连低延迟入口：https://us.@DOMAIN@/v1（面向高频 Agent 与低延迟场景）</li><li>全球主站与亚太网页直连：https://@DOMAIN@ / https://hk.@DOMAIN@</li></ul><h2>隐私与数据留存承诺（Zero Content Retention）</h2><p>MagiRouter 默认零对话正文留存：不落盘、不存储用户提示词与模型回复正文，不用于任何模型训练或广告画像，仅记录最小必要的计费与安全审计元数据。本平台面向受支持的国际地区提供服务，不支持中国大陆地区。完整条款见 <a href="/privacy-policy">隐私保护与数据处理声明</a>。</p><footer><nav><a href="/docs">接入文档</a> | <a href="/pricing">模型与分组定价</a> | <a href="/privacy-policy">隐私政策</a> | <a href="/user-agreement">用户服务协议</a></nav><p>客服与支持邮箱：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a></p></footer></main></body>';
+}
+
+location = /docs {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter API 接入文档（Quickstart &amp; Protocols）</h1><h2>服务入口与鉴权</h2><ul><li>亚太接口 Base URL：https://api.@DOMAIN@/v1</li><li>美国直连 Base URL：https://us.@DOMAIN@/v1（低延迟推荐）</li><li>网页控制台入口：https://@DOMAIN@（全球主站）与 https://hk.@DOMAIN@（亚太网页直连）</li><li>鉴权方式：OpenAI 协议使用 Authorization: Bearer sk-...；Anthropic 原生协议使用 x-api-key；Gemini 原生协议使用 x-goog-api-key。</li></ul><h2>支持的核心协议端点</h2><ul><li>OpenAI Responses：POST /v1/responses（支持 prompt_cache_key 缓存复用）</li><li>OpenAI Chat Completions：POST /v1/chat/completions（支持流式 SSE、Function Calling 与 usage 回传）</li><li>Anthropic Messages：POST /v1/messages（支持原生 Tool Use 与 cache_control ephemeral 缓存）</li><li>Google Gemini 原生：POST /v1beta/models/{model}:streamGenerateContent</li><li>模型列表查询：GET /v1/models（按令牌所属计费分组返回可用模型）</li></ul><h2>稳定性与计费原则</h2><p>支持同会话亲和性（X-Prompt-Cache-Key、X-Session-Id、metadata.user_id）保持 KV 前缀缓存命中，支持失败自动重试与失败请求免扣费。更多隐私与合规说明见 <a href="/privacy-policy">隐私政策</a> 与 <a href="/user-agreement">用户协议</a>。</p><footer><p>客服与支持邮箱：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a></p></footer></main></body>';
+}
+
+location = /pricing {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter 模型定价与计费分组说明（Pricing）</h1><p>MagiRouter 采用按实际 Token 用量透明计费与分组倍率机制，支持按量付费钱包额度、缓存命中折扣与失败请求不扣费。程序化实时查询全部模型单价与可用分组倍率请直接请求 JSON 接口：GET /api/pricing。</p><h2>主要计费分组概览</h2><ul><li>Claude 系列：Claude Max、Claude AWS、Claude Kiro</li><li>GPT 系列：GPT UltraFast、GPT Fast、GPT Pro、GPT Plus、GPT Team</li><li>Gemini 系列：Gemini Ultra</li><li>主流推理与多模态生成模型：语言、图像与视频生成 API</li></ul><p>具体各模型输入/输出/缓存读写单价及实时分组倍率以 /api/pricing 与控制台定价页实时展示为准。隐私与账务安全见 <a href="/privacy-policy">隐私政策</a>。</p><footer><p>客服与支持邮箱：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a></p></footer></main></body>';
+}
+
+location = /privacy {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");if(location.pathname==="/privacy"){history.replaceState(null,"","/privacy-policy");}</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter 隐私保护与数据处理声明（Privacy Policy v2.2）</h1><p>最后更新日期：2026年12月1日。本平台面向受支持的国际地区提供服务（不支持中国大陆地区），秉承最小必要、目的限定、公开透明与默认零对话正文留存（Zero Content Retention）原则处理数据。</p><h2>一、对话内容默认零留存</h2><ul><li>不落盘、不存储对话正文：默认不在后台数据库或日志文件中保留、存储用户的聊天记录、提示词（Prompt）正文及模型返回结果正文。</li><li>不用于模型训练：绝不窃听、转售用户业务内容，绝不利用您的 API 提示词或生成结果进行人工智能模型训练、微调或广告画像。</li><li>内存级实时转发：API 请求载荷仅在网关内存中瞬时流转，请求结束或断开后立即释放，不做持久化落盘。</li></ul><h2>二、最小必要元数据与留存期限</h2><ul><li>仅记录账号鉴权信息、API 调用计费对账元数据（时间戳、模型标识、Token 数、倍率、耗时、状态码及来源 IP，不含对话正文）与适用法律要求的安全审计日志。</li><li>会话缓存亲和标识仅在短期内存缓存中临时维护（默认 1 小时自动过期）。</li><li>第三方支付由合规支付网关独立完成，本平台不收集或存储银行卡号、支付密码或 CVV。</li></ul><h2>三、第三方上游转发与跨区域数据传输告知</h2><p>当您主动调用分布于不同国家或地区的上游模型接口时，请求参数与提示词将通过加密链路实时转发至对应上游 AI 服务商（如 OpenAI、Anthropic、Google 等）以完成推理，上游服务商的数据暂存与审查策略以其官方条款为准。严禁提交涉密受控资料或未脱敏敏感个人信息。</p><h2>四、联系我们</h2><footer><p>隐私查询、数据删除申请或安全反馈请联系：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a>。完整 Markdown 原文可通过接口 GET /api/privacy-policy 获取。</p></footer></main></body>';
+}
+
+location = /privacy-policy {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter 隐私保护与数据处理声明（Privacy Policy v2.2）</h1><p>最后更新日期：2026年12月1日。本平台面向受支持的国际地区提供服务（不支持中国大陆地区），秉承最小必要、目的限定、公开透明与默认零对话正文留存（Zero Content Retention）原则处理数据。</p><h2>一、对话内容默认零留存</h2><ul><li>不落盘、不存储对话正文：默认不在后台数据库或日志文件中保留、存储用户的聊天记录、提示词（Prompt）正文及模型返回结果正文。</li><li>不用于模型训练：绝不窃听、转售用户业务内容，绝不利用您的 API 提示词或生成结果进行人工智能模型训练、微调或广告画像。</li><li>内存级实时转发：API 请求载荷仅在网关内存中瞬时流转，请求结束或断开后立即释放，不做持久化落盘。</li></ul><h2>二、最小必要元数据与留存期限</h2><ul><li>仅记录账号鉴权信息、API 调用计费对账元数据（时间戳、模型标识、Token 数、倍率、耗时、状态码及来源 IP，不含对话正文）与适用法律要求的安全审计日志。</li><li>会话缓存亲和标识仅在短期内存缓存中临时维护（默认 1 小时自动过期）。</li><li>第三方支付由合规支付网关独立完成，本平台不收集或存储银行卡号、支付密码或 CVV。</li></ul><h2>三、第三方上游转发与跨区域数据传输告知</h2><p>当您主动调用分布于不同国家或地区的上游模型接口时，请求参数与提示词将通过加密链路实时转发至对应上游 AI 服务商（如 OpenAI、Anthropic、Google 等）以完成推理，上游服务商的数据暂存与审查策略以其官方条款为准。严禁提交涉密受控资料或未脱敏敏感个人信息。</p><h2>四、联系我们</h2><footer><p>隐私查询、数据删除申请或安全反馈请联系：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a>。完整 Markdown 原文可通过接口 GET /api/privacy-policy 获取。</p></footer></main></body>';
+}
+
+location = /terms {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");if(location.pathname==="/terms"){history.replaceState(null,"","/user-agreement");}</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter 用户服务协议（Terms of Service v2.2）</h1><p>本协议适用于您注册、登录及使用 MagiRouter AI API 技术中转与路由网关服务的全部行为。本平台面向受支持的国际地区提供服务，不支持中国大陆地区。</p><h2>核心条款与禁止生成内容</h2><ul><li>服务性质：MagiRouter 仅提供 API 协议适配、路由分发、计量计费等中立技术中转服务，不对第三方上游模型生成内容的准确性或合法性作背书。</li><li>使用资格与适用区域：仅面向年满 18 周岁、具备完全民事行为能力的自然人及合法存续的法人/组织开放，不支持中国大陆地区及受限司法辖区使用。</li><li>禁止生成与滥用内容：明确禁止生成仇恨、歧视或煽动敌意的言论，明确禁止制作深度伪造（Deepfake）、AI 换脸、声音克隆或未经他人同意使用其肖像与声音冒充他人的内容，严禁色情露骨内容（NSFW/ERP）、暴力恐怖、侵害未成年人权益、侵犯知识产权、恶意代码与模型破限等行为。</li><li>违规处置与举报：平台实行阶梯式风控处罚机制（拦截告警、限权直至永久封禁），用户举报与申诉请联系 support@@DOMAIN@。</li><li>计费、充值与退费：按实际消耗用量与所选分组倍率扣费，上游明确失败请求不计费；已消耗额度不退还，异常重复扣款或法定情形可联系客服核查处理。</li><li>安全与隐私：平台实行对话内容默认零留存，详见 <a href="/privacy-policy">隐私保护与数据处理声明</a>。</li></ul><footer><p>客服与合规联系邮箱：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a>。</p></footer></main></body>';
+}
+
+location = /user-agreement {
+    proxy_pass http://magirouter_new_api_local;
+    proxy_http_version 1.1;
+    proxy_set_header Host $mr_proxy_host;
+    proxy_set_header X-Real-IP $mr_proxy_ip;
+    proxy_set_header X-Forwarded-For $mr_proxy_ip;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Connection $magirouter_local_connection;
+    proxy_buffering off;
+    sub_filter_once on;
+    sub_filter '</head>' '<script>document.documentElement.classList.add("js");</script><style>html.js [data-ssr-fallback]{display:none!important}</style></head>';
+    sub_filter '</body>' '<main data-ssr-fallback lang="zh-CN"><h1>MagiRouter 用户服务协议（Terms of Service v2.2）</h1><p>本协议适用于您注册、登录及使用 MagiRouter AI API 技术中转与路由网关服务的全部行为。本平台面向受支持的国际地区提供服务，不支持中国大陆地区。</p><h2>核心条款与禁止生成内容</h2><ul><li>服务性质：MagiRouter 仅提供 API 协议适配、路由分发、计量计费等中立技术中转服务，不对第三方上游模型生成内容的准确性或合法性作背书。</li><li>使用资格与适用区域：仅面向年满 18 周岁、具备完全民事行为能力的自然人及合法存续的法人/组织开放，不支持中国大陆地区及受限司法辖区使用。</li><li>禁止生成与滥用内容：明确禁止生成仇恨、歧视或煽动敌意的言论，明确禁止制作深度伪造（Deepfake）、AI 换脸、声音克隆或未经他人同意使用其肖像与声音冒充他人的内容，严禁色情露骨内容（NSFW/ERP）、暴力恐怖、侵害未成年人权益、侵犯知识产权、恶意代码与模型破限等行为。</li><li>违规处置与举报：平台实行阶梯式风控处罚机制（拦截告警、限权直至永久封禁），用户举报与申诉请联系 support@@DOMAIN@。</li><li>计费、充值与退费：按实际消耗用量与所选分组倍率扣费，上游明确失败请求不计费；已消耗额度不退还，异常重复扣款或法定情形可联系客服核查处理。</li><li>安全与隐私：平台实行对话内容默认零留存，详见 <a href="/privacy-policy">隐私保护与数据处理声明</a>。</li></ul><footer><p>客服与支持邮箱：<a href="mailto:support@@DOMAIN@">support@@DOMAIN@</a>。</p></footer></main></body>';
+}

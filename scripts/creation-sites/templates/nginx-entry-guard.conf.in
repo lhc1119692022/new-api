@@ -1,0 +1,32 @@
+# Install into http context when real application forwarding is enabled.
+# Observe first; thresholds are provisional and must be tuned against use.
+map $request_method $magirouter_setup_write_key {
+    default $binary_remote_addr;
+    GET "";
+    HEAD "";
+}
+map $uri $magirouter_auth_limit_key {
+    default "";
+    ~^/api/user/(login|register|reset)(/|$) $binary_remote_addr;
+    ~^/api/(verification|reset_password)(/|$) $binary_remote_addr;
+    /api/setup $magirouter_setup_write_key;
+}
+map $uri $magirouter_web_limit_key {
+    default $binary_remote_addr;
+    /api/setup $binary_remote_addr;
+    ~^/(canvas|workbench)/assets/ "";
+    ~^/(canvas|workbench)/[^/]+\.(svg|ico|png|jpe?g|webp|webmanifest|woff2?)$ "";
+    ~^/(api|v1|v1beta|v2|assets|static)(/|$) "";
+    ~^/(responses|chat/completions|completions|messages|embeddings|moderations|rerank|realtime|alpha/search|tools/(search|fetch)|images/(generations|edits|variations)|edits|audio/(transcriptions|translations|speech)|engines/[^/]+/embeddings|videos|video/generations|files|fine-tunes)(/|$) "";
+    ~^/models/[^/]+:.+$ "";
+    ~^/tasks/.+ "";
+    ~^/\.well-known/acme-challenge/ "";
+}
+limit_req_zone $magirouter_auth_limit_key zone=magirouter_auth:10m rate=10r/m;
+limit_req_zone $magirouter_web_limit_key zone=magirouter_web:10m rate=10r/s;
+map $http_user_agent $magirouter_block_scanner {
+    default 0;
+    ~*(CensysInspect|Shodan|zgrab|masscan|Nikto|sqlmap|NetcraftSurveyAgent|InternetMeasurement|Expanse|l9scan|l9explore) 1;
+}
+
+# The public application server must include nginx-entry-guard-server.conf.

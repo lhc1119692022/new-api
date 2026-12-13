@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+umask 077
+install -d -m 0750 /etc/nginx/tls
+if ! test -e /etc/nginx/tls/magirouter-origin.key; then
+    test ! -e /etc/nginx/tls/magirouter-origin.crt
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -noenc -days 825 \
+        -subj /CN=@ORIGIN_NAME@ \
+        -addext subjectAltName=DNS:@ORIGIN_NAME@,IP:@ORIGIN_IP@ \
+        -addext basicConstraints=critical,CA:FALSE \
+        -addext keyUsage=critical,digitalSignature \
+        -addext extendedKeyUsage=serverAuth \
+        -keyout /etc/nginx/tls/magirouter-origin.key \
+        -out /etc/nginx/tls/magirouter-origin.crt
+fi
+chmod 0600 /etc/nginx/tls/magirouter-origin.key
+chmod 0644 /etc/nginx/tls/magirouter-origin.crt
+install -d -m 0755 /etc/nginx/snippets
+install -m 0644 /opt/magirouter/nginx-public-ssr.conf /etc/nginx/snippets/magirouter-public-ssr.conf
+install -m 0644 /opt/magirouter/nginx-us-origin.conf /etc/nginx/sites-available/magirouter-origin
+ln -sfn /etc/nginx/sites-available/magirouter-origin /etc/nginx/sites-enabled/magirouter-origin
+nginx -t
+systemctl reload nginx
+printf 'US_ORIGIN_TLS_CONFIGURED\n'
+curl -fsS --max-time 15 --noproxy '*' \
+    --resolve @ORIGIN_NAME@:@ORIGIN_PORT@:127.0.0.1 \
+    --cacert /etc/nginx/tls/magirouter-origin.crt \
+    https://@ORIGIN_NAME@:@ORIGIN_PORT@/api/setup
+printf '\n'

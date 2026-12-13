@@ -1,0 +1,214 @@
+map $http_upgrade $magirouter_upstream_connection {
+    default upgrade;
+    '' '';
+}
+map $upstream_http_cache_control $magirouter_cache_control {
+    '' no-store;
+    default '';
+}
+proxy_cache_path /var/cache/nginx/magirouter-static levels=1:2 keys_zone=magirouter_static:20m max_size=2g inactive=7d use_temp_path=off;
+upstream magirouter_us_origin {
+    server @ORIGIN_IP@:@ORIGIN_PORT@;
+    keepalive 128;
+    keepalive_timeout 300s;
+    keepalive_requests 10000;
+}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name hk.@DOMAIN@;
+    server_tokens off;
+    send_timeout 600s;
+    ssl_certificate /etc/letsencrypt/live/magirouter-hk-edge/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/magirouter-hk-edge/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:MAGIROUTER_TLS:10m;
+    ssl_session_timeout 1d;
+    client_max_body_size 64m;
+    include /etc/nginx/snippets/magirouter-entry-guard-server.conf;
+    add_header X-MagiRouter-Entry hk-main always;
+    add_header X-MagiRouter-Origin-TLS on always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Cache-Control $magirouter_cache_control always;
+    access_log /var/log/nginx/magirouter-public.access.log;
+    error_log /var/log/nginx/magirouter-public.error.log;
+    proxy_ssl_server_name on;
+    proxy_ssl_name @ORIGIN_NAME@;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 2;
+    proxy_ssl_trusted_certificate /etc/nginx/tls/magirouter-origin.crt;
+    proxy_ssl_protocols TLSv1.3;
+    proxy_ssl_session_reuse on;
+    proxy_socket_keepalive on;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $magirouter_upstream_connection;
+    proxy_connect_timeout 10s;
+    location ^~ /static/ {
+        proxy_pass https://magirouter_us_origin;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "gzip";
+        gunzip on;
+        gzip on;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_comp_level 5;
+        gzip_min_length 1024;
+        gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
+        proxy_buffering on;
+        proxy_cache magirouter_static;
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout updating http_502 http_503 http_504;
+        proxy_ignore_headers Set-Cookie Vary;
+        proxy_hide_header Set-Cookie;
+        proxy_read_timeout 60s;
+        add_header X-MagiRouter-Entry hk-main always;
+        add_header X-MagiRouter-Origin-TLS on always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-MagiRouter-Cache $upstream_cache_status always;
+    }
+    location = /canvas {
+        return 301 /canvas/$is_args$args;
+    }
+    location = /workbench {
+        return 301 /workbench/$is_args$args;
+    }
+    location ~ ^/(?:canvas|workbench)/assets/ {
+        proxy_pass https://magirouter_us_origin;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "gzip";
+        gunzip on;
+        gzip on;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_comp_level 5;
+        gzip_min_length 1024;
+        gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
+        proxy_buffering on;
+        proxy_cache magirouter_static;
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout updating http_502 http_503 http_504;
+        proxy_ignore_headers Set-Cookie Vary;
+        proxy_hide_header Set-Cookie;
+        proxy_read_timeout 60s;
+        add_header X-MagiRouter-Entry hk-main always;
+        add_header X-MagiRouter-Origin-TLS on always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-MagiRouter-Cache $upstream_cache_status always;
+    }
+    location ~ ^/(?:canvas|workbench)/ {
+        proxy_pass https://magirouter_us_origin;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "gzip";
+        gunzip on;
+        gzip on;
+        gzip_vary on;
+        gzip_proxied any;
+        gzip_comp_level 5;
+        gzip_min_length 256;
+        gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml application/manifest+json;
+        proxy_buffering on;
+        proxy_cache off;
+        proxy_hide_header Set-Cookie;
+        proxy_read_timeout 60s;
+        add_header X-MagiRouter-Entry hk-main always;
+        add_header X-MagiRouter-Origin-TLS on always;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-MagiRouter-Cache $upstream_cache_status always;
+    }
+    location / {
+        proxy_pass https://magirouter_us_origin;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name api.@DOMAIN@;
+    server_tokens off;
+    send_timeout 600s;
+    ssl_certificate /etc/letsencrypt/live/magirouter-hk-edge/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/magirouter-hk-edge/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:MAGIROUTER_TLS:10m;
+    ssl_session_timeout 1d;
+    client_max_body_size 64m;
+    include /etc/nginx/snippets/magirouter-entry-guard-server.conf;
+    add_header X-MagiRouter-Entry hk-main always;
+    add_header X-MagiRouter-Origin-TLS on always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header Cache-Control $magirouter_cache_control always;
+    access_log /var/log/nginx/magirouter-public.access.log;
+    error_log /var/log/nginx/magirouter-public.error.log;
+    proxy_ssl_server_name on;
+    proxy_ssl_name @ORIGIN_NAME@;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 2;
+    proxy_ssl_trusted_certificate /etc/nginx/tls/magirouter-origin.crt;
+    proxy_ssl_protocols TLSv1.3;
+    proxy_ssl_session_reuse on;
+    proxy_socket_keepalive on;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $magirouter_upstream_connection;
+    proxy_connect_timeout 10s;
+    location = / {
+        if ($request_method = GET) {
+            return 302 https://hk.@DOMAIN@/;
+        }
+        proxy_pass https://magirouter_us_origin;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+    location = /canvas {
+        return 302 https://hk.@DOMAIN@/canvas/$is_args$args;
+    }
+    location = /workbench {
+        return 302 https://hk.@DOMAIN@/workbench/$is_args$args;
+    }
+    location ~ ^/(?:canvas|workbench)/ {
+        return 302 https://hk.@DOMAIN@$request_uri;
+    }
+    location ~ ^/(sign-in|sign-up|login|register|dashboard|wallet|usage-logs|console|pricing|docs|settings|privacy|privacy-policy|terms|user-agreement)(/|$) {
+        return 302 https://hk.@DOMAIN@$request_uri;
+    }
+    location / {
+        proxy_pass https://magirouter_us_origin;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}

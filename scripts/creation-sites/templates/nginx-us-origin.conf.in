@@ -1,0 +1,101 @@
+map $http_upgrade $magirouter_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+map $http_upgrade $magirouter_local_connection {
+    default upgrade;
+    '' '';
+}
+
+upstream magirouter_new_api_local {
+    server 127.0.0.1:3000;
+    keepalive 128;
+    keepalive_timeout 300s;
+    keepalive_requests 10000;
+}
+
+server {
+    listen @ORIGIN_PORT@ ssl;
+    server_name @ORIGIN_NAME@;
+    server_tokens off;
+    keepalive_timeout 300s;
+    keepalive_requests 10000;
+    send_timeout 600s;
+
+    ssl_certificate /etc/nginx/tls/magirouter-origin.crt;
+    ssl_certificate_key /etc/nginx/tls/magirouter-origin.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:MAGIROUTER_ORIGIN_TLS:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets on;
+
+    allow @EDGE_IP@;
+    allow 127.0.0.1;
+    deny all;
+
+    client_max_body_size 64m;
+    set $mr_proxy_host $http_host;
+    set $mr_proxy_ip $http_x_real_ip;
+    access_log /var/log/nginx/magirouter-origin.access.log;
+    error_log /var/log/nginx/magirouter-origin.error.log;
+
+    include /etc/nginx/snippets/magirouter-public-ssr.conf;
+    # Let the HK HTTP challenge endpoint forward only missing ACME files.
+    # The server-wide HK-only access rules and origin TLS remain in effect.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location = /canvas {
+        return 301 /canvas/$is_args$args;
+    }
+
+    location = /workbench {
+        return 301 /workbench/$is_args$args;
+    }
+
+    location ~ ^/(?:canvas|workbench)/assets/ {
+        root /var/www/magirouter;
+        try_files $uri /.previous$uri =404;
+        gzip on;
+        gzip_vary on;
+        gzip_comp_level 5;
+        gzip_min_length 1024;
+        gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    location = /canvas/asset-bridge.html {
+        root /var/www/magirouter;
+        try_files $uri =404;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location ~ ^/(?<creation_app>canvas|workbench)/ {
+        root /var/www/magirouter;
+        index index.html;
+        try_files $uri $uri/ /$creation_app/index.html =404;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location / {
+        proxy_pass http://magirouter_new_api_local;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        # Only the authorized HK proxy can supply the original client address.
+        proxy_set_header X-Real-IP $http_x_real_ip;
+        proxy_set_header X-Forwarded-For $http_x_real_ip;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $magirouter_local_connection;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}

@@ -1,0 +1,17 @@
+# Enforced on 2026-11-18 after observation showed no would-be rejections.
+limit_req zone=magirouter_auth burst=10 nodelay;
+limit_req zone=magirouter_web burst=30 nodelay;
+limit_req_status 429;
+limit_req_dry_run off;
+client_header_timeout 15s;
+client_body_timeout 30s;
+keepalive_timeout 30s;
+if ($magirouter_block_scanner) {
+    return 444;
+}
+location ~ (^|/)\.(?!well-known/) {
+    return 404;
+}
+location ~* \.(php|asp|aspx|jsp|cgi)$ {
+    return 404;
+}
