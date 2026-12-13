@@ -11,6 +11,7 @@ import (
 
 var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterRequestPath,
+	dto.FilterRelayFile,
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
 	dto.FilterResponsesWebSocket,
@@ -110,6 +111,9 @@ func extractExcludedChannelIDs(filters []dto.ChannelFilter) map[int]struct{} {
 
 func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilter) bool {
 	switch filter.Kind {
+	case dto.FilterRelayFile:
+		return (ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeNewAPI) &&
+			(filter.FileChannelID == 0 || ch.Id == filter.FileChannelID)
 	case dto.FilterRequestPath:
 		if filter.RequestPath == "" {
 			return true

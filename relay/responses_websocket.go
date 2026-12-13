@@ -301,6 +301,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}
+	if err := middleware.BindFileReferences(c); err != nil {
+		return newResponsesWSInvalidRequestError(errors.New("file reference unavailable"))
+	}
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
 	if s.lockedChannelID != 0 {
@@ -780,6 +783,9 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	}
 	if !keyEnabled {
 		return types.NewErrorWithStatusCode(errors.New("the upstream connection credential is no longer enabled"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	if file := middleware.BoundRelayFile(c); file != nil && (file.ChannelID != channel.Id || file.AccountHash != middleware.FileAccountHash(channel.GetBaseURL(), s.lockedKey)) {
+		return newResponsesWSInvalidRequestError(errors.New("file account differs from connection"))
 	}
 	// Changes that alter the physical upstream connection require a new
 	// handshake. Request-level settings can be refreshed without rotating keys.

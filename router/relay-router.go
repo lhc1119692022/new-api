@@ -1,6 +1,7 @@
 package router
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -70,6 +71,12 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
+	// Hailuo's file lookup is a native task query with its own authentication.
+	relayV1Router.Use(func(c *gin.Context) {
+		if c.Request.Method == http.MethodGet && c.Request.URL.Path == "/v1/files/retrieve" {
+			defaultPluginDispatcher.dispatch(c)
+		}
+	})
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
 	{
@@ -79,6 +86,14 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
 	relayV1Router.Use(middleware.UserConcurrencyLimit())
+	{
+		files := relayV1Router.Group("/files")
+		files.GET("", controller.ListRelayFiles)
+		files.POST("", middleware.Distribute(), controller.RelayFile)
+		files.GET("/:id", middleware.Distribute(), controller.RelayFile)
+		files.GET("/:id/content", middleware.Distribute(), controller.RelayFile)
+		files.DELETE("/:id", middleware.Distribute(), controller.RelayFile)
+	}
 	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
@@ -176,10 +191,6 @@ func SetRelayRouter(router *gin.Engine) {
 
 		// not implemented
 		httpRouter.POST("/images/variations", controller.RelayNotImplemented)
-		httpRouter.GET("/files", controller.RelayNotImplemented)
-		httpRouter.POST("/files", controller.RelayNotImplemented)
-		httpRouter.DELETE("/files/:id", controller.RelayNotImplemented)
-		httpRouter.GET("/files/:id/content", controller.RelayNotImplemented)
 		httpRouter.POST("/fine-tunes", controller.RelayNotImplemented)
 		httpRouter.GET("/fine-tunes", controller.RelayNotImplemented)
 		httpRouter.GET("/fine-tunes/:id", controller.RelayNotImplemented)

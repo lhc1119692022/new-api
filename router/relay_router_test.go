@@ -1,7 +1,10 @@
 package router
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,14 +12,172 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFilesAndResponsesUseUploadingAccount(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	previousCache := common.MemoryCacheEnabled
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = previousCache
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-6.3-astra":1}`))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.RelayFile{}, &model.Log{}, &model.UserSubscription{}))
+	const metadata = `{"id":"file-clip","object":"file","filename":"video.mp4","purpose":"user_data","bytes":4,"created_at":1731000000}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer account", r.Header.Get("Authorization"))
+		assert.Empty(t, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/files":
+			assert.Equal(t, "user_data", r.FormValue("purpose"))
+			f, _, err := r.FormFile("file")
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer f.Close()
+			video, err := io.ReadAll(f)
+			assert.NoError(t, err)
+			assert.Equal(t, []byte{1, 0, 2, 3}, video)
+			_, _ = io.WriteString(w, metadata)
+		case "GET /v1/files/file-clip":
+			_, _ = io.WriteString(w, metadata)
+		case "GET /v1/files/file-clip/content":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write([]byte{1, 0, 2, 3})
+		case "POST /v1/responses":
+			var body struct {
+				Model string `json:"model"`
+				Input []struct {
+					Content []map[string]string `json:"content"`
+				} `json:"input"`
+				Tools []map[string]string `json:"tools"`
+			}
+			assert.NoError(t, common.DecodeJson(r.Body, &body))
+			assert.Equal(t, "gpt-6.3-astra", body.Model)
+			if assert.Len(t, body.Input, 1) && assert.Len(t, body.Input[0].Content, 2) {
+				assert.Equal(t, "file-clip", body.Input[0].Content[0]["file_id"])
+				assert.Equal(t, "input_video_reference", body.Input[0].Content[0]["type"])
+				assert.Equal(t, "server", body.Input[0].Content[0]["execution"])
+			}
+			assert.Equal(t, []map[string]string{{"type": "video_read", "execution": "server"}}, body.Tools)
+			_, _ = io.WriteString(w, `{
+				"id":"resp-1","model":"gpt-6.3-astra","object":"response","status":"completed",
+				"output":[
+					{"type":"video_read_call","execution":"server","call_id":"call-1","status":"completed","start_seconds":0,"end_seconds":1},
+					{"type":"video_read_call_output","call_id":"call-1","output":{"frames":[{"timestamp_seconds":0.25}]}},
+					{"type":"message","role":"assistant","content":[{"type":"output_text","text":"clip received"}]}
+				],
+				"usage":{"input_tokens":120,"output_tokens":5,"total_tokens":125}
+			}`)
+		case "DELETE /v1/files/file-clip":
+			_, _ = io.WriteString(w, `{"id":"file-clip","object":"file","deleted":true}`)
+		default:
+			t.Errorf("unexpected upstream route %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer upstream.Close()
+	for i, key := range []string{"owner", "other"} {
+		user := model.User{Username: key, Group: "default", Quota: 10000000, Status: common.UserStatusEnabled, AffCode: key}
+		require.NoError(t, model.DB.Create(&user).Error)
+		require.NoError(t, model.DB.Create(&model.Token{Id: 101 + i, Key: key, UserId: user.Id, ExpiredTime: -1, UnlimitedQuota: true, Status: common.TokenStatusEnabled}).Error)
+	}
+	ch := model.Channel{Id: 55, Type: constant.ChannelTypeOpenAI, Name: "videos", Key: "account", BaseURL: &upstream.URL, Models: "gpt-6.3-astra", Group: "default", Status: common.ChannelStatusEnabled}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	require.NoError(t, ch.AddAbilities(model.DB))
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
+	request := func(key, method, path, contentType string, body io.Reader) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, body)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Authorization", "Bearer sk-"+key)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec
+	}
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	require.NoError(t, writer.WriteField("purpose", "user_data"))
+	part, err := writer.CreateFormFile("file", "video.mp4")
+	require.NoError(t, err)
+	_, err = part.Write([]byte{1, 0, 2, 3})
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	rec := request("owner", "POST", "/v1/files", writer.FormDataContentType(), &buf)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, metadata, rec.Body.String())
+	const uri = "/v1/files/file-clip"
+	const payload = `{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-clip"},{"type":"input_text","text":"Describe the clip"}]}]}`
+	assert.NotContains(t, request("other", "GET", "/v1/files", "", nil).Body.String(), "file-clip")
+	assert.Contains(t, request("owner", "GET", "/v1/files?purpose=user_data", "", nil).Body.String(), "file-clip")
+	assert.Equal(t, 404, request("other", "GET", uri+"/content", "", nil).Code)
+	assert.Equal(t, 404, request("other", "DELETE", uri, "", nil).Code)
+	assert.Equal(t, 404, request("other", "POST", "/v1/responses", "application/json", strings.NewReader(payload)).Code)
+	var clip model.RelayFile
+	require.NoError(t, model.DB.Where("file_id = ?", "file-clip").Take(&clip).Error)
+	require.NoError(t, model.DB.Create(&model.Token{Id: 103, Key: "second", UserId: clip.UserID, ExpiredTime: -1, UnlimitedQuota: true, Status: common.TokenStatusEnabled}).Error)
+	assert.Equal(t, 404, request("second", "GET", uri, "", nil).Code)
+	createFile := func(id string, created, expires int64, channel int) {
+		t.Helper()
+		f := clip
+		f.ID, f.FileID, f.CreatedAt, f.ExpiresAt, f.ChannelID = 0, id, created, expires, channel
+		f.Metadata = strings.ReplaceAll(metadata, "file-clip", id)
+		require.NoError(t, model.DB.Create(&f).Error)
+	}
+	createFile("file-expired", 100, 101, clip.ChannelID)
+	createFile("file-older", 110, 0, clip.ChannelID)
+	createFile("file-peer", 120, 0, 56)
+	assert.Equal(t, 404, request("owner", "GET", "/v1/files/file-expired", "", nil).Code)
+	page := request("owner", "GET", "/v1/files?order=asc&after=file-older&limit=1", "", nil)
+	require.Equal(t, 200, page.Code, page.Body.String())
+	assert.Contains(t, page.Body.String(), `"first_id":"file-peer"`)
+	assert.Contains(t, page.Body.String(), `"has_more":true`)
+	assert.NotContains(t, page.Body.String(), "file-clip")
+	for _, input := range []struct {
+		fields string
+		status int
+	}{
+		{`"tools":[{"type":"code_interpreter","container":{"type":"auto","file_ids":["file-clip","file-expired"]}}]`, 404},
+		{`"prompt":{"variables":{"clip":{"type":"input_file","file_id":"file-expired"}}}`, 404},
+		{`"input":[{"content":[{"file\u005fid":"file-expired","file_id":"file-clip"}]}]`, 404},
+		{`"input":[{"content":[{"file_id":"file-clip"},{"file_id":"file-peer"}]}]`, 400},
+	} {
+		body := `{"model":"gpt-6.3-astra",` + input.fields + `}`
+		result := request("owner", "POST", "/v1/responses", "application/json", strings.NewReader(body))
+		assert.Equal(t, input.status, result.Code, result.Body.String())
+	}
+	assert.JSONEq(t, metadata, request("owner", "GET", uri, "", nil).Body.String())
+	assert.Equal(t, []byte{1, 0, 2, 3}, request("owner", "GET", uri+"/content", "", nil).Body.Bytes())
+	peer := model.Channel{Id: 56, Type: constant.ChannelTypeOpenAI, Name: "peer", Key: "unrelated", BaseURL: &upstream.URL, Models: ch.Models, Group: ch.Group, Status: ch.Status, Priority: common.GetPointer(int64(100))}
+	require.NoError(t, model.DB.Create(&peer).Error)
+	require.NoError(t, peer.AddAbilities(model.DB))
+	rec = request("owner", "POST", "/v1/responses", "application/json", strings.NewReader(payload))
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "clip received")
+	assert.Contains(t, rec.Body.String(), `"timestamp_seconds":0.25`)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", "rotated").Error)
+	assert.Equal(t, http.StatusServiceUnavailable, request("owner", "GET", uri, "", nil).Code)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", "account").Error)
+	assert.Equal(t, 200, request("owner", "DELETE", uri, "", nil).Code)
+	assert.Equal(t, 404, request("owner", "GET", uri, "", nil).Code)
+	assert.NotContains(t, request("owner", "GET", "/v1/files", "", nil).Body.String(), "file-clip")
+}
 
 func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
 	setupRelayRouterTestDB(t)

@@ -551,6 +551,9 @@ func TestBuiltInPluginRoutesAreServedBesideHostRoutes(t *testing.T) {
 
 	require.Empty(t, registry.RoutingErrors())
 	require.Empty(t, registry.Generation().SkippedRoutes())
+	previousRegistry := defaultPluginDispatcher.registry
+	defaultPluginDispatcher.registry = registry
+	t.Cleanup(func() { defaultPluginDispatcher.registry = previousRegistry })
 	for _, plugin := range builtIns {
 		_, active := registry.Get(plugin.Meta.Key)
 		assert.True(t, active, plugin.Meta.Key)
@@ -597,11 +600,12 @@ func TestBuiltInPluginRoutesAreServedBesideHostRoutes(t *testing.T) {
 		recorder := performPluginRequest(outer, request.method, request.path)
 		assert.Equal(t, request.plugin, recorder.Body.String(), request.method+" "+request.path)
 	}
-	// A prefix is never doubled, and GET /v1/files/:id is no longer a host route.
+	// Native retrieval and authenticated OpenAI file metadata coexist.
+	assert.Equal(t, http.StatusUnauthorized, performPluginRequest(outer, http.MethodGet, "/v1/files/file_sample").Code)
+	// A prefix is never doubled.
 	for _, request := range []struct{ method, path string }{
 		{http.MethodPost, "/sunoapi/suno/fetch"},
 		{http.MethodPost, "/alibaba/ali/api/v1/services/aigc/video-generation/video-synthesis"},
-		{http.MethodGet, "/v1/files/file_sample"},
 	} {
 		recorder := performPluginRequest(outer, request.method, request.path)
 		assert.Equal(t, http.StatusNotFound, recorder.Code, request.method+" "+request.path)

@@ -48,12 +48,23 @@ func Distribute() func(c *gin.Context) {
 		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
+			if errors.Is(err, errRelayFileMissing) {
+				abortWithOpenAiMessage(c, http.StatusNotFound, "File unavailable")
+				return
+			}
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
 		if err := relaycommon.ValidateRelayModelName(modelRequest.Model); err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
+		}
+		switch c.Request.URL.Path {
+		case "/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/chat/completions":
+			if err := BindFileReferences(c); err != nil {
+				abortWithOpenAiMessage(c, fileErrorStatus(err), "File reference unavailable")
+				return
+			}
 		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {
@@ -149,7 +160,10 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && (BoundRelayFile(c) != nil || c.Request.URL.Path == "/v1/files") {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "File account unavailable")
+			return
+		}
 		c.Next()
 		if channel != nil && service.ShouldRecordChannelAffinity(c) {
 			service.RecordChannelAffinity(c, channel.Id)
@@ -440,6 +454,10 @@ func getJSONStringValue(result ojson.Result, field string) (string, error) {
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
+	switch c.FullPath() {
+	case "/v1/files", "/v1/files/:id", "/v1/files/:id/content":
+		return fileModelRequest(c)
+	}
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
@@ -739,9 +757,16 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	if idx, ok := service.GetPreferredMultiKeyIndexByAffinity(c, channel.Id); ok {
 		preferredKeyIdx = idx
 	}
+	file := BoundRelayFile(c)
+	if file != nil {
+		preferredKeyIdx = file.KeyIndex
+	}
 	key, index, newAPIError := channel.GetEnabledKeyWithPreferred(preferredKeyIdx)
 	if newAPIError != nil {
 		return newAPIError
+	}
+	if file != nil && (file.ChannelID != channel.Id || file.AccountHash != FileAccountHash(channel.GetBaseURL(), key)) {
+		return types.NewError(errors.New("file account unavailable"), types.ErrorCodeChannelNoAvailableKey, types.ErrOptionWithSkipRetry())
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
