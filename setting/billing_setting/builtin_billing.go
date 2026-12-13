@@ -1,6 +1,10 @@
 package billing_setting
 
-import "github.com/QuantumNous/new-api/constant"
+import (
+	"time"
+
+	"github.com/QuantumNous/new-api/constant"
+)
 
 // deepSeekPeak is DeepSeek's peak window: Monday to Friday, 09:00-12:00 and
 // 14:00-18:00 Beijing time. The Chinese public holidays DeepSeek bills
@@ -8,6 +12,82 @@ import "github.com/QuantumNous/new-api/constant"
 const deepSeekPeak = `weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18))`
 
 const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 + c * 1.2) : tier("off_peak", p * 0.15 + cr * 0.003 + c * 0.6)`
+
+// Reference prices for the personal report only. Keep these independent of
+// the active tariff, including any per-group or per-channel overrides.
+const (
+	astraStandard = `len <= 272000 ? tier("standard", p * 8 + cr * 0.4 + cc * 10 + cc12h * 20 + c * 40) : tier("long", p * 16 + cr * 0.8 + cc * 20 + cc12h * 40 + c * 60)`
+	solStandard   = `len <= 272000 ? tier("standard", p * 2 + cr * 0.1 + cc * 2.5 + cc12h * 5 + c * 10) : tier("long", p * 4 + cr * 0.2 + cc * 5 + cc12h * 10 + c * 15)`
+)
+
+// GetReferenceExpr returns the publisher's standard USD rate (2026-12-14).
+// Missing reference data must never silently select the site's selling price.
+func GetReferenceExpr(name string, createdAt int64) string {
+	switch name {
+	// https://developers.openai.com/api/docs/pricing and model-specific long context rates
+	case "gpt-6.3-astra", "gpt-6.2-astra":
+		return astraStandard
+	case "gpt-6.2-sol", "gpt-6.1-sol":
+		return solStandard
+	case "gpt-6-sol":
+		return `len <= 272000 ? tier("standard", p * 2 + cr * 0.2 + cc * 2.5 + cc12h * 5 + c * 10) : tier("long", p * 4 + cr * 0.4 + cc * 5 + cc12h * 10 + c * 15)`
+	case "gpt-6.1-terra":
+		return `len <= 272000 ? tier("standard", p + cr * 0.05 + cc * 1.25 + cc12h * 2.5 + c * 5) : tier("long", p * 2 + cr * 0.1 + cc * 2.5 + cc12h * 5 + c * 7.5)`
+	case "gpt-image-2.6-sunburst", "gpt-image-2.6-flare":
+		return builtinBillingExpr["gpt-image-2"]
+	// https://platform.claude.com/docs/en/about-claude/pricing
+	case "claude-opus-5-5":
+		return `tier("standard", p * 4 + cr * 0.2 + cc * 5 + cc1h * 8 + c * 20)`
+	case "claude-sonnet-5-5":
+		return `tier("standard", p * 2 + cr * 0.1 + cc * 2.5 + cc1h * 4 + c * 10)`
+	case "claude-fable-5-2":
+		return `tier("standard", p * 8 + cr * 0.2 + cc * 10 + cc1h * 16 + c * 40)`
+	case "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5":
+		return `tier("standard", p * 5 + cr * 0.5 + cc * 6.25 + cc1h * 10 + c * 25)`
+	case "claude-sonnet-4-6", "claude-sonnet-4-5":
+		return `tier("standard", p * 3 + cr * 0.3 + cc * 3.75 + cc1h * 6 + c * 15)`
+	case "claude-fable-5-1":
+		return `tier("standard", p * 10 + cr * 0.25 + cc * 12.5 + cc1h * 20 + c * 50)`
+	case "claude-haiku-5-5":
+		return `len <= 100000 ? tier("standard", p * 0.1 + cr * 0.01 + cc * 0.125 + cc1h * 0.2 + c * 0.5) : tier("long", p * 0.5 + cr * 0.05 + cc * 0.625 + cc1h + c * 2.5)`
+	// https://docs.z.ai/guides/overview/pricing
+	case "glm-5.3-flash":
+		return `tier("standard", p * 0.15 + cr * 0.03 + c * 0.5)`
+	// https://ai.google.dev/gemini-api/docs/pricing
+	case "gemini-4-carbon", "gemini-4-argon":
+		return `tier("standard", p * 4 + cr * 0.2 + c * 20)`
+	case "gemini-4-neon":
+		return `tier("standard", p * 3 + cr * 0.15 + c * 15)`
+	// https://docs.grok.com/developers/release-notes (Grok 4.6)
+	case "grok-4.6", "grok-4.7":
+		return `len <= 200000 ? tier("standard", p * 2 + cr * 0.5 + c * 6) : tier("long", p * 4 + cr + c * 12)`
+	// https://www.kimi.com/resources/kimi-k3-pricing
+	case "kimi-k3":
+		return `tier("standard", p * 3 + cr * 0.3 + c * 15)`
+	// https://api-docs.deepseek.com/quick_start/pricing. As with deepSeekPeak,
+	// use weekday hours when the holiday calendar is unavailable.
+	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash-1017", "deepseek-v4-pro", "deepseek-v4-pro-0813":
+		at := time.Unix(createdAt, 0).UTC()
+		hour := at.Hour()
+		peak := at.Weekday() >= time.Monday && at.Weekday() <= time.Friday && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10))
+		if name == "deepseek-v4-pro" || name == "deepseek-v4-pro-0813" {
+			if peak {
+				return `tier("peak", p * 1.32 + cr * 0.044 + c * 3.96)`
+			}
+			return `tier("off_peak", p * 0.66 + cr * 0.022 + c * 1.98)`
+		}
+		if peak {
+			return `tier("peak", p * 0.3 + cr * 0.006 + c * 1.2)`
+		}
+		return `tier("off_peak", p * 0.15 + cr * 0.003 + c * 0.6)`
+	// https://www.alibabacloud.com/help/en/model-studio/model-pricing (International)
+	case "wan-3.0-按秒", "wan3.0-video":
+		return `(param("resolution") == "480p" ? tier("480p", fixed(0.05)) : param("resolution") == "720p" ? tier("720p", fixed(0.1)) : tier("1080p", fixed(0.2))) * video_seconds`
+	case "gpt-6-astra", "gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", constant.DeepSeekSearchModel, constant.DeepSeekFetchModel:
+		return builtinBillingExpr[name]
+	}
+	return ""
+}
 
 // Built-in token prices use actual USD per million tokens. Keep new model
 // defaults here instead of splitting them across the legacy ratio tables.

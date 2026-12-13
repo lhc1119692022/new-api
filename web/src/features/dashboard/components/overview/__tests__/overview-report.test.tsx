@@ -51,7 +51,8 @@ afterEach(() => {
 async function loadReport(
   showDistributions = true,
   editVendor = false,
-  empty = false
+  empty = false,
+  configuredTokens = 100
 ) {
   useAuthStore
     .getState()
@@ -115,7 +116,7 @@ async function loadReport(
                 quota,
                 official_quota: quota * 2,
                 count: 3,
-                token_used: 100,
+                token_used: configuredTokens,
               },
               {
                 created_at: range.end_timestamp,
@@ -327,7 +328,9 @@ it('loads the annual history once when the activity section approaches the viewp
 
 it('shares the column tracks of model totals with the header and keeps exact values available', async () => {
   const styles = document.createElement('style')
-  styles.textContent = readFileSync('src/styles/overview-report.css', 'utf8')
+  styles.textContent =
+    readFileSync('src/styles/overview-report.css', 'utf8') +
+    readFileSync('src/styles/overview-usage-charts.css', 'utf8')
   document.head.append(styles)
   try {
     await loadReport()
@@ -342,8 +345,88 @@ it('shares the column tracks of model totals with the header and keeps exact val
     expect(getComputedStyle(model).gridTemplateColumns).toBe('subgrid')
     expect(within(model).getByTitle('3 requests')).toHaveTextContent('3')
     expect(within(model).getByTitle('$1')).toBeVisible()
+    const legend = model.closest('.dash-pie-legend') as HTMLElement
+    expect(getComputedStyle(legend).columnGap).toContain('16px')
+    const tokenStyle = getComputedStyle(within(model).getByTitle('100 Tokens'))
+    const standardStyle = getComputedStyle(
+      within(model).getByTitle(/Official pricing/)
+    )
+    expect(standardStyle.color).toBe(tokenStyle.color)
+    expect(standardStyle.fontWeight).toBe(tokenStyle.fontWeight)
+    expect(getComputedStyle(within(model).getByText('$1')).color).not.toBe(
+      tokenStyle.color
+    )
+    const summary = screen
+      .getByRole('region', { name: 'Token usage trend' })
+      .querySelector('dl')
+    if (!summary) throw new Error('Missing token summary')
+    expect(getComputedStyle(summary).display).toBe('flex')
+    expect(getComputedStyle(summary).flexWrap).toBe('wrap')
+    const metrics = within(summary).getAllByRole('definition')
+    expect(metrics).toHaveLength(6)
+    for (const metric of metrics) {
+      const pair = metric.parentElement
+      if (!pair) throw new Error('Missing token metric')
+      const label = within(pair).getByRole('term')
+      expect(getComputedStyle(label).fontSize).toBe('11px')
+      expect(getComputedStyle(metric).fontSize).toBe('11px')
+      expect(getComputedStyle(pair).display).toBe('flex')
+      expect(getComputedStyle(pair).alignItems).toBe('baseline')
+      expect(getComputedStyle(label).display).not.toBe('flex')
+      expect(getComputedStyle(label).lineHeight).toBe(
+        getComputedStyle(metric).lineHeight
+      )
+      expect(getComputedStyle(pair).whiteSpace).toBe('nowrap')
+    }
   } finally {
     styles.remove()
+  }
+})
+
+it('keeps compact units on model rows and totals when switching languages', async () => {
+  await loadReport(true, false, false, 1250000)
+  const model = await screen.findByRole('link', { name: /configured-model/ })
+  const { default: i18n } = await import('i18next')
+  const previous = i18n.language
+  try {
+    for (const language of [
+      'zhCN',
+      'zhTW',
+      'en',
+      'fr',
+      'ru',
+      'ja',
+      'vi',
+      'bad_locale',
+    ]) {
+      await act(() => i18n.changeLanguage(language))
+      expect(within(model).getByText('1.3M')).toBeVisible()
+      expect(screen.getAllByText('1.3M').length).toBeGreaterThanOrEqual(3)
+    }
+  } finally {
+    await act(() => i18n.changeLanguage(previous))
+  }
+})
+
+it('never fills a missing standard charge with the actual charge in either order', async () => {
+  await loadReport()
+  const known = {
+    created_at: 1,
+    model_name: 'a',
+    quota: 15,
+    official_quota: 30,
+  }
+  const missing = { created_at: 2, model_name: 'a', quota: 25 }
+  for (const rows of [
+    [known, missing],
+    [missing, known],
+  ]) {
+    const [model] = summarizeOverviewModels(rows)
+    expect(model.quota).toBe(40)
+    expect(model.officialQuota).toBeUndefined()
+    expect(
+      buildOverviewBuckets(rows, '7d', 1, 2)[0].officialQuota
+    ).toBeUndefined()
   }
 })
 

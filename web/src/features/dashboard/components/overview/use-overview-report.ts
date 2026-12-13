@@ -7,6 +7,7 @@ import type { TrendBucket } from '@/features/dashboard/lib/trend'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { useStatus } from '@/hooks/use-status'
 import { CHART_COLORS, getChartSeriesColor } from '@/lib/colors'
+import { formatCompactNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import type { TimeGranularity } from '@/lib/time'
 import { useAuthStore } from '@/stores/auth-store'
@@ -70,9 +71,15 @@ export type OverviewModelSummary = OverviewModelUsage & {
 
 export type OverviewTrendBucket = TrendBucket & {
   models: ReadonlyMap<string, OverviewModelUsage>
-  cacheRead: number
-  cacheCreation: number
+  input: number | null
+  output: number | null
+  cacheRead: number | null
+  cacheCreation: number | null
   officialQuota?: number
+}
+
+export function formatUsageCount(value: number) {
+  return formatCompactNumber(value, 'en-US')
 }
 
 export const overviewModelColors = CHART_COLORS
@@ -98,7 +105,7 @@ export function summarizeOverviewModels(
       count: 0,
       token: 0,
       officialQuotaSum: 0,
-      hasOfficialQuota: false,
+      hasOfficialQuota: true,
     }
     const rowQuota = Number(row.quota) || 0
     item.quota += rowQuota
@@ -109,9 +116,8 @@ export function summarizeOverviewModels(
       Number.isFinite(row.official_quota)
     ) {
       item.officialQuotaSum += Math.max(0, row.official_quota)
-      item.hasOfficialQuota = true
-    } else if (item.hasOfficialQuota) {
-      item.officialQuotaSum += Math.max(0, rowQuota)
+    } else {
+      item.hasOfficialQuota = false
     }
     perModel.set(name, item)
   }
@@ -157,6 +163,13 @@ export function buildOverviewBuckets(
   )
 }
 
+export function addReportedTokens(total: number | null, value?: number | null) {
+  if (total == null || value == null || !Number.isFinite(value) || value < 0) {
+    return null
+  }
+  return total + value
+}
+
 export function buildUsageBuckets(
   rows: QuotaDataItem[],
   unit: TimeGranularity | 'month',
@@ -175,10 +188,12 @@ export function buildUsageBuckets(
       quota: 0,
       count: 0,
       token: 0,
-      cacheRead: 0,
-      cacheCreation: 0,
+      input: 0 as number | null,
+      output: 0 as number | null,
+      cacheRead: 0 as number | null,
+      cacheCreation: 0 as number | null,
       officialQuotaSum: 0,
-      hasOfficialQuota: false,
+      hasOfficialQuota: true,
       models: new Map<string, OverviewModelUsage>(),
     })
   )
@@ -192,21 +207,26 @@ export function buildUsageBuckets(
     const quota = Number(row.quota) || 0
     const countValue = Number(row.count) || 0
     const token = Number(row.token_used) || 0
-    const cacheRead = Number(row.cache_read_tokens) || 0
-    const cacheCreation = Number(row.cache_creation_tokens) || 0
     bucket.quota += quota
     bucket.count += countValue
     bucket.token += token
-    bucket.cacheRead += cacheRead
-    bucket.cacheCreation += cacheCreation
+    bucket.input = addReportedTokens(bucket.input, row.input_tokens)
+    bucket.output = addReportedTokens(bucket.output, row.output_tokens)
+    bucket.cacheRead = addReportedTokens(
+      bucket.cacheRead,
+      row.cache_read_tokens
+    )
+    bucket.cacheCreation = addReportedTokens(
+      bucket.cacheCreation,
+      row.cache_creation_tokens
+    )
     if (
       typeof row.official_quota === 'number' &&
       Number.isFinite(row.official_quota)
     ) {
       bucket.officialQuotaSum += Math.max(0, row.official_quota)
-      bucket.hasOfficialQuota = true
-    } else if (bucket.hasOfficialQuota) {
-      bucket.officialQuotaSum += Math.max(0, quota)
+    } else {
+      bucket.hasOfficialQuota = false
     }
     const modelName = row.model_name?.trim() ?? ''
     const existing = bucket.models.get(modelName)
@@ -227,11 +247,14 @@ export function buildUsageBuckets(
     quota: bucket.quota,
     count: bucket.count,
     token: bucket.token,
+    input: bucket.input,
+    output: bucket.output,
     cacheRead: bucket.cacheRead,
     cacheCreation: bucket.cacheCreation,
-    officialQuota: bucket.hasOfficialQuota
-      ? bucket.officialQuotaSum
-      : undefined,
+    officialQuota:
+      bucket.models.size > 0 && bucket.hasOfficialQuota
+        ? bucket.officialQuotaSum
+        : undefined,
     models: bucket.models,
   }))
 }

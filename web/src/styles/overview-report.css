@@ -301,7 +301,8 @@ html[data-theme='dark'] .overview-report-chart .overview-report-tooltip {
   grid-template-columns: minmax(0, 1fr) fit-content(15%) fit-content(
       18%
     ) fit-content(22%);
-  gap: 2px clamp(5px, 1.4cqi, 12px);
+  row-gap: 2px;
+  column-gap: clamp(10px, 3cqi, 16px);
   padding: 0 6px 4px 0;
   margin: 0 -6px -4px 0;
   scrollbar-width: thin;
@@ -363,10 +364,6 @@ html[data-theme='dark'] .overview-report-model-share .dash-pie-head-row {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.overview-report-model-share .dash-pie-official {
-  color: var(--ink-body);
-  font-weight: 500;
-}
 .overview-report-model-share .dash-pie-item-left,
 .overview-report-vendor-share .dash-vendor-id {
   display: inline-flex;
@@ -403,7 +400,7 @@ html[data-theme='dark'] .overview-report-model-share .dash-pie-head-row {
 }
 .overview-report-model-share .dash-pie-stat strong {
   font-weight: 500;
-  color: var(--ink-strong);
+  color: color-mix(in srgb, var(--mr-orange) 65%, var(--ink-strong));
 }
 .overview-report-vendor-share .dash-vendor-list,
 .overview-report-vendor-share .dash-vendor-row {

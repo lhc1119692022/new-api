@@ -83,7 +83,9 @@ export function SummaryCards(props: {
     const periodSpend = spent.reduce((total, value) => total + value, 0)
     const periodRequests = requests.reduce((total, value) => total + value, 0)
     const periodTokens = tokens.reduce((total, value) => total + value, 0)
-    const hasCacheRead = report.buckets.some((bucket) => bucket.cacheRead > 0)
+    const hasCacheRead = report.buckets.some(
+      (bucket) => (bucket.cacheRead ?? 0) > 0
+    )
     let dateTimeOptions: Intl.DateTimeFormatOptions = {
       year: 'numeric',
       month: 'short',
@@ -117,7 +119,7 @@ export function SummaryCards(props: {
           color: 'var(--overview-accent-2)',
         },
       ]
-      if (bucket.officialQuota != null && bucket.officialQuota > bucket.quota) {
+      if (bucket.officialQuota != null) {
         rows.push({
           label: t('Standard'),
           value: formatQuotedAmount(

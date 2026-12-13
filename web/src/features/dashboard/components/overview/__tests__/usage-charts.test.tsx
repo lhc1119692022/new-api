@@ -468,7 +468,7 @@ it('retries unavailable activity without displaying fabricated zero totals', asy
   expect(await panel.findByText('0 requests')).toBeVisible()
 })
 
-it('shows only server-reported token series and preserves the exact cache totals', async () => {
+it('orders all six token metrics, distinguishes missing history and weights cache hits by input', async () => {
   let withCache = false
   vi.spyOn(api, 'get').mockImplementation(async (_, config) => {
     const params = config?.params as UsageParams
@@ -478,10 +478,23 @@ it('shows only server-reported token series and preserves the exact cache totals
         data: [
           {
             created_at: params.end_timestamp,
-            token_used: 120,
+            token_used: 1200000,
             ...(withCache
-              ? { cache_read_tokens: 60, cache_creation_tokens: 12 }
+              ? {
+                  input_tokens: 900000,
+                  output_tokens: 300000,
+                  cache_read_tokens: 600000,
+                  cache_creation_tokens: 12000,
+                }
               : {}),
+          },
+          {
+            created_at: params.end_timestamp,
+            token_used: 200000,
+            input_tokens: 100000,
+            output_tokens: 100000,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
           },
         ],
       },
@@ -494,22 +507,24 @@ it('shows only server-reported token series and preserves the exact cache totals
   const panel = within(
     await screen.findByRole('region', { name: 'Token usage trend' })
   )
-  const summary = await panel.findByRole('definition')
-  expect(summary).toHaveTextContent('120')
-  expect(panel.getByText('Total tokens')).toBeVisible()
-  expect(panel.queryByText('Cache read tokens')).toBeNull()
-  expect(panel.queryByText('Cache creation tokens')).toBeNull()
-  expect(panel.queryByText('Input tokens')).toBeNull()
-  expect(panel.queryByText('Output tokens')).toBeNull()
+  await panel.findByText('1.4M')
+  expect(panel.getAllByRole('term').map((term) => term.textContent)).toEqual([
+    'Total tokens',
+    'Input',
+    'Output',
+    'Cache Creation',
+    'Cache Read',
+    'Cache hit rate',
+  ])
+  const totals = () =>
+    panel.getAllByRole('definition').map((item) => item.textContent)
+  expect(totals()).toEqual(['1.4M', '—', '—', '—', '—', '—'])
   withCache = true
   await client.invalidateQueries({
     queryKey: ['dashboard', 'overview', 'report'],
   })
-  expect(await panel.findByText('Cache read tokens')).toBeVisible()
-  const totals = panel
-    .getAllByRole('definition')
-    .map((item) => item.textContent)
-  expect(totals).toEqual(['120', '60', '12'])
+  await panel.findByText('60%')
+  expect(totals()).toEqual(['1.4M', '1M', '400K', '12K', '600K', '60%'])
 })
 
 it('keeps the token chart empty and retryable when the personal report is empty or fails', async () => {

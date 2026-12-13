@@ -15,6 +15,8 @@ function monthlyUsage() {
       startedAt: new Date(2026, 6, index + 1).getTime() / 1000,
       count: 0,
       token: 0,
+      input: 0,
+      output: 0,
       quota: 0,
       cacheRead: 0,
       cacheCreation: 0,

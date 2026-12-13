@@ -5,9 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import type { QuotaDataItem } from '@/features/dashboard/types'
-import { EXCLUDED_GROUPS, FILTER_ALL } from '@/features/pricing/constants'
 import type { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
-import type { PricingModel } from '@/features/pricing/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { getChartSeriesColor } from '@/lib/colors'
 import { formatQuotedAmount } from '@/lib/currency'
@@ -15,103 +13,32 @@ import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { summarizeOverviewModels } from './use-overview-report'
+import {
+  formatUsageCount,
+  summarizeOverviewModels,
+} from './use-overview-report'
 
 const circumference = 2 * Math.PI * 56
 
 type Spending = { name: string; quota: number; count: number; tokens: number }
 type PricingCatalog = ReturnType<typeof usePricingData>
 
-function resolveOfficialPublisherScale(
-  entry: PricingModel | undefined
-): number {
-  const ref = entry?.official_price
-  if (!entry || !ref) return 1
-  if (entry.billing_mode === 'tiered_expr') return 1
-  if (
-    typeof ref.usd_per_request === 'number' &&
-    Number.isFinite(ref.usd_per_request) &&
-    ref.usd_per_request > 0 &&
-    typeof entry.model_price === 'number' &&
-    Number.isFinite(entry.model_price) &&
-    entry.model_price > 0
-  ) {
-    return ref.usd_per_request / entry.model_price
-  }
-  if (
-    typeof ref.input_usd_per_million === 'number' &&
-    Number.isFinite(ref.input_usd_per_million) &&
-    ref.input_usd_per_million > 0 &&
-    typeof entry.model_ratio === 'number' &&
-    Number.isFinite(entry.model_ratio) &&
-    entry.model_ratio > 0
-  ) {
-    const baseInputUsd = entry.model_ratio * 2
-    const inScale = ref.input_usd_per_million / baseInputUsd
-    if (
-      typeof ref.output_usd_per_million === 'number' &&
-      Number.isFinite(ref.output_usd_per_million) &&
-      ref.output_usd_per_million > 0 &&
-      typeof entry.completion_ratio === 'number' &&
-      Number.isFinite(entry.completion_ratio) &&
-      entry.completion_ratio > 0
-    ) {
-      const baseOutputUsd = baseInputUsd * entry.completion_ratio
-      const outScale = ref.output_usd_per_million / baseOutputUsd
-      if (Number.isFinite(outScale) && outScale > 0) {
-        return Math.sqrt(inScale * outScale)
-      }
-    }
-    return inScale
-  }
-  return 1
-}
-
-function resolveFallbackOfficialQuota(
-  quota: number,
-  entry: PricingModel | undefined,
-  groupRatio: Record<string, number>
-): number | undefined {
-  if (!entry || !Array.isArray(entry.enable_groups)) return undefined
-  const enabledGroups = entry.enable_groups.filter(
-    (group) => group !== FILTER_ALL && !EXCLUDED_GROUPS.includes(group)
-  )
-  if (enabledGroups.length === 0) return undefined
-  const uniqueRatios = new Set<number>()
-  for (const group of enabledGroups) {
-    const ratio = groupRatio[group]
-    if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) {
-      return undefined
-    }
-    uniqueRatios.add(ratio)
-  }
-  if (uniqueRatios.size !== 1) return undefined
-  const [ratio] = uniqueRatios
-  const publisherScale = resolveOfficialPublisherScale(entry)
-  return Math.round((quota / ratio) * publisherScale)
-}
-
-function spendingRows(
-  rows: QuotaDataItem[],
-  metadata: Map<string, PricingModel>,
-  groupRatio: Record<string, number>
-) {
+function spendingRows(rows: QuotaDataItem[]) {
   const summaries = summarizeOverviewModels(rows)
   const total = summaries.reduce((sum, item) => sum + item.quota, 0)
+  const positiveSpend = summaries.reduce(
+    (sum, item) => sum + Math.max(item.quota, 0),
+    0
+  )
   const totalCount = summaries.reduce((sum, item) => sum + item.count, 0)
   const totalTokens = summaries.reduce((sum, item) => sum + item.token, 0)
   let offset = 0
   let totalOfficial = 0
   let allModelsHaveOfficial = summaries.length > 0
   const models = summaries.map((item) => {
-    const share = total > 0 ? item.quota / total : 0
-    const officialQuota =
-      item.officialQuota ??
-      resolveFallbackOfficialQuota(
-        item.quota,
-        metadata.get(item.name),
-        groupRatio
-      )
+    const share =
+      positiveSpend > 0 ? Math.max(item.quota, 0) / positiveSpend : 0
+    const officialQuota = item.officialQuota
     if (officialQuota != null) {
       totalOfficial += officialQuota
     } else {
@@ -158,10 +85,7 @@ export function ModelSpendingPanel(props: {
       new Map(props.catalog.models.map((model) => [model.model_name, model])),
     [props.catalog.models]
   )
-  const spending = useMemo(
-    () => spendingRows(props.rows, metadata, props.catalog.groupRatio),
-    [props.rows, metadata, props.catalog.groupRatio]
-  )
+  const spending = useMemo(() => spendingRows(props.rows), [props.rows])
   const selected = spending.models.find((item) => item.name === focus)
   const percent = (share: number) =>
     `${formatNumber(Math.round(share * 100), locale)}%`
@@ -194,10 +118,6 @@ export function ModelSpendingPanel(props: {
   }
   const hasData =
     !props.isPending && !props.isError && spending.models.length > 0
-  const hasOfficialColumn = spending.models.some(
-    (item) => item.officialQuota != null
-  )
-
   return (
     <section
       className='dash-panel overview-report-model-share'
@@ -210,12 +130,19 @@ export function ModelSpendingPanel(props: {
             <span className='console-head-meta'>
               {t('Total')} {formatQuota(spending.total)}
             </span>
-            {spending.totalOfficial != null && (
+            {spending.totalOfficial != null ? (
               <span
                 className='dash-official-pill'
                 title={formatOfficialTooltip(spending.totalOfficial)}
               >
                 {t('Standard')} {formatOfficialUsd(spending.totalOfficial)}
+              </span>
+            ) : (
+              <span
+                className='dash-official-pill'
+                title={t('Official pricing or usage details are incomplete.')}
+              >
+                {t('Standard')} —
               </span>
             )}
           </div>
@@ -319,8 +246,11 @@ export function ModelSpendingPanel(props: {
             <div className='dash-pie-summary tabular-nums'>
               <div className='dash-pie-summary-item'>
                 <span className='dash-pie-summary-label'>{t('Requests')}</span>
-                <strong className='dash-pie-summary-val'>
-                  {formatNumber(spending.totalCount, locale)}
+                <strong
+                  className='dash-pie-summary-val'
+                  title={formatNumber(spending.totalCount, locale)}
+                >
+                  {formatUsageCount(spending.totalCount)}
                 </strong>
               </div>
               <div className='dash-pie-summary-item'>
@@ -329,22 +259,18 @@ export function ModelSpendingPanel(props: {
                   className='dash-pie-summary-val'
                   title={formatNumber(spending.totalTokens, locale)}
                 >
-                  {formatCompactNumber(spending.totalTokens, locale)}
+                  {formatUsageCount(spending.totalTokens)}
                 </strong>
               </div>
             </div>
           </div>
-          <div
-            className={`dash-pie-legend${hasOfficialColumn ? ' has-standard' : ''}`}
-          >
+          <div className='dash-pie-legend has-standard'>
             <div className='dash-pie-head-row' aria-hidden='true'>
               <span className='dash-pie-col-model'>{t('Model')}</span>
               <span className='dash-pie-col-num'>{t('Requests')}</span>
               <span className='dash-pie-col-num'>{t('Tokens')}</span>
               <span className='dash-pie-col-num'>{t('Spend')}</span>
-              {hasOfficialColumn && (
-                <span className='dash-pie-col-num'>{t('Standard')}</span>
-              )}
+              <span className='dash-pie-col-num'>{t('Standard')}</span>
             </div>
             {spending.models.map((item) => {
               const name = item.name || t('Unknown')
@@ -371,7 +297,7 @@ export function ModelSpendingPanel(props: {
                     title={requests}
                   >
                     <span aria-hidden='true'>
-                      {formatNumber(item.count, locale)}
+                      {formatUsageCount(item.count)}
                     </span>
                     <span className='sr-only'>{requests}</span>
                   </span>
@@ -379,23 +305,21 @@ export function ModelSpendingPanel(props: {
                     className='dash-pie-cell dash-pie-tokens tabular-nums'
                     title={`${formatNumber(item.tokens, locale)} ${t('Tokens')}`}
                   >
-                    {formatCompactNumber(item.tokens, locale)}
+                    {formatUsageCount(item.tokens)}
                   </span>
                   <span className='dash-pie-stat tabular-nums' title={cost}>
                     <strong>{cost}</strong>
                   </span>
-                  {hasOfficialColumn && (
-                    <span
-                      className='dash-pie-cell dash-pie-official tabular-nums'
-                      title={
-                        item.officialQuota != null
-                          ? formatOfficialTooltip(item.officialQuota)
-                          : undefined
-                      }
-                    >
-                      {officialText ?? '—'}
-                    </span>
-                  )}
+                  <span
+                    className='dash-pie-cell dash-pie-official tabular-nums'
+                    title={
+                      item.officialQuota != null
+                        ? formatOfficialTooltip(item.officialQuota)
+                        : t('Official pricing or usage details are incomplete.')
+                    }
+                  >
+                    {officialText ?? '—'}
+                  </span>
                 </>
               )
               const interaction = {

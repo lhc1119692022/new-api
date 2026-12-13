@@ -10,46 +10,57 @@ import {
   ChartTooltipContent,
 } from '@/components/ui/chart'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber } from '@/lib/format'
+import { formatNumber } from '@/lib/format'
 
-import type { OverviewReport } from './use-overview-report'
+import {
+  addReportedTokens,
+  formatUsageCount,
+  type OverviewReport,
+} from './use-overview-report'
 
 import '@/styles/overview-usage-charts.css'
 
 const tokenSeries = [
   { id: 'token', label: 'Total tokens', color: 'var(--chart-series-1)' },
-  {
-    id: 'cacheRead',
-    label: 'Cache read tokens',
-    color: 'var(--chart-series-2)',
-  },
+  { id: 'input', label: 'Input', color: 'var(--chart-series-5)' },
+  { id: 'output', label: 'Output', color: 'var(--chart-series-4)' },
   {
     id: 'cacheCreation',
-    label: 'Cache creation tokens',
+    label: 'Cache Creation',
     color: 'var(--chart-series-3)',
   },
+  { id: 'cacheRead', label: 'Cache Read', color: 'var(--chart-series-2)' },
+  { id: 'hitRate', label: 'Cache hit rate', color: 'var(--ink-strong)' },
 ] as const
+
+function hitRate(read: number | null, input: number | null) {
+  if (read == null || input == null) return null
+  return input > 0 ? Math.min(100, (100 * read) / input) : 0
+}
 
 export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const report = props.report
-  const series = useMemo(
+  const percent = new Intl.NumberFormat(locale, {
+    style: 'percent',
+    maximumFractionDigits: 1,
+  })
+  function formatValue(name: string, value: number | null, compact = false) {
+    if (value == null) return '—'
+    if (name === 'hitRate') return percent.format(value / 100)
+    return compact ? formatUsageCount(value) : formatNumber(value, locale)
+  }
+  const points = useMemo(
     () =>
-      tokenSeries.filter((item) => {
-        if (item.id === 'token') return true
-        const field =
-          item.id === 'cacheRead'
-            ? 'cache_read_tokens'
-            : 'cache_creation_tokens'
-        return report.rows.some(
-          (row) => typeof row[field] === 'number' && Number.isFinite(row[field])
-        )
-      }),
-    [report.rows]
+      report.buckets.map((bucket) => ({
+        ...bucket,
+        hitRate: hitRate(bucket.cacheRead, bucket.input),
+      })),
+    [report.buckets]
   )
   const config = Object.fromEntries(
-    series.map((item) => [
+    tokenSeries.map((item) => [
       item.id,
       {
         label: t(item.label),
@@ -57,17 +68,23 @@ export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
       },
     ])
   )
-  const totals = useMemo(
-    () => ({
-      token: report.buckets.reduce((sum, day) => sum + day.token, 0),
-      cacheRead: report.buckets.reduce((sum, day) => sum + day.cacheRead, 0),
-      cacheCreation: report.buckets.reduce(
-        (sum, day) => sum + day.cacheCreation,
+  const totals = useMemo(() => {
+    const sum = (key: 'input' | 'output' | 'cacheCreation' | 'cacheRead') =>
+      points.reduce<number | null>(
+        (total, point) => addReportedTokens(total, point[key]),
         0
-      ),
-    }),
-    [report.buckets]
-  )
+      )
+    const input = sum('input')
+    const cacheRead = sum('cacheRead')
+    return {
+      token: points.reduce((total, point) => total + point.token, 0),
+      input,
+      output: sum('output'),
+      cacheCreation: sum('cacheCreation'),
+      cacheRead,
+      hitRate: hitRate(cacheRead, input),
+    }
+  }, [points])
   let dateOptions: Intl.DateTimeFormatOptions = {
     month: 'short',
     day: 'numeric',
@@ -106,7 +123,7 @@ export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
       {report.query.isSuccess && report.rows.length > 0 && (
         <>
           <dl className='overview-token-summary' aria-label={t('Tokens')}>
-            {series.map((item) => (
+            {tokenSeries.map((item) => (
               <div key={item.id}>
                 <dt>
                   <span
@@ -118,9 +135,9 @@ export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
                 </dt>
                 <dd
                   className='tabular-nums'
-                  title={formatNumber(totals[item.id], locale)}
+                  title={formatValue(item.id, totals[item.id])}
                 >
-                  {formatCompactNumber(totals[item.id], locale)}
+                  {formatValue(item.id, totals[item.id], true)}
                 </dd>
               </div>
             ))}
@@ -129,7 +146,7 @@ export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
             <LineChart
               accessibilityLayer
               aria-label={t('Token usage trend')}
-              data={report.buckets}
+              data={points}
               margin={{ top: 10, right: 12, bottom: 4, left: 0 }}
             >
               <CartesianGrid vertical={false} stroke='var(--divider-color)' />
@@ -146,10 +163,9 @@ export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
                 axisLine={false}
                 tickLine={false}
                 tickMargin={8}
-                tickFormatter={(value: number) =>
-                  formatCompactNumber(value, locale)
-                }
+                tickFormatter={(value: number) => formatUsageCount(value)}
               />
+              <YAxis yAxisId='rate' domain={[0, 100]} hide />
               <ChartTooltip
                 content={
                   <ChartTooltipContent
@@ -161,16 +177,20 @@ export function TokenUsageTrendPanel(props: { report: OverviewReport }) {
                     formatter={(value, name) => (
                       <div className='overview-token-tooltip-row'>
                         <span>{config[String(name)]?.label ?? name}</span>
-                        <strong>{formatNumber(Number(value), locale)}</strong>
+                        <strong>
+                          {formatValue(String(name), Number(value))}
+                        </strong>
                       </div>
                     )}
                   />
                 }
               />
-              {series.map((item) => (
+              {tokenSeries.map((item) => (
                 <Line
                   key={item.id}
                   dataKey={item.id}
+                  yAxisId={item.id === 'hitRate' ? 'rate' : 0}
+                  strokeDasharray={item.id === 'hitRate' ? '4 4' : undefined}
                   name={item.id}
                   type='monotoneX'
                   stroke={item.color}

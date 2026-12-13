@@ -16,6 +16,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -90,7 +91,88 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db, logDB)
+			testPersonalUsage(t, db, logDB)
 		})
+	}
+}
+
+func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.Task{}))
+	prev := console_setting.GetConsoleSetting().OfficialModelPrices
+	t.Cleanup(func() { console_setting.GetConsoleSetting().OfficialModelPrices = prev })
+	console_setting.GetConsoleSetting().OfficialModelPrices = `{"priced":{"source_url":"https://example.com","input_usd_per_million":2,"output_usd_per_million":10},"per-call":{"source_url":"https://example.com","usd_per_request":0.3}}`
+	const userID = 908823
+	require.NoError(t, logs.Where("user_id = ?", userID).Delete(&model.Log{}).Error)
+	require.NoError(t, db.Where("user_id = ?", userID).Delete(&model.QuotaData{}).Error)
+	require.NoError(t, db.Where("user_id = ?", userID).Delete(&model.Task{}).Error)
+	items := []model.Log{
+		{ModelName: "priced", TokenId: 2, PromptTokens: 1000, CompletionTokens: 100, Quota: 300},
+		{ModelName: "priced", TokenId: 2, PromptTokens: 100, CompletionTokens: 90, Quota: 123, Other: `{"cache_tokens":50,"cache_write_tokens":10,"cache_creation_tokens_5m":10,"claude":true}`},
+		{ModelName: "probe", TokenName: "Model test", Quota: 1000},
+		{ModelName: "per-call", Quota: 200, Other: `{"task_id":"xyz"}`},
+		{ModelName: "per-call", Quota: 50, Other: `{"task_id":"xyz","actual_quota":250}`},
+		{ModelName: "per-call", Type: model.LogTypeRefund, Quota: 40, Other: `{"task_id":"xyz","actual_quota":210}`},
+		{ModelName: "gpt-6.3-astra", PromptTokens: 1000, CompletionTokens: 10, Quota: 80, Other: `{"cache_tokens":400,"cache_write_tokens":100,"cache_creation_tokens_12h":20}`},
+		{ModelName: "wan-3.0-按秒", Quota: 259996, Other: `{"task_id":"vid"}`},
+		{ModelName: "glm-5.3-flash", PromptTokens: 2347, CompletionTokens: 10994, Quota: 1471},
+		{ModelName: "gpt-image-2.6-sunburst", PromptTokens: 1690, CompletionTokens: 425, Quota: 40000, Other: `{"image_output":1659}`},
+		{ModelName: "gpt-image-2.6-sunburst", PromptTokens: 1, Quota: 40000, Other: `{"image_count":1}`},
+		{ModelName: "claude-opus-5", PromptTokens: 60, CompletionTokens: 20, Quota: 160, Other: `{"usage_semantic":"anthropic","cache_tokens":100,"cache_write_tokens":40,"cache_creation_tokens_5m":30,"cache_creation_tokens_1h":10}`},
+		{ModelName: "unknown", Quota: 33, PromptTokens: 1},
+	}
+	for i := range items {
+		items[i].UserId = userID
+		items[i].CreatedAt = 3650
+		if items[i].Type == 0 {
+			items[i].Type = model.LogTypeConsume
+		}
+	}
+	require.NoError(t, logs.Create(&items).Error)
+	require.NoError(t, db.Create(&model.Task{UserId: userID, TaskID: "vid", Status: model.TaskStatusSuccess, PrivateData: model.TaskPrivateData{
+		BillingContext: &model.TaskBillingContext{TieredSnapshot: &billingexpr.BillingSnapshot{
+			EstimatedVideoSeconds: common.GetPointer(2.0), TaskRequestBody: common.RawMessage(`{"resolution":"480p"}`),
+		}},
+	}}).Error)
+	require.NoError(t, db.Create(&model.QuotaData{UserID: userID, ModelName: "legacy", TokenID: 4, CreatedAt: 3600, TokenUsed: 333, Count: 2, Quota: 123}).Error)
+	require.NoError(t, db.Create(&model.QuotaData{UserID: userID, ModelName: "priced", TokenID: 2, CreatedAt: 3600, Count: 2, Quota: 423}).Error)
+	rows, err := PersonalUsage(t.Context(), userID, 1, 7200)
+	require.NoError(t, err)
+	require.Len(t, rows, 9)
+	byName := map[string]*PersonalUsageRow{}
+	for _, row := range rows {
+		byName[row.ModelName] = row
+	}
+	require.NotContains(t, byName, "probe")
+	require.Contains(t, byName, "priced")
+	priced := byName["priced"]
+	assert.Equal(t, 423, priced.Quota)
+	assert.Equal(t, 1160, *priced.Input)
+	assert.Equal(t, 190, *priced.Output)
+	assert.Equal(t, 1350, priced.TokenUsed)
+	assert.EqualValues(t, 50, priced.CacheRead)
+	assert.EqualValues(t, 10, priced.CacheCreation)
+	assert.Equal(t, 210, byName["per-call"].Quota)
+	assert.Equal(t, 1, byName["per-call"].Count)
+	assert.Equal(t, 1471, byName["glm-5.3-flash"].Quota)
+	assert.Equal(t, 80000, byName["gpt-image-2.6-sunburst"].Quota)
+	assert.Nil(t, byName["gpt-image-2.6-sunburst"].OfficialQuota)
+	assert.Equal(t, 200, *byName["claude-opus-5"].Input)
+	for name, usd := range map[string]float64{
+		"priced": 0.00422, "per-call": 0.3, "wan-3.0-按秒": 0.1, "gpt-6.3-astra": 0.00576,
+		"glm-5.3-flash": 0.00584905, "claude-opus-5": 0.0011375,
+	} {
+		require.NotNil(t, byName[name].OfficialQuota, name)
+		assert.InDelta(t, usd, *byName[name].OfficialQuota/common.QuotaPerUnit, 1e-10, name)
+	}
+	assert.Nil(t, byName["unknown"].OfficialQuota)
+	assert.Nil(t, byName["legacy"].Input)
+	assert.Nil(t, byName["legacy"].OfficialQuota)
+	partial, err := PersonalUsage(t.Context(), userID, 3649, 3651)
+	require.NoError(t, err)
+	require.Len(t, partial, 8)
+	for _, row := range partial {
+		assert.EqualValues(t, 3649, row.CreatedAt)
 	}
 }
 
