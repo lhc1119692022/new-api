@@ -118,9 +118,7 @@ type TierPriceFieldsProps = {
   billingUnit?: 'token' | 'request'
   fixedPrice?: string
   onBillingUnitChange?: (unit: 'token' | 'request') => void
-  onBillingModeChange?: (
-    mode: 'token' | 'request' | 'image' | 'second'
-  ) => void
+  onBillingModeChange?: (mode: 'token' | 'request' | 'image' | 'second') => void
   onFixedPriceChange?: (value: string) => void
   currency: PricingCurrency
   prices: Partial<Record<VisualPrice['variable'], number | string>>

@@ -100,11 +100,9 @@ function isFailOpenOnlyEntry(entry: RequestPluginRecordEntry): boolean {
   ) {
     return false
   }
-  return (
-    Boolean(entry.findings?.length) &&
-    entry.findings!.every((finding) =>
-      FAIL_OPEN_FINDING_CATEGORIES.has(finding.category)
-    )
+  if (!entry.findings?.length) return false
+  return entry.findings.every((finding) =>
+    FAIL_OPEN_FINDING_CATEGORIES.has(finding.category)
   )
 }
 
@@ -519,6 +517,31 @@ export function RequestPluginAdminSteps(props: {
   )
 }
 
+function requestMarker(hasRejected: boolean, isFailOpenOnly: boolean) {
+  if (hasRejected) {
+    return {
+      icon: ShieldAlert,
+      color: 'text-destructive',
+      label: 'Blocked',
+      variant: 'danger',
+    } as const
+  }
+  if (isFailOpenOnly) {
+    return {
+      icon: AlertTriangle,
+      color: 'text-amber-600 dark:text-amber-400',
+      label: 'Fail-open',
+      variant: 'warning',
+    } as const
+  }
+  return {
+    icon: Sparkles,
+    color: 'text-blue-600 dark:text-blue-400',
+    label: 'Processed',
+    variant: 'info',
+  } as const
+}
+
 /** The log list mark of a request that request processing touched. */
 export function RequestPluginLogMarker(props: {
   items: RequestPluginRecordItem[]
@@ -558,17 +581,9 @@ export function RequestPluginLogMarker(props: {
   const tooltipText = isFailOpenOnly
     ? t('Request processing (fail-open): {{names}}', { names: joinedNames })
     : t('Request processing: {{names}}', { names: joinedNames })
+  const marker = requestMarker(hasRejected, isFailOpenOnly)
   if (props.compactIcon) {
-    const iconClass = hasRejected
-      ? 'text-destructive'
-      : isFailOpenOnly
-        ? 'text-amber-600 dark:text-amber-400'
-        : 'text-blue-600 dark:text-blue-400'
-    const MarkerIcon = hasRejected
-      ? ShieldAlert
-      : isFailOpenOnly
-        ? AlertTriangle
-        : Sparkles
+    const MarkerIcon = marker.icon
     return (
       <TooltipProvider delay={200}>
         <Tooltip>
@@ -577,7 +592,7 @@ export function RequestPluginLogMarker(props: {
               <span
                 className={cn(
                   'inline-flex shrink-0 cursor-help items-center',
-                  iconClass
+                  marker.color
                 )}
                 role='img'
                 aria-label={tooltipText}
@@ -599,16 +614,8 @@ export function RequestPluginLogMarker(props: {
       <Tooltip>
         <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
           <StatusBadge
-            label={
-              hasRejected
-                ? t('Blocked')
-                : isFailOpenOnly
-                  ? t('Fail-open')
-                  : t('Processed')
-            }
-            variant={
-              hasRejected ? 'danger' : isFailOpenOnly ? 'warning' : 'info'
-            }
+            label={t(marker.label)}
+            variant={marker.variant}
             size='sm'
             copyable={false}
           />

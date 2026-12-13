@@ -15,6 +15,9 @@ import (
 )
 
 func SetApiRouter(router *gin.Engine) {
+	mediaContent := router.Group("/api/media/content", middleware.RouteTag("api"), middleware.CORS(), middleware.GlobalAPIRateLimit())
+	mediaContent.GET("/*object_key", controller.DownloadMediaObject)
+	mediaContent.HEAD("/*object_key", controller.DownloadMediaObject)
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))

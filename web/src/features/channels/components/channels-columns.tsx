@@ -94,6 +94,7 @@ import {
   formatChannelBalanceSummary,
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
+import { formatChannelRatio } from '../lib/channel-ratio'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
@@ -345,16 +346,12 @@ function TagWeightCell({ channel }: { channel: TagRow }) {
 const MAX_INLINE_BALANCE_CHARS = 8
 const SENSITIVE_MASK = '••••'
 
-function formatChannelRatioValue(ratio: number): string {
-  if (Number.isInteger(ratio)) return String(ratio)
-  return ratio.toFixed(4).replace(/\.?0+$/, '')
-}
-
 function ChannelRatioCell(props: {
   channel: Channel
   sensitiveVisible: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
   if (isTagAggregateRow(props.channel)) {
     const ratios = props.channel.children
@@ -368,10 +365,11 @@ function ChannelRatioCell(props: {
     }
     const minRatio = Math.min(...ratios)
     const maxRatio = Math.max(...ratios)
+    const minimum = formatChannelRatio(minRatio, locale)
     const label =
       minRatio === maxRatio
-        ? `${formatChannelRatioValue(minRatio)}x`
-        : `${formatChannelRatioValue(minRatio)}x ~ ${formatChannelRatioValue(maxRatio)}x`
+        ? minimum
+        : `${minimum} ~ ${formatChannelRatio(maxRatio, locale)}`
     return (
       <StatusBadge
         label={label}
@@ -384,12 +382,11 @@ function ChannelRatioCell(props: {
   }
 
   const settings = parseChannelSettings(props.channel.setting)
-  const ratio = settings.upstream_group_ratio
-  if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio < 0) {
+  const label = formatChannelRatio(settings.upstream_group_ratio, locale)
+  if (!label) {
     return <span className='text-muted-foreground text-xs'>—</span>
   }
 
-  const label = `${formatChannelRatioValue(ratio)}x`
   const groupName = settings.upstream_group_name?.trim()
 
   if (!groupName) {

@@ -251,6 +251,8 @@ const DOUBAO_RATIOS: VideoAspectRatioOption[] = [
   'adaptive',
 ]
 
+const WAN3_PER_SECOND_MODEL = 'wan-3.0-按秒'
+
 const WAN3_RATIOS: VideoAspectRatioOption[] = [
   '16:9',
   '9:16',
@@ -3072,9 +3074,34 @@ export function buildVideoRequestPayload(input: {
     const payload: Record<string, unknown> = {
       model,
       ...(cleanedPrompt ? { prompt: cleanedPrompt } : {}),
-      resolution: params.resolution,
-      ratio: params.aspectRatio,
-      duration: effectiveDuration,
+    }
+    if (model === WAN3_PER_SECOND_MODEL) {
+      // This relay expects flat URL fields instead of the Wan media array.
+      payload.seconds = effectiveDuration
+      payload.resolution = params.resolution.toLowerCase()
+      payload.aspect_ratio =
+        params.aspectRatio === 'adaptive' ? 'auto' : params.aspectRatio
+      const references: Record<string, string[]> = {}
+      for (const { role, url } of activeMedia) {
+        if (role === 'first_frame' || role === 'last_frame') {
+          payload[`${role}_url`] = url
+        } else {
+          const field = `${role}s`
+          references[field] ??= []
+          references[field].push(url)
+        }
+      }
+      Object.assign(payload, references)
+    } else {
+      payload.resolution = params.resolution
+      payload.ratio = params.aspectRatio
+      payload.duration = effectiveDuration
+      if (activeMedia.length > 0) {
+        payload.media = activeMedia.map((item) => ({
+          type: item.role,
+          url: item.url,
+        }))
+      }
     }
     if (profile.supportsAudio) {
       payload.audio = params.nativeAudio
@@ -3093,12 +3120,6 @@ export function buildVideoRequestPayload(input: {
     }
     if (parsedSeed !== undefined) {
       payload.seed = parsedSeed
-    }
-    if (activeMedia.length > 0) {
-      payload.media = activeMedia.map((item) => ({
-        type: item.role,
-        url: item.url,
-      }))
     }
     return payload
   }
@@ -3674,6 +3695,7 @@ export function syncVideoParamsFromJson(
   prev: VideoStudioParams
 ): VideoStudioParams {
   const next = { ...prev }
+  const perSecondWan = record.model === WAN3_PER_SECOND_MODEL
   const metadata =
     record.metadata && typeof record.metadata === 'object'
       ? (record.metadata as Record<string, unknown>)
@@ -3708,7 +3730,9 @@ export function syncVideoParamsFromJson(
     (typeof record.size === 'string' && record.size) ||
     undefined
   if (rawRatio) {
-    if (profile.ratios.includes(rawRatio as VideoAspectRatioOption)) {
+    if (perSecondWan && rawRatio === 'auto') {
+      next.aspectRatio = 'adaptive'
+    } else if (profile.ratios.includes(rawRatio as VideoAspectRatioOption)) {
       next.aspectRatio = rawRatio as VideoAspectRatioOption
     } else {
       const inferredRatio = parseRatioFromPixelSize(rawRatio, profile.ratios)
@@ -3847,6 +3871,8 @@ export function syncVideoParamsFromJson(
       if (profile.modes.includes('i2v')) next.videoTask = 'i2v'
     } else if (extracted.length > 0 && profile.modes.includes('ref2v')) {
       next.videoTask = 'ref2v'
+    } else if (perSecondWan && profile.modes.includes('t2v')) {
+      next.videoTask = 't2v'
     }
   }
 

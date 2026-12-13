@@ -1,6 +1,38 @@
-.dashboard-view-tabs .console-subtab-btn {
+.console-head-right:has(.dashboard-view-tabs) {
+  margin-inline-start: auto;
+}
+
+.dashboard-flow-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dashboard-view-tabs a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 64px;
   white-space: nowrap;
+}
+
+.dashboard-view-tabs a:focus-visible {
+  outline: 2px solid var(--ink-strong);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .console-head-right:has(.dashboard-view-tabs) {
+    display: contents;
+  }
+
+  .dashboard-view-tabs {
+    margin-inline-start: auto;
+  }
+
+  .dashboard-flow-actions {
+    order: 1;
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
 }

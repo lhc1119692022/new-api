@@ -389,6 +389,15 @@ func migrateDB() error {
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
+	// Only pre-upgrade users lack a flag. New requests can incur usage even
+	// when delivery fails, so the legacy counter is only a migration fallback.
+	if err := DB.Unscoped().Model(&User{}).Where("has_successful_request IS NULL").
+		UpdateColumn("has_successful_request", gorm.Expr("COALESCE(request_count, 0) > 0")).Error; err != nil {
+		return fmt.Errorf("initialize user request history: %w", err)
+	}
+	if err := InitializeMediaArtifactStorage(time.Now()); err != nil {
+		return fmt.Errorf("initialize stored media objects: %w", err)
+	}
 	if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
 	}

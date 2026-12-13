@@ -66,18 +66,31 @@ export function CreationNavigation({
   const { canvasUrl, workbenchUrl } = parseHeaderNavModulesFromStatus(
     status ?? null
   )
-  const destination = (href?: string) =>
-    href
-      ? {
-          ...link,
-          href,
-          requiresAuth: isStandaloneAppRedirect(href)
-            ? false
-            : link.requiresAuth,
-          external:
-            href.startsWith('https://') || isStandaloneAppRedirect(href),
-        }
-      : undefined
+  const localSnapshot =
+    /-local-\d{8}-\d{6}$/.test(status?.version ?? '') &&
+    (window.location.origin === 'http://127.0.0.1:18081' ||
+      window.location.origin === 'http://127.0.0.1:33232')
+  const destination = (
+    href: string | undefined,
+    previewPort: 5173 | 5174
+  ): TopNavLink | undefined => {
+    if (localSnapshot) {
+      return {
+        ...link,
+        href: `http://127.0.0.1:${previewPort}/`,
+        requiresAuth: false,
+        external: true,
+      }
+    }
+    if (!href) return undefined
+    const standalone = isStandaloneAppRedirect(href)
+    return {
+      ...link,
+      href,
+      requiresAuth: standalone ? false : link.requiresAuth,
+      external: href.startsWith('https://') || standalone,
+    }
+  }
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -110,13 +123,13 @@ export function CreationNavigation({
       id: 'canvas',
       title: t('Canvas'),
       description: t('Visual workflow editor'),
-      link: destination(canvasUrl),
+      link: destination(canvasUrl, 5173),
     },
     {
       id: 'workbench',
       title: t('Workbench'),
       description: t('Manage project storyboards and assets'),
-      link: destination(workbenchUrl),
+      link: destination(workbenchUrl, 5174),
     },
     ...(pricingLink
       ? [

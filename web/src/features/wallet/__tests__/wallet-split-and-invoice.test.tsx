@@ -7,6 +7,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -22,6 +23,50 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.setUser(null)
+})
+
+test('keyboard selection identifies the new top-up preset without starting payment', async () => {
+  const user = userEvent.setup()
+  const props = {
+    topupInfo: {
+      enable_online_topup: true,
+      enable_stripe_topup: false,
+      pay_methods: [],
+      min_topup: 1,
+      stripe_min_topup: 1,
+      amount_options: [10, 50],
+      discount: {},
+    },
+    presetAmounts: [{ value: 10 }, { value: 50 }],
+    topupAmount: 10,
+    paymentAmount: 10,
+    calculating: false,
+    paymentLoading: null,
+    redemptionCode: '',
+    redeeming: false,
+    onSelectPreset: vi.fn(),
+    onTopupAmountChange: vi.fn(),
+    onPaymentMethodSelect: vi.fn(),
+    onRedemptionCodeChange: vi.fn(),
+    onRedeem: vi.fn(),
+  }
+  const { rerender } = render(
+    <RechargeFormCard {...props} selectedPreset={10} />
+  )
+  const first = screen.getByRole('button', { name: /^10\b/, pressed: true })
+  const next = screen.getByRole('button', { name: /^50\b/, pressed: false })
+  await user.tab()
+  expect(first).toHaveFocus()
+  await user.tab()
+  expect(next).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(props.onSelectPreset).toHaveBeenCalledExactlyOnceWith({ value: 50 })
+  expect(props.onPaymentMethodSelect).not.toHaveBeenCalled()
+
+  rerender(<RechargeFormCard {...props} selectedPreset={50} />)
+  expect(first).toHaveAttribute('aria-pressed', 'false')
+  expect(next).toHaveAttribute('aria-pressed', 'true')
+  expect(next).toHaveFocus()
 })
 
 test('shows prominent invoicing not supported notice in RechargeFormCard', () => {

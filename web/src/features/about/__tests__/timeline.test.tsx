@@ -243,7 +243,20 @@ test('the inline model ranking changes its real query period without leaving the
   const user = userEvent.setup()
   openTimeline()
   expect(await screen.findByText('published-week')).toBeVisible()
+  const week = screen.getByRole('button', { name: 'This week' })
+  expect(week).toHaveClass('console-subtab-btn', 'is-active')
+  expect(week).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: 'Today' })).not.toHaveClass(
+    'is-active'
+  )
   await user.click(screen.getByRole('button', { name: 'Today' }))
+  expect(screen.getByRole('button', { name: 'Today' })).toHaveClass(
+    'console-subtab-btn',
+    'is-active'
+  )
+  expect(screen.getByRole('button', { name: 'This week' })).not.toHaveClass(
+    'is-active'
+  )
   expect(await screen.findByText('published-today')).toBeVisible()
   expect(vi.mocked(getRankings).mock.calls.map(([period]) => period)).toEqual([
     'week',

@@ -23,11 +23,24 @@ import {
   DASHBOARD_SECTION_IDS,
   DASHBOARD_DEFAULT_SECTION,
 } from '@/features/dashboard/section-registry'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/dashboard/$section')({
   beforeLoad: ({ params }) => {
-    const validSections = DASHBOARD_SECTION_IDS as unknown as string[]
-    if (!validSections.includes(params.section)) {
+    const role = useAuthStore.getState().auth.user?.role ?? ROLE.GUEST
+    if (
+      params.section === 'models' ||
+      (params.section === 'users' && role < ROLE.ADMIN)
+    ) {
+      throw redirect({
+        to: '/model-analytics',
+        search: true,
+        hash: true,
+        replace: true,
+      })
+    }
+    if (!DASHBOARD_SECTION_IDS.some((id) => id === params.section)) {
       throw redirect({
         to: '/dashboard/$section',
         params: { section: DASHBOARD_DEFAULT_SECTION },

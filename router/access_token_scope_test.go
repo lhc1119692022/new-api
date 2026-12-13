@@ -78,6 +78,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/usage/token/",
 	"GET /api/log/token",
 
+	"GET /api/media/content/*object_key",
+	"HEAD /api/media/content/*object_key",
 	// API key authenticated canvas media relay endpoints.
 	"GET /api/media/account",
 	"GET /api/media/pricing",

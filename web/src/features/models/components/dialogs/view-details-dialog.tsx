@@ -323,4 +323,3 @@ function isSafeHttpUrl(raw: string): boolean {
     return false
   }
 }
-

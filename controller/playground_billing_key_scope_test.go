@@ -47,6 +47,7 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 			require.NoError(t, db.Create(&owner).Error)
 			require.NoError(t, db.Create(&other).Error)
 			route := model.Channel{Name: "fixture", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+				Group:        "default,aliases,vip",
 				ModelMapping: common.GetPointer(`{"scope-chat":"gpt-4.1","scope-other-chat":"hidden-mapping-target"}`)}
 			require.NoError(t, db.Create(&route).Error)
 			require.NoError(t, db.Create(&[]model.Ability{

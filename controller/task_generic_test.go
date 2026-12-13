@@ -31,7 +31,7 @@ func setupGenericTaskTest(t *testing.T) *model.Task {
 	common.RedisEnabled = false
 	// The dialect harness lets the same fixture run against MySQL and
 	// PostgreSQL when TEST_TASK_DB_DIALECT selects them; SQLite stays the default.
-	database, _ := openTaskDialectDatabase(t, &model.Task{}, &model.Channel{}, &model.User{})
+	database, _ := openTaskDialectDatabase(t, &model.Task{}, &model.Channel{}, &model.User{}, &model.MediaDailyTraffic{})
 	model.DB = database
 	t.Cleanup(func() {
 		model.DB = originalDB
@@ -555,6 +555,63 @@ func TestProxyTaskMediaForwardsRangeAndFiltersResponseHeaders(t *testing.T) {
 	assert.Empty(t, recorder.Header().Get("Set-Cookie"))
 	assert.Empty(t, recorder.Header().Get("WWW-Authenticate"))
 	assert.Empty(t, recorder.Header().Get("X-Provider-Secret"))
+	var usage model.MediaDailyTraffic
+	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
+	assert.Equal(t, int64(4), usage.DownloadBytes)
+}
+
+func TestTaskMediaProxyOnlyMetersDeliveredMedia(t *testing.T) {
+	task := setupGenericTaskTest(t)
+	allowPrivateTaskMediaTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/chunked":
+			writer.(http.Flusher).Flush()
+		case "/cached":
+			writer.WriteHeader(http.StatusNotModified)
+			return
+		case "/short":
+			writer.Header().Set("Content-Length", "10")
+		}
+		if request.Method == http.MethodGet {
+			_, _ = writer.Write([]byte("video"))
+		}
+	}))
+	defer upstream.Close()
+	for _, scenario := range []struct {
+		method  string
+		path    string
+		status  int
+		content string
+	}{
+		{http.MethodHead, "/", http.StatusOK, ""},
+		{http.MethodGet, "/cached", http.StatusNotModified, ""},
+		{http.MethodGet, "/chunked", http.StatusOK, "video"},
+		{http.MethodGet, "/short", http.StatusOK, "video"},
+	} {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(scenario.method, "/content", nil)
+		if err := proxyTaskMedia(ctx, task, &relaychannel.TaskContentRequest{URL: upstream.URL + scenario.path}); err != nil {
+			writeTaskMediaProxyError(ctx, err)
+		}
+		assert.Equal(t, scenario.status, recorder.Code)
+		assert.Equal(t, scenario.content, recorder.Body.String())
+	}
+	var usage model.MediaDailyTraffic
+	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
+	assert.Equal(t, int64(10), usage.DownloadBytes)
+	require.NoError(t, model.ReserveMediaDownload(task.UserId, (500<<20)-usage.DownloadBytes, time.Now()))
+	for _, address := range []string{upstream.URL + "/", upstream.URL + "/chunked", "data:video/mp4;base64,dmlkZW8="} {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/content", nil)
+		if err := proxyTaskMedia(ctx, task, &relaychannel.TaskContentRequest{URL: address}); err != nil {
+			writeTaskMediaProxyError(ctx, err)
+		}
+		assert.Equal(t, http.StatusTooManyRequests, recorder.Code)
+		assert.NotContains(t, recorder.Body.String(), "video")
+	}
 }
 
 func TestProxyTaskMediaPassesThroughUnsatisfiedRange(t *testing.T) {
@@ -690,12 +747,13 @@ func TestProxyTaskMediaReadsArtifactFromJSONContentPath(t *testing.T) {
 }
 
 func TestWriteVideoDataURLStreamsAndSupportsHead(t *testing.T) {
+	task := setupGenericTaskTest(t)
 	const dataURL = "data:video/mp4;base64,Y29tcGxldGUtYm9keQ=="
 
 	getRecorder := httptest.NewRecorder()
 	getContext, _ := gin.CreateTestContext(getRecorder)
 	getContext.Request = httptest.NewRequest(http.MethodGet, "/content", nil)
-	require.NoError(t, writeVideoDataURL(getContext, dataURL))
+	require.NoError(t, writeVideoDataURL(getContext, task.UserId, dataURL))
 	assert.Equal(t, http.StatusOK, getRecorder.Code)
 	assert.Equal(t, "complete-body", getRecorder.Body.String())
 	assert.Equal(t, "13", getRecorder.Header().Get("Content-Length"))
@@ -703,10 +761,13 @@ func TestWriteVideoDataURLStreamsAndSupportsHead(t *testing.T) {
 	headRecorder := httptest.NewRecorder()
 	headContext, _ := gin.CreateTestContext(headRecorder)
 	headContext.Request = httptest.NewRequest(http.MethodHead, "/content", nil)
-	require.NoError(t, writeVideoDataURL(headContext, dataURL))
+	require.NoError(t, writeVideoDataURL(headContext, task.UserId, dataURL))
 	assert.Equal(t, http.StatusOK, headRecorder.Code)
 	assert.Empty(t, headRecorder.Body.String())
 	assert.Equal(t, "13", headRecorder.Header().Get("Content-Length"))
+	var usage model.MediaDailyTraffic
+	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
+	assert.Equal(t, int64(13), usage.DownloadBytes)
 }
 
 func TestWriteVideoDataURLRejectsOversizedPayloadBeforeDecode(t *testing.T) {
@@ -718,7 +779,7 @@ func TestWriteVideoDataURLRejectsOversizedPayloadBeforeDecode(t *testing.T) {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodGet, "/content", nil)
 
-	err := writeVideoDataURL(c, "data:video/mp4;base64,"+strings.Repeat("A", 64))
+	err := writeVideoDataURL(c, 7, "data:video/mp4;base64,"+strings.Repeat("A", 64))
 
 	assert.ErrorIs(t, err, errTaskMediaRequestRejected)
 	assert.Empty(t, recorder.Header().Get("Content-Type"))

@@ -145,35 +145,22 @@ export function OAuthProviders({
   if (providerButtons.length === 0) return null
 
   return (
-    <div className={cn('space-y-3', className)}>
-      <div className='relative'>
-        <div className='absolute inset-0 flex items-center'>
-          <span className='w-full border-t' />
-        </div>
-        <div className='relative flex justify-center text-xs uppercase'>
-          <span className='bg-background text-muted-foreground px-2'>
-            {t('Or continue with')}
-          </span>
-        </div>
-      </div>
-
-      <div className='flex flex-col gap-2'>
-        {providerButtons.map(
-          ({ key, label, onClick, icon, disabled: extraDisabled }) => (
-            <Button
-              key={key}
-              variant='outline'
-              type='button'
-              disabled={disabled || isLoading || extraDisabled}
-              onClick={onClick}
-              className='h-11 w-full justify-center gap-2 rounded-lg'
-            >
-              {icon}
-              {label}
-            </Button>
-          )
-        )}
-      </div>
+    <div className={cn('flex flex-col gap-2', className)}>
+      {providerButtons.map(
+        ({ key, label, onClick, icon, disabled: extraDisabled }) => (
+          <Button
+            key={key}
+            variant='outline'
+            type='button'
+            disabled={disabled || isLoading || extraDisabled}
+            onClick={onClick}
+            className='auth-secondary relative w-full justify-center px-10'
+          >
+            {icon && <span className='absolute start-4'>{icon}</span>}
+            <span className='truncate'>{label}</span>
+          </Button>
+        )
+      )}
     </div>
   )
 }

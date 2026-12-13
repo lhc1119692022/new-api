@@ -7,6 +7,7 @@ import {
 } from '@tanstack/react-router'
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -15,7 +16,10 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import type { CreationPreset } from '@/features/creation/presets'
+import {
+  creationPresetList,
+  type CreationPreset,
+} from '@/features/creation/presets'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -269,8 +273,416 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.getState().auth.reset()
   localStorage.clear()
+  sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+async function openGenerationWorkspace(
+  model: string,
+  mode: CreationPreset['mode'],
+  admin = false
+) {
+  if (admin) {
+    useAuthStore.getState().auth.setUser({
+      id: 37,
+      role: 100,
+      username: 'preset-author',
+      group: 'default',
+    })
+  }
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'workspace-test' } },
+  })
+  await renderPlayground(model, undefined, [model], undefined, undefined, mode)
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(
+      model
+    )
+  )
+  return user
+}
+
+it('restores interrupted image polling after reopening without another generation', async () => {
+  const gateway = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        task_id: 'img_fixture_42',
+        status: 'queued',
+        poll_url: '/v1/images/tasks/img_fixture_42?view=initial',
+        poll_interval_ms: 10,
+      })
+    )
+    .mockRejectedValueOnce(new Error('Connection interrupted'))
+    .mockResolvedValueOnce(
+      Response.json({
+        status: 'completed',
+        data: [{ url: 'https://cdn.example.test/image.png' }],
+      })
+    )
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace('gpt-image-2.5-flare', 'image')
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'mountain')
+  await user.click(screen.getByRole('button', { name: 'Async task' }))
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await screen.findAllByText('Connection interrupted')
+  expect(screen.getByText(/img_fixture_42/)).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Task logs' })).toHaveAttribute(
+    'href',
+    '/usage-logs/task?filter=img_fixture_42'
+  )
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  const confirm = await screen.findByRole('alertdialog')
+  await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+  expect(gateway).toHaveBeenCalledTimes(2)
+  expect(JSON.stringify(sessionStorage)).not.toMatch(
+    /view=initial|mountain|workspace-test/
+  )
+  cleanup()
+  const reopened = await openGenerationWorkspace('gpt-image-2.5-flare', 'image')
+  await reopened.click(
+    await screen.findByRole('button', { name: 'Resume polling' })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('img')).toHaveAttribute(
+      'src',
+      'https://cdn.example.test/image.png'
+    )
+  )
+  expect(gateway.mock.calls.map(([path, init]) => [path, init.method])).toEqual(
+    [
+      ['/v1/images/generations', 'POST'],
+      ['/v1/images/tasks/img_fixture_42?view=initial', 'GET'],
+      ['/v1/images/tasks/img_fixture_42', 'GET'],
+    ]
+  )
+  expect(screen.queryByRole('button', { name: 'Resume polling' })).toBeNull()
+})
+
+const pendingImageModel = 'gpt-image-2.5-flare'
+const pendingImageStorageKey = `playground.imageTask:37:["image",42,"${pendingImageModel}"]`
+
+function storePendingImage(taskId: string, key = pendingImageStorageKey) {
+  sessionStorage.setItem(
+    key,
+    JSON.stringify({ taskId, outputFormat: 'png', requestedLabel: '1024x1024' })
+  )
+}
+
+it('offers this account’s image receipt after reopening in another mode and waits for explicit polling', async () => {
+  storePendingImage('img_original')
+  storePendingImage(
+    'img_other_owner',
+    pendingImageStorageKey.replace(':37:', ':371:')
+  )
+  storePendingImage(
+    'img_wrong_mode',
+    pendingImageStorageKey.replace('"image"', '"audio"')
+  )
+  sessionStorage.setItem('playground.imageTask:37:malformed', '{')
+  const gateway = vi.fn().mockResolvedValueOnce(
+    Response.json({
+      status: 'completed',
+      data: [{ url: 'https://cdn.example.test/finished.png' }],
+    })
+  )
+  vi.stubGlobal('fetch', gateway)
+  const reveal = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'workspace-test' } },
+  })
+  const user = userEvent.setup()
+  await renderPlayground(
+    'muse',
+    undefined,
+    ['muse', pendingImageModel, 'first-catalog-entry'],
+    undefined,
+    {
+      extraPricing: [
+        {
+          model_name: pendingImageModel,
+          input_modalities: ['text'],
+          output_modalities: ['image'],
+          supported_endpoint_types: ['image-generation'],
+          enable_groups: ['default'],
+        },
+      ],
+    },
+    'video'
+  )
+  const list = within(
+    await screen.findByRole('region', { name: 'Saved image tasks' })
+  )
+  expect(list.getByText(/img_original/)).toBeVisible()
+  expect(list.queryByText(/img_other_owner|img_wrong_mode/)).toBeNull()
+  expect(await list.findByText(/Test key/)).toBeVisible()
+  await user.click(list.getByRole('button', { name: 'Restore task' }))
+  await screen.findByRole('button', { name: 'Resume polling' })
+  expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(
+    pendingImageModel
+  )
+  await chooseWorkspaceOption(user, 'Select model', 'first-catalog-entry')
+  expect(screen.queryByRole('button', { name: 'Resume polling' })).toBeNull()
+  await user.click(await screen.findByRole('button', { name: 'Restore task' }))
+  const resume = await screen.findByRole('button', { name: 'Resume polling' })
+  expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(
+    pendingImageModel
+  )
+  expect(reveal).not.toHaveBeenCalled()
+  expect(gateway).not.toHaveBeenCalled()
+  await user.click(resume)
+  await waitFor(() =>
+    expect(sessionStorage.getItem(pendingImageStorageKey)).toBeNull()
+  )
+  expect(gateway).toHaveBeenCalledExactlyOnceWith(
+    '/v1/images/tasks/img_original',
+    expect.objectContaining({ method: 'GET' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Video Generation' }))
+  expect(screen.queryByText(/img_original/)).toBeNull()
+})
+
+it('keeps a missing receipt on retry, confirms a replacement and can forget an expired result locally', async () => {
+  storePendingImage('img_missing')
+  const gateway = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'Image task not found' } },
+        { status: 404 }
+      )
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'Image task not found' } },
+        { status: 404 }
+      )
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        task_id: 'img_replacement',
+        status: 'queued',
+        poll_interval_ms: 10,
+      })
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'Image artifact expired' } },
+        { status: 410 }
+      )
+    )
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace(pendingImageModel, 'image')
+  for (let i = 0; i < 2; i++) {
+    await user.click(
+      await screen.findByRole('button', { name: 'Resume polling' })
+    )
+    await screen.findAllByText('Image task not found')
+    expect(sessionStorage.getItem(pendingImageStorageKey)).toContain(
+      'img_missing'
+    )
+  }
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'river')
+  await user.click(screen.getByRole('button', { name: 'Async task' }))
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  expect(gateway).toHaveBeenCalledTimes(2)
+  const confirm = within(await screen.findByRole('alertdialog'))
+  await user.click(confirm.getByRole('button', { name: 'Regenerate' }))
+  await screen.findAllByText('Image artifact expired')
+  expect(sessionStorage.getItem(pendingImageStorageKey)).toContain(
+    'img_replacement'
+  )
+  await user.click(screen.getByRole('button', { name: 'Remove local record' }))
+  const remove = within(await screen.findByRole('alertdialog'))
+  expect(remove.getByText(/does not cancel the server task/)).toBeVisible()
+  await user.click(remove.getByRole('button', { name: 'Cancel' }))
+  expect(sessionStorage.getItem(pendingImageStorageKey)).toContain(
+    'img_replacement'
+  )
+  await user.click(screen.getByRole('button', { name: 'Remove local record' }))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Remove',
+    })
+  )
+  expect(sessionStorage.getItem(pendingImageStorageKey)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Resume polling' })).toBeNull()
+  expect(gateway.mock.calls.map(([path, init]) => [path, init.method])).toEqual(
+    [
+      ['/v1/images/tasks/img_missing', 'GET'],
+      ['/v1/images/tasks/img_missing', 'GET'],
+      ['/v1/images/generations', 'POST'],
+      ['/v1/images/tasks/img_replacement', 'GET'],
+    ]
+  )
+})
+
+it('can remove an unavailable key’s saved receipt without selecting a substitute or sending a request', async () => {
+  storePendingImage('img_old_key')
+  const reveal = vi.spyOn(api, 'post')
+  const gateway = vi.fn()
+  vi.stubGlobal('fetch', gateway)
+  const user = userEvent.setup()
+  await renderPlayground()
+  const list = within(
+    await screen.findByRole('region', { name: 'Saved image tasks' })
+  )
+  expect(await list.findByText(/Selected key is unavailable/)).toBeVisible()
+  expect(list.getByRole('button', { name: 'Restore task' })).toBeDisabled()
+  expect(list.getByRole('link', { name: 'Task logs' })).toHaveAttribute(
+    'href',
+    '/usage-logs/task?filter=img_old_key'
+  )
+  await user.click(list.getByRole('button', { name: 'Remove local record' }))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Remove',
+    })
+  )
+  expect(sessionStorage.getItem(pendingImageStorageKey)).toBeNull()
+  expect(screen.queryByText(/img_old_key/)).toBeNull()
+  expect(reveal).not.toHaveBeenCalled()
+  expect(gateway).not.toHaveBeenCalled()
+})
+
+it('stopping video polling preserves the pending task and links to that task in logs', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        id: 'task_test_42',
+        status: 'queued',
+        progress: 0,
+      })
+    )
+  )
+  const user = await openGenerationWorkspace('muse', 'video')
+  await user.click(screen.getByRole('button', { name: '文生视频' }))
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'sky')
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await screen.findByText(/任务 task_test_42/)
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(
+    await screen.findByRole('link', { name: /前往任务日志/ })
+  ).toHaveAttribute('href', '/usage-logs/task?filter=task_test_42')
+  expect(screen.getByText('Polling paused')).toBeVisible()
+  expect(screen.queryByText('已完成')).toBeNull()
+})
+
+it('stopping a pending audio request unlocks the other generation modes', async () => {
+  const gateway = vi.fn().mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace('tts-1', 'audio')
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Hello')
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await waitFor(() => expect(gateway).toHaveBeenCalled())
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(gateway.mock.calls[0][1].signal.aborted).toBe(true)
+  expect(screen.getByRole('button', { name: 'Video Generation' })).toBeEnabled()
+})
+
+it('starting a new chat stops the old request and enables the composer', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 37,
+    role: 1,
+    username: 'chat-user',
+    group: 'default',
+  })
+  saveConfig({ stream: false })
+  const gateway = vi.fn().mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace('site-text', 'chat')
+  await user.type(screen.getByRole('textbox', { name: 'Ask anything' }), 'Hi')
+  await user.click(screen.getByRole('button', { name: /^Send/ }))
+  await waitFor(() => expect(gateway).toHaveBeenCalled())
+  await user.click(await screen.findByRole('button', { name: 'New chat' }))
+  expect(screen.getByRole('textbox', { name: 'Ask anything' })).toBeEnabled()
+  expect(gateway.mock.calls[0][1].signal.aborted).toBe(true)
+})
+
+async function saveAndReopenImagePreset(
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: HTMLElement
+) {
+  const save = vi
+    .mocked(api.post)
+    .mockImplementationOnce(async (_url, item) => ({
+      data: { success: true, data: item },
+    }))
+  await user.type(within(dialog).getByLabelText('Name'), 'Landscape')
+  await user.click(within(dialog).getByRole('button', { name: 'Save draft' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(save).toHaveBeenCalledWith(
+    '/api/option/creation-presets',
+    expect.anything()
+  )
+  const [saved] = creationPresetList.parse([save.mock.calls.at(-1)?.[1]])
+  cleanup()
+  await renderPlayground(saved.model, saved)
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  await user.click(await screen.findByRole('tab', { name: 'JSON' }))
+  const body = await screen.findByRole('textbox', { name: 'Request body JSON' })
+  return JSON.parse((body as HTMLTextAreaElement).value)
+}
+
+it.each([
+  { model: 'grok-imagine-image-2.0', field: 'Image count', expected: '10' },
+  { model: 'seedream-5.5', field: 'Output image size', expected: '2816x1584' },
+])(
+  'captures the selected $field in the $model preset',
+  async ({ model, field, expected }) => {
+    const user = await openGenerationWorkspace(model, 'image', true)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'river')
+    if (field === 'Image count') {
+      await user.click(screen.getByRole('button', { name: '10 image(s)' }))
+    } else {
+      await chooseWorkspaceOption(user, 'Aspect ratio', '16:9')
+    }
+    await user.click(screen.getByRole('button', { name: 'Save as preset' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Save as preset' })
+    const params = within(dialog).getByRole('region', { name: 'Parameters' })
+    expect(within(params).getByText(field).parentElement).toHaveTextContent(
+      expected
+    )
+    const body = await saveAndReopenImagePreset(user, dialog)
+    expect(body.prompt).toBe('river')
+    expect(field === 'Image count' ? String(body.n) : body.size).toBe(expected)
+  }
+)
+
+it('saving a preset in JSON mode uses the edited prompt and size', async () => {
+  const user = await openGenerationWorkspace(
+    'gpt-image-2.5-flare',
+    'image',
+    true
+  )
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'first')
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const json = screen.getByRole('textbox', { name: 'Request body JSON' })
+  fireEvent.input(json, {
+    target: {
+      value: JSON.stringify({
+        model: 'gpt-image-2.5-flare',
+        prompt: 'edited',
+        size: '1024x1024',
+        n: 3,
+      }),
+    },
+  })
+  await user.click(screen.getByRole('button', { name: 'Save as preset' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Save as preset' })
+  expect(within(dialog).getByDisplayValue('edited')).toBeVisible()
+  expect(within(dialog).getByText('1024x1024')).toBeVisible()
+  expect(
+    within(dialog).getByText('Image count').parentElement
+  ).toHaveTextContent('3')
+  expect(await saveAndReopenImagePreset(user, dialog)).toMatchObject({
+    prompt: 'edited',
+    n: 3,
+    size: '1024x1024',
+  })
 })
 
 it('opening a scene prefills an editable prompt without revealing a key or starting a generation', async () => {

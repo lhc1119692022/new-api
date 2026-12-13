@@ -18,6 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { useAuthStore } from '@/stores/auth-store'
+
+import {
+  clearPlaygroundData,
+  loadMessages,
+  saveMessages,
+} from '../../storage/storage'
+import { parseProtocolStreamEvent } from '../../streaming/protocol'
 import { parseStreamMessageUpdates } from '../../streaming/stream-utils'
 import {
   applyChatCompletionResponse,
@@ -70,6 +78,53 @@ const reasoningCases = [
 ]
 
 describe('chat completion reasoning', () => {
+  test('repeated content and reasoning deltas survive saving and reopening', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 37, username: 'chat-fixture', role: 1 })
+    try {
+      let message = createLoadingAssistantMessage(0)
+      for (const type of [
+        'reasoning',
+        'reasoning',
+        'content',
+        'content',
+      ] as const) {
+        message = applyStreamingChunk(message, type, '哈')
+      }
+      saveMessages([completeAssistantMessage(message)])
+      const restored = loadMessages()?.[0]
+      expect(restored?.reasoning?.content).toBe('哈哈')
+      expect(restored?.versions[0].content).toBe('哈哈')
+    } finally {
+      clearPlaygroundData()
+      useAuthStore.getState().auth.reset()
+    }
+  })
+
+  test('preserves repeated deltas and ignores the final cumulative response snapshot', () => {
+    let message = createLoadingAssistantMessage(0)
+    for (const delta of ['哈', '哈', '哈哈好']) {
+      const { updates } = parseProtocolStreamEvent(
+        'openai_responses',
+        'response.output_text.delta',
+        JSON.stringify({ delta })
+      )
+      for (const update of updates) {
+        message = applyStreamingChunk(message, update.type, update.chunk)
+      }
+    }
+    const completed = parseProtocolStreamEvent(
+      'openai_responses',
+      'response.completed',
+      JSON.stringify({ response: { output_text: '哈哈哈哈好' } })
+    )
+    expect(completed).toEqual({ updates: [], done: true })
+    expect(completeAssistantMessage(message).versions[0].content).toBe(
+      '哈哈哈哈好'
+    )
+  })
+
   test.each(reasoningCases)('streaming: $name', ({ fields, expected }) => {
     const updates = parseStreamMessageUpdates(
       JSON.stringify({

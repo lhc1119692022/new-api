@@ -71,7 +71,7 @@ export function SiteOverview() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
-  const [range, setRange] = useState<SiteOverviewRange>('7d')
+  const [range, setRange] = useState<SiteOverviewRange>('24h')
   const [excludeAdminsOverride, setExcludeAdminsOverride] = useState<
     boolean | null
   >(null)
@@ -209,7 +209,7 @@ export function SiteOverview() {
           <div
             role='group'
             aria-label={t('Time range')}
-            className='bg-muted/70 inline-flex items-center gap-0.5 rounded-lg border p-0.5'
+            className='console-subtabs max-w-full flex-wrap'
           >
             {RANGE_OPTIONS.map((option) => {
               const isActive = range === option.value
@@ -219,13 +219,8 @@ export function SiteOverview() {
                   type='button'
                   size='sm'
                   aria-pressed={isActive}
-                  variant={isActive ? 'default' : 'ghost'}
-                  className={cn(
-                    'h-7 px-2.5 text-xs transition-colors',
-                    isActive
-                      ? 'font-semibold shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
+                  variant='ghost'
+                  className={cn('console-subtab-btn', isActive && 'is-active')}
                   onClick={() => setRange(option.value)}
                 >
                   {t(option.labelKey)}

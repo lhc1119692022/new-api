@@ -1,3 +1,5 @@
+/// <reference types="vitest/jsdom" />
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -17,10 +19,15 @@ import { PublicHeader } from '../public-header'
 const config = vi.hoisted(() => ({
   modules: {} as Record<string, unknown>,
   docs: '',
+  version: '',
 }))
 vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({
-    status: { HeaderNavModules: config.modules, docs_link: config.docs },
+    status: {
+      HeaderNavModules: config.modules,
+      docs_link: config.docs,
+      version: config.version,
+    },
     loading: false,
   }),
 }))
@@ -148,12 +155,54 @@ test('a same-origin standalone canvas subpath opens directly without routing thr
   expect(canvasLink).toHaveAttribute('target', '_blank')
 })
 
+test.each([
+  ['http://127.0.0.1:18081/', 'v1-local-20261213-190429', true],
+  ['http://127.0.0.1:33232/', 'v1-local-20261213-190429', true],
+  ['http://127.0.0.1:18081/', 'v1', false],
+  ['https://app.example.test/', 'v1-local-20261213-190429', false],
+] as const)(
+  'AI Studio at %s with version %s uses local preview apps only for a loopback snapshot',
+  async (url, version, preview) => {
+    const originalUrl = window.location.href
+    jsdom.reconfigure({ url })
+    config.version = version
+    try {
+      const user = userEvent.setup()
+      await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '' })
+      await user.click(screen.getByRole('button', { name: 'AI Studio' }))
+      const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
+      const canvas = menu.getByRole('link', { name: /Canvas/ })
+      if (!preview) {
+        expect(canvas).toHaveAttribute('href', '/canvas/')
+        expect(menu.getByRole('button', { name: /Workbench/ })).toBeDisabled()
+        return
+      }
+      expect(canvas).toHaveAttribute('href', 'http://127.0.0.1:5173/')
+      expect(canvas).toHaveAttribute('target', '_blank')
+      const workbench = menu.getByRole('link', { name: /Workbench/ })
+      expect(workbench).toHaveAttribute('href', 'http://127.0.0.1:5174/')
+      expect(workbench).toHaveAttribute('target', '_blank')
+    } finally {
+      jsdom.reconfigure({ url: originalUrl })
+      config.version = ''
+    }
+  }
+)
+
+test('neither the header nor its mobile drawer offers a second language switcher', async () => {
+  const user = userEvent.setup()
+  await renderHeader({ docs: true })
+  expect(screen.queryByRole('button', { name: /Change language/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: /Open menu/ }))
+  const drawer = await screen.findByRole('dialog', { name: /Navigation/ })
+  expect(
+    within(drawer).queryByRole('button', { name: /Change language/ })
+  ).toBeNull()
+})
+
 test('a touch opens the navigation; Tab remains inside and Escape restores focus to the trigger', async () => {
   const user = userEvent.setup()
   await renderHeader({ docs: true })
-  expect(
-    screen.getByRole('button', { name: 'Change language' })
-  ).toBeInTheDocument()
   const trigger = screen.getByRole('button', { name: /Open menu|打开导航菜单/ })
   await user.pointer([
     { keys: '[TouchA>]', target: trigger },

@@ -315,7 +315,6 @@ For commercial licensing, please contact support@quantumnous.com
   --success-foreground: oklch(1 0 0);
   --warning: oklch(0.72 0.14 75);
   --warning-foreground: oklch(0.15 0 0);
-  --info: oklch(0.48 0.13 250);
   --info-foreground: oklch(1 0 0);
   --neutral: oklch(0.36 0 0);
   --neutral-foreground: oklch(1 0 0);
@@ -323,12 +322,6 @@ For commercial licensing, please contact support@quantumnous.com
   --border: oklch(0.82 0 0);
   --input: oklch(0.82 0 0);
   --ring: oklch(0.22 0 0);
-
-  --chart-1: #e8481d;
-  --chart-2: #1d6ee8;
-  --chart-3: #009e68;
-  --chart-4: #d98206;
-  --chart-5: #089bb5;
 
   --sidebar: oklch(0.96 0 0);
   --sidebar-foreground: oklch(0.15 0 0);
@@ -375,7 +368,6 @@ For commercial licensing, please contact support@quantumnous.com
   --success-foreground: oklch(0.145 0 0);
   --warning: oklch(0.82 0.13 75);
   --warning-foreground: oklch(0.145 0 0);
-  --info: oklch(0.72 0.12 250);
   --info-foreground: oklch(0.145 0 0);
   --neutral: oklch(0.82 0 0);
   --neutral-foreground: oklch(0.145 0 0);
@@ -383,12 +375,6 @@ For commercial licensing, please contact support@quantumnous.com
   --border: oklch(1 0 0 / 18%);
   --input: oklch(1 0 0 / 24%);
   --ring: oklch(0.94 0 0);
-
-  --chart-1: #ff6e48;
-  --chart-2: #4d94ff;
-  --chart-3: #14d493;
-  --chart-4: #fbbf24;
-  --chart-5: #22d3ee;
 
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.97 0 0);
@@ -403,13 +389,21 @@ For commercial licensing, please contact support@quantumnous.com
   --skeleton-highlight: oklch(0.415 0 0);
 }
 
-/* Overview accents mirror the public blue/cyan/violet palette by default.
- * Named presets map those slots to their own chart palette so the overview
- * stays coherent with the user's selected theme. */
-[data-theme-preset]:not([data-theme-preset='default']) {
-  --overview-accent-1: var(--chart-1);
-  --overview-accent-2: var(--chart-2);
-  --overview-accent-3: var(--chart-3);
+[data-theme-preset]:not([data-theme-preset='default']):not(
+    [data-theme-preset='simple-large']
+  ) {
+  --chart-series-1: var(--chart-1);
+  --chart-series-2: var(--chart-2);
+  --chart-series-3: var(--chart-3);
+  --chart-series-4: var(--chart-4);
+  --chart-series-5: var(--chart-5);
+}
+
+:root,
+[data-theme-preset] {
+  --overview-accent-1: var(--chart-series-1);
+  --overview-accent-2: var(--chart-series-2);
+  --overview-accent-3: var(--chart-series-3);
 }
 
 /* ── Semantic surface bridge ──────────────────────────────────────────── */
@@ -615,10 +609,7 @@ For commercial licensing, please contact support@quantumnous.com
 /* ── Font axis ────────────────────────────────────────────────────────────
  * Mirrors how `data-theme-radius` overrides a preset's default radius:
  * presets may set `--font-body` (Anthropic → serif), and the user's
- * explicit Font choice wins because these blocks sit AFTER preset blocks.
- *
- * Auto resolves to the browser's sans-serif unless a preset specifies a
- * font. Explicit Sans also updates `font-sans` utilities to Public Sans. */
+ * explicit Font choice wins because these blocks sit AFTER preset blocks. */
 [data-theme-font='system'] {
   --font-body: var(--font-ui-sans);
 }

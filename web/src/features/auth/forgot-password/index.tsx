@@ -20,35 +20,44 @@ import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { AuthLayout } from '../auth-layout'
+import { sanitizeAuthRedirect } from '../lib/auth-redirect'
 import { ForgotPasswordForm } from './components/forgot-password-form'
 
-export function ForgotPassword() {
+export function ForgotPassword(props: { redirectTo?: string }) {
   const { t } = useTranslation()
+  const redirect =
+    sanitizeAuthRedirect(props.redirectTo, window.location.origin) ?? undefined
   return (
     <AuthLayout>
-      <div className='w-full space-y-8'>
-        <div className='space-y-3'>
-          <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
+      <div className='w-full space-y-4'>
+        <div className='mb-8 space-y-3 text-center'>
+          <h2 className='text-2xl font-semibold tracking-tight'>
             {t('Forgot password')}
           </h2>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <p className='text-muted-foreground text-sm'>
             {t(
               'Enter your registered email and we will send you a link to reset your password.'
             )}
           </p>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
-            {t("Don't have an account?")}{' '}
-            <Link
-              to='/sign-up'
-              className='hover:text-primary font-medium underline underline-offset-4'
-            >
-              {t('Sign up')}
-            </Link>
-            .
-          </p>
         </div>
-
-        <ForgotPasswordForm className='space-y-0' />
+        <ForgotPasswordForm redirectTo={redirect} />
+        <Link
+          to='/sign-in'
+          search={{ redirect }}
+          className='block text-center text-sm underline'
+        >
+          {t('Back to login')}
+        </Link>
+        <p className='text-muted-foreground text-center text-sm'>
+          {t("Don't have an account?")}{' '}
+          <Link
+            to='/sign-up'
+            search={{ redirect }}
+            className='hover:text-primary font-medium underline underline-offset-4'
+          >
+            {t('Sign up')}
+          </Link>
+        </p>
       </div>
     </AuthLayout>
   )

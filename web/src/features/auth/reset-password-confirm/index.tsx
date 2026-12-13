@@ -34,10 +34,12 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 
 import { AuthLayout } from '../auth-layout'
+import { sanitizeAuthRedirect } from '../lib/auth-redirect'
 
 export type ResetPasswordSearchParams = {
   email?: string
   token?: string
+  redirect?: string
 }
 
 type ResetPasswordConfirmProps = ResetPasswordSearchParams
@@ -45,9 +47,19 @@ type ResetPasswordConfirmProps = ResetPasswordSearchParams
 export function ResetPasswordConfirm({
   email,
   token,
+  redirect,
 }: ResetPasswordConfirmProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const backToLogin = () =>
+    navigate({
+      to: '/sign-in',
+      search: {
+        redirect:
+          sanitizeAuthRedirect(redirect, window.location.origin) ?? undefined,
+      },
+      replace: true,
+    })
   const [newPassword, setNewPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -114,10 +126,10 @@ export function ResetPasswordConfirm({
     <AuthLayout>
       <div className='w-full space-y-8'>
         <div className='space-y-2'>
-          <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
+          <h2 className='text-center text-2xl font-semibold tracking-tight'>
             {t('Reset password')}
           </h2>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <p className='text-muted-foreground text-center text-sm'>
             {newPassword
               ? t('auth.resetPasswordConfirm.success')
               : t('auth.resetPasswordConfirm.description')}
@@ -157,6 +169,8 @@ export function ResetPasswordConfirm({
                 <Button
                   type='button'
                   size='icon'
+                  className='auth-secondary w-[46px]'
+                  aria-label={t('Copy')}
                   variant='outline'
                   onClick={handleCopy}
                 >
@@ -174,12 +188,8 @@ export function ResetPasswordConfirm({
           )}
 
           <Button
-            className='w-full'
-            onClick={
-              newPassword
-                ? () => navigate({ to: '/sign-in', replace: true })
-                : handleSubmit
-            }
+            className='auth-primary w-full'
+            onClick={newPassword ? backToLogin : handleSubmit}
             disabled={
               newPassword ? false : loading || isActive || !isValidResetLink
             }
@@ -196,11 +206,7 @@ export function ResetPasswordConfirm({
           </Button>
 
           {!newPassword && (
-            <Button
-              variant='link'
-              className='w-full'
-              onClick={() => navigate({ to: '/sign-in', replace: true })}
-            >
+            <Button variant='link' className='w-full' onClick={backToLogin}>
               {t('Back to login')}
             </Button>
           )}

@@ -287,6 +287,7 @@ describe('ModelDetailsContent redesigned 2-panel drawer', () => {
     const baseButton = screen.getByRole('button', { name: /Official Base/ })
     await user.click(baseButton)
     expect(baseButton).toHaveAttribute('aria-pressed', 'true')
+    expect(within(panel).queryByText('Selected')).not.toBeInTheDocument()
     expect(
       within(panel).getByText('Showing official base pricing (1x)')
     ).toBeVisible()
@@ -297,6 +298,7 @@ describe('ModelDetailsContent redesigned 2-panel drawer', () => {
     const defaultButton = screen.getByRole('button', { name: /default.*2x/ })
     await user.click(defaultButton)
     expect(defaultButton).toHaveAttribute('aria-pressed', 'true')
+    expect(within(panel).getByText('Selected')).toBeVisible()
     expect(
       within(panel).getByText('Actual usage price for selected group')
     ).toBeVisible()

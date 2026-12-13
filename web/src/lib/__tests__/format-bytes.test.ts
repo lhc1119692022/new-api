@@ -20,7 +20,14 @@ import { expect, test } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
 
-import { formatBytes } from '../format'
+import { formatBinaryBytes, formatBytes } from '../format'
+
+test('binary traffic keeps small transfers visible and matches quota units', () => {
+  expect(formatBinaryBytes(101)).toBe('101 B')
+  expect(formatBinaryBytes(1536, 'fr')).toBe('1,5 KiB')
+  expect(formatBinaryBytes(500 * 1024 ** 2)).toBe('500 MiB')
+  expect(formatBinaryBytes(Number.NaN)).toBe('—')
+})
 
 test.each([
   ['en', '1.2 MB'],

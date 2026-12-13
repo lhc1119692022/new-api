@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -47,6 +49,25 @@ function renderCatalog(selectedGroup?: string) {
     </QueryClientProvider>
   )
 }
+
+it('uses the dashboard paper surface for catalog cards even without monitoring samples', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { window_start: start, window_end: end, models: [] },
+    },
+  })
+  renderCatalog()
+  await screen.findAllByText('Not monitored')
+  const styles = readFileSync('src/styles/elevenlabs-spec.css', 'utf8')
+  render(<style>{styles}</style>)
+
+  for (const card of screen.getAllByRole('article')) {
+    const surface = getComputedStyle(card)
+    expect(surface.background).toBe('var(--card-paper)')
+    expect(surface.boxShadow).toBe('var(--card-paper-shadow)')
+  }
+})
 
 it('displays only fixed-window observations, scopes requests to a selected group, and reserves red for below 30% availability', async () => {
   const request = vi.spyOn(api, 'get').mockResolvedValue({

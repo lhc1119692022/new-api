@@ -19,14 +19,6 @@
 body:not([data-theme-preset]),
 body[data-theme-preset='default'],
 .magi-public {
-  /* Typography */
-  --font-sans:
-    'Outfit Variable', 'Inter', -apple-system, BlinkMacSystemFont,
-    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --font-mono:
-    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
-    Menlo, Consolas, monospace;
-
   /* ElevenLabs Color Palette - Light */
   --el-eggshell: #fdfcfc;
   --el-cream: #f5f3f1;
@@ -41,7 +33,6 @@ body[data-theme-preset='default'],
   --el-gray-800: #292524;
   --el-gray-900: #1c1917;
   --el-gray-950: #0c0a09;
-  --el-blue-500: #2b7fff;
   --el-green-600: #00a63e;
   --el-red-600: #fa4028;
 
@@ -50,22 +41,22 @@ body[data-theme-preset='default'],
   --bg-cream: var(--el-cream);
   --bg-elevated: var(--el-paper);
   --bg-subtle: var(--el-gray-50);
-  --ink-strong: #000000;
-  --ink-heading: var(--el-gray-900);
+  --ink-strong: var(--el-gray-800);
+  --ink-heading: var(--ink-strong);
   --ink-body: var(--el-gray-700);
-  --ink-muted: var(--el-gray-500);
+  --ink-muted: var(--muted-foreground);
   --ink-subtle: var(--el-gray-400);
   --btn-primary-bg: #000000;
   --btn-primary-fg: #ffffff;
   --btn-primary-hover: var(--el-gray-700);
   --btn-white-bg: #ffffff;
-  --btn-white-fg: #000000;
+  --btn-white-fg: var(--ink-strong);
   --btn-white-hover: var(--el-gray-50);
   --line-default: var(--el-gray-300);
   --line-subtle: var(--el-gray-200);
 
   /* Legacy tokens (map to new system for compatibility) */
-  --magi-heading: #000000;
+  --magi-heading: var(--ink-strong);
   --magi-accent: #fa4028;
   --magi-surface: #f5f3f1;
   --magi-line-strong: #d7d2cc;
@@ -99,39 +90,9 @@ body[data-theme-preset='default'],
   --table-header-hover: #f2efeb;
   --mr-code-bg: #ffffff;
   --mr-code-head: #f6f6f7;
-  --mr-code-border: #e2e2e6;
   --mr-code-divider: #ececef;
   --mr-code-ink: #18181b;
   --mr-code-muted: #71717a;
-
-  /* Luminous web SaaS chart tokens (black/ink kept at lowest priority) */
-  --chart-1: #fa5428;
-  --chart-2: #267bff;
-  --chart-3: #00b578;
-  --chart-4: #f59e0b;
-  --chart-5: #06b6d4;
-  --overview-accent-1: #fa5428;
-  --overview-accent-2: #f59e0b;
-  --overview-accent-3: #267bff;
-}
-
-.magi-public {
-  --font-ui-sans:
-    'Outfit Variable', 'Public Sans Variable', -apple-system,
-    BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', sans-serif;
-  font-family: var(--font-ui-sans);
-  -webkit-font-smoothing: antialiased;
-}
-
-/* The console now reuses the public header, so it needs the same type stack. */
-body[data-current-page='console'] .site-header {
-  --font-ui-sans:
-    'Outfit Variable', 'Public Sans Variable', -apple-system,
-    BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', sans-serif;
-  font-family: var(--font-ui-sans);
-  -webkit-font-smoothing: antialiased;
 }
 
 /* Dark Mode Overrides */
@@ -188,20 +149,10 @@ body[data-current-page='console'] .site-header {
   --sidebar-border: rgba(255, 255, 255, 0.09);
   --sidebar-ring: #fdfcfc;
   --table-row: #141210;
-
-  --chart-1: #ff6e48;
-  --chart-2: #4d94ff;
-  --chart-3: #14d493;
-  --chart-4: #fbbf24;
-  --chart-5: #22d3ee;
-  --overview-accent-1: #ff6e48;
-  --overview-accent-2: #fbbf24;
-  --overview-accent-3: #4d94ff;
   --table-header: #1c1917;
   --table-header-hover: #24201d;
   --mr-code-bg: #141416;
   --mr-code-head: #1d1d20;
-  --mr-code-border: rgba(255, 255, 255, 0.12);
   --mr-code-divider: rgba(255, 255, 255, 0.08);
   --mr-code-ink: #f5f2ee;
   --mr-code-muted: #9e9ea8;
@@ -223,8 +174,8 @@ body[data-current-page='console'] .site-header {
 :root .code-panel,
 :root .mr-code-card {
   background: var(--mr-code-bg);
-  border: 1px solid var(--mr-code-border);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.03);
+  border-radius: var(--rounded-card);
+  box-shadow: var(--card-paper-shadow);
 }
 :root .docs-ref-head,
 :root .code-panel-head,
@@ -261,11 +212,7 @@ body[data-current-page='console'] .site-header {
 /* ===== Code Block System ===== */
 /* Pure white (Light) / elevated dark (Dark) bordered cards with clean monochrome syntax */
 .mr-code-card {
-  background-color: var(--mr-code-bg);
-  border: 1px solid var(--mr-code-border);
-  border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.03);
 }
 
 .mr-code-head {
@@ -345,7 +292,7 @@ body[data-current-page='console'] .site-header {
   border: none;
   padding: 10px 20px;
   border-radius: 9999px;
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   font-size: 15px;
   cursor: pointer;
   transition: background 0.15s ease;
@@ -360,7 +307,7 @@ body[data-current-page='console'] .site-header {
   border: 1px solid var(--line-default);
   padding: 10px 20px;
   border-radius: 9999px;
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   font-size: 15px;
   cursor: pointer;
   transition: background 0.15s ease;
@@ -395,7 +342,7 @@ body[data-current-page='console'] .site-header {
 /* ===== Typography System ===== */
 .mr-h1 {
   font-size: 48px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1.1;
   letter-spacing: -0.02em;
   color: var(--ink-strong);
@@ -403,7 +350,7 @@ body[data-current-page='console'] .site-header {
 
 .mr-h2 {
   font-size: 36px;
-  font-weight: 700;
+  font-weight: var(--font-medium-ui);
   line-height: 1.2;
   letter-spacing: -0.01em;
   color: var(--ink-heading);
@@ -411,7 +358,7 @@ body[data-current-page='console'] .site-header {
 
 .mr-h3 {
   font-size: 24px;
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   line-height: 1.3;
   color: var(--ink-heading);
 }
@@ -435,21 +382,78 @@ body[data-current-page='console'] .site-header {
 }
 
 /* ===== Card System ===== */
-.mr-card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--line-default);
-  border-radius: 12px;
-  padding: 24px;
+:root,
+body,
+.magi-public {
+  --card-surface: var(--muted);
+  --card-paper: var(--card);
+  --card-muted: var(--muted-foreground);
+  --card-shadow: inset 0 0 0 var(--hairline) var(--card-edge);
+  --card-hover-shadow: inset 0 0 0 var(--hairline) var(--ring-strong);
+  --card-paper-shadow:
+    0 0 0 var(--hairline) var(--card-paper-edge), var(--shadow-sm);
+  --grid-rule: color-mix(in srgb, var(--ink-strong) 9%, transparent);
 }
 
-.mr-card-hover {
-  transition:
-    border-color 0.15s ease,
-    transform 0.15s ease;
+body:is([data-theme-preset], [data-theme-radius]) {
+  --rounded-card: var(--radius);
+  --rounded-card-sm: min(12px, var(--radius));
 }
-.mr-card-hover:hover {
-  border-color: var(--ink-subtle);
-  transform: translateY(-2px);
+
+@layer components {
+  .mr-card,
+  .mr-card-paper,
+  .mr-card-inset {
+    border-radius: var(--rounded-card);
+    background-color: var(--card-paper);
+    box-shadow: var(--card-shadow);
+  }
+
+  .mr-card {
+    --ink-muted: var(--card-muted);
+    background-color: var(--card-surface);
+  }
+
+  .mr-card-paper {
+    box-shadow: var(--card-paper-shadow);
+  }
+
+  .mr-card-inset {
+    border-radius: var(--rounded-card-sm);
+  }
+
+  .mr-ruled-grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-block: var(--hairline) solid var(--grid-rule);
+  }
+
+  .mr-ruled-grid > * {
+    position: relative;
+    min-width: 0;
+  }
+
+  .mr-ruled-grid > * + *::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    border-block-start: var(--hairline) solid var(--grid-rule);
+    pointer-events: none;
+  }
+
+  @media (min-width: 900px) {
+    .mr-ruled-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .mr-ruled-grid > * + *::before {
+      inset-block: -8px;
+      inset-inline: 0 auto;
+      border-block-start: 0;
+      border-inline-start: var(--hairline) solid var(--grid-rule);
+    }
+  }
 }
 
 /* ===== Badge System ===== */
@@ -503,13 +507,6 @@ body[data-current-page='console'] .site-header {
   /* The collapsed rail is 64px in the design, not the stock 44px. */
   --sidebar-width-icon: 4rem;
   --magi-console-line: var(--divider-color);
-  /* The console shell must use the same type stack as the public pages. */
-  --font-ui-sans:
-    'Outfit Variable', 'Public Sans Variable', -apple-system,
-    BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', sans-serif;
-  font-family: var(--font-ui-sans);
-  -webkit-font-smoothing: antialiased;
 }
 
 @media (max-width: 640px) {
@@ -635,6 +632,10 @@ body[data-current-page='console'] .site-header {
   .console-shell .console-inline-sidebar {
     width: 100%;
     min-width: 0;
+    max-height: clamp(10rem, 26svh, 15rem);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ring-strong) transparent;
     background: var(--bg-subtle);
     border-bottom: var(--hairline) solid var(--divider-color);
   }
@@ -755,13 +756,6 @@ body[data-current-page='console'] .site-header {
   color: var(--ink-muted);
 }
 
-/* Cards: white paper, hairline ring, softer corners. */
-[data-slot='sidebar-wrapper'] [data-slot='card'] {
-  border-radius: 14px;
-  box-shadow: none;
-  --tw-ring-color: var(--magi-console-line);
-}
-
 [data-slot='sidebar-wrapper'] [data-slot='card-footer'] {
   background: var(--bg-subtle);
   border-color: var(--magi-console-line);
@@ -777,7 +771,7 @@ body[data-current-page='console'] .site-header {
   height: 38px;
   padding: 12px 16px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink-muted);
@@ -880,8 +874,8 @@ body[data-current-page='console'] .site-header {
 
 /* Settings pages: section cards breathe, labels stay quiet. */
 [data-slot='sidebar-wrapper'] [data-slot='card-title'] {
-  font-size: 14px;
-  letter-spacing: -0.01em;
+  font-size: 15px;
+  letter-spacing: -0.015em;
 }
 
 [data-slot='sidebar-wrapper'] [data-slot='card-description'] {
@@ -902,7 +896,7 @@ body[data-current-page='console'] .site-header {
   padding-top: 2.25rem;
   border-top: 1px solid var(--divider-color, var(--border));
   font-size: 1.2rem;
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   line-height: 1.45;
   letter-spacing: -0.015em;
   color: var(--ink-strong, var(--foreground));
@@ -918,7 +912,7 @@ body[data-current-page='console'] .site-header {
   margin-top: 2rem;
   margin-bottom: 0.75rem;
   font-size: 1rem;
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   line-height: 1.5;
   color: var(--ink-strong, var(--foreground));
 }
@@ -951,7 +945,7 @@ body[data-current-page='console'] .site-header {
 }
 
 .legal-document-prose.prose strong {
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
   color: var(--ink-strong, var(--foreground));
 }
 

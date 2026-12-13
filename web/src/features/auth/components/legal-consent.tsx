@@ -50,17 +50,12 @@ export function LegalConsent({
   }
 
   return (
-    <div
-      className={cn(
-        'border-border/60 bg-muted/40 flex items-start gap-3 rounded-md border p-3',
-        className
-      )}
-    >
+    <div className={cn('flex items-start gap-3', className)}>
       <Checkbox
         id='legal-consent'
         checked={checked}
         onCheckedChange={handleChange}
-        className='mt-0.5'
+        className='mt-0.5 rounded-[5px]'
       />
       <Label
         htmlFor='legal-consent'
@@ -73,7 +68,7 @@ export function LegalConsent({
               href='/user-agreement'
               target='_blank'
               rel='noopener noreferrer'
-              className='text-primary hover:underline'
+              className='text-foreground underline underline-offset-2'
             >
               {t('User Agreement')}
             </a>
@@ -84,12 +79,11 @@ export function LegalConsent({
               href='/privacy-policy'
               target='_blank'
               rel='noopener noreferrer'
-              className='text-primary hover:underline'
+              className='text-foreground underline underline-offset-2'
             >
               {t('Privacy Policy')}
             </a>
           )}
-          .
         </span>
       </Label>
     </div>

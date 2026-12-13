@@ -53,7 +53,7 @@ const NEW_API_FOOTER_ATTRIBUTION_KEY = [
 
 const DEFAULT_SUPPORT_EMAIL = 'support@magirouter.com'
 
-function SupportContactLink(props: { leadingSeparator?: boolean }) {
+export function SupportContactLink(props: { leadingSeparator?: boolean }) {
   const { t } = useTranslation()
   return (
     <>
@@ -66,7 +66,7 @@ function SupportContactLink(props: { leadingSeparator?: boolean }) {
         href={`mailto:${DEFAULT_SUPPORT_EMAIL}`}
         className='hover:text-foreground transition-colors duration-200'
       >
-        {t('Support')}: {DEFAULT_SUPPORT_EMAIL}
+        {t('Support: {{email}}', { email: DEFAULT_SUPPORT_EMAIL })}
       </a>
     </>
   )

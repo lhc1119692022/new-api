@@ -98,6 +98,7 @@ type User struct {
 	Quota                int                             `json:"quota" gorm:"type:int;default:0"`
 	UsedQuota            int                             `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
 	RequestCount         int                             `json:"request_count" gorm:"type:int;default:0;"`               // request number
+	HasSuccessfulRequest bool                            `json:"-"`
 	Group                string                          `json:"group" gorm:"type:varchar(64);default:'default'"`
 	MaxConcurrency       int                             `json:"max_concurrency" gorm:"type:int;default:0;column:max_concurrency"`
 	AffCode              string                          `json:"aff_code" gorm:"type:varchar(32);column:aff_code;uniqueIndex"`
@@ -130,6 +131,8 @@ func (user *User) ToBaseUser() *UserBase {
 		MaxConcurrency: user.MaxConcurrency,
 		AuthVersion:    user.AuthVersion,
 		CacheSchema:    userCacheSchemaVersion,
+
+		HasSuccessfulRequest: user.HasSuccessfulRequest,
 	}
 	return cache
 }
@@ -535,7 +538,7 @@ func GetSelfUserById(id int) (*User, error) {
 	err := DB.Model(&User{}).Select([]string{
 		"id", "username", "display_name", "role", "status", "email",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
-		"group", "quota", "used_quota", "request_count", "max_concurrency", "aff_code", "aff_count",
+		"group", "quota", "used_quota", "request_count", "has_successful_request", "max_concurrency", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version", "created_at",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
@@ -841,6 +844,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		"quota",
 		"used_quota",
 		"request_count",
+		"has_successful_request",
 		"aff_count",
 		"aff_quota",
 		"aff_history",

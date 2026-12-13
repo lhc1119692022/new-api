@@ -1,573 +1,433 @@
+import type { QueryStatus } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  BookOpen,
-  Check,
-  ChevronDown,
-  Copy,
-  KeyRound,
-  Plus,
-  Sparkles,
-  Terminal,
-  Wallet,
-} from 'lucide-react'
-import { type ReactNode, useId, useState } from 'react'
+import { ArrowUpRight, Check, Copy, Plus, Terminal, Wallet } from 'lucide-react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
-import { fetchTokenKey } from '@/features/keys/api'
+import { CopyButton } from '@/components/copy-button'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { resolveApiKeyValue } from '@/features/keys/api'
+import {
+  CC_SWITCH_CLIENTS,
+  type DesktopClient,
+} from '@/features/keys/lib/provider-import'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
-type AppGuideTile =
-  | { id: string; name: string; kind: 'lobe'; icon: string; tipKey: string }
-  | { id: string; name: string; kind: 'asset'; src: string; tipKey: string }
+import { DesktopAppImport } from './desktop-app-import'
 
-const APP_GUIDE_TILES: readonly AppGuideTile[] = [
-  {
-    id: 'cc-switch',
-    name: 'CC Switch',
-    kind: 'asset',
-    src: '/cc-switch-icon.png',
-    tipKey:
-      'Open CC Switch, add a profile, paste the root Base URL (no /v1) and API Key above, then sync to Claude Code / Codex in one click.',
-  },
-  {
-    id: 'magpie',
-    name: 'Magpie',
-    kind: 'asset',
-    src: '/magpie-icon.svg',
-    tipKey:
-      'Open Magpie → Settings → Model Providers → add a provider, then paste the Base URL and API Key above to start chatting.',
-  },
-  {
-    id: 'claude-code',
-    name: 'Claude Code',
-    kind: 'lobe',
-    icon: 'ClaudeCode.Color',
-    tipKey:
-      'Use CC Switch for one-click setup, or set ANTHROPIC_BASE_URL to the Base URL above and ANTHROPIC_AUTH_TOKEN to your API Key.',
-  },
-  {
-    id: 'codex',
-    name: 'Codex',
-    kind: 'lobe',
-    icon: 'Codex.Color',
-    tipKey:
-      'Use CC Switch for one-click setup, or paste the Base URL above into Codex base_url together with your API Key.',
-  },
-  {
-    id: 'workbuddy',
-    name: 'WorkBuddy',
-    kind: 'lobe',
-    icon: 'CodeBuddy.Color',
-    tipKey:
-      'Open Settings → Custom Model / API Provider, paste the Base URL and API Key above, then pick a model to start.',
-  },
-  {
-    id: 'doubao-work',
-    name: '豆包工作',
-    kind: 'lobe',
-    icon: 'Doubao.Color',
-    tipKey:
-      'Open Settings → Custom Model / API Provider, paste the Base URL and API Key above, then pick a model to start.',
-  },
-  {
-    id: 'zcode',
-    name: 'ZCode',
-    kind: 'lobe',
-    icon: 'ZAI',
-    tipKey:
-      'Open Settings → Custom Model / API Provider, paste the Base URL and API Key above, then pick a model to start.',
-  },
-  {
-    id: 'qoder',
-    name: 'Qoder',
-    kind: 'lobe',
-    icon: 'Qoder.Color',
-    tipKey:
-      'Open Settings → Custom Model / API Provider, paste the Base URL and API Key above, then pick a model to start.',
-  },
+const APP_GUIDE_TILES = [
+  { name: 'CC Switch', src: '/cc-switch-icon.png' },
+  { name: 'Magpie', src: '/magpie-icon.svg' },
+  { name: 'Claude Code', icon: 'ClaudeCode.Color' },
+  { name: 'Codex', icon: 'Codex.Color' },
+  { name: 'WorkBuddy', icon: 'CodeBuddy.Color' },
+  { name: '豆包工作', icon: 'Doubao.Color' },
+  { name: 'ZCode', icon: 'ZAI' },
+  { name: 'Qoder', icon: 'Qoder.Color' },
 ] as const
 
+type AppName = (typeof APP_GUIDE_TILES)[number]['name']
+
 export interface ConsoleOnboardingGuideProps {
-  remainQuota: number
-  balanceReady: boolean
-  hasActiveKey: boolean
-  hasFirstRequest: boolean
+  balance?: number
+  currentStep: number
+  completedSteps: {
+    balance: boolean
+    apiKey: boolean
+    firstRequest: boolean
+  }
+  keysStatus: QueryStatus
+  onRetryKeys: () => void
+  onCreateKey: () => void
   keyId?: number
   keyName: string
-  keyCount?: number
-  keyGroup?: string
-  keyUnlimitedQuota?: boolean
-  keyRemainQuota?: number
-  keyModelLimitCount?: number
   displayKey: string
   apiBaseUrl: string
+  supportedModels: ReadonlyMap<string, string>
   modelStatus?: string
   developerCurlPreview: ReactNode
 }
 
-export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
+function CopyActiveKey(props: { keyId: number }) {
   const { t } = useTranslation()
-  const appGuideHeadingId = useId()
-  const [selectedAppId, setSelectedAppId] = useState<string>(
-    APP_GUIDE_TILES[0].id
-  )
-  const [copyingKey, setCopyingKey] = useState(false)
-  const [copiedField, setCopiedField] = useState<'url' | 'key' | null>(null)
-  const [devCurlOpen, setDevCurlOpen] = useState(false)
-  const { copyToClipboard } = useCopyToClipboard({ notify: false })
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const [copying, setCopying] = useState(false)
+  const { copyToClipboard, copiedText } = useCopyToClipboard()
+  const inFlight = useRef(false)
 
-  const selectedApp =
-    APP_GUIDE_TILES.find((item) => item.id === selectedAppId) ??
-    APP_GUIDE_TILES[0]
-
-  const markCopied = (field: 'url' | 'key') => {
-    setCopiedField(field)
-    window.setTimeout(() => {
-      setCopiedField((current) => (current === field ? null : current))
-    }, 1800)
-  }
-
-  const handleCopyBaseUrl = async () => {
-    const copied = await copyToClipboard(props.apiBaseUrl)
-    if (copied) {
-      markCopied('url')
-      toast.success(t('Copied to clipboard'))
-    } else {
-      toast.error(t('Failed to copy to clipboard'))
+  useEffect(() => {
+    return () => {
+      inFlight.current = false
     }
-  }
+  }, [])
 
-  const handleCopyApiKey = async () => {
-    if (!props.keyId || copyingKey) return
-    setCopyingKey(true)
+  const handleCopy = async () => {
+    if (copying || inFlight.current || !userId) return
+    inFlight.current = true
+    setCopying(true)
     try {
-      const result = await fetchTokenKey(props.keyId)
-      const key = result.success && result.data?.key ? result.data.key : ''
-      if (!key) {
-        handleServerError(result, t('Failed to copy to clipboard'))
+      const key = await resolveApiKeyValue(props.keyId)
+      if (
+        !inFlight.current ||
+        useAuthStore.getState().auth.user?.id !== userId
+      ) {
         return
       }
-      const copied = await copyToClipboard(`sk-${key}`)
-      if (copied) {
-        markCopied('key')
-        toast.success(t('Copied to clipboard'))
-      } else {
-        toast.error(t('Failed to copy to clipboard'))
-      }
+      await copyToClipboard(key)
     } catch (error) {
-      handleServerError(error, t('Failed to copy to clipboard'))
+      if (
+        inFlight.current &&
+        useAuthStore.getState().auth.user?.id === userId
+      ) {
+        handleServerError(error, t('Failed to copy to clipboard'))
+      }
     } finally {
-      setCopyingKey(false)
+      if (inFlight.current) {
+        inFlight.current = false
+        setCopying(false)
+      }
     }
   }
 
   return (
-    <div className='console-onboarding-wrap'>
-      <div className='console-onboarding-board'>
-        <section className='console-onboarding-step'>
-          <div className='console-onboarding-step-head'>
-            <span
-              className={cn(
-                'onboarding-step-num tabular-nums',
-                props.balanceReady && 'is-done'
-              )}
-            >
-              {props.balanceReady ? <Check className='size-3.5' /> : 1}
-            </span>
-            <h3 className='console-onboarding-step-title'>
-              {t('Prepare account balance')}
-            </h3>
-            <span
-              className={cn(
-                'console-onboarding-status',
-                props.balanceReady && 'is-done'
-              )}
-            >
-              {props.balanceReady ? t('Ready') : t('Step 1')}
-            </span>
-          </div>
+    <Button
+      type='button'
+      variant='outline'
+      size='sm'
+      className='el-btn el-btn-sm el-btn-white'
+      aria-label={copiedText ? t('Copied') : t('Copy API key')}
+      disabled={copying}
+      onClick={handleCopy}
+    >
+      {copiedText ? <Check aria-hidden='true' /> : <Copy aria-hidden='true' />}
+      <span>{t('Copy')}</span>
+    </Button>
+  )
+}
 
-          <div className='console-onboarding-step-body'>
-            <div className='console-onboarding-balance-block'>
-              <span className='console-onboarding-balance-label'>
-                {t('Available balance')}
+function AppInstructions(props: { app: AppName; client: DesktopClient }) {
+  const { t } = useTranslation()
+  switch (props.app) {
+    case 'CC Switch':
+      return t(
+        'Open CC Switch, select {{client}} and add a provider. Paste the address into {{field}} and the key into API Key.',
+        {
+          client: props.client.label,
+          field: props.client.id === 'codex' ? 'base_url' : 'Base URL',
+        }
+      )
+    case 'Magpie':
+      return t(
+        'In Magpie, go to Settings → Model Providers → Add Provider. Paste the address into Base URL and the key into API Key.'
+      )
+    case 'Claude Code':
+      return t(
+        'In CC Switch, add a Claude Code provider. For manual setup, set ANTHROPIC_BASE_URL to the address and ANTHROPIC_AUTH_TOKEN to the key.'
+      )
+    case 'Codex':
+      return t(
+        'In CC Switch, add a Codex provider. Paste the address into base_url and the key into API Key. The address already includes /v1.'
+      )
+    default:
+      return t(
+        'Open {{app}} settings and find Custom Model or API Provider. Paste the address into Base URL and the key into API Key.',
+        { app: props.app }
+      )
+  }
+}
+
+export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
+  const { t } = useTranslation()
+  const addressLabel = useId()
+  const keyLabel = useId()
+  const [selectedApp, setSelectedApp] = useState<AppName | 'curl'>(
+    APP_GUIDE_TILES[0].name
+  )
+  const [preferredClient, setPreferredClient] =
+    useState<DesktopClient['id']>('claude')
+  const clients = CC_SWITCH_CLIENTS.filter((entry) =>
+    props.supportedModels.has(entry.endpoint)
+  )
+  const client =
+    clients.find((entry) => entry.id === preferredClient) ??
+    clients[0] ??
+    CC_SWITCH_CLIENTS[0]
+  const desktopImport = selectedApp === 'CC Switch' || selectedApp === 'Magpie'
+  const versioned =
+    selectedApp === 'Codex' ||
+    selectedApp === 'Magpie' ||
+    (selectedApp === 'CC Switch' && client.id === 'codex')
+  const address = versioned ? `${props.apiBaseUrl}/v1` : props.apiBaseUrl
+  const activeKeyId = props.keysStatus === 'success' ? props.keyId : undefined
+  let keyInstruction = t(
+    'An API key is your app’s password. Name it, choose smart routing or a billing group if prompted, then click Save changes.'
+  )
+  if (activeKeyId) {
+    keyInstruction = t(
+      'Your key is ready. Import it into your app or copy it in step 3. Keep it private.'
+    )
+  } else if (props.keysStatus === 'pending') {
+    keyInstruction = t('Loading')
+  } else if (props.keysStatus === 'error') {
+    keyInstruction = t('Failed to load API keys')
+  }
+
+  return (
+    <>
+      <ol className='grid grid-cols-1 gap-3 @min-[630px]/overview-main:grid-cols-3'>
+        <li
+          className='mr-card-paper setup-step-card'
+          aria-current={props.currentStep === 1 ? 'step' : undefined}
+          data-complete={props.completedSteps.balance}
+        >
+          <h3 className='onboarding-card-title'>
+            <span className='onboarding-step-num' aria-hidden='true'>
+              1
+            </span>
+            {t('Check your balance')}
+          </h3>
+          <p className='setup-step-desc'>
+            {props.balance !== undefined && props.balance > 0
+              ? t(
+                  'You have a balance, so you can skip this step. Paid models charge by usage.'
+                )
+              : t(
+                  'Paid models use your balance. Top up your wallet before using them.'
+                )}
+          </p>
+          <span className='setup-balance tabular-nums'>
+            {props.balance === undefined ? '—' : formatQuota(props.balance)}
+          </span>
+          <div className='setup-step-actions'>
+            <Link
+              to='/wallet'
+              className={cn(
+                'el-btn el-btn-md',
+                props.currentStep === 1 ? 'el-btn-primary' : 'el-btn-white'
+              )}
+            >
+              <Wallet className='size-4' aria-hidden='true' />
+              {t('Online top-up')}
+            </Link>
+            <Link to='/pricing' className='setup-guide-link'>
+              {t('Browse models & pricing')}
+              <ArrowUpRight aria-hidden='true' />
+            </Link>
+          </div>
+        </li>
+        <li
+          className='mr-card-paper setup-step-card'
+          aria-current={props.currentStep === 2 ? 'step' : undefined}
+          data-complete={props.completedSteps.apiKey}
+        >
+          <h3 className='onboarding-card-title'>
+            <span className='onboarding-step-num' aria-hidden='true'>
+              2
+            </span>
+            {t('Prepare your API key')}
+          </h3>
+          <p className='setup-step-desc' role='status'>
+            {keyInstruction}
+          </p>
+          {activeKeyId && (
+            <div className='flex items-center gap-2'>
+              <span className='shrink-0'>{t('Current key')}</span>
+              <span className='truncate font-medium' title={props.keyName}>
+                {props.keyName}
               </span>
-              <strong className='console-onboarding-balance-val tabular-nums'>
-                {formatQuota(props.remainQuota)}
-              </strong>
-              <p className='console-onboarding-step-note'>
-                {t(
-                  'Top up on demand (¥1 = $1 credit, never expires). A few yuan is enough to get started.'
-                )}
-              </p>
             </div>
-
-            <div className='console-onboarding-stack-actions'>
-              <Link
-                to='/wallet'
-                className='el-btn el-btn-md el-btn-primary console-onboarding-btn-full'
-              >
-                <Wallet className='size-4' aria-hidden='true' />
-                <span>{t('Online top-up')}</span>
+          )}
+          <div className='setup-step-actions'>
+            {activeKeyId && (
+              <Link to='/keys' className='el-btn el-btn-md el-btn-white'>
+                {t('Manage Keys')}
               </Link>
-              <Link
-                to='/pricing'
-                className='el-btn el-btn-md el-btn-white console-onboarding-btn-full'
-              >
-                <span>{t('Browse models & pricing')}</span>
-              </Link>
-            </div>
-          </div>
-        </section>
-
-        <section className='console-onboarding-step console-onboarding-step-keys'>
-          <div className='console-onboarding-step-head'>
-            <span
-              className={cn(
-                'onboarding-step-num tabular-nums',
-                props.hasActiveKey && 'is-done'
-              )}
-            >
-              {props.hasActiveKey ? <Check className='size-3.5' /> : 2}
-            </span>
-            <h3 className='console-onboarding-step-title'>
-              {t('Create & manage API keys')}
-            </h3>
-            <span
-              className={cn(
-                'console-onboarding-status',
-                props.hasActiveKey && 'is-done'
-              )}
-            >
-              {props.hasActiveKey ? t('Ready') : t('Step 2')}
-            </span>
-          </div>
-
-          <div className='console-onboarding-step-body'>
-            <div className='console-onboarding-key-summary'>
-              <div className='console-onboarding-key-summary-top'>
-                <span className='console-onboarding-key-summary-label'>
-                  <span
-                    className={cn(
-                      'console-onboarding-key-dot',
-                      props.hasActiveKey && 'is-active'
-                    )}
-                    aria-hidden='true'
-                  />
-                  {props.hasActiveKey
-                    ? t('Active API key')
-                    : t('No active API key yet')}
-                </span>
-                {typeof props.keyCount === 'number' && props.keyCount > 0 && (
-                  <span className='console-onboarding-key-count tabular-nums'>
-                    {t('{{count}} keys total', { count: props.keyCount })}
-                  </span>
+            )}
+            {props.keysStatus === 'success' && !activeKeyId && (
+              <Button
+                type='button'
+                aria-haspopup='dialog'
+                onClick={props.onCreateKey}
+                className={cn(
+                  'el-btn el-btn-md',
+                  props.currentStep === 2 ? 'el-btn-primary' : 'el-btn-white'
                 )}
-              </div>
-              {props.hasActiveKey ? (
-                <>
-                  <div className='console-onboarding-key-summary-val'>
-                    <strong className='console-onboarding-key-name'>
-                      {props.keyName}
-                    </strong>
-                    <span className='console-onboarding-key-mask'>
-                      {props.displayKey}
-                    </span>
-                  </div>
-                  <div className='console-onboarding-key-facts tabular-nums'>
-                    <span className='console-onboarding-key-fact'>
-                      <span>{t('Quota')}</span>
-                      <strong>
-                        {props.keyUnlimitedQuota !== false
-                          ? t('Unlimited')
-                          : formatQuota(props.keyRemainQuota ?? 0)}
-                      </strong>
-                    </span>
-                    <span className='console-onboarding-key-fact'>
-                      <span>{t('Models')}</span>
-                      <strong>
-                        {props.keyModelLimitCount != null
-                          ? t('{{count}} models', {
-                              count: props.keyModelLimitCount,
-                            })
-                          : t('All models')}
-                      </strong>
-                    </span>
-                    {props.keyGroup && (
-                      <span className='console-onboarding-key-fact'>
-                        <span>{t('Group')}</span>
-                        <strong>{props.keyGroup}</strong>
-                      </span>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <p className='console-onboarding-step-note'>
-                  {t(
-                    'Create one key to unlock all major models, then copy it in step 3.'
-                  )}
+              >
+                <Plus className='size-4' aria-hidden='true' />
+                <span>{t('Create API Key')}</span>
+              </Button>
+            )}
+            {props.keysStatus === 'error' && (
+              <Button variant='outline' size='sm' onClick={props.onRetryKeys}>
+                {t('Retry')}
+              </Button>
+            )}
+          </div>
+        </li>
+        <li
+          className='mr-card-paper setup-step-card'
+          aria-current={props.currentStep === 3 ? 'step' : undefined}
+          data-complete={props.completedSteps.firstRequest}
+        >
+          <h3 className='onboarding-card-title'>
+            <span className='onboarding-step-num' aria-hidden='true'>
+              3
+            </span>
+            {t('Connect your AI apps')}
+          </h3>
+          <p className='setup-step-desc'>
+            {t('Choose an app below to import or copy these two fields.')}
+          </p>
+          <div
+            className='setup-credential grid items-center'
+            role='group'
+            aria-labelledby={addressLabel}
+          >
+            <div className='min-w-0'>
+              <span id={addressLabel}>{t('API address (Base URL)')}</span>
+              <Textarea
+                readOnly
+                rows={1}
+                className='resize-none wrap-anywhere'
+                aria-label={t('API Base URL')}
+                title={address}
+                value={address}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </div>
+            <CopyButton
+              value={address}
+              aria-label={t('Copy URL')}
+              variant='outline'
+              size='sm'
+              className='el-btn el-btn-sm el-btn-white'
+            >
+              <span>{t('Copy')}</span>
+            </CopyButton>
+          </div>
+          <div
+            className='setup-credential grid items-center'
+            role='group'
+            aria-labelledby={keyLabel}
+          >
+            <div className='min-w-0'>
+              <span id={keyLabel}>{t('Secret key (API Key)')}</span>
+              {activeKeyId && (
+                <Input
+                  readOnly
+                  aria-label={t('Active API key')}
+                  value={props.displayKey}
+                />
+              )}
+              {!activeKeyId && props.keysStatus === 'success' && (
+                <p className='setup-step-desc'>
+                  {props.completedSteps.apiKey
+                    ? t('No API key yet')
+                    : t('Complete step 2 to copy your key here.')}
                 </p>
               )}
             </div>
-
-            <p className='console-onboarding-step-note'>
-              {t(
-                'One key works across all enabled models. Create separate keys per app to track usage and isolate quotas.'
-              )}
-            </p>
-
-            <div className='console-onboarding-inline-actions'>
-              <Link
-                to='/keys'
-                search={{ action: 'create' }}
-                className='el-btn el-btn-md el-btn-primary'
-              >
-                <Plus className='size-3.5' aria-hidden='true' />
-                <span>{t('Create API Key')}</span>
-              </Link>
-              <Link to='/keys' className='el-btn el-btn-md el-btn-white'>
-                <KeyRound className='size-3.5' aria-hidden='true' />
-                <span>{t('Manage Keys')}</span>
-              </Link>
-            </div>
-          </div>
-        </section>
-
-        <section className='console-onboarding-step console-onboarding-step-connect'>
-          <div className='console-onboarding-step-head'>
-            <span
-              className={cn(
-                'onboarding-step-num tabular-nums',
-                props.hasFirstRequest && 'is-done'
-              )}
-            >
-              {props.hasFirstRequest ? <Check className='size-3.5' /> : 3}
-            </span>
-            <h3 className='console-onboarding-step-title'>
-              {t('Paste into an app & start')}
-            </h3>
-            <span
-              className={cn(
-                'console-onboarding-status',
-                props.hasFirstRequest && 'is-done'
-              )}
-            >
-              {props.hasFirstRequest ? t('Connected') : t('Step 3')}
-            </span>
-          </div>
-
-          <div className='console-onboarding-step-body'>
-            <div className='console-onboarding-credentials'>
-              <div className='console-onboarding-cred-row'>
-                <div className='console-onboarding-cred-main'>
-                  <div className='console-onboarding-cred-meta'>
-                    <span className='console-onboarding-cred-label'>
-                      {t('Base URL')}
-                    </span>
-                    <span className='console-onboarding-cred-hint'>
-                      {t('No /v1 needed')}
-                    </span>
-                  </div>
-                  <input
-                    type='text'
-                    readOnly
-                    aria-label={t('API Base URL')}
-                    value={props.apiBaseUrl}
-                    onFocus={(event) => event.currentTarget.select()}
-                    className='console-onboarding-cred-value'
-                  />
-                </div>
-                <button
-                  type='button'
-                  className='console-onboarding-copy-btn'
-                  onClick={handleCopyBaseUrl}
-                >
-                  {copiedField === 'url' ? (
-                    <Check className='size-3.5' aria-hidden='true' />
-                  ) : (
-                    <Copy className='size-3.5' aria-hidden='true' />
-                  )}
-                  <span>
-                    {copiedField === 'url' ? t('Copied') : t('Copy URL')}
-                  </span>
-                </button>
-              </div>
-
-              <div className='console-onboarding-cred-row'>
-                <div className='console-onboarding-cred-main'>
-                  <div className='console-onboarding-cred-meta'>
-                    <span className='console-onboarding-cred-label'>
-                      {t('API Key')}
-                    </span>
-                    {props.hasActiveKey && (
-                      <span className='console-onboarding-cred-keytag'>
-                        {props.keyName}
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    type='text'
-                    readOnly
-                    aria-label={t('Active API key')}
-                    value={
-                      props.hasActiveKey
-                        ? props.displayKey
-                        : t('Create in step 2 first')
-                    }
-                    className='console-onboarding-cred-value'
-                  />
-                </div>
-                {props.hasActiveKey && props.keyId ? (
-                  <button
-                    type='button'
-                    className='console-onboarding-copy-btn'
-                    disabled={copyingKey}
-                    onClick={handleCopyApiKey}
-                  >
-                    {copiedField === 'key' ? (
-                      <Check className='size-3.5' aria-hidden='true' />
-                    ) : (
-                      <Copy className='size-3.5' aria-hidden='true' />
-                    )}
-                    <span>
-                      {copiedField === 'key' ? t('Copied') : t('Copy API key')}
-                    </span>
-                  </button>
-                ) : (
-                  <Link
-                    to='/keys'
-                    search={{ action: 'create' }}
-                    className='console-onboarding-copy-btn'
-                  >
-                    <Plus className='size-3.5' aria-hidden='true' />
-                    {t('Create')}
-                  </Link>
-                )}
-              </div>
-            </div>
-
-            <div className='console-onboarding-inline-actions'>
-              <Link
-                to='/playground'
-                className='el-btn el-btn-md el-btn-primary'
-              >
-                <Sparkles className='size-3.5' aria-hidden='true' />
-                <span>{t('Try in Playground')}</span>
-              </Link>
-              <Link to='/docs' className='el-btn el-btn-md el-btn-white'>
-                <BookOpen className='size-3.5' aria-hidden='true' />
-                <span>{t('Setup guide')}</span>
-              </Link>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <section
-        className='console-onboarding-app-panel'
-        aria-labelledby={appGuideHeadingId}
-      >
-        <div className='console-onboarding-app-panel-head'>
-          <span id={appGuideHeadingId} className='console-onboarding-sublabel'>
-            {t('Pick your AI app and paste the two fields above')}
-          </span>
-        </div>
-
-        <div
-          className='console-onboarding-apps'
-          role='group'
-          aria-label={t('Choose an AI app to see setup steps')}
-        >
-          {APP_GUIDE_TILES.map((app) => {
-            const selected = app.id === selectedApp.id
-            return (
-              <button
-                key={app.id}
-                type='button'
-                aria-pressed={selected}
-                className={cn(
-                  'console-onboarding-app-chip',
-                  selected && 'is-selected'
-                )}
-                onClick={() => setSelectedAppId(app.id)}
-              >
-                <span
-                  className='console-onboarding-app-icon'
-                  aria-hidden='true'
-                >
-                  {app.kind === 'lobe' ? (
-                    getLobeIcon(app.icon, 16)
-                  ) : (
-                    <img
-                      src={app.src}
-                      alt=''
-                      width={16}
-                      height={16}
-                      className='console-onboarding-app-asset'
-                    />
-                  )}
-                </span>
-                <span className='console-onboarding-app-name'>{app.name}</span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className='console-onboarding-app-guide'>
-          <span className='console-onboarding-app-tip-name'>
-            <span className='console-onboarding-app-icon' aria-hidden='true'>
-              {selectedApp.kind === 'lobe' ? (
-                getLobeIcon(selectedApp.icon, 14)
-              ) : (
-                <img
-                  src={selectedApp.src}
-                  alt=''
-                  width={14}
-                  height={14}
-                  className='console-onboarding-app-asset is-sm'
-                />
-              )}
-            </span>
-            <span>{selectedApp.name}</span>
-          </span>
-          <p className='console-onboarding-app-tip'>{t(selectedApp.tipKey)}</p>
-        </div>
-      </section>
-
-      <div className='console-onboarding-dev-bar'>
-        <button
-          type='button'
-          className='console-onboarding-dev-toggle'
-          aria-expanded={devCurlOpen}
-          onClick={() => setDevCurlOpen((open) => !open)}
-        >
-          <Terminal className='size-3.5' aria-hidden='true' />
-          <span>{t('Developer cURL example')}</span>
-          <ChevronDown
-            className={cn(
-              'size-3.5 transition-transform duration-150',
-              devCurlOpen && 'rotate-180'
+            {activeKeyId && (
+              <CopyActiveKey key={activeKeyId} keyId={activeKeyId} />
             )}
-            aria-hidden='true'
-          />
-        </button>
-        {props.modelStatus && (
-          <span className='text-muted-foreground text-xs' role='status'>
-            {props.modelStatus}
-          </span>
-        )}
+          </div>
+        </li>
+      </ol>
+      <div className='mt-4 flex flex-wrap items-center justify-between gap-2'>
+        <h3 className='setup-guide-title'>
+          {t('Choose the app you want to connect')}
+        </h3>
+        <div className='flex items-center gap-4'>
+          <Link to='/docs' className='setup-guide-link'>
+            {t('Docs')}
+            <ArrowUpRight aria-hidden='true' />
+          </Link>
+          <Link to='/playground' className='setup-guide-link'>
+            {t('Try online')}
+            <ArrowUpRight aria-hidden='true' />
+          </Link>
+        </div>
       </div>
-
-      {devCurlOpen && (
-        <div className='console-onboarding-dev-body'>
-          {props.developerCurlPreview}
+      <div
+        className='setup-apps'
+        role='group'
+        aria-label={t('Choose an AI app to see setup steps')}
+      >
+        {APP_GUIDE_TILES.map((app) => (
+          <Button
+            key={app.name}
+            size='sm'
+            variant='ghost'
+            aria-pressed={selectedApp === app.name}
+            onClick={() => setSelectedApp(app.name)}
+          >
+            <span aria-hidden='true'>
+              {'icon' in app ? (
+                getLobeIcon(app.icon, 16)
+              ) : (
+                <img src={app.src} alt='' width={16} height={16} />
+              )}
+            </span>
+            {app.name}
+          </Button>
+        ))}
+        <Button
+          size='sm'
+          variant='ghost'
+          aria-label={t('Developer cURL example')}
+          aria-pressed={selectedApp === 'curl'}
+          onClick={() => setSelectedApp('curl')}
+        >
+          <Terminal aria-hidden='true' />
+          <span>cURL</span>
+        </Button>
+      </div>
+      {selectedApp === 'curl' ? (
+        props.developerCurlPreview
+      ) : (
+        <div className='setup-app-instructions'>
+          {desktopImport && (
+            <DesktopAppImport
+              key={`${selectedApp}:${activeKeyId}:${props.apiBaseUrl}`}
+              app={selectedApp}
+              client={client.id}
+              onClientChange={setPreferredClient}
+              apiBaseUrl={props.apiBaseUrl}
+              keyId={activeKeyId}
+              keyName={props.keyName}
+              displayKey={props.displayKey}
+              supportedModels={props.supportedModels}
+              modelStatus={props.modelStatus}
+            />
+          )}
+          <div className='setup-step-desc' aria-live='polite'>
+            <p>
+              <AppInstructions app={selectedApp} client={client} />
+            </p>
+            <p>
+              {selectedApp === 'CC Switch'
+                ? t(
+                    'Save and enable the provider in CC Switch, then send “Hello” in {{client}}. A reply means the connection works.',
+                    { client: client.label }
+                  )
+                : t(
+                    'Save your settings, choose a model in {{app}} and send “Hello”. A reply means the connection works.',
+                    { app: selectedApp }
+                  )}
+            </p>
+            {!desktopImport && props.modelStatus && (
+              <p role='status'>{props.modelStatus}</p>
+            )}
+          </div>
         </div>
       )}
-    </div>
+    </>
   )
 }

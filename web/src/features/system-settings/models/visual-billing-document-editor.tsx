@@ -160,9 +160,7 @@ function PricingTierFields(
         currency={props.currency}
         billingUnit={node.billingUnit}
         fixedPrice={node.fixedPrice}
-        onBillingModeChange={(mode) =>
-          props.onBillingModeChange?.(node, mode)
-        }
+        onBillingModeChange={(mode) => props.onBillingModeChange?.(node, mode)}
         onFixedPriceChange={(fixedPrice) =>
           props.onChange({ ...node, fixedPrice })
         }
@@ -281,7 +279,7 @@ function PricingRuleCard(
           aria-label={t('Pricing tier {{name}}', { name })}
         />
       }
-      className='bg-background min-w-0 overflow-hidden rounded-xl border data-open:border-blue-300 dark:data-open:border-blue-800'
+      className='bg-background data-open:border-info/60 min-w-0 overflow-hidden rounded-(--rounded-card-sm) border'
     >
       <div className='flex items-start gap-1 p-3'>
         <CollapsibleTrigger

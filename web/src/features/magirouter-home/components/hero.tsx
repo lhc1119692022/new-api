@@ -458,11 +458,12 @@ export function Hero(props: HeroProps) {
               id='showcase-stage-panel'
               role='tabpanel'
               aria-labelledby={`showcase-tab-${activeCapability}`}
+              data-media={mediaKind}
               className={`showcase-card showcase-stage showcase-stage-${activeCapability}`}
             >
               <div className='showcase-media-layer' aria-hidden='true'>
                 {mediaBackdrop}
-                <div className='showcase-scrim' />
+                {mediaKind && <div className='showcase-scrim' />}
               </div>
 
               <div key={activeCapability} className='showcase-overlay-content'>
@@ -476,7 +477,7 @@ export function Hero(props: HeroProps) {
                       key={item.name}
                       to='/playground'
                       search={{ mode: item.mode, model: item.name }}
-                      className='showcase-model-btn'
+                      className='el-btn-white showcase-model-btn'
                     >
                       {item.iconKey && (
                         <span className='showcase-model-btn-icon'>

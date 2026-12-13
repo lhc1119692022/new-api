@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { Loader2, AlertCircle } from 'lucide-react'
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -30,17 +30,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
-import { sortGroupNamesByOrder } from '@/lib/group-order'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import {
-  getTagModels,
-  editTagChannels,
-  getAllModels,
-  getGroups,
-} from '../../api'
+import { getTagModels, editTagChannels, getAllModels } from '../../api'
+import { useChannelGroupOptions } from '../../hooks/use-channel-group-options'
 import { channelsQueryKeys } from '../../lib'
 import type { TagOperationParams } from '../../types'
 import { useChannels } from '../channels-provider'
@@ -67,24 +61,7 @@ export function TagBatchEditDialog({
   const [modelMapping, setModelMapping] = useState('')
   const [groups, setGroups] = useState<string[]>([])
 
-  // Fetch available groups
-  const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
-    queryKey: ['groups', 'billing'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-  })
-  const configuredGroupOrder = useConfiguredGroupOrder()
-
-  // Transform groups to multi-select options
-  const groupOptions = useMemo(() => {
-    if (!groupsData?.data) return []
-    const allGroups = new Set([...groupsData.data, ...groups])
-    return sortGroupNamesByOrder([...allGroups], configuredGroupOrder).map(
-      (group) => ({
-        value: group,
-        label: group,
-      })
-    )
-  }, [groupsData, groups, configuredGroupOrder])
+  const { groupOptions, isLoadingGroups } = useChannelGroupOptions(open, groups)
 
   useEffect(() => {
     if (open && currentTag) {

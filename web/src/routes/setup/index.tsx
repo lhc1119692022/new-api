@@ -31,7 +31,7 @@ export const Route = createFileRoute('/setup/')({
       return null
     })
 
-    if (status?.success && status.data?.status) {
+    if (status?.success === true && status.data?.status === true) {
       throw redirect({ to: '/' })
     }
   },

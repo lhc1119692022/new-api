@@ -21,6 +21,7 @@ import { PieChart } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { getChartSeriesColor } from '@/lib/colors'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
@@ -58,23 +59,6 @@ const VENDOR_COLOURS: Record<string, string> = {
   Others: '#94a3b8',
 }
 
-const FALLBACK_PALETTE = [
-  '#FA5428',
-  '#267BFF',
-  '#00B578',
-  '#F59E0B',
-  '#06B6D4',
-  '#F43F5E',
-  '#22C55E',
-  '#38BDF8',
-  '#FB923C',
-  '#14B8A6',
-  '#EAB308',
-  '#60A5FA',
-  '#FB7185',
-  '#334155',
-]
-
 function buildVendorColourMap(names: string[]): Record<string, string> {
   const result: Record<string, string> = {}
   let fallbackIdx = 0
@@ -82,7 +66,7 @@ function buildVendorColourMap(names: string[]): Record<string, string> {
     if (VENDOR_COLOURS[name]) {
       result[name] = VENDOR_COLOURS[name]
     } else {
-      result[name] = FALLBACK_PALETTE[fallbackIdx % FALLBACK_PALETTE.length]
+      result[name] = getChartSeriesColor(fallbackIdx)
       fallbackIdx += 1
     }
   }
@@ -214,7 +198,7 @@ export function MarketShareSection(props: MarketShareSectionProps) {
   const right = visible.slice(half)
 
   return (
-    <section className='bg-card overflow-hidden rounded-lg border'>
+    <section className='mr-card-paper overflow-hidden border border-transparent'>
       {/* Chart block ----------------------------------------------------- */}
       <header className='px-5 py-4'>
         <h2 className='text-foreground inline-flex items-center gap-2 text-base font-semibold'>

@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
@@ -49,11 +50,7 @@ describe('non-streaming client disconnect markers', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    queryClient.setQueryData(
-      ['status'],
-      {},
-      { updatedAt: Date.now() + 60_000 }
-    )
+    queryClient.setQueryData(['status'], {}, { updatedAt: Date.now() + 60_000 })
     queryClients.push(queryClient)
 
     render(
@@ -147,11 +144,7 @@ describe('non-streaming client disconnect markers', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    queryClient.setQueryData(
-      ['status'],
-      {},
-      { updatedAt: Date.now() + 60_000 }
-    )
+    queryClient.setQueryData(['status'], {}, { updatedAt: Date.now() + 60_000 })
     queryClients.push(queryClient)
 
     render(
@@ -172,7 +165,9 @@ describe('non-streaming client disconnect markers', () => {
 
     expect(screen.getByText('Recovered Output')).toBeInTheDocument()
     expect(screen.getByText('img_req499')).toBeInTheDocument()
-    const downloadLink = await screen.findByRole('button', { name: /Download/i })
+    const downloadLink = await screen.findByRole('button', {
+      name: /Download/i,
+    })
     expect(downloadLink).toHaveAttribute('href', contentUrl)
     expect(screen.getByAltText('image-1')).toHaveAttribute('src', contentUrl)
   })

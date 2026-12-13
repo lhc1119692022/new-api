@@ -417,7 +417,10 @@ function extractLiteralText(
       return { text: node.value, isString: true }
     }
     if (typeof node.value === 'number') {
-      return { text: source.slice(node.start, node.end).trim(), isString: false }
+      return {
+        text: source.slice(node.start, node.end).trim(),
+        isString: false,
+      }
     }
     if (typeof node.value === 'boolean') {
       return { text: String(node.value), isString: false }
@@ -589,7 +592,12 @@ function tryParseLeafParamHeaderNode(
     node.right.kind === 'literal' &&
     node.right.value === ''
   ) {
-    return { source: 'header', path: target.path, mode: MATCH_EXISTS, value: '' }
+    return {
+      source: 'header',
+      path: target.path,
+      mode: MATCH_EXISTS,
+      value: '',
+    }
   }
 
   if (
@@ -622,7 +630,11 @@ function tryParseLeafParamHeaderNode(
   const numericMode = numericOpMap[node.operator]
   if (numericMode && target.source === 'param') {
     const literal = extractLiteralText(node.right, source)
-    if (!literal || literal.isString || !NUMERIC_LITERAL_REGEX.test(literal.text)) {
+    if (
+      !literal ||
+      literal.isString ||
+      !NUMERIC_LITERAL_REGEX.test(literal.text)
+    ) {
       return null
     }
     return {
@@ -1076,7 +1088,9 @@ export function normalizeCondition(
     : MATCH_EQ
   const supportsMultiValue = mode === MATCH_EQ || mode === MATCH_NE
   const values =
-    supportsMultiValue && Array.isArray(phCond?.values) && phCond.values.length > 0
+    supportsMultiValue &&
+    Array.isArray(phCond?.values) &&
+    phCond.values.length > 0
       ? phCond.values.map((item) => String(item))
       : undefined
   return {
@@ -1185,19 +1199,18 @@ function buildRequestConditionExpr(cond: RequestCondition): string {
         .join(' && ')
     }
     case MATCH_EQ:
-    default:
-      {
-        const values = getParamHeaderValues(normalized)
-        if (values.length === 0) {
-          return `${sourceExpr} == ${buildExprLiteral(normalized.source, normalized.mode, '')}`
-        }
-        return values
-          .map(
-            (item) =>
-              `${sourceExpr} == ${buildExprLiteral(normalized.source, normalized.mode, item)}`
-          )
-          .join(' || ')
+    default: {
+      const values = getParamHeaderValues(normalized)
+      if (values.length === 0) {
+        return `${sourceExpr} == ${buildExprLiteral(normalized.source, normalized.mode, '')}`
       }
+      return values
+        .map(
+          (item) =>
+            `${sourceExpr} == ${buildExprLiteral(normalized.source, normalized.mode, item)}`
+        )
+        .join(' || ')
+    }
   }
 }
 

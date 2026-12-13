@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { z } from 'zod'
+
 import { useAuthStore } from '@/stores/auth-store'
 
 import { MESSAGE_STATUS, STORAGE_KEYS } from '../../constants'
@@ -35,8 +37,77 @@ import {
   STORAGE_VERSION,
   messagesSchema,
   parameterEnabledSchema,
+  pendingImageSessionSchema,
+  pendingImageTaskSchema,
   playgroundConfigSchema,
 } from './storage-schema'
+
+export type PendingImageTask = z.infer<typeof pendingImageTaskSchema>
+
+export function imageTaskStorageKey(owner: number, session: string) {
+  return `playground.imageTask:${owner}:${session}`
+}
+
+export function listPendingImageTasks(
+  owner: number,
+  activeSession: string | null
+) {
+  const prefix = imageTaskStorageKey(owner, '')
+  const items: { key: string; model: string; keyId: number; taskId: string }[] =
+    []
+  try {
+    for (let index = 0; index < sessionStorage.length; index++) {
+      const key = sessionStorage.key(index)
+      if (!key?.startsWith(prefix)) continue
+      const session = key.slice(prefix.length)
+      if (session === activeSession) continue
+      try {
+        const parts = pendingImageSessionSchema.parse(JSON.parse(session))
+        const task = loadPendingImageTask(key)
+        if (task && JSON.stringify(parts) === session) {
+          items.push({
+            key,
+            model: parts[2],
+            keyId: parts[1],
+            taskId: task.taskId,
+          })
+        }
+      } catch {
+        // Skip an unreadable receipt without hiding other tasks in this tab.
+      }
+    }
+  } catch {
+    // Some browsers disable storage access entirely.
+  }
+  return items
+}
+
+// A page reload can interrupt polling after the server has already accepted the
+// task. Persist only the receipt and display metadata, scoped to this tab.
+export function loadPendingImageTask(
+  key: string | null
+): PendingImageTask | null {
+  if (!key) return null
+  try {
+    const saved = sessionStorage.getItem(key)
+    return saved ? pendingImageTaskSchema.parse(JSON.parse(saved)) : null
+  } catch {
+    return null
+  }
+}
+
+export function savePendingImageTask(
+  key: string | null,
+  task: PendingImageTask | null
+): void {
+  if (!key) return
+  try {
+    if (task) sessionStorage.setItem(key, JSON.stringify(task))
+    else sessionStorage.removeItem(key)
+  } catch {
+    // The in-memory receipt still supports recovery when storage is disabled.
+  }
+}
 
 type StoredEnvelope<T> = {
   version: number

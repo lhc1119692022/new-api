@@ -86,11 +86,15 @@ func (s *mediaRelayTaskArtifactStore) Resolve(task *model.Task, artifactKey stri
 	if stored.ExpiresAt > 0 && time.Now().Unix() >= stored.ExpiresAt {
 		return nil, nil
 	}
+	publicURL := MediaDownloadURL(stored.ObjectKey)
+	if stored.PublicURL != publicURL {
+		publicURL = ""
+	}
 	return &StoredArtifactRef{
 		Backend:   stored.Backend,
 		Bucket:    stored.Bucket,
 		ObjectKey: stored.ObjectKey,
-		PublicURL: stored.PublicURL,
+		PublicURL: publicURL,
 		MimeType:  stored.MimeType,
 		Size:      stored.Size,
 		ExpiresAt: stored.ExpiresAt,
@@ -107,7 +111,7 @@ func (s *mediaRelayTaskArtifactStore) Persist(
 	if !cfg.IsReady() {
 		return nil, ErrTaskArtifactStoreDisabled
 	}
-	if task == nil || strings.TrimSpace(task.TaskID) == "" || content == nil {
+	if task == nil || task.UserId <= 0 || strings.TrimSpace(task.TaskID) == "" || content == nil {
 		return nil, errors.New("invalid task artifact persistence input")
 	}
 
@@ -162,81 +166,52 @@ func (s *mediaRelayTaskArtifactStore) Persist(
 	now := time.Now()
 	dateKey, _ := operation_setting.MediaTrafficDayWindow(now)
 	objectKey := BuildTaskArtifactObjectKey(cfg.KeyPrefix, dateKey, task.TaskID, artifact.Key, mimeType)
-	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
-	publicURL, err := UploadMediaRelayObject(ctx, cfg, objectKey, mimeType, tmpFile, written, sha256Hex)
-	if err != nil {
+	object := &model.MediaRelayObject{
+		ObjectKey:   objectKey,
+		ContentType: mimeType,
+		FileName:    artifact.Key,
+		PublicURL:   MediaDownloadURL(objectKey),
+		ExpiresAt:   now.Add(time.Duration(cfg.RetentionDays) * 24 * time.Hour).Unix(),
+	}
+	if _, err := model.ReserveUserMediaDailyTraffic(task.UserId, written, now, object); err != nil {
 		return nil, err
 	}
+	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
+	if _, err := UploadMediaRelayObject(ctx, cfg, objectKey, mimeType, tmpFile, written, sha256Hex); err != nil {
+		_, abortErr := model.AbortUserMediaRelayObject(task.UserId, object.Id, time.Now())
+		return nil, errors.Join(err, abortErr)
+	}
+	if _, _, err := model.CompleteUserMediaRelayObject(task.UserId, object.Id, time.Now()); err != nil {
+		current, lookupErr := model.GetUserMediaRelayObject(task.UserId, object.Id)
+		if lookupErr != nil {
+			return nil, errors.Join(err, lookupErr)
+		}
+		if current.Status != model.MediaRelayObjectStatusReady {
+			deleteErr := DeleteMediaRelayObject(ctx, cfg, objectKey)
+			_, abortErr := model.AbortUserMediaRelayObject(task.UserId, object.Id, time.Now())
+			return nil, errors.Join(err, deleteErr, abortErr)
+		}
+	}
 
-	expiresAt := now.Add(time.Duration(cfg.RetentionDays) * 24 * time.Hour).Unix()
 	return &StoredArtifactRef{
 		Backend:   cfg.Provider,
 		Bucket:    cfg.Bucket,
 		ObjectKey: objectKey,
-		PublicURL: publicURL,
+		PublicURL: object.PublicURL,
 		MimeType:  mimeType,
 		Size:      written,
-		ExpiresAt: expiresAt,
+		ExpiresAt: object.ExpiresAt,
 	}, nil
 }
 
-func (s *mediaRelayTaskArtifactStore) Serve(c *gin.Context, _ *model.Task, ref *StoredArtifactRef) error {
-	cfg := operation_setting.GetMediaRelaySettingSnapshot()
-	if !cfg.IsReady() {
+func (s *mediaRelayTaskArtifactStore) Serve(c *gin.Context, task *model.Task, ref *StoredArtifactRef) error {
+	if !s.Enabled() {
 		return ErrTaskArtifactStoreDisabled
 	}
-	if c == nil || ref == nil || strings.TrimSpace(ref.ObjectKey) == "" {
+	if c == nil || task == nil || task.UserId <= 0 || ref == nil || strings.TrimSpace(ref.ObjectKey) == "" {
 		return errors.New("invalid stored artifact reference")
 	}
-
-	clientHeaders := map[string]string{}
-	for _, name := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
-		if val := strings.TrimSpace(c.Request.Header.Get(name)); val != "" {
-			clientHeaders[name] = val
-		}
-	}
-	req, err := BuildSignedMediaRelayObjectRequest(c.Request.Context(), cfg, c.Request.Method, ref.ObjectKey, clientHeaders)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 0}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK &&
-		resp.StatusCode != http.StatusPartialContent &&
-		resp.StatusCode != http.StatusNotModified &&
-		resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
-		return fmt.Errorf("object storage returned HTTP %d", resp.StatusCode)
-	}
-
-	dst := c.Writer.Header()
-	for _, headerName := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
-		if val := strings.TrimSpace(resp.Header.Get(headerName)); val != "" {
-			dst.Set(headerName, val)
-		}
-	}
-	if dst.Get("Content-Type") == "" && strings.TrimSpace(ref.MimeType) != "" {
-		dst.Set("Content-Type", ref.MimeType)
-	}
-	safeContentType := sanitizeServedArtifactContentType(dst.Get("Content-Type"))
-	dst.Set("Content-Type", safeContentType)
-	if safeContentType == "application/octet-stream" {
-		dst.Set("Content-Disposition", "attachment")
-	}
-	dst.Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	dst.Set("Referrer-Policy", "no-referrer")
-	dst.Set("X-Content-Type-Options", "nosniff")
-	dst.Set("Cache-Control", "private, max-age=3600")
-	c.Status(resp.StatusCode)
-	c.Writer.WriteHeaderNow()
-	if c.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified {
-		return nil
-	}
-	_, copyErr := io.Copy(c.Writer, resp.Body)
-	return copyErr
+	return ServeMediaDownload(c, task.UserId, ref.ObjectKey, ref.MimeType, ref.Size)
 }
 
 func sanitizeServedArtifactContentType(raw string) string {

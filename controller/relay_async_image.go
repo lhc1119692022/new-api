@@ -209,7 +209,11 @@ func serveOpenAIImageTaskArtifact(c *gin.Context, task *model.Task, artifactKey 
 			continue
 		}
 		if img.LocalFile != "" {
-			if serveErr := service.ServeLocalImageArtifact(c, img.LocalFile, img.MimeType); serveErr != nil {
+			if serveErr := service.ServeLocalImageArtifact(c, task.UserId, img.LocalFile, img.MimeType); serveErr != nil {
+				if c.Writer.Written() || errors.Is(serveErr, model.ErrMediaDailyTrafficExceeded) {
+					writeTaskMediaProxyError(c, serveErr)
+					return
+				}
 				if os.IsNotExist(serveErr) {
 					writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 					return
@@ -390,6 +394,17 @@ func RelayAsyncImage(c *gin.Context) {
 	relayInfo.RequestURLPath = stripAsyncQueryParam(relayInfo.RequestURLPath)
 	relayInfo.ForcePreConsume = true
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	now := time.Now()
+	service.ReconcileUserMediaUploads(c.Request.Context(), relayInfo.UserId, now)
+	mediaQuota, err := model.GetUserMediaTrafficQuota(relayInfo.UserId, now)
+	if err != nil {
+		newAPIError = types.NewErrorWithStatusCode(errors.New("failed to load media storage quota"), types.ErrorCodeQueryDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		return
+	}
+	if mediaQuota.StorageUsedBytes >= mediaQuota.StorageLimitBytes {
+		newAPIError = types.NewErrorWithStatusCode(model.ErrMediaStorageExceeded, types.ErrorCodeInvalidRequest, http.StatusTooManyRequests, types.ErrOptionWithSkipRetry())
+		return
+	}
 
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
@@ -629,6 +644,10 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			perfmetrics.RecordRelayResult(bgCtx.Request.Context(), relayInfo, nil)
 
 			result, extractErr := service.ExtractOpenAIImageArtifacts(task.TaskID, recorder.Body.Bytes())
+			if extractErr == nil && result != nil {
+				persistOpenAIImageTaskArtifacts(bgCtx.Request.Context(), task, result)
+				extractErr = service.RegisterLocalImageArtifacts(task.UserId, result)
+			}
 			if extractErr != nil || result == nil || len(result.Images) == 0 {
 				failMsg := "upstream returned no image data"
 				if extractErr != nil {
@@ -647,7 +666,6 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			if consumeLog, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](bgCtx, constant.ContextKeyConsumeLog); ok && consumeLog != nil {
 				task.Quota = consumeLog.Quota
 			}
-			persistOpenAIImageTaskArtifacts(bgCtx.Request.Context(), task, result)
 			task.SetData(result)
 			task.Status = model.TaskStatusSuccess
 			task.Progress = "100%"
@@ -739,32 +757,44 @@ func buildOpenAIImageArtifactURL(taskID, artifactKey string) (string, error) {
 	), nil
 }
 
-func downloadOpenAIImageAsBase64(ctx context.Context, rawURL string) (string, error) {
+func downloadOpenAIImage(ctx context.Context, rawURL string) ([]byte, error) {
 	if err := service.ValidateSSRFProtectedFetchURL(rawURL); err != nil {
-		return "", err
+		return nil, err
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, asyncImageDownloadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := service.GetSSRFProtectedHTTPClient().Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("upstream image download returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("upstream image download returned HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAsyncImageDownloadBytes+1))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(data) > maxAsyncImageDownloadBytes {
-		return "", errors.New("image exceeds maximum size")
+		return nil, errors.New("image exceeds maximum size")
 	}
-	return base64.StdEncoding.EncodeToString(data), nil
+	return data, nil
+}
+
+func reserveImageDownload(ctx *gin.Context, userID int, size int64, startedAt time.Time) bool {
+	if err := model.ReserveMediaDownload(userID, size, startedAt); err != nil {
+		if errors.Is(err, model.ErrMediaDailyTrafficExceeded) {
+			videoProxyError(ctx, http.StatusTooManyRequests, "media_daily_traffic_exceeded", "Daily media download limit exceeded")
+		} else {
+			videoProxyError(ctx, http.StatusInternalServerError, "server_error", "Failed to reserve media download quota")
+		}
+		return false
+	}
+	return true
 }
 
 // GetOpenAIImageTask returns the status and completed image payload for an
@@ -811,8 +841,31 @@ func GetOpenAIImageTask(c *gin.Context) {
 			videoProxyError(c, http.StatusInternalServerError, "server_error", "Image task result is unavailable")
 			return
 		}
-		wantsB64 := strings.EqualFold(strings.TrimSpace(c.Query("response_format")), "b64_json")
+		wantsB64 := c.Request.Method != http.MethodHead && strings.EqualFold(strings.TrimSpace(c.Query("response_format")), "b64_json")
 		artifactStore := service.GetTaskArtifactStore()
+		startedAt := time.Now()
+		var reserved, unstoredBytes int64
+		if wantsB64 {
+			for _, image := range result.Images {
+				if stored := task.PrivateData.StoredArtifacts[image.Key]; stored != nil {
+					if stored.Size <= 0 || stored.Size > maxAsyncImageDownloadBytes {
+						videoProxyError(c, http.StatusBadGateway, "upstream_error", "Failed to fetch generated image")
+						return
+					}
+					reserved += stored.Size
+				}
+			}
+			if reserved > 0 && !reserveImageDownload(c, task.UserId, reserved, startedAt) {
+				return
+			}
+			defer func() {
+				if reserved > 0 && (c.Writer.Status() != http.StatusOK || c.Writer.Size() <= 0) {
+					if err := model.RefundMediaDownload(task.UserId, reserved, startedAt); err != nil {
+						logger.LogError(c.Request.Context(), common.LogText("Failed to refund media download quota: %v", err))
+					}
+				}
+			}()
+		}
 		items := make([]gin.H, 0, len(result.Images))
 		for _, img := range result.Images {
 			entry := gin.H{}
@@ -822,26 +875,33 @@ func GetOpenAIImageTask(c *gin.Context) {
 			storedRef, _ := artifactStore.Resolve(task, img.Key)
 			if wantsB64 {
 				var encoded string
-				if storedRef != nil {
-					raw, _, readErr := service.ReadStoredTaskArtifactBytes(c.Request.Context(), storedRef, maxAsyncImageDownloadBytes)
-					if readErr == nil {
-						encoded = base64.StdEncoding.EncodeToString(raw)
+				if task.PrivateData.StoredArtifacts[img.Key] != nil {
+					if storedRef == nil {
+						videoProxyError(c, http.StatusGone, "artifact_expired", "Image artifact is no longer available")
+						return
 					}
-				}
-				if encoded == "" && img.LocalFile != "" {
+					raw, _, readErr := service.ReadStoredTaskArtifactBytes(c.Request.Context(), storedRef, maxAsyncImageDownloadBytes)
+					if readErr != nil || int64(len(raw)) != storedRef.Size {
+						videoProxyError(c, http.StatusBadGateway, "upstream_error", "Failed to fetch generated image")
+						return
+					}
+					encoded = base64.StdEncoding.EncodeToString(raw)
+				} else if img.LocalFile != "" {
 					raw, readErr := service.ReadLocalImageArtifact(img.LocalFile)
 					if readErr != nil {
 						videoProxyError(c, http.StatusGone, "artifact_expired", "Image artifact is no longer available")
 						return
 					}
+					unstoredBytes += int64(len(raw))
 					encoded = base64.StdEncoding.EncodeToString(raw)
-				} else if encoded == "" && img.URL != "" {
-					downloaded, dlErr := downloadOpenAIImageAsBase64(c.Request.Context(), img.URL)
+				} else if img.URL != "" {
+					downloaded, dlErr := downloadOpenAIImage(c.Request.Context(), img.URL)
 					if dlErr != nil {
 						videoProxyError(c, http.StatusBadGateway, "upstream_error", "Failed to fetch generated image")
 						return
 					}
-					encoded = downloaded
+					unstoredBytes += int64(len(downloaded))
+					encoded = base64.StdEncoding.EncodeToString(downloaded)
 				}
 				entry["b64_json"] = encoded
 			} else {
@@ -859,6 +919,12 @@ func GetOpenAIImageTask(c *gin.Context) {
 				entry["url"] = contentURL
 			}
 			items = append(items, entry)
+		}
+		if unstoredBytes > 0 {
+			if !reserveImageDownload(c, task.UserId, unstoredBytes, startedAt) {
+				return
+			}
+			reserved += unstoredBytes
 		}
 		response["created"] = result.Created
 		response["data"] = items

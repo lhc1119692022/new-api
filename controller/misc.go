@@ -239,16 +239,15 @@ func GetHomePageContent(c *gin.Context) {
 }
 
 func SendEmailVerification(c *gin.Context) {
-	email, err := service.ValidateAccountEmail(c.Query("email"))
+	if !passwordRegistrationAllowed(c) {
+		return
+	}
+	email, err := validateRegistrationEmail(c.Query("email"))
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
 
-	if model.IsEmailAlreadyTaken(email) {
-		common.ApiErrorT(c, "Email address is already in use")
-		return
-	}
 	code, err := common.GenerateNumericVerificationCode(6)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("failed to generate email verification code for %s: %s", email, err.Error()))
@@ -276,6 +275,17 @@ func SendEmailVerification(c *gin.Context) {
 	return
 }
 
+func passwordResetReturnPath(target string) string {
+	if len(target) > 2048 || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || strings.ContainsAny(target, "\\\r\n") {
+		return ""
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.IsAbs() || u.Host != "" || strings.ContainsAny(u.Path, "\\\r\n") || strings.HasPrefix(u.Path, "//") {
+		return ""
+	}
+	return target
+}
+
 func SendPasswordResetEmail(c *gin.Context) {
 	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
@@ -289,6 +299,9 @@ func SendPasswordResetEmail(c *gin.Context) {
 			common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 			baseAddress := requestBaseAddress(c)
 			link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", baseAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
+			if redirect := passwordResetReturnPath(c.Query("redirect")); redirect != "" {
+				link += "&redirect=" + url.QueryEscape(redirect)
+			}
 			lang := user.GetSetting().Language
 			if lang == "" {
 				lang = i18n.StatedLang(c)

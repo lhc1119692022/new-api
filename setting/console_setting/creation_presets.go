@@ -17,6 +17,7 @@ const MaxCreationPresetsBytes = 256 * 1024
 const MaxCreationPresets = 100
 
 var presetID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+var presetImageSize = regexp.MustCompile(`^([1-9][0-9]{0,4}x[1-9][0-9]{0,4}|auto|512px|(1|1\.5|2|3|4|8)[kK])$`)
 var ErrInvalidCreationPreset = errors.New("Invalid creation preset configuration.")
 
 type parameterRule func(any) bool
@@ -54,8 +55,28 @@ var creationParameters = map[string]map[string]parameterRule{
 		"presence_penalty":  numberParameter(-2, 2, false),
 		"seed":              numberParameter(0, 2147483647, true),
 	},
-	"image": {"imageTask": enumParameter("generate", "edit"), "imageSize": enumParameter("1024x1024", "1024x1536", "1536x1024"), "quality": enumParameter("auto", "low", "medium", "high"), "imageFormat": enumParameter("png", "jpeg", "webp"), "imageCount": func(value any) bool { return value == 1.0 || value == 2.0 || value == 4.0 }},
-	"video": {"videoTask": enumParameter("t2v", "i2v", "ref2v"), "resolution": enumParameter("480p", "720p", "1080p"), "aspectRatio": enumParameter("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"), "duration": numberParameter(4, 15, true), "nativeAudio": boolParameter, "cameraFixed": boolParameter},
+	"image": {
+		"imageTask": enumParameter("generate", "edit"),
+		"imageSize": func(value any) bool {
+			size, ok := value.(string)
+			return ok && presetImageSize.MatchString(size)
+		},
+		"aspectRatio": enumParameter("auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "2:1", "1:2", "19.5:9", "9:19.5", "20:9", "9:20", "21:9", "5:2", "4:5", "5:4", "1:4", "4:1", "1:8", "8:1"),
+		"quality":     enumParameter("auto", "low", "medium", "high", "xhigh", "max", "standard", "hd"),
+		"imageFormat": enumParameter("png", "jpeg", "webp", "gif", "svg"),
+		"imageCount":  numberParameter(1, 10, true),
+	},
+	"video": {
+		"videoTask":   enumParameter("t2v", "i2v", "ref2v"),
+		"resolution":  enumParameter("360p", "480p", "512p", "540p", "720p", "768p", "1080p", "2k", "4k", "480P", "512P", "720P", "768P", "1080P", "2K", "4K"),
+		"aspectRatio": enumParameter("16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9", "adaptive"),
+		"duration": func(value any) bool {
+			return value == -1.0 || numberParameter(1, 300, true)(value)
+		},
+		"qualityMode": enumParameter("std", "pro", "4k"),
+		"nativeAudio": boolParameter,
+		"cameraFixed": boolParameter,
+	},
 	"audio": {"voice": enumParameter("marin", "cedar", "alloy", "ash", "coral", "nova", "sage"), "audioFormat": enumParameter("mp3", "wav", "opus", "aac", "flac"), "speed": numberParameter(0.5, 2, false), "instructions": textParameter(2000)},
 }
 

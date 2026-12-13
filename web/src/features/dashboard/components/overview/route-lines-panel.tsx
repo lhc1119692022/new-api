@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Network } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,22 +29,25 @@ import '@/styles/overview-publication.css'
 
 import { ApiInfoItemComponent } from './api-info-item'
 
-export function RouteLinesPanel() {
+export function RouteLinesPanel(props: { compact?: boolean }) {
   const publication = useApiInfo()
   if (!publication.enabled) return null
   return (
-    <PublishedRoutes items={publication.items} failed={publication.failed} />
+    <PublishedRoutes
+      items={publication.items}
+      failed={publication.failed}
+      compact={props.compact}
+    />
   )
 }
 
-function PublishedRoutes({
-  items,
-  failed,
-}: {
+function PublishedRoutes(props: {
   items: ApiInfoItem[]
   failed: boolean
+  compact?: boolean
 }) {
   const { t } = useTranslation()
+  const items = props.items
   const [measurements, setMeasurements] = useState<PingStatusMap>({})
   const inFlight = useRef(new Map<string, AbortController>())
   useEffect(() => {
@@ -80,10 +84,14 @@ function PublishedRoutes({
   return (
     <section
       className='dash-panel is-compact overview-routes'
+      data-compact={props.compact || undefined}
       aria-label={t('API routes')}
     >
       <div className='dash-panel-head'>
-        <h2 className='dash-panel-title'>{t('API routes')}</h2>
+        <h2 className='dash-panel-title'>
+          <Network aria-hidden='true' />
+          {t('API routes')}
+        </h2>
         {items.length > 0 && (
           <Button
             variant='link'
@@ -99,7 +107,7 @@ function PublishedRoutes({
 
       {items.length === 0 ? (
         <p className='text-muted-foreground py-4 text-center text-xs'>
-          {failed ? t('Failed to load') : t('No API routes configured')}
+          {props.failed ? t('Failed to load') : t('No API routes configured')}
         </p>
       ) : (
         <div className='dash-route-list'>
@@ -109,6 +117,7 @@ function PublishedRoutes({
               item={item}
               status={measurements[item.url]}
               onTest={measure}
+              compact={props.compact}
             />
           ))}
         </div>

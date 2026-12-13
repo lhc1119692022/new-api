@@ -23,12 +23,15 @@ import {
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import {
   supportsStudioTask,
   type CreationPreset,
+  audioVoices,
+  audioFormats,
 } from '@/features/creation/presets'
 import { resolveApiKeyValue } from '@/features/keys/api'
 import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
@@ -36,6 +39,7 @@ import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   isLayerDecompositionOutput,
@@ -65,12 +69,19 @@ import {
   type GeminiImageTask,
   type ImageBatchPixelEvaluation,
   type ImageStudioParams,
+  type RequestedImageSizeInfo,
 } from '../lib/image-model-params'
 import {
   extractImageReferenceCountFromPayload,
   resolveImageRoute,
   type ImageRouteResolution,
 } from '../lib/image-routing'
+import {
+  imageTaskStorageKey,
+  loadPendingImageTask,
+  savePendingImageTask,
+  type PendingImageTask,
+} from '../lib/storage/storage'
 import {
   buildVideoRequestPayload,
   createDefaultVideoParams,
@@ -97,6 +108,7 @@ import {
   type ImageReferenceItem,
 } from './image-reference-slots'
 import { SavePresetAction } from './save-preset-action'
+import { ImageTaskReceipt } from './saved-image-tasks'
 import { VideoParameterControls } from './video-parameter-controls'
 import { VideoPollingGuide } from './video-polling-guide'
 
@@ -158,6 +170,36 @@ const AUDIO_WAVE_HEIGHTS = [
 
 const VIDEO_POLL_INTERVAL_MS = 3000
 
+function imagePollInterval(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(value, 15_000)
+    : 2000
+}
+
+function imageTaskPollPath(taskId: string, suppliedUrl?: unknown): string {
+  if (typeof suppliedUrl === 'string' && suppliedUrl.trim()) {
+    try {
+      const url = new URL(suppliedUrl, window.location.origin)
+      if (
+        url.origin === window.location.origin &&
+        !url.pathname.startsWith('//')
+      ) {
+        return url.pathname + url.search
+      }
+    } catch {
+      // The canonical task route also works after a reload.
+    }
+  }
+  return `/v1/images/tasks/${encodeURIComponent(taskId)}`
+}
+
+function imageProgress(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && /^\d+(\.\d+)?%?$/.test(value.trim())) {
+    return Math.round(Number.parseFloat(value))
+  }
+}
+
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve()
   return new Promise((resolve) => {
@@ -211,8 +253,11 @@ function formatElapsedDuration(
 }
 
 function getStageStatusLabel(
-  status: 'idle' | 'running' | 'done' | 'error'
+  status: 'idle' | 'running' | 'done' | 'error' | 'paused' | 'stopped',
+  t: (key: string) => string
 ): string {
+  if (status === 'paused') return t('Polling paused')
+  if (status === 'stopped') return t('Stopped waiting')
   if (status === 'running') return '生成中…'
   if (status === 'done') return '已完成'
   if (status === 'error') return '调用失败'
@@ -797,6 +842,7 @@ function StageArtwork(props: { mode: 'video' | 'image' }) {
 
 export function MultimodalStudio(props: MultimodalStudioProps) {
   const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
   const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null)
   const [videoModeSlot, setVideoModeSlot] = useState<HTMLDivElement | null>(
@@ -912,7 +958,12 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 
           {stage && (
             <MediaSession
-              key={props.sessionKey}
+              key={`${userId}:${props.sessionKey}`}
+              imageTaskKey={
+                props.mode === 'image' && userId && props.billingKeyId
+                  ? imageTaskStorageKey(userId, props.sessionKey)
+                  : null
+              }
               canSavePresets={props.canSavePresets}
               mode={props.mode}
               currentModel={props.currentModel}
@@ -952,6 +1003,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 
 function MediaSession(
   props: Omit<MultimodalStudioProps, 'billing' | 'sessionKey'> & {
+    imageTaskKey: string | null
     inputView: 'form' | 'json'
     onPromptOptionalModeChange: (
       mode: 'none' | 'layer' | 'upscale' | 'video'
@@ -1098,9 +1150,13 @@ function MediaSession(
     videoPromptOptional,
   ])
 
+  const [pendingImageTask, setPendingImageTask] = useState(() =>
+    loadPendingImageTask(props.imageTaskKey)
+  )
+  const [confirmNewTask, setConfirmNewTask] = useState(false)
   const [runStatus, setRunStatus] = useState<
-    'idle' | 'running' | 'done' | 'error'
-  >('idle')
+    'idle' | 'running' | 'done' | 'error' | 'paused' | 'stopped'
+  >(pendingImageTask ? 'paused' : 'idle')
   const [runElapsedMs, setRunElapsedMs] = useState(0)
   const [partialPreviewImage, setPartialPreviewImage] =
     useState<GeneratedImageItem | null>(null)
@@ -1326,26 +1382,12 @@ function MediaSession(
       setVideoMedia(extractVideoMediaFromPayload(record, videoProfile))
     } else {
       if (typeof record.input === 'string') setPrompt(record.input)
-      if (
-        record.voice === 'marin' ||
-        record.voice === 'cedar' ||
-        record.voice === 'alloy' ||
-        record.voice === 'ash' ||
-        record.voice === 'coral' ||
-        record.voice === 'nova' ||
-        record.voice === 'sage'
-      ) {
-        setVoice(record.voice)
-      }
-      if (
-        record.response_format === 'mp3' ||
-        record.response_format === 'wav' ||
-        record.response_format === 'opus' ||
-        record.response_format === 'aac' ||
-        record.response_format === 'flac'
-      ) {
-        setAudioFormat(record.response_format)
-      }
+      const nextVoice = audioVoices.find((item) => item === record.voice)
+      const nextFormat = audioFormats.find(
+        (item) => item === record.response_format
+      )
+      if (nextVoice) setVoice(nextVoice)
+      if (nextFormat) setAudioFormat(nextFormat)
       if (typeof record.speed === 'number') {
         setSpeed(Math.min(2, Math.max(0.5, record.speed)))
       }
@@ -1927,6 +1969,7 @@ function MediaSession(
 
     const request = new AbortController()
     pendingRun.current = request
+    setGeneratedVideoUrl(null)
     setRunStatus('running')
     setErrorMessage(null)
     const runStartedAt = Date.now()
@@ -1967,7 +2010,158 @@ function MediaSession(
       setErrorMessage(message)
       appendRunRecord('error', message)
     } finally {
-      pendingRun.current = null
+      if (pendingRun.current === request) pendingRun.current = null
+    }
+  }
+
+  const clearImageTask = () => {
+    setImageAsyncStatus(null)
+    setPendingImageTask(null)
+    savePendingImageTask(props.imageTaskKey, null)
+  }
+
+  const finishImageRun = (
+    items: GeneratedImageItem[],
+    requestedSizeInfo: RequestedImageSizeInfo,
+    outputFormat: string,
+    runStartedAt: number
+  ) => {
+    clearImageTask()
+    setGeneratedImages(items)
+    setSelectedImageIndex(0)
+    setPartialPreviewImage(null)
+    setPartialPreviewCount(0)
+    setRunStatus('done')
+    const durationLabel = formatElapsedDuration(
+      Date.now() - runStartedAt,
+      'image'
+    )
+    const batchIsLayerOutput = isLayerDecompositionOutput(items)
+    const batchEvaluation = evaluateImageBatchPixelMismatch({
+      items,
+      selectedIndex: 0,
+      requestedPixelSize: requestedSizeInfo.requestedPixelSize,
+      isLayerOutput: batchIsLayerOutput,
+    })
+    const runId = `run-${Date.now()}-${++runSeqRef.current}`
+    setGeneratedImageBatch({
+      runId,
+      requestedPixelSize: requestedSizeInfo.requestedPixelSize,
+      requestedSizeLabel: requestedSizeInfo.requestedLabel,
+      count: items.length,
+      durationLabel,
+      isLayerOutput: batchIsLayerOutput,
+      isSvg: outputFormat.toLowerCase() === 'svg',
+    })
+    const runRecordFields = formatImageRunRecord({
+      count: items.length,
+      durationLabel,
+      requestedSizeLabel: requestedSizeInfo.requestedLabel,
+      evaluation: batchEvaluation,
+      t,
+    })
+    appendRunRecord('done', runRecordFields.summary, {
+      id: runId,
+      pixelMismatch: runRecordFields.pixelMismatch,
+    })
+  }
+
+  const pollImageTask = async (
+    task: PendingImageTask,
+    authorization: string,
+    request: AbortController,
+    runStartedAt: number,
+    interval = 0,
+    suppliedUrl?: unknown
+  ) => {
+    const pollUrl = imageTaskPollPath(task.taskId, suppliedUrl)
+    let delay = interval
+    while (!request.signal.aborted) {
+      if (delay > 0) await sleepAbortable(delay, request.signal)
+      if (request.signal.aborted) return
+      const pollResponse = await fetch(pollUrl, {
+        signal: request.signal,
+        redirect: 'error',
+        credentials: 'omit',
+        method: 'GET',
+        headers: {
+          Authorization: authorization,
+        },
+      })
+      const pollJson = await pollResponse.json().catch(() => null)
+      if (request.signal.aborted) return
+      if (!pollResponse.ok) {
+        throw new Error(
+          extractErrorMessage(
+            pollJson,
+            `任务状态查询失败（HTTP ${pollResponse.status}）`
+          )
+        )
+      }
+      const pollRecord =
+        pollJson && typeof pollJson === 'object'
+          ? (pollJson as Record<string, unknown>)
+          : null
+      const pollStatus =
+        typeof pollRecord?.status === 'string'
+          ? pollRecord.status.trim().toLowerCase()
+          : ''
+      const pollProgress = imageProgress(pollRecord?.progress)
+      delay = imagePollInterval(pollRecord?.poll_interval_ms ?? delay)
+      setImageAsyncStatus({
+        taskId: task.taskId,
+        status: pollStatus || 'in_progress',
+        progress: pollProgress,
+      })
+      if (pollStatus === 'completed' || pollStatus === 'succeeded') {
+        const items = extractGeneratedImagesFromPayload(
+          pollJson,
+          task.outputFormat
+        )
+        if (items.length === 0) throw new Error(t('No image returned.'))
+        finishImageRun(items, task, task.outputFormat, runStartedAt)
+        return
+      }
+      if (['failed', 'error', 'cancelled', 'canceled'].includes(pollStatus)) {
+        clearImageTask()
+        const pollErrorObj =
+          pollRecord?.error && typeof pollRecord.error === 'object'
+            ? (pollRecord.error as Record<string, unknown>)
+            : null
+        const failMessage =
+          (typeof pollErrorObj?.message === 'string' &&
+            pollErrorObj.message.trim()) ||
+          extractErrorMessage(pollJson, t('Async image task failed.'))
+        throw new Error(failMessage)
+      }
+      if (!pollStatus) throw new Error(t('Invalid response'))
+    }
+  }
+
+  const resumeImageTask = async () => {
+    if (!pendingImageTask || !selectedKey || pendingRun.current) return
+    const request = new AbortController()
+    pendingRun.current = request
+    setRunStatus('running')
+    setErrorMessage(null)
+    setImageAsyncStatus({
+      taskId: pendingImageTask.taskId,
+      status: 'in_progress',
+    })
+    try {
+      const apiKeyValue = await resolveApiKeyValue(selectedKey)
+      const authHeader = `Bearer ${apiKeyValue}`
+      if (request.signal.aborted) return
+      await pollImageTask(pendingImageTask, authHeader, request, Date.now())
+    } catch (error) {
+      if (request.signal.aborted) return
+      const message =
+        error instanceof Error ? error.message : t('Async image task failed.')
+      setErrorMessage(message)
+      setRunStatus('error')
+      appendRunRecord('error', message)
+    } finally {
+      if (pendingRun.current === request) pendingRun.current = null
     }
   }
 
@@ -1992,6 +2186,7 @@ function MediaSession(
     setPartialPreviewImage(null)
     setPartialPreviewCount(0)
     setImageAsyncStatus(null)
+    if (mode === 'video') setVideoTaskInfo(null)
     setErrorMessage(null)
     const runStartedAt = Date.now()
 
@@ -2110,99 +2305,35 @@ function MediaSession(
               rawStatus === 'submitted' ||
               rawStatus === 'running')
           if (isAsyncTaskAccepted) {
-            const pollUrl =
-              typeof record?.poll_url === 'string' && record.poll_url.trim()
-                ? record.poll_url.trim()
-                : `/v1/images/tasks/${encodeURIComponent(rawTaskId)}`
-            let currentPollInterval =
-              typeof record?.poll_interval_ms === 'number' &&
-              Number.isFinite(record.poll_interval_ms) &&
-              record.poll_interval_ms > 0
-                ? Math.min(record.poll_interval_ms, 15_000)
-                : 2000
-            const parseAsyncProgress = (value: unknown): number | undefined => {
-              if (typeof value === 'number' && Number.isFinite(value)) {
-                return value
-              }
-              if (typeof value === 'string') {
-                const trimmed = value.trim()
-                if (/^\d+(\.\d+)?%?$/.test(trimmed)) {
-                  return Math.round(Number.parseFloat(trimmed.replace('%', '')))
-                }
-              }
-              return undefined
+            const task = {
+              taskId: rawTaskId,
+              outputFormat:
+                typeof activePayloadForSend.output_format === 'string'
+                  ? activePayloadForSend.output_format
+                  : imageParams.outputFormat,
+              ...resolveRequestedImageSize({
+                payload: activePayloadForSend,
+                profile: imageProfile,
+                params: imageParams,
+                autoLabel: t('Auto'),
+              }),
             }
+            setPendingImageTask(task)
+            savePendingImageTask(props.imageTaskKey, task)
             setImageAsyncStatus({
               taskId: rawTaskId,
               status: rawStatus || 'queued',
-              progress: parseAsyncProgress(record?.progress),
+              progress: imageProgress(record?.progress),
             })
-            while (!request.signal.aborted) {
-              await sleepAbortable(currentPollInterval, request.signal)
-              if (request.signal.aborted) return
-              const pollResponse = await fetch(pollUrl, {
-                signal: request.signal,
-                redirect: 'error',
-                credentials: 'omit',
-                method: 'GET',
-                headers: {
-                  Authorization: authHeader,
-                },
-              })
-              const pollJson = await pollResponse.json().catch(() => null)
-              if (request.signal.aborted) return
-              if (!pollResponse.ok) {
-                throw new Error(
-                  extractErrorMessage(
-                    pollJson,
-                    `任务状态查询失败（HTTP ${pollResponse.status}）`
-                  )
-                )
-              }
-              const pollRecord =
-                pollJson && typeof pollJson === 'object'
-                  ? (pollJson as Record<string, unknown>)
-                  : null
-              const pollStatus =
-                typeof pollRecord?.status === 'string'
-                  ? pollRecord.status.trim().toLowerCase()
-                  : ''
-              const pollProgress = parseAsyncProgress(pollRecord?.progress)
-              if (
-                typeof pollRecord?.poll_interval_ms === 'number' &&
-                Number.isFinite(pollRecord.poll_interval_ms) &&
-                pollRecord.poll_interval_ms > 0
-              ) {
-                currentPollInterval = Math.min(
-                  pollRecord.poll_interval_ms,
-                  15_000
-                )
-              }
-              setImageAsyncStatus({
-                taskId: rawTaskId,
-                status: pollStatus || 'in_progress',
-                progress: pollProgress,
-              })
-              if (pollStatus === 'completed' || pollStatus === 'succeeded') {
-                items = extractGeneratedImagesFromPayload(
-                  pollJson,
-                  imageParams.outputFormat
-                )
-                break
-              }
-              if (pollStatus === 'failed' || pollStatus === 'error') {
-                const pollErrorObj =
-                  pollRecord?.error && typeof pollRecord.error === 'object'
-                    ? (pollRecord.error as Record<string, unknown>)
-                    : null
-                const failMessage =
-                  (typeof pollErrorObj?.message === 'string' &&
-                    pollErrorObj.message.trim()) ||
-                  extractErrorMessage(pollJson, t('Async image task failed.'))
-                throw new Error(failMessage)
-              }
-            }
-            if (request.signal.aborted) return
+            await pollImageTask(
+              task,
+              authHeader,
+              request,
+              runStartedAt,
+              imagePollInterval(record?.poll_interval_ms),
+              record?.poll_url
+            )
+            return
           } else {
             items = extractGeneratedImagesFromPayload(
               json,
@@ -2216,52 +2347,19 @@ function MediaSession(
           }
           throw new Error('接口已返回成功，但未包含可预览的图像地址或 Base64。')
         }
-        setGeneratedImages(items)
-        setSelectedImageIndex(0)
-        setPartialPreviewImage(null)
-        setPartialPreviewCount(0)
-        setImageAsyncStatus(null)
-        setRunStatus('done')
-        const durationLabel = formatElapsedDuration(
-          Date.now() - runStartedAt,
-          'image'
-        )
-        const requestedSizeInfo = resolveRequestedImageSize({
-          payload: activePayloadForSend,
-          profile: imageProfile,
-          params: imageParams,
-          autoLabel: t('Auto'),
-        })
-        const batchIsLayerOutput = isLayerDecompositionOutput(items)
-        const batchEvaluation = evaluateImageBatchPixelMismatch({
+        finishImageRun(
           items,
-          selectedIndex: 0,
-          requestedPixelSize: requestedSizeInfo.requestedPixelSize,
-          isLayerOutput: batchIsLayerOutput,
-        })
-        const runId = `run-${Date.now()}-${++runSeqRef.current}`
-        setGeneratedImageBatch({
-          runId,
-          requestedPixelSize: requestedSizeInfo.requestedPixelSize,
-          requestedSizeLabel: requestedSizeInfo.requestedLabel,
-          count: items.length,
-          durationLabel,
-          isLayerOutput: batchIsLayerOutput,
-          isSvg:
-            typeof activePayloadForSend.output_format === 'string' &&
-            activePayloadForSend.output_format.trim().toLowerCase() === 'svg',
-        })
-        const runRecordFields = formatImageRunRecord({
-          count: items.length,
-          durationLabel,
-          requestedSizeLabel: requestedSizeInfo.requestedLabel,
-          evaluation: batchEvaluation,
-          t,
-        })
-        appendRunRecord('done', runRecordFields.summary, {
-          id: runId,
-          pixelMismatch: runRecordFields.pixelMismatch,
-        })
+          resolveRequestedImageSize({
+            payload: activePayloadForSend,
+            profile: imageProfile,
+            params: imageParams,
+            autoLabel: t('Auto'),
+          }),
+          typeof activePayloadForSend.output_format === 'string'
+            ? activePayloadForSend.output_format
+            : imageParams.outputFormat,
+          runStartedAt
+        )
         return
       }
 
@@ -2392,7 +2490,7 @@ function MediaSession(
           pollCount: 0,
           lastUpdatedAt: Date.now(),
         })
-        setRunStatus('done')
+        setRunStatus('paused')
         appendRunRecord('queued', '异步任务已提交')
       }
     } catch (caughtError) {
@@ -2405,8 +2503,7 @@ function MediaSession(
       setErrorMessage(message)
       appendRunRecord('error', message)
     } finally {
-      pendingRun.current = null
-      setImageAsyncStatus(null)
+      if (pendingRun.current === request) pendingRun.current = null
     }
   }
 
@@ -2417,11 +2514,7 @@ function MediaSession(
     setPartialPreviewImage(null)
     setPartialPreviewCount(0)
     setImageAsyncStatus(null)
-    const hasExistingOutput =
-      (mode === 'image' && generatedImages.length > 0) ||
-      (mode === 'video' && Boolean(generatedVideoUrl || videoTaskInfo)) ||
-      (mode === 'audio' && Boolean(audioUrl))
-    setRunStatus(hasExistingOutput ? 'done' : 'idle')
+    setRunStatus(pendingImageTask || videoTaskInfo ? 'paused' : 'stopped')
   }
 
   const handleToggleAudioPlay = () => {
@@ -2436,7 +2529,7 @@ function MediaSession(
     }
   }
 
-  const stageStatusLabel = getStageStatusLabel(runStatus)
+  const stageStatusLabel = getStageStatusLabel(runStatus, t)
   const elapsedDisplay = formatElapsedDuration(runElapsedMs, mode)
   const expectedPartialImages =
     mode === 'image' &&
@@ -2721,7 +2814,18 @@ function MediaSession(
         type='button'
         disabled={!canSubmitRequest}
         className='el-btn el-btn-primary pg-generate-btn'
-        onClick={() => void handleSubmit()}
+        onClick={() => {
+          if (
+            pendingImageTask ||
+            (videoTaskInfo &&
+              !generatedVideoUrl &&
+              videoTaskInfo.state !== 'failed')
+          ) {
+            setConfirmNewTask(true)
+            return
+          }
+          void handleSubmit()
+        }}
       >
         {runStatus === 'running' ? (
           <>
@@ -2767,82 +2871,81 @@ function MediaSession(
   }
 
   const capturePreset = () => {
-    const model = activeModel.id
+    const edited =
+      props.inputView === 'json' && jsonDirty && parsedJson.ok
+        ? parsedJson.value
+        : null
+    const model =
+      typeof edited?.model === 'string' ? edited.model : activeModel.id
     if (mode === 'image') {
-      const currentImageSize = getActiveImageSize(imageProfile, imageParams)
-      const normalizedPresetSize: '1024x1024' | '1024x1536' | '1536x1024' =
-        currentImageSize === '1024x1024' ||
-        currentImageSize === '1024x1536' ||
-        currentImageSize === '1536x1024'
-          ? currentImageSize
-          : '1536x1024'
-      const normalizedCount: 1 | 2 | 4 =
-        imageParams.imageCount === 2 || imageParams.imageCount === 4
-          ? imageParams.imageCount
-          : 1
-      let normalizedQuality: 'auto' | 'low' | 'medium' | 'high' = 'high'
-      if (
-        imageParams.quality === 'auto' ||
-        imageParams.quality === 'low' ||
-        imageParams.quality === 'medium' ||
-        imageParams.quality === 'high'
-      ) {
-        normalizedQuality = imageParams.quality
-      } else if (imageParams.quality === 'standard') {
-        normalizedQuality = 'medium'
+      const image = edited
+        ? syncImageParamsFromJson(edited, imageProfile, imageParams)
+        : imageParams
+      const tierAndRatio = imageProfile.sizeSpec.strategy === 'tier_and_ratio'
+      let imageSize = getActiveImageSize(imageProfile, image)
+      if (tierAndRatio) {
+        imageSize = image.sizeTier
+      } else if (typeof edited?.size === 'string') {
+        imageSize = normalizePixelSize(edited.size) ?? edited.size.trim()
       }
-      const normalizedFormat: 'png' | 'jpeg' | 'webp' =
-        imageParams.outputFormat === 'jpeg' ||
-        imageParams.outputFormat === 'webp'
-          ? imageParams.outputFormat
-          : 'png'
+      const count = activePayloadForSend?.n ?? (edited ? 1 : image.imageCount)
       return {
         mode,
         model,
-        prompt,
+        prompt: edited ? (extractPromptFromImagePayload(edited) ?? '') : prompt,
         parameters: {
           imageTask: effectiveImageTask,
-          imageSize: normalizedPresetSize,
-          quality: normalizedQuality,
-          imageCount: normalizedCount,
-          imageFormat: normalizedFormat,
+          ...(imageSize ? { imageSize } : {}),
+          ...(tierAndRatio ? { aspectRatio: image.aspectRatio } : {}),
+          quality: image.quality,
+          imageCount: typeof count === 'number' ? count : image.imageCount,
+          imageFormat: image.outputFormat,
         },
       }
     }
     if (mode === 'audio') {
+      const audio = activePayloadForSend ?? {}
       return {
         mode,
         model,
-        prompt,
+        prompt: typeof audio.input === 'string' ? audio.input : prompt,
         parameters: {
-          voice,
-          audioFormat,
-          speed,
-          ...(instructions.trim() ? { instructions } : {}),
+          voice: audioVoices.find((item) => item === audio.voice) ?? voice,
+          audioFormat:
+            audioFormats.find((item) => item === audio.response_format) ??
+            audioFormat,
+          speed: typeof audio.speed === 'number' ? audio.speed : speed,
+          ...(typeof audio.instructions === 'string'
+            ? { instructions: audio.instructions }
+            : {}),
         },
       }
     }
+    const video = edited
+      ? syncVideoParamsFromJson(edited, videoProfile, videoParams)
+      : videoParams
     return {
       mode,
       model,
-      prompt,
+      prompt:
+        edited && typeof edited.prompt === 'string' ? edited.prompt : prompt,
       parameters: {
-        videoTask: videoParams.videoTask,
+        videoTask: video.videoTask,
         ...(videoProfile.resolutions.length > 0
-          ? { resolution: videoParams.resolution }
+          ? { resolution: video.resolution }
           : {}),
         ...(videoProfile.ratios.length > 0
-          ? { aspectRatio: videoParams.aspectRatio }
+          ? { aspectRatio: video.aspectRatio }
           : {}),
         ...(videoProfile.qualityModes?.length
-          ? { qualityMode: videoParams.qualityMode }
+          ? { qualityMode: video.qualityMode }
           : {}),
         duration:
-          videoProfile.supportsSmartDuration && videoParams.smartDuration
+          videoProfile.supportsSmartDuration && video.smartDuration
             ? -1
-            : videoParams.duration,
-        nativeAudio: videoParams.nativeAudio,
-        cameraFixed: videoParams.cameraFixed,
+            : video.duration,
+        nativeAudio: video.nativeAudio,
+        cameraFixed: video.cameraFixed,
       },
     }
   }
@@ -3069,7 +3172,9 @@ function MediaSession(
               </button>
               {props.canSavePresets && (
                 <SavePresetAction
-                  available={supportedSceneModel}
+                  available={
+                    supportedSceneModel && !jsonInvalid && !invalidCustomPixels
+                  }
                   capture={capturePreset}
                   className='pg-stage-preset-btn'
                 />
@@ -3077,6 +3182,47 @@ function MediaSession(
             </div>
           </div>
 
+          <ConfirmDialog
+            open={confirmNewTask}
+            onOpenChange={setConfirmNewTask}
+            title={t('Start another generation?')}
+            desc={t(
+              'The previous task may still be running. A new generation may incur another charge.'
+            )}
+            confirmText={t('Regenerate')}
+            handleConfirm={() => {
+              setConfirmNewTask(false)
+              void handleSubmit()
+            }}
+          />
+          {mode === 'image' && pendingImageTask && runStatus !== 'running' && (
+            <ImageTaskReceipt
+              taskId={pendingImageTask.taskId}
+              onRemove={() => {
+                clearImageTask()
+                setErrorMessage(null)
+                setRunStatus('idle')
+              }}
+            >
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!selectedKey}
+                onClick={() => void resumeImageTask()}
+              >
+                <RefreshCw aria-hidden='true' />
+                {t('Resume polling')}
+              </Button>
+            </ImageTaskReceipt>
+          )}
+          {runStatus === 'stopped' && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t(
+                'Only local waiting stopped. Check the logs for the server result.'
+              )}
+            </p>
+          )}
           {errorMessage && (
             <div
               style={{
@@ -3134,6 +3280,17 @@ function MediaSession(
                       </div>
                     </div>
                     <div className='pg-audio-pills'>
+                      {runStatus === 'running' && (
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          onClick={handleCancelRun}
+                        >
+                          <X aria-hidden='true' />
+                          {t('Cancel')}
+                        </Button>
+                      )}
                       <span className='el-pill tabular-nums'>
                         {audioFormat.toUpperCase()}
                       </span>
@@ -3355,7 +3512,11 @@ function MediaSession(
                   <>
                     <img
                       src={activePreviewImage.url}
-                      alt={activePreviewImage.label || effectivePrompt}
+                      alt={
+                        activePreviewImage.label ||
+                        effectivePrompt ||
+                        t('Generated image')
+                      }
                       onLoad={(event) =>
                         handleGeneratedImageLoad(
                           activePreviewImage.id,
@@ -3545,7 +3706,14 @@ function MediaSession(
                               </button>
                             )}
                             <Link
-                              to='/usage-logs'
+                              to='/usage-logs/$section'
+                              params={{ section: 'task' }}
+                              search={{
+                                filter:
+                                  videoTaskInfo.taskId === 'submitted'
+                                    ? undefined
+                                    : videoTaskInfo.taskId,
+                              }}
                               className='sr-card-route-tag no-underline'
                             >
                               前往任务日志查看进度 →

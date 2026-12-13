@@ -22,6 +22,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getProfitAnalytics, updateProfitAnalyticsSettings } from './api'
@@ -62,7 +63,7 @@ export function ProfitAnalytics() {
     (state) => (state.auth.user?.role ?? 0) >= ROLE.SUPER_ADMIN
   )
 
-  const [range, setRange] = useState<ProfitRangeKey>('30d')
+  const [range, setRange] = useState<ProfitRangeKey>('today')
   const [excludeAdminsOverride, setExcludeAdminsOverride] = useState<
     boolean | null
   >(null)
@@ -201,14 +202,22 @@ export function ProfitAnalytics() {
               {t('Exclude admins')}
             </Label>
           </div>
-          <div className='bg-muted/60 inline-flex items-center rounded-md border p-0.5'>
+          <div
+            role='group'
+            aria-label={t('Time range')}
+            className='console-subtabs max-w-full flex-wrap'
+          >
             {RANGE_OPTIONS.map((option) => (
               <Button
                 key={option.value}
                 type='button'
                 size='sm'
-                variant={range === option.value ? 'secondary' : 'ghost'}
-                className='h-7 px-2.5 text-xs'
+                variant='ghost'
+                aria-pressed={range === option.value}
+                className={cn(
+                  'console-subtab-btn',
+                  range === option.value && 'is-active'
+                )}
                 onClick={() => setRange(option.value)}
               >
                 {t(option.labelKey)}

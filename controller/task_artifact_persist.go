@@ -226,6 +226,9 @@ func persistOpenAIImageTaskArtifacts(parentCtx context.Context, task *model.Task
 				}
 				task.PrivateData.StoredArtifacts[img.Key] = storedRefToModel(ref)
 				service.RemoveLocalImageArtifact(oldLocalFile)
+				if err := model.ReleaseLocalMediaStorage(task.UserId, oldLocalFile, time.Now()); err != nil {
+					logger.LogWarn(ctx, common.LogText("Failed to release local storage for task %s: %v", task.TaskID, err))
+				}
 				changed = true
 				continue
 			}
@@ -277,6 +280,9 @@ func storedRefToModel(ref *service.StoredArtifactRef) *model.StoredTaskArtifact 
 
 func isManagedMediaRelayURL(cfg operation_setting.MediaRelaySetting, rawURL string) bool {
 	trimmed := strings.TrimSpace(rawURL)
+	if _, managed := service.ExtractMediaRelayObjectKeyFromPublicURL(cfg, trimmed); managed {
+		return true
+	}
 	if trimmed == "" || !strings.HasPrefix(trimmed, "http") {
 		return false
 	}

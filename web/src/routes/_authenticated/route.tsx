@@ -19,16 +19,21 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuthenticatedLayout } from '@/components/layout'
+import { ProtectedRouteError } from '@/features/auth/components/session-check-error'
+import { sessionCheckError } from '@/features/auth/lib/session-check-error'
 import { resolveAuthentication } from '@/lib/auth-session'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated')({
-  beforeLoad: async ({ location }) => {
+  beforeLoad: async ({ location, context }) => {
+    // Stop here before child loaders run. A transient result is not a sign-out.
+    if (context.sessionCheckFailure) throw context.sessionCheckFailure
     // The root guard may have skipped its refresh because no session hint was
     // present. That skip is an optimization for public pages and must not
     // decide a protected route, so resolve against the server before
     // redirecting. An in-memory session returns without a request.
-    await resolveAuthentication()
+    const failure = sessionCheckError(await resolveAuthentication())
+    if (failure) throw failure
 
     const { auth } = useAuthStore.getState()
 
@@ -40,4 +45,5 @@ export const Route = createFileRoute('/_authenticated')({
     }
   },
   component: AuthenticatedLayout,
+  errorComponent: ProtectedRouteError,
 })

@@ -16,12 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link, useLocation } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { ChevronLeft, Inbox, Lock, Mail, Moon, Sun } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { LanguageSwitcher } from '@/components/language-switcher'
 import { MagiRouterWordmark } from '@/components/layout/components/magirouter-wordmark'
 import { useTheme } from '@/context/theme-provider'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
@@ -55,13 +54,11 @@ type AuthLayoutProps = {
 
 export function AuthLayout({ children }: AuthLayoutProps) {
   const { t } = useTranslation()
-  const location = useLocation()
   const { resolvedTheme, setTheme } = useTheme()
   const { status } = useStatus()
   const apiInfo = useApiInfo()
   const [copiedHost, setCopiedHost] = useState<string | null>(null)
 
-  const isSignUpPage = location.pathname.includes('sign-up')
   const showAuthDomains = Boolean(
     status?.auth_domains_enabled ?? status?.data?.auth_domains_enabled
   )
@@ -207,16 +204,6 @@ export function AuthLayout({ children }: AuthLayoutProps) {
         </div>
 
         <div className='auth-topbar-right'>
-          <span className='auth-topbar-hint'>
-            {isSignUpPage ? '已有账户？' : '还没有账户？'}
-          </span>
-          <Link
-            to={isSignUpPage ? '/sign-in' : '/sign-up'}
-            className='el-btn el-btn-sm el-btn-white'
-          >
-            {isSignUpPage ? t('Sign in') : t('Sign up')}
-          </Link>
-          <LanguageSwitcher />
           <button
             type='button'
             className='theme-toggle-btn'
@@ -338,7 +325,9 @@ export function AuthLayout({ children }: AuthLayoutProps) {
             </aside>
           )}
 
-          <div className='auth-card'>{children}</div>
+          <div className='auth-content w-full max-w-[364px] min-w-0 justify-self-center'>
+            {children}
+          </div>
         </div>
       </main>
     </section>

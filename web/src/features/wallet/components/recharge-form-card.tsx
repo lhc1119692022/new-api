@@ -372,10 +372,8 @@ export function RechargeFormCard({
                         <button
                           key={preset.value}
                           type='button'
-                          className={cn(
-                            'billing-preset-tile',
-                            isSelected && 'is-active'
-                          )}
+                          className='billing-preset-tile'
+                          aria-pressed={isSelected}
                           onClick={() => onSelectPreset(preset)}
                         >
                           <div className='billing-preset-usd tabular-nums'>

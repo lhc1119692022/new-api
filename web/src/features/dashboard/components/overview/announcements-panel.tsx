@@ -91,11 +91,20 @@ export function AnnouncementsPanel() {
           <Button
             key={item.id}
             className='dash-notice-row'
+            title={item.title}
             variant='ghost'
             onClick={() => setSelectedAnnouncement(item.record)}
           >
             <span className='dash-notice-top'>
-              <span className='dash-editorial-kind' data-tone={item.tone}>
+              <span
+                className='dash-editorial-kind'
+                data-tone={item.tone}
+                data-repeated={
+                  item.title.startsWith(
+                    item.kindLabel || t(NOTICE_CATEGORY_LABELS[item.category])
+                  ) || undefined
+                }
+              >
                 {item.kindLabel || t(NOTICE_CATEGORY_LABELS[item.category])}
               </span>
               <span className='dash-notice-meta'>

@@ -104,6 +104,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		Balance:            44.5,
 		BalanceUpdatedTime: 55,
 		UsedQuota:          66,
+		ResponseMetrics:    &model.ChannelResponseMetrics{},
 		Models:             "gpt-4o",
 		Group:              "default",
 	}}
@@ -115,6 +116,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 		"balance":              channel.Balance,
 		"balance_updated_time": channel.BalanceUpdatedTime,
 		"used_quota":           channel.UsedQuota,
+		"response_metrics":     channel.ResponseMetrics,
 		"models":               channel.Models,
 		"group":                channel.Group,
 	})
@@ -125,6 +127,7 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 	assert.Zero(t, channel.Balance)
 	assert.Zero(t, channel.BalanceUpdatedTime)
 	assert.Zero(t, channel.UsedQuota)
+	assert.Nil(t, channel.ResponseMetrics)
 	assert.Equal(t, "gpt-4o", channel.Models)
 	assert.Equal(t, "default", channel.Group)
 }

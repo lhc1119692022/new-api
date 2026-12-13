@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQueries, type UseQueryResult } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { useMemo, useState } from 'react'
 
@@ -8,6 +8,7 @@ import type { QuotaDataItem } from '@/features/dashboard/types'
 import { useStatus } from '@/hooks/use-status'
 import { CHART_COLORS, getChartSeriesColor } from '@/lib/colors'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import type { TimeGranularity } from '@/lib/time'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const overviewPeriods = {
@@ -34,7 +35,7 @@ export const overviewPeriods = {
   '30d': {
     label: '30 days',
     title: 'Spending and requests in the last 30 days',
-    meta: 'Three-day buckets',
+    meta: 'Daily buckets',
     spendLabel: 'Spending in the last 30 days',
     requestsLabel: 'Requests in the last 30 days',
     tokensLabel: 'Token usage in the last 30 days',
@@ -138,19 +139,35 @@ export function buildOverviewBuckets(
   start: number,
   end: number
 ): OverviewTrendBucket[] {
-  const unit = { today: 'hour', '7d': 'day', '30d': 'day', all: 'month' }[
-    range
-  ] as 'hour' | 'day' | 'month'
-  const first =
-    range === 'today'
-      ? dayjs.unix(start).startOf('day')
-      : dayjs.unix(start).startOf(unit)
-  const last =
-    range === 'today'
-      ? first.endOf('day').startOf('hour')
-      : dayjs.unix(end).startOf(unit)
+  if (range === 'today') {
+    const day = dayjs.unix(start)
+    return buildUsageBuckets(
+      rows,
+      'hour',
+      day.startOf('day').unix(),
+      day.endOf('day').unix()
+    )
+  }
+  return buildUsageBuckets(
+    rows,
+    range === 'all' ? 'month' : 'day',
+    start,
+    end,
+    365
+  )
+}
+
+export function buildUsageBuckets(
+  rows: QuotaDataItem[],
+  unit: TimeGranularity | 'month',
+  start: number,
+  end: number,
+  maxBuckets = 180
+): OverviewTrendBucket[] {
+  const first = dayjs.unix(start).startOf(unit)
+  const last = dayjs.unix(end).startOf(unit)
   const count = Math.max(1, last.diff(first, unit) + 1)
-  const stride = Math.max(range === '30d' ? 3 : 1, Math.ceil(count / 180))
+  const stride = Math.ceil(count / maxBuckets)
   const buckets = Array.from(
     { length: Math.ceil(count / stride) },
     (_, index) => ({
@@ -166,6 +183,7 @@ export function buildOverviewBuckets(
     })
   )
   for (const row of rows) {
+    if (row.created_at < start || row.created_at > end) continue
     const index = Math.floor(
       dayjs.unix(row.created_at).startOf(unit).diff(first, unit) / stride
     )
@@ -218,78 +236,150 @@ export function buildOverviewBuckets(
   }))
 }
 
-export function useOverviewReport() {
-  const [range, setRange] = useState<OverviewRange>('today')
-  const userId = useAuthStore((state) => state.auth.user?.id)
-  const { status } = useStatus()
-  const maxDays = status?.log_max_range_days
-  const period = overviewPeriods[range]
-  const window = useMemo(() => {
-    const now = dayjs()
-    const end = now.unix()
-    const limit =
-      maxDays && maxDays > 0 ? Math.max(0, end - maxDays * 86400) : 0
-    const start = period.days
-      ? Math.max(
-          limit,
-          now
-            .startOf('day')
-            .subtract(period.days - 1, 'day')
-            .unix()
-        )
-      : 0
-    return { start, end, limit }
-  }, [period.days, maxDays])
-  const query = useQuery({
-    queryKey: [
-      'dashboard',
-      'overview',
-      'report',
-      userId,
-      range,
-      window.start,
-      window.end,
-    ],
-    queryFn: async () =>
-      requireServerSuccess(
-        await getUserQuotaDates({
+type UsageWindow = { start: number; end: number }
+type UsageResult = { end: number; rows: QuotaDataItem[] }
+
+function dailyWindows(
+  today: number,
+  days: number,
+  maxDays: number
+): UsageWindow[] {
+  const lastDay = dayjs.unix(today)
+  const start = lastDay.subtract(days - 1, 'day').unix()
+  const monthStart = lastDay.subtract(29, 'day').unix()
+  const windows: UsageWindow[] = []
+  let end = lastDay.endOf('day').unix()
+  while (end >= start) {
+    const alignMonth = days === 365 && maxDays < days && end >= monthStart
+    const first = Math.max(
+      alignMonth ? monthStart : start,
+      dayjs
+        .unix(end)
+        .startOf('day')
+        .subtract(maxDays - 1, 'day')
+        .unix(),
+      end - maxDays * 86400
+    )
+    windows.push({ start: first, end })
+    end = first - 1
+  }
+  return windows
+}
+
+const queuedWindows: (() => void)[] = []
+let activeWindows = 0
+
+async function fetchPersonalUsage(
+  window: UsageWindow,
+  unit: 'hour' | 'day',
+  signal: AbortSignal
+): Promise<UsageResult> {
+  if (activeWindows >= 3) {
+    await new Promise<void>((resolve) => queuedWindows.push(resolve))
+  } else {
+    activeWindows++
+  }
+  try {
+    signal.throwIfAborted()
+    const end = Math.min(window.end, dayjs().unix())
+    const response = requireServerSuccess(
+      await getUserQuotaDates(
+        {
           start_timestamp: window.start,
-          end_timestamp: window.end,
-          default_time: range === 'today' ? 'hour' : 'day',
-        })
-      ).data ?? emptyRows,
-    enabled: userId != null,
-    staleTime: 60_000,
-  })
-  const rows = useMemo(
-    () =>
-      (query.data ?? emptyRows).filter(
-        (row) =>
-          row.created_at >= (window.start || window.limit) &&
-          row.created_at <= window.end
-      ),
-    [query.data, window]
-  )
-  const start =
-    window.start ||
-    window.limit ||
-    rows.reduce((first, row) => Math.min(first, row.created_at), window.end)
-  const buckets = useMemo(
-    () => buildOverviewBuckets(rows, range, start, window.end),
-    [range, rows, start, window.end]
-  )
-  const models = useMemo(() => summarizeOverviewModels(rows), [rows])
-  return {
-    range,
-    setRange,
-    query,
-    rows,
-    buckets,
-    models,
-    start,
-    end: window.end,
-    ...period,
+          end_timestamp: end,
+          default_time: unit,
+        },
+        false,
+        signal
+      )
+    )
+    const rows = (response.data ?? emptyRows).filter(
+      (row) => row.created_at >= window.start && row.created_at <= end
+    )
+    return { end, rows }
+  } finally {
+    const next = queuedWindows.shift()
+    if (next) next()
+    else activeWindows--
   }
 }
 
+function combineWindows(results: UseQueryResult<UsageResult>[]) {
+  const isError = results.some((result) => result.isError)
+  const isSuccess = results.every((result) => result.isSuccess)
+  return {
+    isError,
+    isSuccess,
+    isPending: !isError && !isSuccess,
+    end: results[0]?.data?.end,
+    rows: isSuccess
+      ? results.flatMap((result) => result.data?.rows ?? emptyRows)
+      : emptyRows,
+    refetch: () =>
+      Promise.all(
+        results
+          .filter((result) => result.isError)
+          .map((result) => result.refetch())
+      ),
+  }
+}
+
+function usePersonalUsage(range: OverviewRange, days: number) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const { status, loading } = useStatus()
+  const maxDays = Math.max(1, status?.log_max_range_days || 365)
+  const today = dayjs().startOf('day').unix()
+  const windows = useMemo(
+    () =>
+      days
+        ? dailyWindows(today, days, maxDays)
+        : [{ start: 0, end: dayjs.unix(today).endOf('day').unix() }],
+    [today, days, maxDays]
+  )
+  const unit = range === 'today' ? 'hour' : 'day'
+  const query = useQueries({
+    queries: windows.map((window) => ({
+      queryKey: [
+        'dashboard',
+        'overview',
+        'report',
+        userId,
+        unit,
+        window.start,
+        window.end,
+        maxDays,
+      ],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        fetchPersonalUsage(window, unit, signal),
+      enabled: userId != null && !loading,
+      staleTime: window.end < today ? 30 * 60_000 : 60_000,
+      meta: { errorToast: false },
+    })),
+    combine: combineWindows,
+  })
+  const end = query.end ?? today
+  const start = windows.at(-1)?.start || Math.max(0, end - maxDays * 86400)
+  const rows = query.rows
+  const buckets = useMemo(
+    () => buildOverviewBuckets(rows, range, start, end),
+    [range, rows, start, end]
+  )
+  const models = useMemo(() => summarizeOverviewModels(rows), [rows])
+  return { query, start, end, rows, buckets, models }
+}
+
+export function useOverviewReport() {
+  const [range, setRange] = useState<OverviewRange>('today')
+  const period = overviewPeriods[range]
+  const usage = usePersonalUsage(range, period.days)
+  return { range, setRange, ...usage, ...period }
+}
+
 export type OverviewReport = ReturnType<typeof useOverviewReport>
+
+export function useOverviewDailyReport(days: 30 | 365) {
+  const usage = usePersonalUsage('30d', days)
+  return { days, ...usage, availableStart: usage.start }
+}
+
+export type OverviewDailyReport = ReturnType<typeof useOverviewDailyReport>

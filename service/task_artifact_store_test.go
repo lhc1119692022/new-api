@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +15,10 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestDisabledTaskArtifactStoreHasNoStorageBehavior(t *testing.T) {
@@ -39,6 +42,22 @@ var _ TaskArtifactStore = disabledArtifactStore{}
 var _ TaskArtifactStore = (*mediaRelayTaskArtifactStore)(nil)
 
 func TestMediaRelayTaskArtifactStorePersistResolveAndServe(t *testing.T) {
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := database.DB()
+	require.NoError(t, err)
+	connection.SetMaxOpenConns(1)
+	previousDB, previousMain := model.DB, common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	model.DB = database
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousMain)
+		_ = connection.Close()
+	})
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.MediaRelayObject{}, &model.MediaDailyTraffic{}, &model.MediaTrafficOverride{}))
+	owner := &model.User{Username: "artifact-owner", Status: common.UserStatusEnabled}
+	require.NoError(t, database.Create(owner).Error)
 	var (
 		mu      sync.Mutex
 		objects = map[string][]byte{}
@@ -112,7 +131,7 @@ func TestMediaRelayTaskArtifactStorePersistResolveAndServe(t *testing.T) {
 	store := GetTaskArtifactStore()
 	require.True(t, store.Enabled())
 
-	task := &model.Task{TaskID: "task_oss_persist_1", Status: model.TaskStatusSuccess}
+	task := &model.Task{TaskID: "task_oss_persist_1", UserId: owner.Id, Status: model.TaskStatusSuccess}
 	ref, err := store.Persist(t.Context(), task, types.TaskArtifact{
 		Key:      "video",
 		Type:     "video",
@@ -123,8 +142,15 @@ func TestMediaRelayTaskArtifactStorePersistResolveAndServe(t *testing.T) {
 	assert.Equal(t, "magirouter-media-hk", ref.Bucket)
 	assert.True(t, strings.HasPrefix(ref.ObjectKey, "magicanva/media/task-artifacts/"))
 	assert.True(t, strings.HasSuffix(ref.ObjectKey, ".mp4"))
-	assert.True(t, strings.HasPrefix(ref.PublicURL, "https://media-oss.magirouter.com/magicanva/media/task-artifacts/"))
+	assert.NotEmpty(t, ref.PublicURL)
+	assert.NotContains(t, ref.PublicURL, "media-oss.magirouter.com")
 	assert.Equal(t, int64(12), ref.Size)
+	storedObject, err := model.GetReadyMediaRelayObject(ref.ObjectKey, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, owner.Id, storedObject.UserId)
+	assert.Equal(t, model.MediaRelayObjectStatusReady, storedObject.Status)
+	assert.Equal(t, int64(12), storedObject.SizeBytes)
+	assert.Equal(t, ref.ExpiresAt, storedObject.ExpiresAt)
 
 	task.PrivateData.StoredArtifacts = map[string]*model.StoredTaskArtifact{
 		"video": {
@@ -152,9 +178,44 @@ func TestMediaRelayTaskArtifactStorePersistResolveAndServe(t *testing.T) {
 	assert.Equal(t, http.StatusPartialContent, rec.Code)
 	assert.Equal(t, "0123", rec.Body.String())
 	assert.Equal(t, "video/mp4", rec.Header().Get("Content-Type"))
+	head, _ := gin.CreateTestContext(httptest.NewRecorder())
+	head.Request = httptest.NewRequest(http.MethodHead, "/v1/videos/task_oss_persist_1/content", nil)
+	require.NoError(t, store.Serve(head, task, resolved))
+	var usage model.MediaDailyTraffic
+	require.NoError(t, database.Where("user_id = ?", owner.Id).First(&usage).Error)
+	assert.Equal(t, int64(4), usage.DownloadBytes)
+	assert.Equal(t, int64(12), usage.UsedBytes)
+
+	task.PrivateData.StoredArtifacts["video"].PublicURL = "https://media-oss.magirouter.com/legacy"
+	legacyRef, err := store.Resolve(task, "video")
+	require.NoError(t, err)
+	require.NotNil(t, legacyRef)
+	assert.Empty(t, legacyRef.PublicURL)
 
 	rawBytes, contentType, err := ReadStoredTaskArtifactBytes(t.Context(), resolved, 1024)
 	require.NoError(t, err)
 	assert.Equal(t, "video/mp4", contentType)
 	assert.Equal(t, "0123456789ab", string(rawBytes))
+
+	t.Run("a failed object write releases its reserved bytes", func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := store.Persist(cancelled, task, types.TaskArtifact{Key: "other", Type: "video"}, strings.NewReader("other"))
+		require.ErrorIs(t, err, context.Canceled)
+		quota, err := model.GetUserMediaTrafficQuota(owner.Id, time.Now())
+		require.NoError(t, err)
+		assert.Equal(t, int64(12), quota.StorageUsedBytes)
+		assert.Equal(t, int64(12), quota.UsedBytes)
+	})
+
+	t.Run("an upload reservation can block a generated artifact before PUT", func(t *testing.T) {
+		pending := &model.MediaRelayObject{ObjectKey: "other-upload"}
+		_, err := model.ReserveUserMediaDailyTraffic(owner.Id, 500*operation_setting.BytesPerMiB-12, time.Now(), pending)
+		require.NoError(t, err)
+		_, err = store.Persist(t.Context(), task, types.TaskArtifact{Key: "another", Type: "video"}, strings.NewReader("another"))
+		require.ErrorIs(t, err, model.ErrMediaStorageExceeded)
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Len(t, objects, 1)
+	})
 }

@@ -21,6 +21,7 @@ import { BarChart3, Trophy } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { getChartSeriesColors } from '@/lib/colors'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
@@ -85,6 +86,7 @@ export function ModelsSection(props: ModelsSectionProps) {
       xField: 'label',
       yField: 'tokens',
       seriesField: 'model',
+      color: getChartSeriesColors(props.history.models.length),
       stack: true,
       legends: { visible: false },
       axes: [
@@ -161,10 +163,16 @@ export function ModelsSection(props: ModelsSectionProps) {
       },
       animationAppear: { duration: 500 },
     }
-  }, [chartGridColor, chartTextColor, orderedPoints, t])
+  }, [
+    chartGridColor,
+    chartTextColor,
+    orderedPoints,
+    props.history.models.length,
+    t,
+  ])
 
   return (
-    <section className='bg-card overflow-hidden rounded-lg border'>
+    <section className='mr-card-paper overflow-hidden border border-transparent'>
       {/* Chart block ----------------------------------------------------- */}
       <header className='flex items-start justify-between gap-4 px-5 py-4'>
         <div className='min-w-0 flex-1'>

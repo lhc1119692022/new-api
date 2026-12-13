@@ -296,6 +296,22 @@ it('selects and confirms the newly created key by ID when an older key has the s
   const newKey = { ...olderKey, id: 73 }
   const items = [olderKey, newKey]
   get.mockImplementation(async (url, options) => {
+    if (url === '/api/pricing') {
+      return {
+        data: {
+          success: true,
+          vendors: [],
+          data: [
+            {
+              model_name: playground.model,
+              supported_endpoint_types: ['openai'],
+              output_modalities: ['text'],
+              enable_groups: ['studio'],
+            },
+          ],
+        },
+      }
+    }
     if (url === '/api/user/models') {
       const params = options?.params as Record<string, unknown> | undefined
       return {

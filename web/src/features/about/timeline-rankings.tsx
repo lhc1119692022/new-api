@@ -9,6 +9,7 @@ import { GrowthText } from '@/features/rankings/components/growth-text'
 import { useRankings } from '@/features/rankings/hooks/use-rankings'
 import { formatShare, formatTokens } from '@/features/rankings/lib/format'
 import type { RankingPeriod } from '@/features/rankings/types'
+import { cn } from '@/lib/utils'
 
 export function TimelineRankings() {
   const { t } = useTranslation()
@@ -28,7 +29,7 @@ export function TimelineRankings() {
         <div
           role='group'
           aria-label={t('Period')}
-          className='timeline-filter-bar'
+          className='console-subtabs max-w-full flex-wrap'
         >
           {(Object.keys(periods) as RankingPeriod[]).map((id) => (
             <Button
@@ -36,7 +37,7 @@ export function TimelineRankings() {
               variant='ghost'
               size='sm'
               key={id}
-              className={`timeline-filter-pill${period === id ? ' is-active' : ''}`}
+              className={cn('console-subtab-btn', period === id && 'is-active')}
               aria-pressed={period === id}
               onClick={() => setPeriod(id)}
             >

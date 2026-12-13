@@ -26,6 +26,7 @@ import {
   shouldAllowCriticalSuccessRate,
 } from '@/features/performance-metrics/lib/format'
 import type { SuccessRatePoint } from '@/features/performance-metrics/types'
+import { CHART_COLORS, getChartSeriesColors } from '@/lib/colors'
 import { formatTimestampToDate } from '@/lib/format'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import { useChartTheme } from '@/lib/use-chart-theme'
@@ -95,6 +96,9 @@ export function LatencyTrendChart(props: {
       xField: 'time',
       yField: 'ttft',
       seriesField: 'group',
+      color: getChartSeriesColors(
+        new Set(data.map((point) => point.group)).size
+      ),
       smooth: true,
       point: {
         visible: true,
@@ -311,7 +315,7 @@ export function ThroughputBarChart(props: {
       yField: 'group',
       bar: {
         style: {
-          fill: '#6366f1',
+          fill: CHART_COLORS[0],
           ...(barRadius == null ? {} : { cornerRadius: barRadius }),
         },
       },

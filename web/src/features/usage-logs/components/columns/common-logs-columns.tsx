@@ -990,7 +990,9 @@ export function useCommonLogsColumns(
                             <p>
                               {t('Stream Status')}: {t('Error')}
                             </p>
-                            <p>{other.stream_status?.end_reason || 'unknown'}</p>
+                            <p>
+                              {other.stream_status?.end_reason || 'unknown'}
+                            </p>
                             {(other.stream_status?.error_count ?? 0) > 0 && (
                               <p>
                                 {t('Soft Errors')}:{' '}
@@ -1055,11 +1057,13 @@ export function useCommonLogsColumns(
                 ? `${formatCompactTokenCount(cacheReadTokens)}/+${formatCompactTokenCount(cacheWriteTokens)}`
                 : `+${formatCompactTokenCount(cacheWriteTokens)}`
           }
-          const ioTitle = !hasTokens
-            ? undefined
-            : displayInputTokens !== promptTokens
-              ? `${t('Total Input')}: ${displayInputTokens.toLocaleString()} (${t('Uncached Input')}: ${promptTokens.toLocaleString()}) → ${completionTokens.toLocaleString()}`
-              : `${promptTokens.toLocaleString()} → ${completionTokens.toLocaleString()}`
+          let ioTitle: string | undefined
+          if (hasTokens) {
+            ioTitle =
+              displayInputTokens !== promptTokens
+                ? `${t('Total Input')}: ${displayInputTokens.toLocaleString()} (${t('Uncached Input')}: ${promptTokens.toLocaleString()}) → ${completionTokens.toLocaleString()}`
+                : `${promptTokens.toLocaleString()} → ${completionTokens.toLocaleString()}`
+          }
 
           return (
             <div className='logs-tokens-flat'>

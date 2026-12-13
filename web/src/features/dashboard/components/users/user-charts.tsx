@@ -228,10 +228,7 @@ export function UserCharts(props: UserChartsProps) {
           const spec = chartData[chart.specKey]
 
           return (
-            <div
-              key={chart.value}
-              className='overflow-hidden rounded-lg border'
-            >
+            <div key={chart.value} className='mr-card-paper overflow-hidden'>
               <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
                 <IconBadge tone='info' size='sm'>
                   <Users />

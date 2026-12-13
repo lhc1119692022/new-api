@@ -28,6 +28,8 @@ import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChannelStatusRouteImport } from './routes/_authenticated/channel-status'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
+import { Route as AuthenticatedGroupPricingRouteImport } from './routes/_authenticated/group-pricing'
+import { Route as AuthenticatedModelAnalyticsRouteImport } from './routes/_authenticated/model-analytics'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
@@ -178,6 +180,18 @@ const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
   path: '/chat2link',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedGroupPricingRoute =
+  AuthenticatedGroupPricingRouteImport.update({
+    id: '/group-pricing',
+    path: '/group-pricing',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedModelAnalyticsRoute =
+  AuthenticatedModelAnalyticsRouteImport.update({
+    id: '/model-analytics',
+    path: '/model-analytics',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSystemSettingsRouteRoute =
   AuthenticatedSystemSettingsRouteRouteImport.update({
     id: '/system-settings',
@@ -517,6 +531,8 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/channel-status': typeof AuthenticatedChannelStatusRoute
   '/chat2link': typeof AuthenticatedChat2linkRoute
+  '/group-pricing': typeof AuthenticatedGroupPricingRoute
+  '/model-analytics': typeof AuthenticatedModelAnalyticsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
@@ -590,6 +606,8 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/channel-status': typeof AuthenticatedChannelStatusRoute
   '/chat2link': typeof AuthenticatedChat2linkRoute
+  '/group-pricing': typeof AuthenticatedGroupPricingRoute
+  '/model-analytics': typeof AuthenticatedModelAnalyticsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
   '/docs': typeof DocsIndexRoute
@@ -667,6 +685,8 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/channel-status': typeof AuthenticatedChannelStatusRoute
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
+  '/_authenticated/group-pricing': typeof AuthenticatedGroupPricingRoute
+  '/_authenticated/model-analytics': typeof AuthenticatedModelAnalyticsRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/docs/': typeof DocsIndexRoute
@@ -743,6 +763,8 @@ export interface FileRouteTypes {
     | '/503'
     | '/channel-status'
     | '/chat2link'
+    | '/group-pricing'
+    | '/model-analytics'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
@@ -816,6 +838,8 @@ export interface FileRouteTypes {
     | '/503'
     | '/channel-status'
     | '/chat2link'
+    | '/group-pricing'
+    | '/model-analytics'
     | '/oauth/$provider'
     | '/about'
     | '/docs'
@@ -892,6 +916,8 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/channel-status'
     | '/_authenticated/chat2link'
+    | '/_authenticated/group-pricing'
+    | '/_authenticated/model-analytics'
     | '/oauth/$provider'
     | '/about/'
     | '/docs/'
@@ -1101,6 +1127,20 @@ declare module '@tanstack/react-router' {
       path: '/chat2link'
       fullPath: '/chat2link'
       preLoaderRoute: typeof AuthenticatedChat2linkRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/group-pricing': {
+      id: '/_authenticated/group-pricing'
+      path: '/group-pricing'
+      fullPath: '/group-pricing'
+      preLoaderRoute: typeof AuthenticatedGroupPricingRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/model-analytics': {
+      id: '/_authenticated/model-analytics'
+      path: '/model-analytics'
+      fullPath: '/model-analytics'
+      preLoaderRoute: typeof AuthenticatedModelAnalyticsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/system-settings': {
@@ -1584,6 +1624,8 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChannelStatusRoute: typeof AuthenticatedChannelStatusRoute
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
+  AuthenticatedGroupPricingRoute: typeof AuthenticatedGroupPricingRoute
+  AuthenticatedModelAnalyticsRoute: typeof AuthenticatedModelAnalyticsRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedCreateCanvasRoute: typeof AuthenticatedCreateCanvasRoute
   AuthenticatedDashboardSectionRoute: typeof AuthenticatedDashboardSectionRoute
@@ -1620,6 +1662,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChannelStatusRoute: AuthenticatedChannelStatusRoute,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
+  AuthenticatedGroupPricingRoute: AuthenticatedGroupPricingRoute,
+  AuthenticatedModelAnalyticsRoute: AuthenticatedModelAnalyticsRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedCreateCanvasRoute: AuthenticatedCreateCanvasRoute,
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,

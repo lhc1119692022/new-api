@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowUpDown,
   CheckCircle2,
   Cloud,
   Loader2,
@@ -30,10 +30,14 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -55,11 +59,16 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { formatNumber } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatBinaryBytes as formatBytesLabel,
+  formatNumber,
+} from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   SettingsSwitchContent,
+  SettingsSwitchField,
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -75,6 +84,11 @@ import {
   updateMediaRelayConfig,
   upsertMediaTrafficOverride,
 } from './api'
+import {
+  mediaLimitSchema,
+  type MediaLimitValues,
+} from './lib/media-limit-schema'
+import { MediaLimitFields } from './media-limit-fields'
 import type {
   AdminUserMediaTrafficData,
   MediaRelayConfigUpdatePayload,
@@ -90,19 +104,8 @@ interface GroupBonusRow {
   bonusMB: string
 }
 
-const BYTES_PER_MIB = 1024 * 1024
 const ALIYUN_HK_ENDPOINT = 'https://oss-cn-hongkong.aliyuncs.com'
 const ALIYUN_HK_REGION = 'oss-cn-hongkong'
-
-function formatBytesLabel(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${Math.round(bytes)} B`
-  if (bytes < BYTES_PER_MIB) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * BYTES_PER_MIB) {
-    return `${(bytes / BYTES_PER_MIB).toFixed(1)} MB`
-  }
-  return `${(bytes / (1024 * BYTES_PER_MIB)).toFixed(2)} GB`
-}
 
 function unixSecondsToDateTimeLocal(unixSeconds: number): string {
   if (!unixSeconds || unixSeconds <= 0) return ''
@@ -135,7 +138,8 @@ function formatUnixTimestamp(unixSeconds: number): string {
 }
 
 export function MediaRelaySettingsSection() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
 
   const configQuery = useQuery({
@@ -162,7 +166,18 @@ export function MediaRelaySettingsSection() {
   const [presignTTLSeconds, setPresignTTLSeconds] = useState('600')
   const [retentionDays, setRetentionDays] = useState('1')
   const [maxFileSizeMB, setMaxFileSizeMB] = useState('200')
-  const [defaultDailyTrafficMB, setDefaultDailyTrafficMB] = useState('500')
+  const limits = useForm<MediaLimitValues>({
+    resolver: zodResolver(mediaLimitSchema),
+    mode: 'onChange',
+    defaultValues: {
+      storage_limit_mb: 500,
+      daily_download_limit_mb: 500,
+      storage_price_usd_per_gib_month: 0,
+      download_price_usd_per_gib: 0,
+    },
+  })
+  const { reset: resetLimits } = limits
+  const [downloadBonusesEnabled, setDownloadBonusesEnabled] = useState(false)
   const [groupBonusRows, setGroupBonusRows] = useState<GroupBonusRow[]>([])
   const [tempGlobalBonusMB, setTempGlobalBonusMB] = useState('0')
   const [tempGlobalExpiresInput, setTempGlobalExpiresInput] = useState('')
@@ -177,6 +192,10 @@ export function MediaRelaySettingsSection() {
   const [inspectedUser, setInspectedUser] =
     useState<AdminUserMediaTrafficData | null>(null)
   const [inspectingUser, setInspectingUser] = useState(false)
+  const [resetTarget, setResetTarget] = useState<{
+    id: number
+    username: string
+  } | null>(null)
   const [overrideBonusMB, setOverrideBonusMB] = useState('500')
   const [overrideExpiresInput, setOverrideExpiresInput] = useState('')
   const [overrideNote, setOverrideNote] = useState('')
@@ -197,7 +216,13 @@ export function MediaRelaySettingsSection() {
     setPresignTTLSeconds(String(data.presign_ttl_seconds || 600))
     setRetentionDays(String(data.retention_days || 1))
     setMaxFileSizeMB(String(data.max_file_size_mb || 200))
-    setDefaultDailyTrafficMB(String(data.default_daily_traffic_mb ?? 500))
+    resetLimits({
+      storage_limit_mb: data.storage_limit_mb,
+      daily_download_limit_mb: data.daily_download_limit_mb,
+      storage_price_usd_per_gib_month: data.storage_price_usd_per_gib_month,
+      download_price_usd_per_gib: data.download_price_usd_per_gib,
+    })
+    setDownloadBonusesEnabled(data.download_bonuses_enabled)
     setGroupBonusRows(
       Object.entries(data.group_daily_bonus_mb || {}).map(
         ([group, bonus], index) => ({
@@ -212,7 +237,7 @@ export function MediaRelaySettingsSection() {
       unixSecondsToDateTimeLocal(data.temp_global_expires_at)
     )
     setTempGlobalNote(data.temp_global_note || '')
-  }, [configQuery.data])
+  }, [configQuery.data, resetLimits])
 
   const buildConfigPayload = (): MediaRelayConfigUpdatePayload => {
     const groupMap: Record<string, number> = {}
@@ -237,10 +262,9 @@ export function MediaRelaySettingsSection() {
       presign_ttl_seconds: Number.parseInt(presignTTLSeconds, 10) || 600,
       retention_days: Number.parseInt(retentionDays, 10) || 1,
       max_file_size_mb: Number.parseInt(maxFileSizeMB, 10) || 200,
-      default_daily_traffic_mb: Math.max(
-        0,
-        Number.parseInt(defaultDailyTrafficMB, 10) || 0
-      ),
+      ...limits.getValues(),
+      download_bonuses_enabled: downloadBonusesEnabled,
+      default_daily_traffic_mb: configQuery.data?.default_daily_traffic_mb ?? 0,
       group_daily_bonus_mb: groupMap,
       temp_global_bonus_mb: Math.max(
         0,
@@ -257,11 +281,13 @@ export function MediaRelaySettingsSection() {
     mutationFn: () => updateMediaRelayConfig(buildConfigPayload()),
     onSuccess: (updated) => {
       queryClient.setQueryData(['media-relay-config'], updated)
+      void queryClient.invalidateQueries({ queryKey: ['media-traffic'] })
       void queryClient.invalidateQueries({
         queryKey: ['media-relay-overrides'],
       })
+      if (inspectedUser) void handleInspectUser(inspectedUser.user.id)
       setAccessKeySecret('')
-      toast.success(t('Canvas media relay settings saved'))
+      toast.success(t('Settings updated'))
     },
     onError: (err) => {
       toast.error(
@@ -295,7 +321,7 @@ export function MediaRelaySettingsSection() {
         throw new Error(t('Enter a valid user ID'))
       }
       if (!Number.isFinite(parsedBonusMB) || parsedBonusMB <= 0) {
-        throw new Error(t('Enter a positive daily traffic bonus (MB)'))
+        throw new Error(t('Please enter a valid number'))
       }
       return upsertMediaTrafficOverride(parsedUserId, {
         extra_daily_mb: parsedBonusMB,
@@ -304,6 +330,7 @@ export function MediaRelaySettingsSection() {
       })
     },
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['media-traffic'] })
       void queryClient.invalidateQueries({
         queryKey: ['media-relay-overrides'],
       })
@@ -311,11 +338,14 @@ export function MediaRelaySettingsSection() {
       if (Number.isFinite(parsedUserId) && parsedUserId > 0) {
         void handleInspectUser(parsedUserId)
       }
-      toast.success(t('Targeted daily traffic boost saved'))
+      toast.success(t('Targeted traffic override saved'))
     },
     onError: (err) => {
       toast.error(
-        getServerErrorMessage(err, t('Failed to save targeted traffic boost'))
+        getServerErrorMessage(
+          err,
+          t('Failed to save targeted traffic override')
+        )
       )
     },
   })
@@ -323,17 +353,21 @@ export function MediaRelaySettingsSection() {
   const deleteOverrideMutation = useMutation({
     mutationFn: (userId: number) => deleteMediaTrafficOverride(userId),
     onSuccess: (_data, userId) => {
+      void queryClient.invalidateQueries({ queryKey: ['media-traffic'] })
       void queryClient.invalidateQueries({
         queryKey: ['media-relay-overrides'],
       })
       if (inspectedUser?.user.id === userId) {
         void handleInspectUser(userId)
       }
-      toast.success(t('Targeted daily traffic boost removed'))
+      toast.success(t('Targeted traffic override removed'))
     },
     onError: (err) => {
       toast.error(
-        getServerErrorMessage(err, t('Failed to remove targeted traffic boost'))
+        getServerErrorMessage(
+          err,
+          t('Failed to remove targeted traffic override')
+        )
       )
     },
   })
@@ -341,17 +375,19 @@ export function MediaRelaySettingsSection() {
   const resetUsageMutation = useMutation({
     mutationFn: (userId: number) => resetUserMediaDailyTraffic(userId),
     onSuccess: (_data, userId) => {
+      setResetTarget(null)
+      void queryClient.invalidateQueries({ queryKey: ['media-traffic'] })
       void queryClient.invalidateQueries({
         queryKey: ['media-relay-overrides'],
       })
       if (inspectedUser?.user.id === userId) {
         void handleInspectUser(userId)
       }
-      toast.success(t("User's daily media traffic has been reset to 0"))
+      toast.success(t('Daily media traffic reset'))
     },
     onError: (err) => {
       toast.error(
-        getServerErrorMessage(err, t('Failed to reset user daily traffic'))
+        getServerErrorMessage(err, t('Failed to reset daily media traffic'))
       )
     },
   })
@@ -381,7 +417,7 @@ export function MediaRelaySettingsSection() {
       setTargetUserId(String(data.user.id))
     } catch (err) {
       toast.error(
-        getServerErrorMessage(err, t('Failed to load user media traffic'))
+        getServerErrorMessage(err, t('Failed to fetch user information'))
       )
     } finally {
       setInspectingUser(false)
@@ -407,26 +443,30 @@ export function MediaRelaySettingsSection() {
     toast.success(t('Applied Aliyun OSS China (Hong Kong) preset'))
   }
 
-  const effectiveDefaultPreviewMB = useMemo(() => {
-    const base = Math.max(0, Number.parseInt(defaultDailyTrafficMB, 10) || 0)
-    const tempBonus = Math.max(0, Number.parseInt(tempGlobalBonusMB, 10) || 0)
-    const expiresAt = dateTimeLocalToUnixSeconds(tempGlobalExpiresInput)
-    const isTempActive =
-      tempBonus > 0 && (expiresAt === 0 || expiresAt > Date.now() / 1000)
-    return base + (isTempActive ? tempBonus : 0)
-  }, [defaultDailyTrafficMB, tempGlobalBonusMB, tempGlobalExpiresInput])
+  if (configQuery.isPending) return <LoadingState />
+  if (
+    configQuery.isError ||
+    !configQuery.data?.storage_limit_mb ||
+    !configQuery.data.daily_download_limit_mb
+  ) {
+    return <ErrorState onRetry={() => void configQuery.refetch()} />
+  }
 
   const overrides = overridesQuery.data?.items ?? []
+  const canEditUserBonuses =
+    downloadBonusesEnabled && configQuery.data.download_bonuses_enabled
 
   return (
     <SettingsSection title={t('Canvas Media & Traffic')}>
       <SettingsPageFormActions
-        onSave={() => saveMutation.mutate()}
+        onSave={limits.handleSubmit(() => saveMutation.mutate())}
         isSaving={saveMutation.isPending}
+        isSaveDisabled={!limits.formState.isValid}
         saveLabel='Save media relay settings'
       />
 
       <div className='flex flex-col gap-6'>
+        <MediaLimitFields form={limits} />
         <Card>
           <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-3'>
             <div className='space-y-1'>
@@ -458,7 +498,7 @@ export function MediaRelaySettingsSection() {
                 type='button'
                 variant='outline'
                 size='sm'
-                disabled={testMutation.isPending}
+                disabled={testMutation.isPending || !limits.formState.isValid}
                 onClick={() => testMutation.mutate()}
               >
                 {testMutation.isPending ? (
@@ -548,7 +588,7 @@ export function MediaRelaySettingsSection() {
 
               <div className='space-y-2'>
                 <Label htmlFor='media-relay-public-base'>
-                  {t('Public Base URL (Recommended Custom Domain)')}
+                  {t('Base URL')} ({t('Optional')})
                 </Label>
                 <Input
                   id='media-relay-public-base'
@@ -557,11 +597,6 @@ export function MediaRelaySettingsSection() {
                   placeholder='https://media-hk.magirouter.com'
                   autoComplete='off'
                 />
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Bind a custom HTTPS domain to your Hong Kong OSS bucket so media loads inline without forced download headers.'
-                  )}
-                </p>
               </div>
 
               <div className='space-y-2'>
@@ -717,74 +752,35 @@ export function MediaRelaySettingsSection() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle className='flex items-center gap-2 text-base'>
-              <ArrowUpDown className='text-muted-foreground h-4 w-4' />
-              <span>
-                {t('Daily Transfer Traffic & Temporary Global Boost')}
-              </span>
-              <Badge variant='secondary'>{t('Unlimited')}</Badge>
-            </CardTitle>
-            <CardDescription>
-              {t(
-                'Daily upload traffic caps are currently disabled (unlimited uploads). Usage statistics and per-file size limits still apply.'
-              )}
-            </CardDescription>
-          </CardHeader>
-
           <CardContent className='space-y-6'>
-            <div className='grid gap-4 md:grid-cols-2'>
-              <div className='space-y-2'>
-                <Label htmlFor='media-default-daily-mb'>
-                  {t('Default Daily Transfer Traffic (MB/day)')}
-                </Label>
-                <Input
-                  id='media-default-daily-mb'
-                  type='number'
-                  min={0}
-                  max={1048576}
-                  value={defaultDailyTrafficMB}
-                  onChange={(event) =>
-                    setDefaultDailyTrafficMB(event.target.value)
-                  }
-                />
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Base daily upload quota for standard users (default 500 MB/day).'
-                  )}
-                </p>
-              </div>
+            <SettingsSwitchField
+              controlId='media-download-bonuses'
+              checked={downloadBonusesEnabled}
+              onCheckedChange={setDownloadBonusesEnabled}
+              label={t('Enable extra download allowances')}
+              description={t(
+                'When enabled, saved global, group and user bonuses increase daily downloads only.'
+              )}
+            />
 
-              <div className='border-border bg-muted/30 flex flex-col justify-center rounded-lg border px-4 py-3 text-xs'>
-                <span className='text-muted-foreground'>
-                  {t('Current Effective Default Daily Traffic')}
-                </span>
-                <span className='text-foreground mt-1 font-mono text-base font-semibold'>
-                  {formatNumber(effectiveDefaultPreviewMB)} MB / {t('day')}
-                </span>
-                <span className='text-muted-foreground mt-0.5'>
-                  {t(
-                    'Formula: Base + Group Bonus + Active Global Boost + Targeted User Boost'
-                  )}
-                </span>
-              </div>
-            </div>
-
-            <div className='border-border space-y-3 rounded-lg border p-4'>
+            <div
+              hidden={!downloadBonusesEnabled}
+              className='border-border space-y-3 border-t pt-4'
+            >
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <div>
                   <h4 className='text-sm font-medium'>
                     {t('Temporary Global Traffic Boost')}
                   </h4>
-                  <p className='text-muted-foreground text-xs'>
-                    {t(
-                      'Temporarily add daily transfer traffic for all users during campaigns or traffic spikes; reverts automatically after expiration.'
-                    )}
-                  </p>
                 </div>
                 {(configQuery.data?.active_global_temp_bonus_mb ?? 0) > 0 ? (
                   <Badge variant='secondary'>
-                    +{configQuery.data?.active_global_temp_bonus_mb} MB/
+                    +
+                    {formatNumber(
+                      configQuery.data.active_global_temp_bonus_mb,
+                      locale
+                    )}{' '}
+                    MiB/
                     {t('day')}
                   </Badge>
                 ) : null}
@@ -793,7 +789,7 @@ export function MediaRelaySettingsSection() {
               <div className='grid gap-4 md:grid-cols-3'>
                 <div className='space-y-2'>
                   <Label htmlFor='media-temp-global-mb'>
-                    {t('Global Bonus (+MB/day)')}
+                    {t('Global temp bonus')} (+MiB/{t('day')})
                   </Label>
                   <Input
                     id='media-temp-global-mb'
@@ -886,17 +882,15 @@ export function MediaRelaySettingsSection() {
               </div>
             </div>
 
-            <div className='border-border space-y-3 rounded-lg border p-4'>
+            <div
+              hidden={!downloadBonusesEnabled}
+              className='border-border space-y-3 border-t pt-4'
+            >
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <div>
                   <h4 className='text-sm font-medium'>
-                    {t('Per-Group Daily Traffic Bonus')}
+                    {t('Group & Quota')} (+MiB/{t('day')})
                   </h4>
-                  <p className='text-muted-foreground text-xs'>
-                    {t(
-                      'Automatically grant extra daily transfer traffic to VIP or subscription user groups.'
-                    )}
-                  </p>
                 </div>
                 <Button
                   type='button'
@@ -918,13 +912,7 @@ export function MediaRelaySettingsSection() {
                 </Button>
               </div>
 
-              {groupBonusRows.length === 0 ? (
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'No group traffic bonuses configured. All groups share the default daily traffic.'
-                  )}
-                </p>
-              ) : (
+              {groupBonusRows.length > 0 && (
                 <div className='space-y-2'>
                   {groupBonusRows.map((row) => (
                     <div
@@ -932,6 +920,7 @@ export function MediaRelaySettingsSection() {
                       className='grid grid-cols-[1fr_160px_auto] items-center gap-2'
                     >
                       <Input
+                        aria-label={t('Group name')}
                         value={row.group}
                         onChange={(event) =>
                           setGroupBonusRows((prev) =>
@@ -946,6 +935,7 @@ export function MediaRelaySettingsSection() {
                       />
                       <Input
                         type='number'
+                        aria-label={t('Extra daily traffic (MB)')}
                         min={1}
                         max={1048576}
                         value={row.bonusMB}
@@ -958,7 +948,7 @@ export function MediaRelaySettingsSection() {
                             )
                           )
                         }
-                        placeholder='+MB/day'
+                        placeholder={`+MiB/${t('day')}`}
                       />
                       <Button
                         type='button'
@@ -985,17 +975,17 @@ export function MediaRelaySettingsSection() {
           <CardHeader>
             <CardTitle className='flex items-center gap-2 text-base'>
               <UserPlus className='text-muted-foreground h-4 w-4' />
-              <span>{t('Targeted User Daily Traffic Boosts')}</span>
+              <span>{t('User limits')}</span>
             </CardTitle>
             <CardDescription>
               {t(
-                'Grant temporary or permanent daily transfer traffic increases to specific users, or reset a user’s today usage immediately.'
+                "Resetting restores today's download allowance without changing storage or cost records."
               )}
             </CardDescription>
           </CardHeader>
 
           <CardContent className='space-y-5'>
-            <div className='border-border space-y-3 rounded-lg border p-4'>
+            <div className='space-y-3'>
               <div className='flex flex-wrap items-center gap-2'>
                 <Input
                   className='max-w-xs'
@@ -1047,7 +1037,7 @@ export function MediaRelaySettingsSection() {
               ) : null}
 
               {inspectedUser ? (
-                <div className='border-border bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs'>
+                <div className='border-border flex flex-wrap items-center justify-between gap-3 border-y py-3 text-xs'>
                   <div className='space-y-0.5'>
                     <div className='text-foreground font-medium'>
                       #{inspectedUser.user.id} {inspectedUser.user.username}
@@ -1055,13 +1045,29 @@ export function MediaRelaySettingsSection() {
                         ({inspectedUser.user.group || 'default'})
                       </span>
                     </div>
-                    <div className='text-muted-foreground font-mono'>
-                      {t('Today Used')}:{' '}
-                      {formatBytesLabel(inspectedUser.quota.used_bytes)} /{' '}
+                    <div className='text-muted-foreground tabular-nums'>
+                      {t('Storage used')}:{' '}
                       {formatBytesLabel(
-                        inspectedUser.quota.effective_daily_bytes
+                        inspectedUser.quota.storage_used_bytes,
+                        locale
                       )}{' '}
-                      / {t('day')}
+                      /{' '}
+                      {formatBytesLabel(
+                        inspectedUser.quota.storage_limit_bytes,
+                        locale
+                      )}
+                    </div>
+                    <div className='text-muted-foreground tabular-nums'>
+                      {t('Today’s downloads')}:{' '}
+                      {formatBytesLabel(
+                        inspectedUser.quota.daily_download_used_bytes,
+                        locale
+                      )}{' '}
+                      /{' '}
+                      {formatBytesLabel(
+                        inspectedUser.quota.effective_daily_bytes,
+                        locale
+                      )}
                     </div>
                   </div>
                   <Button
@@ -1069,12 +1075,10 @@ export function MediaRelaySettingsSection() {
                     variant='outline'
                     size='sm'
                     disabled={resetUsageMutation.isPending}
-                    onClick={() =>
-                      resetUsageMutation.mutate(inspectedUser.user.id)
-                    }
+                    onClick={() => setResetTarget(inspectedUser.user)}
                   >
                     <RotateCcw className='mr-1.5 h-3.5 w-3.5' />
-                    {t('Reset Today Usage')}
+                    {t('Reset download allowance')}
                   </Button>
                 </div>
               ) : null}
@@ -1095,7 +1099,7 @@ export function MediaRelaySettingsSection() {
                       type='button'
                       variant='outline'
                       size='icon'
-                      aria-label={t('Inspect user traffic')}
+                      aria-label={t('User limits')}
                       disabled={inspectingUser || !targetUserId.trim()}
                       onClick={() => {
                         const parsed = Number.parseInt(targetUserId.trim(), 10)
@@ -1113,9 +1117,9 @@ export function MediaRelaySettingsSection() {
                   </div>
                 </div>
 
-                <div className='space-y-2'>
+                <div hidden={!canEditUserBonuses} className='space-y-2'>
                   <Label htmlFor='media-override-mb'>
-                    {t('Targeted Bonus (+MB/day)')}
+                    {t('Targeted Bonus')} (+MiB/{t('day')})
                   </Label>
                   <Input
                     id='media-override-mb'
@@ -1127,7 +1131,7 @@ export function MediaRelaySettingsSection() {
                   />
                 </div>
 
-                <div className='space-y-2'>
+                <div hidden={!canEditUserBonuses} className='space-y-2'>
                   <Label htmlFor='media-override-exp'>
                     {t('Expires At (Optional)')}
                   </Label>
@@ -1141,7 +1145,7 @@ export function MediaRelaySettingsSection() {
                   />
                 </div>
 
-                <div className='space-y-2'>
+                <div hidden={!canEditUserBonuses} className='space-y-2'>
                   <Label htmlFor='media-override-note'>{t('Note')}</Label>
                   <Input
                     id='media-override-note'
@@ -1152,7 +1156,10 @@ export function MediaRelaySettingsSection() {
                 </div>
               </div>
 
-              <div className='flex flex-wrap items-center justify-between gap-2'>
+              <div
+                hidden={!canEditUserBonuses}
+                className='flex flex-wrap items-center justify-between gap-2'
+              >
                 <div className='flex flex-wrap items-center gap-1.5'>
                   <Button
                     type='button'
@@ -1219,7 +1226,7 @@ export function MediaRelaySettingsSection() {
               </div>
             </div>
 
-            <div className='space-y-3'>
+            <div hidden={!canEditUserBonuses} className='space-y-3'>
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <Input
                   className='max-w-xs'
@@ -1245,7 +1252,7 @@ export function MediaRelaySettingsSection() {
                       <TableHead>{t('User')}</TableHead>
                       <TableHead>{t('Targeted Bonus')}</TableHead>
                       <TableHead>{t('Status & Expiration')}</TableHead>
-                      <TableHead>{t('Today Traffic')}</TableHead>
+                      <TableHead>{t('Today’s downloads')}</TableHead>
                       <TableHead>{t('Note')}</TableHead>
                       <TableHead className='text-right'>
                         {t('Actions')}
@@ -1259,7 +1266,7 @@ export function MediaRelaySettingsSection() {
                           colSpan={6}
                           className='text-muted-foreground py-6 text-center text-xs'
                         >
-                          {t('No targeted user traffic boosts configured.')}
+                          {t('No targeted traffic overrides configured')}
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -1274,7 +1281,8 @@ export function MediaRelaySettingsSection() {
                             </div>
                           </TableCell>
                           <TableCell className='font-mono text-xs whitespace-nowrap'>
-                            +{formatNumber(item.extra_daily_mb)} MB/{t('day')}
+                            +{formatNumber(item.extra_daily_mb, locale)} MiB/
+                            {t('day')}
                           </TableCell>
                           <TableCell className='text-xs'>
                             <div className='flex flex-col gap-0.5'>
@@ -1292,8 +1300,15 @@ export function MediaRelaySettingsSection() {
                             </div>
                           </TableCell>
                           <TableCell className='font-mono text-xs whitespace-nowrap'>
-                            {formatBytesLabel(item.today_used_bytes)} /{' '}
-                            {formatBytesLabel(item.effective_daily_bytes)}
+                            {formatBytesLabel(
+                              item.today_download_bytes,
+                              locale
+                            )}{' '}
+                            /{' '}
+                            {formatBytesLabel(
+                              item.effective_daily_bytes,
+                              locale
+                            )}
                           </TableCell>
                           <TableCell
                             className='text-muted-foreground max-w-[120px] truncate text-xs'
@@ -1319,10 +1334,13 @@ export function MediaRelaySettingsSection() {
                                 size='sm'
                                 disabled={resetUsageMutation.isPending}
                                 onClick={() =>
-                                  resetUsageMutation.mutate(item.user_id)
+                                  setResetTarget({
+                                    id: item.user_id,
+                                    username: item.username,
+                                  })
                                 }
                               >
-                                {t('Reset Today')}
+                                {t('Reset download allowance')}
                               </Button>
                               <Button
                                 type='button'
@@ -1348,6 +1366,22 @@ export function MediaRelaySettingsSection() {
           </CardContent>
         </Card>
       </div>
+      <ConfirmDialog
+        open={resetTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setResetTarget(null)
+        }}
+        title={t('Reset download allowance')}
+        desc={t(
+          'Reset today’s download allowance for {{username}}? Traffic and cost records will be kept.',
+          { username: resetTarget?.username ?? '' }
+        )}
+        confirmText={t('Reset today')}
+        isLoading={resetUsageMutation.isPending}
+        handleConfirm={() => {
+          if (resetTarget) resetUsageMutation.mutate(resetTarget.id)
+        }}
+      />
     </SettingsSection>
   )
 }

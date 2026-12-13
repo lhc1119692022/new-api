@@ -520,7 +520,7 @@ export function DynamicPricingBreakdown({
                       {!usageSchema && (
                         <Badge
                           variant='secondary'
-                          className='bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                          className='bg-info/10 text-info'
                         >
                           {tier.label || t('Default')}
                         </Badge>
@@ -649,7 +649,7 @@ export function DynamicPricingBreakdown({
                         {!usageSchema && (
                           <Badge
                             variant='secondary'
-                            className='bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                            className='bg-info/10 text-info'
                           >
                             {tier.label || t('Default')}
                           </Badge>

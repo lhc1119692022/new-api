@@ -32,8 +32,7 @@ import type {
   FlowSummary,
   ProcessedFlowData,
 } from '@/features/dashboard/types'
-
-import { getDashboardChartColors } from './charts'
+import { getChartSeriesColor } from '@/lib/colors'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type VChartSpec = Record<string, any>
@@ -97,8 +96,6 @@ const DEFAULT_FLOW_SANKEY_LABELS: FlowSankeyLabels = {
   requests: 'Requests',
   share: 'Share',
 }
-
-const DEFAULT_FLOW_CHART_COLOR = '#1664FF'
 
 // Fallback when the caller does not pass the theme's text color.
 const DEFAULT_FLOW_LABEL_COLOR = '#475569'
@@ -281,19 +278,8 @@ function flowPathForStages(
 }
 
 function colorAt(index: number, palette?: readonly string[]): string {
-  const colors =
-    palette && palette.length > 0 ? palette : getDashboardChartColors(index + 1)
-  if (colors.length === 0) return DEFAULT_FLOW_CHART_COLOR
-  return colors[index % colors.length] ?? DEFAULT_FLOW_CHART_COLOR
-}
-
-function colorPalette(
-  colorCount: number,
-  palette?: readonly string[]
-): readonly string[] {
-  if (palette && palette.length > 0) return palette
-  const colors = getDashboardChartColors(colorCount)
-  return colors.length > 0 ? colors : [DEFAULT_FLOW_CHART_COLOR]
+  if (!palette?.length) return getChartSeriesColor(index)
+  return palette[index % palette.length]
 }
 
 function alphaColor(
@@ -322,9 +308,8 @@ function stableColorMap(
 ): Map<string, string> {
   const map = new Map<string, string>()
   const uniqueKeys = [...new Set(keys)]
-  const colors = colorPalette(uniqueKeys.length, palette)
   uniqueKeys.forEach((key, index) => {
-    map.set(key, colorAt(index, colors))
+    map.set(key, colorAt(index, palette))
   })
   return map
 }
@@ -1206,6 +1191,7 @@ export function buildFlowSankeySpec(
       numberValue(a.index) - numberValue(b.index),
     nodeGap: 14,
     nodeWidth: 16,
+    padding: { top: 16, right: 132, bottom: 16, left: 12 },
     minLinkHeight: 2,
     minNodeHeight: 8,
     title: {
@@ -1215,13 +1201,14 @@ export function buildFlowSankeySpec(
     legends: { visible: false },
     label: {
       visible: true,
-      position: 'outside',
-      limit: 220,
+      position: 'right',
+      limit: 120,
+      overlap: false,
       interactive: false,
       style: {
         fill: labelColor,
         fontSize: 11,
-        fontWeight: 600,
+        fontWeight: 500,
       },
     },
     node: {

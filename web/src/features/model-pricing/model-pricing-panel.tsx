@@ -232,7 +232,8 @@ export function ModelPricingPanel(props: {
                 )
               )}
               {effectivePricing.group_billing_exprs &&
-                Object.keys(effectivePricing.group_billing_exprs).length > 0 && (
+                Object.keys(effectivePricing.group_billing_exprs).length >
+                  0 && (
                   <div className='space-y-1.5 pt-1'>
                     <div className='text-muted-foreground text-xs'>
                       {t('Group pricing overrides')}

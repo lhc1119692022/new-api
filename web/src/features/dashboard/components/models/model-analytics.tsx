@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -14,10 +13,7 @@ import {
 } from '@/components/ui/select'
 import { Table } from '@/components/ui/table'
 import { getUserQuotaDates } from '@/features/dashboard/api'
-import {
-  DASHBOARD_CHART_PREFERENCES_STORAGE_KEY,
-  TIME_GRANULARITY_STORAGE_KEY,
-} from '@/features/dashboard/constants'
+import { useAnalyticsQuery } from '@/features/dashboard/hooks/use-analytics-query'
 import {
   buildDefaultDashboardFilters,
   buildQueryParams,
@@ -25,6 +21,7 @@ import {
   getSavedChartPreferences,
   saveChartPreferences,
 } from '@/features/dashboard/lib'
+import { getAnalyticsDateRange } from '@/features/dashboard/lib/filters'
 import type {
   DashboardFilters,
   QuotaDataItem,
@@ -34,7 +31,9 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { computeTimeRange, getRollingDateRange } from '@/lib/time'
+import { computeTimeRange } from '@/lib/time'
+import { cn } from '@/lib/utils'
+import { useAnalyticsView } from '@/stores/analytics-store'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ModelAnalyticsTrend } from './model-analytics-trend'
@@ -70,21 +69,8 @@ export default function ModelAnalytics() {
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = (user?.role ?? ROLE.GUEST) >= ROLE.ADMIN
   const { status } = useStatus()
-  const [preferences, setPreferences] = useState(() => {
-    const saved = getSavedChartPreferences()
-    return localStorage.getItem(DASHBOARD_CHART_PREFERENCES_STORAGE_KEY) ||
-      localStorage.getItem(TIME_GRANULARITY_STORAGE_KEY)
-      ? saved
-      : {
-          ...saved,
-          defaultTimeRangeDays: 7,
-          defaultTimeGranularity: 'day' as const,
-        }
-  })
-  const [filters, setFilters] = useState(() =>
-    buildDefaultDashboardFilters(preferences)
-  )
-  const [allTime, setAllTime] = useState(false)
+  const [preferences, setPreferences] = useState(getSavedChartPreferences)
+  const { filters, allTime, setFilters } = useAnalyticsView(preferences)
   const [model, setModel] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const window = useMemo(
@@ -100,13 +86,13 @@ export default function ModelAnalytics() {
     { ...window, start_timestamp: allTime ? 0 : window.start_timestamp },
     filters
   )
-  const query = useQuery({
-    queryKey: ['dashboard', 'model-analytics', user?.id, isAdmin, queryParams],
-    queryFn: async () =>
-      requireServerSuccess(await getUserQuotaDates(queryParams, isAdmin))
-        .data ?? emptyRows,
-    staleTime: 60_000,
-  })
+  const query = useAnalyticsQuery(
+    'model-analytics',
+    queryParams,
+    async (params) =>
+      requireServerSuccess(await getUserQuotaDates(params, isAdmin)).data ??
+      emptyRows
+  )
   const rows = query.data ?? emptyRows
   const byModel = useMemo(() => {
     const groups = new Map<string, QuotaDataItem[]>()
@@ -149,8 +135,22 @@ export default function ModelAnalytics() {
       window.end_timestamp
     )
   }, [allTime, isAdmin, rows, status?.log_max_range_days, window])
+  useEffect(() => {
+    if (allTime && query.isSuccess && window.start_timestamp !== reportStart) {
+      setFilters(
+        { ...filters, start_timestamp: new Date(reportStart * 1000) },
+        true
+      )
+    }
+  }, [
+    allTime,
+    filters,
+    query.isSuccess,
+    reportStart,
+    setFilters,
+    window.start_timestamp,
+  ])
   const minutes = Math.max(1, (window.end_timestamp - reportStart) / 60)
-  const selectedDays = (window.end_timestamp - window.start_timestamp) / 86400
   const granularity = filters.time_granularity ?? 'day'
   const stats = [
     ['Total requests made', formatNumber(totals.totalCount, locale)],
@@ -182,53 +182,41 @@ export default function ModelAnalytics() {
     ],
     ['Average TPM', formatCompactNumber(totals.totalTokens / minutes, locale)],
   ]
-  const applyFilters = (next: DashboardFilters) => {
-    setAllTime(false)
-    setFilters(next)
-  }
   const choosePreset = (days: number) => {
-    const { start, end } = getRollingDateRange(
-      days || status?.log_max_range_days || 1
-    )
+    const { start, end } = getAnalyticsDateRange(days || 1)
     let nextGranularity: DashboardFilters['time_granularity'] = 'day'
     if (days === 1) {
-      start.setTime(new Date(end).setHours(0, 0, 0, 0))
       nextGranularity = 'hour'
     } else if (days === 0) {
       nextGranularity = 'week'
     }
-    applyFilters({
-      ...filters,
-      start_timestamp: start,
-      end_timestamp: end,
-      time_granularity: nextGranularity,
-    })
-    if (!days) setAllTime(true)
+    setFilters(
+      {
+        ...filters,
+        start_timestamp: start,
+        end_timestamp: end,
+        time_granularity: nextGranularity,
+      },
+      days === 0
+    )
   }
   const startDate = new Date(reportStart * 1000)
   const endDate = new Date(window.end_timestamp * 1000)
-  const today =
-    !allTime && startDate.getTime() === new Date(endDate).setHours(0, 0, 0, 0)
-  let selectedPreset = selectedDays === 1 ? null : selectedDays
-  let chartStep = 1
-  let groupedBy = {
-    hour: 'Hourly buckets',
-    day: 'Daily buckets',
-    week: 'Weekly buckets',
-  }[granularity]
-  if (allTime) {
-    selectedPreset = 0
-    groupedBy = 'Monthly buckets'
-  } else if (today) {
-    selectedPreset = 1
-    if (granularity === 'hour') {
-      chartStep = 2
-      groupedBy = 'Two-hour buckets'
-    }
-  } else if (selectedDays === 30 && granularity === 'day') {
-    chartStep = 3
-    groupedBy = 'Three-day buckets'
-  }
+  const selectedPreset = allTime
+    ? 0
+    : presets.find(
+        ({ days }) =>
+          days > 0 &&
+          getAnalyticsDateRange(days, endDate).start.getTime() ===
+            startDate.getTime()
+      )?.days
+  const groupedBy = allTime
+    ? 'Monthly buckets'
+    : {
+        hour: 'Hourly buckets',
+        day: 'Daily buckets',
+        week: 'Weekly buckets',
+      }[granularity]
   const tools = (
     <div className='analytics-tools'>
       <ModelsChartPreferences
@@ -236,7 +224,7 @@ export default function ModelAnalytics() {
         onPreferencesChange={(next) => {
           setPreferences(next)
           saveChartPreferences(next)
-          applyFilters(buildDefaultDashboardFilters(next))
+          setFilters(buildDefaultDashboardFilters(next))
         }}
       />
       <ModelsFilter
@@ -244,12 +232,9 @@ export default function ModelAnalytics() {
         currentFilters={
           allTime ? { ...filters, start_timestamp: startDate } : filters
         }
-        onFilterChange={applyFilters}
-        onReset={() => applyFilters(buildDefaultDashboardFilters(preferences))}
+        onFilterChange={setFilters}
+        onReset={() => setFilters(buildDefaultDashboardFilters(preferences))}
       />
-      <Link to='/dashboard/$section' params={{ section: 'flow' }}>
-        {t('Flow')}
-      </Link>
       {isAdmin && (
         <Link to='/dashboard/$section' params={{ section: 'users' }}>
           {t('User Analytics')}
@@ -270,15 +255,15 @@ export default function ModelAnalytics() {
             {presets.map(({ days, label }) => {
               const active = days === selectedPreset
               return (
-                <button
-                  type='button'
+                <Button
+                  variant='ghost'
                   key={days}
-                  className={`console-subtab-btn${active ? ' is-active' : ''}`}
+                  className={cn('console-subtab-btn', active && 'is-active')}
                   aria-pressed={active}
                   onClick={() => choosePreset(days)}
                 >
                   {t(label)}
-                </button>
+                </Button>
               )
             })}
           </div>
@@ -366,7 +351,6 @@ export default function ModelAnalytics() {
               start={reportStart}
               end={window.end_timestamp}
               granularity={allTime ? 'month' : granularity}
-              step={chartStep}
             />
             <section className='dash-panel analytics-model-table'>
               <div className='dash-panel-head'>
@@ -462,7 +446,7 @@ export default function ModelAnalytics() {
           </div>
         </>
       )}
-      <section className='dash-panel analytics-extra'>
+      <section className='analytics-extra'>
         <div className='dash-panel-head'>
           <h2 className='dash-panel-title'>{t('More tools')}</h2>
           {tools}

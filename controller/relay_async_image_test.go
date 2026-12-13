@@ -36,7 +36,7 @@ func setupAsyncImageTestDB(t *testing.T) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.MediaRelayObject{}, &model.MediaDailyTraffic{}, &model.MediaTrafficOverride{}))
 
 	oldDB := model.DB
 	oldSecret := common.CryptoSecret
@@ -419,6 +419,10 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		payload := []byte(`{"created":1730000000,"data":[{"b64_json":"` + b64 + `","revised_prompt":"polished floor"}]}`)
 		taskID := service.SaveRecoveredImageTask(ctx, info, payload)
 		require.Equal(t, "img_req-b64-499", taskID)
+		var stored model.MediaRelayObject
+		require.NoError(t, model.DB.Where("user_id = ?", info.UserId).First(&stored).Error)
+		assert.Equal(t, int64(len(pngBytes)), stored.SizeBytes)
+		assert.Empty(t, stored.PublicURL)
 		assert.Equal(t, taskID, common.GetContextKeyString(ctx, constant.ContextKeyRecoveredTaskId))
 
 		// Dashboard artifact projection
@@ -494,6 +498,23 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		require.NoError(t, json.Unmarshal(b64Rec.Body.Bytes(), &taskResp))
 		require.Len(t, taskResp.Data, 1)
 		assert.Equal(t, b64, taskResp.Data[0].B64JSON)
+		var usage model.MediaDailyTraffic
+		require.NoError(t, model.DB.Where("user_id = ?", 6).First(&usage).Error)
+		assert.Equal(t, int64(2*len(pngBytes)), usage.DownloadBytes)
+		require.NoError(t, model.ReserveMediaDownload(6, (500<<20)-usage.DownloadBytes, time.Now()))
+		for _, retrieve := range []struct {
+			original *gin.Context
+			handler  gin.HandlerFunc
+		}{{binCtx, TaskArtifactContent}, {b64Ctx, GetOpenAIImageTask}} {
+			denied := httptest.NewRecorder()
+			requestCtx, _ := gin.CreateTestContext(denied)
+			requestCtx.Set("id", 6)
+			requestCtx.Request = retrieve.original.Request.Clone(t.Context())
+			requestCtx.Params = retrieve.original.Params
+			retrieve.handler(requestCtx)
+			assert.Equal(t, http.StatusTooManyRequests, denied.Code)
+			assert.NotContains(t, denied.Body.String(), b64)
+		}
 
 		// Cross-user isolation
 		otherRec := httptest.NewRecorder()

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link } from '@tanstack/react-router'
-import { Loader2, LogIn, KeyRound } from 'lucide-react'
+import { Loader2, KeyRound } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -45,6 +45,7 @@ import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { loginFormSchema } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
+import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
 import { beginPasskeyLogin, finishPasskeyLogin } from '@/features/auth/passkey'
 import {
   requestPasskeyAssertion,
@@ -53,11 +54,17 @@ import {
 } from '@/features/auth/passkey/assertion'
 import { PasskeyDomainSelector } from '@/features/auth/passkey/components/passkey-domain-selector'
 import type { AuthFormProps } from '@/features/auth/types'
+import { useCountdown } from '@/hooks/use-countdown'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { isPasskeySupported as detectPasskeySupport } from '@/lib/passkey'
 import { AuthOperationError } from '@/lib/secure-verification'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getRetryAfterSeconds,
+  getServerErrorMessageKey,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 export function UserAuthForm({
@@ -67,6 +74,12 @@ export function UserAuthForm({
 }: AuthFormProps) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
+  const {
+    isActive: waitingToRetry,
+    secondsLeft,
+    start: waitToRetry,
+  } = useCountdown()
+  const [showLimitNotice, setShowLimitNotice] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [passkeySupported, setPasskeySupported] = useState(false)
@@ -108,20 +121,11 @@ export function UserAuthForm({
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
   const passkeyButtonDisabled =
+    waitingToRetry ||
     isPasskeyLoading ||
     !passkeySupported ||
     (requiresLegalConsent && !agreedToLegal)
   const hasWeChatLogin = Boolean(status?.wechat_login)
-  const hasOAuthLogin = Boolean(
-    status?.github_oauth ||
-    status?.discord_oauth ||
-    status?.oidc_enabled ||
-    status?.linuxdo_oauth ||
-    status?.telegram_oauth ||
-    (status?.custom_oauth_providers?.length ?? 0) > 0
-  )
-  const hasAlternativeLogin =
-    passkeyLoginEnabled || hasWeChatLogin || hasOAuthLogin
 
   useEffect(() => {
     if (requiresLegalConsent) {
@@ -159,7 +163,31 @@ export function UserAuthForm({
     )
   }, [status])
 
+  function handleLoginLimit(error: unknown) {
+    if (
+      getServerErrorStatus(error) !== 429 ||
+      getServerErrorMessageKey(error)
+    ) {
+      return false
+    }
+    const seconds = getRetryAfterSeconds(error)
+    if (seconds) waitToRetry(seconds)
+    setShowLimitNotice(!seconds)
+    return true
+  }
+
+  const limitNotice = (waitingToRetry || showLimitNotice) && (
+    <p role='status' className='text-muted-foreground text-sm'>
+      {waitingToRetry
+        ? t('Too many attempts. Try signing in again in {{seconds}} s.', {
+            seconds: secondsLeft,
+          })
+        : t('Too many attempts. Please wait a moment and try again.')}
+    </p>
+  )
+
   async function onSubmit(data: z.infer<typeof loginFormSchema>) {
+    if (waitingToRetry || isLoading) return
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
       return
@@ -173,6 +201,7 @@ export function UserAuthForm({
       setTurnstileWidgetKey((current) => current + 1)
     }
 
+    setShowLimitNotice(false)
     setIsLoading(true)
     try {
       const res = await login({
@@ -191,6 +220,7 @@ export function UserAuthForm({
         handleServerError(createServerError(res, loginFailedMessage))
       }
     } catch (error: unknown) {
+      if (handleLoginLimit(error)) return
       handleServerError(AuthOperationError.from(error, loginFailedMessage))
     } finally {
       setIsLoading(false)
@@ -215,11 +245,13 @@ export function UserAuthForm({
   }
 
   async function handleWeChatLogin() {
+    if (waitingToRetry || isWeChatSubmitting) return
     if (!wechatCode.trim()) {
       toast.error(t('Please enter the verification code'))
       return
     }
 
+    setShowLimitNotice(false)
     setIsWeChatSubmitting(true)
     try {
       const res = await wechatLoginByCode(wechatCode)
@@ -232,6 +264,7 @@ export function UserAuthForm({
         handleServerError(createServerError(res, loginFailedMessage))
       }
     } catch (error: unknown) {
+      if (handleLoginLimit(error)) return
       handleServerError(
         new AuthOperationError(loginFailedMessage, undefined, { cause: error })
       )
@@ -241,6 +274,7 @@ export function UserAuthForm({
   }
 
   async function handlePasskeyLogin() {
+    if (waitingToRetry || isPasskeyLoading) return
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
       return
@@ -259,6 +293,7 @@ export function UserAuthForm({
     if (passkeyOperation.current) return
     const controller = new AbortController()
     passkeyOperation.current = controller
+    setShowLimitNotice(false)
     setIsPasskeyLoading(true)
     try {
       const passkey = await requestPasskeyAssertion(
@@ -282,6 +317,7 @@ export function UserAuthForm({
       }
     } catch (error: unknown) {
       if (controller.signal.aborted) return
+      if (handleLoginLimit(error)) return
       if (error instanceof DOMException && error.name === 'NotAllowedError') {
         toast.info(t('Passkey login was cancelled or timed out'))
       } else if (error instanceof Error) {
@@ -302,18 +338,18 @@ export function UserAuthForm({
   const alternativeLoginMethods = (
     <>
       {passkeyLoginEnabled && (
-        <div className='mt-2 space-y-1'>
+        <div className='space-y-1'>
           <Button
             type='button'
             variant='outline'
             disabled={passkeyButtonDisabled}
             onClick={handlePasskeyLogin}
-            className='h-11 w-full justify-center gap-2 rounded-lg'
+            className='auth-secondary relative w-full justify-center'
           >
             {isPasskeyLoading ? (
               <Loader2 className='h-4 w-4 animate-spin' />
             ) : (
-              <KeyRound className='h-4 w-4' />
+              <KeyRound className='absolute start-4 h-4 w-4' />
             )}
             {t('Sign in with Passkey')}
           </Button>
@@ -335,7 +371,11 @@ export function UserAuthForm({
       <OAuthProviders
         status={status}
         redirectTo={redirectTo}
-        disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+        disabled={
+          waitingToRetry ||
+          isLoading ||
+          (requiresLegalConsent && !agreedToLegal)
+        }
         onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
         isWeChatLoading={isWeChatSubmitting}
       />
@@ -349,7 +389,14 @@ export function UserAuthForm({
         className={cn('grid gap-4', className)}
         {...props}
       >
-        {hasAlternativeLogin && alternativeLoginMethods}
+        <div
+          className={cn(
+            'grid gap-2 empty:hidden',
+            passwordLoginEnabled && 'mb-2 border-b pb-6'
+          )}
+        >
+          {alternativeLoginMethods}
+        </div>
 
         {passwordLoginEnabled && (
           <>
@@ -361,10 +408,7 @@ export function UserAuthForm({
                 <FormItem>
                   <FormLabel>{t('Username or Email')}</FormLabel>
                   <FormControl>
-                    <Input
-                      placeholder={t('Enter your username or email')}
-                      {...field}
-                    />
+                    <Input autoComplete='username' {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -379,31 +423,25 @@ export function UserAuthForm({
                 <FormItem className='relative'>
                   <FormLabel>{t('Password')}</FormLabel>
                   <FormControl>
-                    <PasswordInput
-                      placeholder={t('Enter password')}
-                      {...field}
-                    />
+                    <PasswordInput autoComplete='current-password' {...field} />
                   </FormControl>
                   <FormMessage />
                   <Link
                     to='/forgot-password'
-                    className='text-muted-foreground absolute end-0 -top-0.5 z-10 text-sm font-medium hover:opacity-75'
+                    search={{
+                      redirect:
+                        sanitizeAuthRedirect(
+                          redirectTo,
+                          window.location.origin
+                        ) ?? undefined,
+                    }}
+                    className='text-muted-foreground absolute end-0 top-0 text-xs hover:underline'
                   >
                     {t('Forgot password?')}
                   </Link>
                 </FormItem>
               )}
             />
-
-            {/* Submit Button */}
-            <Button
-              type='submit'
-              className='mt-2 w-full justify-center gap-2'
-              disabled={isLoading}
-            >
-              {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
-              {t('Sign in')}
-            </Button>
 
             {/* Turnstile */}
             {isTurnstileEnabled && (
@@ -426,7 +464,23 @@ export function UserAuthForm({
           className='mt-1'
         />
 
-        {!hasAlternativeLogin && alternativeLoginMethods}
+        {!isWeChatDialogOpen && limitNotice}
+        {passwordLoginEnabled && (
+          <Button
+            type='submit'
+            className='w-full justify-center gap-2'
+            disabled={
+              waitingToRetry ||
+              isLoading ||
+              !form.watch('username').trim() ||
+              !form.watch('password') ||
+              (requiresLegalConsent && !agreedToLegal)
+            }
+          >
+            {isLoading && <Loader2 className='animate-spin' />}
+            {t('Sign in')}
+          </Button>
+        )}
       </form>
 
       {hasWeChatLogin && (
@@ -455,6 +509,7 @@ export function UserAuthForm({
                 type='button'
                 onClick={handleWeChatLogin}
                 disabled={
+                  waitingToRetry ||
                   isWeChatSubmitting ||
                   !wechatCode.trim() ||
                   (requiresLegalConsent && !agreedToLegal)
@@ -469,6 +524,7 @@ export function UserAuthForm({
             </>
           }
         >
+          {limitNotice}
           {wechatQrCodeUrl ? (
             <div className='flex justify-center'>
               <img

@@ -348,6 +348,10 @@ export function ModelSpendingPanel(props: {
             </div>
             {spending.models.map((item) => {
               const name = item.name || t('Unknown')
+              const requests = t('{{value}} requests', {
+                value: formatNumber(item.count, locale),
+              })
+              const cost = formatQuota(item.quota)
               const officialText =
                 item.officialQuota != null
                   ? formatOfficialUsd(item.officialQuota)
@@ -362,10 +366,14 @@ export function ModelSpendingPanel(props: {
                     />
                     <span className='dash-pie-name'>{name}</span>
                   </span>
-                  <span className='dash-pie-cell dash-pie-requests tabular-nums'>
-                    {t('{{value}} requests', {
-                      value: formatNumber(item.count, locale),
-                    })}
+                  <span
+                    className='dash-pie-cell dash-pie-requests tabular-nums'
+                    title={requests}
+                  >
+                    <span aria-hidden='true'>
+                      {formatNumber(item.count, locale)}
+                    </span>
+                    <span className='sr-only'>{requests}</span>
                   </span>
                   <span
                     className='dash-pie-cell dash-pie-tokens tabular-nums'
@@ -373,8 +381,8 @@ export function ModelSpendingPanel(props: {
                   >
                     {formatCompactNumber(item.tokens, locale)}
                   </span>
-                  <span className='dash-pie-stat tabular-nums'>
-                    <strong>{formatQuota(item.quota)}</strong>
+                  <span className='dash-pie-stat tabular-nums' title={cost}>
+                    <strong>{cost}</strong>
                   </span>
                   {hasOfficialColumn && (
                     <span
@@ -423,6 +431,7 @@ export function ModelSpendingPanel(props: {
 export function VendorBreakdownPanel(props: {
   rows: QuotaDataItem[]
   catalog: PricingCatalog
+  isPending?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -465,7 +474,8 @@ export function VendorBreakdownPanel(props: {
   const percent = (share: number) =>
     `${formatNumber(Math.round(share * 100), locale)}%`
   const knownVendorCount = vendors.filter((vendor) => vendor.id !== 0).length
-  const vendorReady = !props.catalog.isLoading && !props.catalog.error
+  const loading = props.isPending || props.catalog.isLoading
+  const vendorReady = !loading && !props.catalog.error
   const empty = (
     <p className='overview-report-state'>{t('No data available')}</p>
   )
@@ -476,17 +486,18 @@ export function VendorBreakdownPanel(props: {
       aria-label={t('Vendor spending breakdown')}
     >
       <div className='dash-panel-head'>
-        <h2 className='dash-panel-title'>{t('Vendor spending breakdown')}</h2>
+        <div className='overview-monthly-heading'>
+          <h2 className='dash-panel-title'>{t('Vendor spending breakdown')}</h2>
+          <span className='console-head-meta'>{t('Last 30 days')}</span>
+        </div>
         {vendorReady && (
           <span className='console-head-meta tabular-nums'>
             {t('{{count}} vendors', { count: knownVendorCount })}
           </span>
         )}
       </div>
-      {props.catalog.isLoading && (
-        <LoadingState size='sm' className='overview-report-state' />
-      )}
-      {props.catalog.error && (
+      {loading && <LoadingState size='sm' className='overview-report-state' />}
+      {!loading && props.catalog.error && (
         <div role='alert'>
           <ErrorState
             title={t('Failed to load model metadata')}

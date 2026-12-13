@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -20,14 +21,14 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	defaultImageArtifactTTLHours = 72
-	maxImageArtifactFiles        = 64
-	maxLocalImageArtifactBytes   = 32 << 20
+	maxImageArtifactFiles      = 64
+	maxLocalImageArtifactBytes = 32 << 20
 )
 
 var (
@@ -62,12 +63,7 @@ func ResolveImageArtifactDir() string {
 }
 
 func imageArtifactTTL() time.Duration {
-	if raw := strings.TrimSpace(os.Getenv("IMAGE_ARTIFACT_TTL_HOURS")); raw != "" {
-		if hours, err := strconv.Atoi(raw); err == nil && hours > 0 {
-			return time.Duration(hours) * time.Hour
-		}
-	}
-	return defaultImageArtifactTTLHours * time.Hour
+	return time.Duration(operation_setting.ImageArtifactRetentionHours()) * time.Hour
 }
 
 func maybeCleanupExpiredImageArtifacts(dir string) {
@@ -304,6 +300,40 @@ func ExtractOpenAIImageArtifacts(taskID string, responseBody []byte) (*OpenAIIma
 	}, nil
 }
 
+func RegisterLocalImageArtifacts(userID int, result *OpenAIImageTaskResult) error {
+	now := time.Now()
+	expiresAt := now.Add(imageArtifactTTL()).Unix()
+	var objects []model.MediaRelayObject
+	for _, image := range result.Images {
+		if image.LocalFile == "" {
+			continue
+		}
+		if !validateImageArtifactFilename(image.LocalFile) {
+			return os.ErrNotExist
+		}
+		info, err := os.Stat(filepath.Join(ResolveImageArtifactDir(), image.LocalFile))
+		if err != nil {
+			return err
+		}
+		objects = append(objects, model.MediaRelayObject{FileName: image.LocalFile, ContentType: image.MimeType, SizeBytes: info.Size(), ExpiresAt: expiresAt})
+	}
+	if err := model.RegisterLocalMediaStorage(userID, objects, now); err != nil {
+		kept := result.Images[:0]
+		for _, image := range result.Images {
+			if image.LocalFile == "" {
+				kept = append(kept, image)
+			} else {
+				RemoveLocalImageArtifact(image.LocalFile)
+			}
+		}
+		result.Images = kept
+		if len(kept) == 0 {
+			return err
+		}
+	}
+	return nil
+}
+
 // ParseOpenAIImageTaskResult decodes a stored OpenAIImageTaskResult from a Task row.
 func ParseOpenAIImageTaskResult(task *model.Task) (*OpenAIImageTaskResult, error) {
 	if task == nil || len(task.Data) == 0 {
@@ -333,7 +363,7 @@ func RemoveLocalImageArtifact(fileName string) {
 }
 
 // ServeLocalImageArtifact writes a persisted local image artifact to the HTTP response.
-func ServeLocalImageArtifact(c *gin.Context, fileName, mimeType string) error {
+func ServeLocalImageArtifact(c *gin.Context, userID int, fileName, mimeType string) error {
 	raw, err := ReadLocalImageArtifact(fileName)
 	if err != nil {
 		return err
@@ -342,18 +372,14 @@ func ServeLocalImageArtifact(c *gin.Context, fileName, mimeType string) error {
 	if !ok {
 		_, safeMime = imageExtAndMime(raw, "")
 	}
-	c.Header("Cache-Control", "private, max-age=3600")
-	c.Header("Content-Security-Policy", "sandbox; default-src 'none'")
-	c.Header("Referrer-Policy", "no-referrer")
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Header("Content-Type", safeMime)
-	c.Header("Content-Length", strconv.Itoa(len(raw)))
-	if c.Request.Method == http.MethodHead {
-		c.Status(http.StatusOK)
-		return nil
-	}
-	c.Data(http.StatusOK, safeMime, raw)
-	return nil
+	headers := make(http.Header)
+	headers.Set("Cache-Control", "private, no-store")
+	headers.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	headers.Set("Referrer-Policy", "no-referrer")
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Content-Type", safeMime)
+	headers.Set("Content-Length", strconv.Itoa(len(raw)))
+	return WriteMeteredMedia(c, userID, http.StatusOK, headers, bytes.NewReader(raw), int64(len(raw)))
 }
 
 // SaveRecoveredImageTask persists a completed synchronous image response when
@@ -384,6 +410,10 @@ func SaveRecoveredImageTask(c *gin.Context, info *relaycommon.RelayInfo, respons
 		return ""
 	}
 	if result == nil || len(result.Images) == 0 {
+		return ""
+	}
+	if err := RegisterLocalImageArtifacts(info.UserId, result); err != nil {
+		logger.LogWarn(c, common.LogText("failed to extract recovered image artifacts: %s", err.Error()))
 		return ""
 	}
 

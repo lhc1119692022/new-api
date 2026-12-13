@@ -32,13 +32,17 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { getGroups } from '@/features/channels/api'
+import { channelsQueryKeys } from '@/features/channels/lib/channel-actions'
 import { getFlowQuotaDates } from '@/features/dashboard/api'
 import { formatNumber, formatQuota } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useThemeColor } from '@/lib/theme-color'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 
+import { getUpstreamChannelRatios } from '../api'
 import { formatCNY, formatPercentValue } from '../lib/format'
 import {
   UPSTREAM_FLOW_DARK_PALETTE,
@@ -306,6 +310,38 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
 
   const modeTitle = getModeTitle(mode, t)
 
+  const channelIds = useMemo(
+    () =>
+      activeSites
+        .flatMap((site) => site.channels.map((channel) => channel.channel_id))
+        .sort((left, right) => left - right),
+    [activeSites]
+  )
+  const showRatios =
+    !collapsed &&
+    themeReady &&
+    textColor !== undefined &&
+    flowData.links.length > 0 &&
+    !(usageMode && flowQuery.isError)
+  const channelRatios = useQuery({
+    queryKey: [...channelsQueryKeys.lists(), 'upstream-ratios', channelIds],
+    queryFn: ({ signal }) => getUpstreamChannelRatios(channelIds, signal),
+    enabled: showRatios && channelIds.length > 0,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+  const billingGroups = useQuery({
+    queryKey: ['groups', 'billing'],
+    queryFn: async () => requireServerSuccess(await getGroups()),
+    enabled: showRatios,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+
   const sankeySpec = useMemo(
     () =>
       buildUpstreamFlowSankeySpec(
@@ -320,6 +356,8 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           groups: t('Groups'),
           upstreamSites: t('Upstream Sites'),
           configuredModels: t('Configured models'),
+          upstreamRatio: t('Upstream ratio'),
+          groupRatio: t('Group Ratio'),
           channelStatus: t('Channel status'),
           enabled: t('Available'),
           disabled: t('Disabled'),
@@ -364,9 +402,22 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           locale: props.locale,
           theme: themeMode,
         },
-        textColor
+        textColor,
+        {
+          channels: channelRatios.data,
+          groups: billingGroups.data?.group_ratio,
+        }
       ),
-    [flowData, modeTitle, props.locale, textColor, themeMode, t]
+    [
+      flowData,
+      modeTitle,
+      props.locale,
+      textColor,
+      themeMode,
+      channelRatios.data,
+      billingGroups.data?.group_ratio,
+      t,
+    ]
   )
 
   const chartHeight = useMemo(() => {
@@ -599,8 +650,16 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
     ].join('-')
 
     return (
-      <div className='px-4 pt-2 pb-1'>
-        <div style={{ height: `${chartHeight}px` }} className='w-full'>
+      <div
+        role='region'
+        aria-label={modeTitle}
+        tabIndex={0}
+        className='focus-visible:outline-ring overflow-x-auto px-4 pt-2 pb-1 focus-visible:-outline-offset-2'
+      >
+        <div
+          style={{ height: `${chartHeight}px` }}
+          className='w-full min-w-[800px]'
+        >
           <VChart
             key={`upstream-flow-${chartKey}`}
             spec={sankeySpec}
@@ -616,36 +675,40 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
     <section
       data-slot='upstream-flow-panel'
       className={cn(
-        !props.embedded &&
-          'bg-card overflow-hidden rounded-2xl border shadow-xs'
+        'min-w-0',
+        !props.embedded && 'mr-card-paper overflow-hidden'
       )}
     >
-      <div className='flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5'>
-        <div className='flex flex-wrap items-center gap-2'>
+      <div className='@container/flow flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5'>
+        <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2 @max-md/flow:w-full'>
           <Tabs
             value={mode}
+            className='max-w-full min-w-0 @max-md/flow:w-full'
             onValueChange={(value) =>
               handleModeChange(value as UpstreamFlowWeightMode)
             }
           >
-            <TabsList aria-label={t('Weight basis')}>
-              <TabsTrigger value='topology' className='gap-1.5'>
+            <TabsList
+              aria-label={t('Weight basis')}
+              className='max-w-full flex-wrap group-data-horizontal/tabs:h-auto @max-md/flow:w-full @max-md/flow:[&_svg]:hidden'
+            >
+              <TabsTrigger value='topology' className='h-[26px] flex-auto'>
                 <GitBranch className='h-3.5 w-3.5' aria-hidden='true' />
                 {t('Topology')}
               </TabsTrigger>
-              <TabsTrigger value='balance' className='gap-1.5'>
+              <TabsTrigger value='balance' className='h-[26px] flex-auto'>
                 <Wallet className='h-3.5 w-3.5' aria-hidden='true' />
                 {t('Balance')}
               </TabsTrigger>
-              <TabsTrigger value='requests' className='gap-1.5'>
+              <TabsTrigger value='requests' className='h-[26px] flex-auto'>
                 <Activity className='h-3.5 w-3.5' aria-hidden='true' />
                 {t('Requests')}
               </TabsTrigger>
-              <TabsTrigger value='tokens' className='gap-1.5'>
+              <TabsTrigger value='tokens' className='h-[26px] flex-auto'>
                 <Hash className='h-3.5 w-3.5' aria-hidden='true' />
                 {t('Tokens')}
               </TabsTrigger>
-              <TabsTrigger value='quota' className='gap-1.5'>
+              <TabsTrigger value='quota' className='h-[26px] flex-auto'>
                 <Coins className='h-3.5 w-3.5' aria-hidden='true' />
                 {t('Quota')}
               </TabsTrigger>

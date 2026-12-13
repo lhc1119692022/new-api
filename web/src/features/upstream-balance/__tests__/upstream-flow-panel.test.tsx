@@ -268,12 +268,84 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     useAuthStore.getState().auth.reset()
   })
 
+  it('shows independent channel and group multipliers without refetching on filters', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    const pages: number[] = []
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/group/') {
+        return {
+          data: {
+            success: true,
+            group_ratio: { default: 0, vip: 1.23456, backup: -1 },
+          },
+        }
+      }
+      if (url === '/api/channel') {
+        const page = (config?.params as { p?: number } | undefined)?.p ?? 0
+        pages.push(page)
+        const items =
+          page === 1
+            ? [
+                { id: 1, setting: '{"upstream_group_ratio":0}' },
+                { id: 2, setting: 'malformed' },
+              ]
+            : [
+                { id: 3, setting: '{"upstream_group_ratio":0.75}' },
+                { id: 4, setting: '{}' },
+              ]
+        return {
+          data: {
+            success: true,
+            data: { items, total: 6, page, page_size: 2 },
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sankey-node-channel:3')).toHaveTextContent(
+        '0.75x'
+      )
+      expect(screen.getByTestId('sankey-node-group:vip')).toHaveTextContent(
+        '1.23456x'
+      )
+    })
+    expect(screen.getByTestId('sankey-node-channel:1')).toHaveTextContent('0x')
+    expect(screen.getByTestId('sankey-node-channel:2')).not.toHaveTextContent(
+      /\dx/
+    )
+    expect(screen.getByTestId('sankey-node-group:default')).toHaveTextContent(
+      '0x'
+    )
+    expect(
+      screen.getByTestId('sankey-node-group:backup')
+    ).not.toHaveTextContent(/\dx/)
+    expect(get).toHaveBeenCalledWith('/api/group/', {
+      params: { scope: 'billing' },
+    })
+    await user.click(screen.getByRole('tab', { name: 'Balance' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Enabled channels only' })
+    )
+    expect(pages).toEqual([1, 2])
+  })
+
   it('defaults to Topology mode without querying /api/data/flow and drills down into configured models on click', async () => {
     const user = userEvent.setup()
     const fixture = buildOverviewFixture()
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
       }
       throw new Error(`Unexpected GET ${url}`)
     })
@@ -300,7 +372,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     expect(
       screen.getByTestId('sankey-node-channel:3').textContent
     ).not.toContain('¥')
-    expect(getSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy.mock.calls.map(([url]) => url)).not.toContain(
+      '/api/data/flow'
+    )
     expect(screen.queryByRole('tab', { name: '7d' })).not.toBeInTheDocument()
 
     // Click interactive unavailable group pill -> opens quick-jump tray and drills down into backup group.
@@ -329,7 +403,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
 
     // Switch to Balance weight mode without calling /api/data/flow.
     await user.click(screen.getByRole('tab', { name: 'Balance' }))
-    expect(getSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy.mock.calls.map(([url]) => url)).not.toContain(
+      '/api/data/flow'
+    )
     expect(
       screen.getByText('Upstream Balance Distribution')
     ).toBeInTheDocument()
@@ -377,12 +453,71 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     ).toHaveLength(2)
   })
 
+  it('does not request multiplier metadata when there are no links to display', async () => {
+    const fixture = buildOverviewFixture()
+    fixture.sites = []
+    const getSpy = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, message: '', data: fixture },
+    })
+    renderWithQuery(<UpstreamBalance />)
+    expect(
+      await screen.findByText('No upstream topology links available')
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', { name: 'Upstream Supply Topology' })
+    ).not.toBeInTheDocument()
+    expect(getSpy.mock.calls.map(([url]) => url)).toEqual([
+      '/api/upstream_balance',
+    ])
+  })
+
+  it('keeps the mode controls visible and keyboard scrolling local to the populated diagram on narrow screens', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, data: fixture } }
+      }
+      return { data: { success: true } }
+    })
+    renderWithQuery(<UpstreamBalance />)
+    const viewport = await screen.findByRole('region', {
+      name: 'Upstream Supply Topology',
+    })
+    expect(viewport).toHaveClass('overflow-x-auto')
+    expect(viewport).toHaveAttribute('tabindex', '0')
+    const plot = within(viewport).getByTestId('mock-vchart')
+    expect(plot.parentElement).toHaveClass('w-full', 'min-w-[800px]')
+    const modes = screen.getByRole('tablist', { name: 'Weight basis' })
+    expect(viewport).not.toContainElement(modes)
+    expect(modes).toHaveClass(
+      'max-w-full',
+      'flex-wrap',
+      'group-data-horizontal/tabs:h-auto'
+    )
+    expect(within(modes).getAllByRole('tab')).toHaveLength(5)
+    await user.click(within(modes).getByRole('tab', { name: 'Balance' }))
+    expect(
+      screen.getByRole('region', { name: 'Upstream Balance Distribution' })
+    ).toHaveAttribute('tabindex', '0')
+    await user.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(
+      screen.queryByRole('region', { name: 'Upstream Balance Distribution' })
+    ).not.toBeInTheDocument()
+  })
+
   it('switches to Quota and Requests modes, fetches /api/data/flow, and supports optional model column', async () => {
     const user = userEvent.setup()
     const fixture = buildOverviewFixture()
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/channel') {
+        return { data: { success: false, message: 'Unavailable' } }
+      }
+      if (url === '/api/group/') {
+        return { data: { success: true, group_ratio: { vip: 0.375 } } }
       }
       if (url === '/api/data/flow') {
         return {
@@ -436,6 +571,12 @@ describe('UpstreamBalance Upstream Flow tab', () => {
         '6'
       )
     })
+    expect(screen.getByTestId('sankey-node-group:vip')).toHaveTextContent(
+      '0.375x'
+    )
+    expect(screen.getByTestId('sankey-node-channel:3')).not.toHaveTextContent(
+      /\dx/
+    )
 
     // Enable optional 4th column ("Show model column") -> adds 2 model nodes = 8 nodes.
     await user.click(screen.getByRole('switch', { name: 'Show model column' }))
@@ -468,6 +609,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
       }
       if (url === '/api/data/flow') {
         flowAttempts += 1

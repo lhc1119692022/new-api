@@ -16,13 +16,79 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { QueryClient } from '@tanstack/react-query'
+
 import { api } from '@/lib/api'
+import { getServerErrorStatus } from '@/lib/server-error-message'
+import { statusQueryOptions } from '@/lib/status-query'
 
 import type { SetupFormValues, SetupResponse } from './types'
 
+const setupCheckedAt = 'setup.confirmedAt'
+const setupTtlMs = 60_000
+
+function clearSetupConfirmation() {
+  try {
+    sessionStorage.removeItem(setupCheckedAt)
+  } catch {
+    // Setup verification still works without browser storage.
+  }
+}
+
+/** The public status fetched at startup already contains the server's setup flag. */
+export async function isSetupComplete(
+  client: QueryClient
+): Promise<boolean | undefined> {
+  const status = await client.fetchQuery(statusQueryOptions).catch((error) => {
+    clearSetupConfirmation()
+    // Do not send another request to a throttled service.
+    if (getServerErrorStatus(error) === 429) throw error
+    return null
+  })
+  if (status?.setup === true) return true
+  if (status?.setup === false) {
+    clearSetupConfirmation()
+    // The wizard can change this value. Recheck before navigating away from it.
+    await client.invalidateQueries({
+      queryKey: statusQueryOptions.queryKey,
+      refetchType: 'none',
+    })
+    return false
+  }
+
+  // Compatibility for servers without a setup flag. Never trust the persisted
+  // branding snapshot or turn an error into a positive setup confirmation.
+  const legacy = status != null && !Object.hasOwn(status, 'setup')
+  if (legacy) {
+    try {
+      const checked = Number(sessionStorage.getItem(setupCheckedAt))
+      const age = Date.now() - checked
+      if (checked > 0 && age >= 0 && age < setupTtlMs) return true
+    } catch {
+      // A fresh check is required when session storage is unavailable.
+    }
+  }
+  const response = await getSetupStatus()
+  if (
+    response?.success !== true ||
+    typeof response.data?.status !== 'boolean'
+  ) {
+    return undefined
+  }
+  if (legacy && response.data.status) {
+    try {
+      sessionStorage.setItem(setupCheckedAt, String(Date.now()))
+    } catch {
+      // The next navigation will verify setup again.
+    }
+  }
+  return response.data.status
+}
+
 export async function getSetupStatus(): Promise<SetupResponse> {
+  clearSetupConfirmation()
   const res = await api.get('/api/setup', {
-    // We want fresh status on every visit.
+    // The setup route and wizard always check the current server directly.
     params: {
       t: Date.now(),
     },

@@ -10,15 +10,15 @@
 
 /* ── 4-Column Stat Strip (.analytics-stat-strip) ── */
 .logs-stat-strip {
+  --ink-muted: var(--card-muted);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--hairline, 1px);
-  border-radius: 16px;
+  border-radius: var(--rounded-card);
   overflow: hidden;
   background: var(--divider-color);
-  box-shadow:
-    inset 0 0 0 var(--hairline, 1px) var(--ring-color),
-    var(--shadow-sm);
+  outline: var(--hairline) solid var(--card-edge);
+  outline-offset: calc(-1 * var(--hairline));
   margin: 0;
 }
 
@@ -29,16 +29,12 @@
 }
 
 .logs-stat-cell {
-  background: var(--bg-elevated);
+  background: var(--card-surface);
   padding: 14px 15px;
   display: flex;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
-}
-
-:is(.dark, html[data-theme='dark']) .logs-stat-cell {
-  background: #161413;
 }
 
 .logs-stat-label {
@@ -92,17 +88,11 @@
 
 /* ── Unified Card Shell (.keys-table-card) ── */
 .logs-editorial-card {
-  border-radius: 16px;
-  background: var(--bg-elevated);
-  box-shadow:
-    inset 0 0 0 var(--hairline, 1px) var(--ring-color),
-    var(--shadow-sm);
+  border-radius: var(--rounded-card);
+  background: var(--card-paper);
+  box-shadow: var(--card-paper-shadow);
   overflow: hidden;
   min-width: 0;
-}
-
-:is(.dark, html[data-theme='dark']) .logs-editorial-card {
-  background: #161413;
 }
 
 .logs-editorial-card > .logs-editorial-table-page {
@@ -323,7 +313,7 @@
   height: auto;
   padding: 11px 10px;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--font-title-ui);
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink-muted);
@@ -896,7 +886,7 @@
   padding: 0 9px;
   border-radius: 9999px;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--font-medium-ui);
   color: var(--ink-body);
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 var(--hairline, 1px) var(--ring-color);
@@ -934,7 +924,7 @@
   border-radius: 9999px;
   border: 0;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--font-medium-ui);
   color: var(--ink-muted);
   background: transparent;
   box-shadow: none;

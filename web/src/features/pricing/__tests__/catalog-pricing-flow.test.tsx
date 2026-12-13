@@ -123,6 +123,30 @@ test('a display currency change updates a legacy fixed price in both the catalog
   ).toBeGreaterThan(0)
 })
 
+test('keyboard focus reaches copy and details separately without opening the card on copy', async () => {
+  const user = userEvent.setup()
+  const onModelClick = vi.fn()
+  render(
+    <QueryClientProvider client={client}>
+      <ZmModelCardGrid models={[model]} onModelClick={onModelClick} />
+    </QueryClientProvider>
+  )
+
+  const card = within(screen.getByRole('article'))
+  await user.tab()
+  expect(
+    card.getByRole('button', { name: `复制 ${model.model_name}` })
+  ).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(await navigator.clipboard.readText()).toBe(model.model_name)
+  expect(onModelClick).not.toHaveBeenCalled()
+
+  await user.tab()
+  expect(card.getByRole('button', { name: '详情' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(onModelClick).toHaveBeenCalledExactlyOnceWith(model.model_name)
+})
+
 test.each([
   ['text', 'chat'],
   ['image', 'image'],

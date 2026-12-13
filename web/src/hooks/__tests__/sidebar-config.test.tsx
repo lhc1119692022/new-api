@@ -134,7 +134,7 @@ describe('security sidebar visibility', () => {
     const old = sidebarFor({ console: { enabled: true, detail: false } })
     expect(
       old.result.current.flatMap((group) => group.items.map((item) => item.url))
-    ).not.toContain('/dashboard/models')
+    ).not.toContain('/model-analytics')
     old.unmount()
     const enabled = sidebarFor({
       console: { enabled: true, detail: false, boards: true },
@@ -143,7 +143,7 @@ describe('security sidebar visibility', () => {
       enabled.result.current.flatMap((group) =>
         group.items.map((item) => item.url)
       )
-    ).toContain('/dashboard/models')
+    ).toContain('/model-analytics')
   })
 
   it('honors old explicit string and numeric switches from both configuration levels', () => {
@@ -154,7 +154,7 @@ describe('security sidebar visibility', () => {
     const urls = result.current.flatMap((group) =>
       group.items.map((item) => item.url)
     )
-    expect(urls).not.toContain('/dashboard/models')
+    expect(urls).not.toContain('/model-analytics')
     expect(urls).not.toContain('/pricing')
     expect(urls).not.toContain('/keys')
   })

@@ -293,7 +293,7 @@ function UnconfiguredTaskPricingNotice(props: { model: PricingModel }) {
   const enumFields = getTaskEnumFields(props.model.billing_usage_schema)
 
   return (
-    <div className='bg-muted/20 flex flex-col gap-2.5 rounded-lg border p-3'>
+    <div className='mr-card flex flex-col gap-2.5 border border-transparent p-3'>
       <p className='text-muted-foreground text-xs leading-relaxed sm:text-sm'>
         {t(
           'This model is billed by usage, but the administrator has not configured its pricing yet.'
@@ -620,7 +620,7 @@ function OverviewSummaryGrid(props: {
         {t('All visible groups')} · {t('Monitored relay requests')}{' '}
         {monitoringWindowLabel(props.monitoringData ?? undefined)}
       </p>
-      <div className='bg-muted/35 divide-border/50 grid grid-cols-2 divide-x divide-y overflow-hidden rounded-xl sm:grid-cols-4 sm:divide-y-0'>
+      <div className='mr-card divide-border/50 grid grid-cols-2 divide-x divide-y overflow-hidden sm:grid-cols-4 sm:divide-y-0'>
         <OverviewMetricCell
           icon={HeartPulse}
           label={t('Availability')}
@@ -766,7 +766,7 @@ function CompactBasePriceStrip(props: {
       : t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })
 
     return (
-      <div className='bg-muted/40 space-y-2 rounded-xl px-3.5 py-3'>
+      <div className='mr-card space-y-2 px-3.5 py-3'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div className='flex flex-wrap items-center gap-2'>
             <span className='text-foreground inline-flex items-center gap-1.5 text-xs font-semibold'>
@@ -879,7 +879,7 @@ function CompactBasePriceStrip(props: {
 
   if (!isTokenBased) {
     return (
-      <div className='bg-muted/40 space-y-2 rounded-xl px-3.5 py-3'>
+      <div className='mr-card space-y-2 px-3.5 py-3'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div className='flex flex-wrap items-center gap-2'>
             <span className='text-foreground inline-flex items-center gap-1.5 text-xs font-semibold'>
@@ -958,7 +958,7 @@ function CompactBasePriceStrip(props: {
     )
 
   return (
-    <div className='bg-muted/40 space-y-2 rounded-xl px-3.5 py-3'>
+    <div className='mr-card space-y-2 px-3.5 py-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex flex-wrap items-center gap-2'>
           <span className='text-foreground inline-flex items-center gap-1.5 text-xs font-semibold'>
@@ -1649,7 +1649,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
               })
           const isViewingBase = effectiveTierGroup === BASE_RATIO_KEY
           return (
-            <div className='border-border/80 bg-card/60 overflow-hidden rounded-xl border'>
+            <div className='mr-card-paper overflow-hidden border border-transparent'>
               <div className='bg-muted/30 border-border/60 space-y-2.5 border-b px-3.5 py-2.5'>
                 <div className='flex flex-wrap items-baseline justify-between gap-2'>
                   <span className='text-foreground text-xs font-semibold'>
@@ -1781,7 +1781,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
         })()}
 
       {usageExampleRows.length > 0 && (
-        <div className='border-border/70 bg-background/60 overflow-hidden rounded-xl border'>
+        <div className='mr-card-paper overflow-hidden border border-transparent'>
           <div className='text-muted-foreground bg-muted/30 border-border/60 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-[10px] font-semibold tracking-wider uppercase'>
             <span>{t('Price examples')}</span>
             <span className='font-mono normal-case'>
@@ -1875,10 +1875,13 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                       : undefined
                   }
                   className={cn(
-                    'bg-card border-border/70 rounded-xl border px-3.5 py-3 transition-colors',
+                    'mr-card-inset border border-transparent px-3.5 py-3 transition-[background-color,border-color,box-shadow]',
+                    showUnifiedTierTable && 'cursor-pointer',
                     showUnifiedTierTable &&
-                      'hover:border-primary/40 cursor-pointer',
-                    isSelectedForTiers && 'border-primary/60 bg-primary/[0.02]'
+                      !isSelectedForTiers &&
+                      'focus-within:shadow-(--card-hover-shadow) hover:shadow-(--card-hover-shadow)',
+                    isSelectedForTiers &&
+                      'border-primary/60 bg-primary/[0.02] shadow-none'
                   )}
                 >
                   <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5'>

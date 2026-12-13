@@ -60,6 +60,7 @@ import {
 } from './components/playground-billing'
 import { PlaygroundPriceQuote } from './components/playground-price-quote'
 import { SavePresetAction } from './components/save-preset-action'
+import { SavedImageTasks } from './components/saved-image-tasks'
 import { StudioDiscovery } from './components/studio-discovery'
 import {
   useChatHandler,
@@ -109,6 +110,7 @@ export function Playground(props: {
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
   const userGroup = useAuthStore((state) => state.auth.user?.group || '')
+  const owner = useAuthStore((state) => state.auth.user?.id)
   const [selectedTab, setActiveTab] = useState<StudioTab | null>(
     props.initialMode ?? null
   )
@@ -227,6 +229,9 @@ export function Playground(props: {
   const activeModel = selectedModel?.value ?? ''
   const metadata = catalogByName.get(activeModel)
   const canGenerate = !!scope && !!executionModel && !!selectedKey
+  const sessionKey = JSON.stringify([activeTab, billingKeyId, activeModel])
+  const activeImageSession =
+    activeTab === 'image' && canGenerate && metadata ? sessionKey : null
   const profile = selectedModel?.chatControls
   useEffect(() => {
     if (activeTab === 'chat' && activeModel && activeModel !== config.model) {
@@ -295,6 +300,7 @@ export function Playground(props: {
   })
 
   const handleClearMessages = () => {
+    if (isGenerating) stopGeneration()
     setActiveTab('chat')
     handleEditOpenChange(false)
     clearSessionAttachments()
@@ -859,6 +865,22 @@ export function Playground(props: {
         </div>
       </header>
 
+      {owner && (
+        <SavedImageTasks
+          key={`${owner}:${activeImageSession ?? ''}`}
+          owner={owner}
+          activeSession={activeImageSession}
+          eligibleKeys={billingKeys.eligible}
+          loadingKeys={billingKeys.loading}
+          busy={isGenerating || mediaRunning || isLoadingModels}
+          onRestore={(model, keyId) => {
+            setActiveTab('image')
+            setParametersOpen(false)
+            setRequestedModel(model)
+            selectBillingKey(keyId)
+          }}
+        />
+      )}
       {loadingWorkspace && <p role='status'>{t('Loading')}</p>}
       {!loadingWorkspace &&
         (activeTab === 'chat' ? (
@@ -1011,7 +1033,7 @@ export function Playground(props: {
           </div>
         ) : (
           <MultimodalStudio
-            sessionKey={JSON.stringify([activeTab, billingKeyId, activeModel])}
+            sessionKey={sessionKey}
             canSavePresets={canSavePresets}
             mode={activeTab}
             currentModel={metadata}

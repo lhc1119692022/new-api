@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CHART_COLORS } from './colors'
+
 /**
  * Theme customization constants and types.
  *
@@ -27,7 +29,7 @@ export const THEME_PRESETS = [
   {
     value: 'default',
     name: 'Default',
-    swatches: ['oklch(0.72 0.18 250)', 'oklch(0.7 0.12 280)'],
+    swatches: CHART_COLORS.slice(0, 5),
   },
   {
     // Inspired by Anthropic's official brand language: warm cream canvas
@@ -87,8 +89,6 @@ export type ContentLayout = 'full' | 'centered'
 /**
  * Font axis for the theme.
  *
- * - `default` — use the browser's sans-serif unless the active preset
- *   specifies its own font (Anthropic uses serif).
  * - `sans` — explicitly use Public Sans.
  * - `serif` — use Lora + CJK fallbacks. Monospace contexts keep their
  *   own family via Tailwind preflight and `.font-mono`.
@@ -153,9 +153,6 @@ export const CONTENT_LAYOUT_VALUES: ReadonlySet<ContentLayout> = new Set([
 /**
  * Preset → default font mapping. Used by the provider to resolve the user's
  * `font: 'default'` preference against the active preset.
- *
- * Presets without a font override use the browser's sans-serif. Public
- * Sans is reserved for an explicit user choice.
  */
 export const PRESET_DEFAULT_FONT: Partial<
   Record<ThemePreset, ResolvedThemeFont>

@@ -86,6 +86,8 @@ test('links featured models directly to Playground and appends inline explore-al
   expect(baseUrlButton).not.toHaveTextContent('/v1')
 
   const bgImage = document.querySelector('img.showcase-media-bg')
+  expect(screen.getByRole('tabpanel')).toHaveAttribute('data-media', 'image')
+  expect(document.querySelector('.showcase-scrim')).toBeInTheDocument()
   expect(bgImage).toHaveAttribute(
     'src',
     'https://cdn.example.test/hero-text.webp'
@@ -119,9 +121,14 @@ test('switches tabs to render video background media and image Playground links'
     },
   })
 
-  await user.click(await screen.findByRole('tab', { name: '图片生成' }))
+  const panel = await screen.findByRole('tabpanel')
+  expect(panel).not.toHaveAttribute('data-media')
+  expect(panel.querySelector('.showcase-scrim')).toBeNull()
+  await user.click(screen.getByRole('tab', { name: '图片生成' }))
 
   const video = document.querySelector('video.showcase-media-bg')
+  expect(panel).toHaveAttribute('data-media', 'video')
+  expect(panel.querySelector('.showcase-scrim')).toBeInTheDocument()
   expect(video).toHaveAttribute(
     'src',
     'https://cdn.example.test/image-reel.mp4'
@@ -138,6 +145,14 @@ test('switches tabs to render video background media and image Playground links'
     mode: 'image',
     model: 'gpt-image-2.5',
   })
+
+  await user.tab({ shift: true })
+  await user.keyboard('{Enter}')
+  expect(
+    screen.getByRole('tab', { name: '语言模型', selected: true })
+  ).toHaveFocus()
+  expect(panel).not.toHaveAttribute('data-media')
+  expect(panel.querySelector('.showcase-scrim')).toBeNull()
 })
 
 test('auto-rotates across all four showcase tabs at the configured interval and pauses on hover', async () => {

@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Languages, Check } from 'lucide-react'
+import { ArrowUp01Icon, Globe02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -24,21 +25,25 @@ import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
   INTERFACE_LANGUAGE_OPTIONS,
   normalizeInterfaceLanguage,
+  toIntlLocale,
 } from '@/i18n/languages'
 import { api } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 export function LanguageSwitcher() {
   const { i18n, t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
   const currentLanguage = normalizeInterfaceLanguage(i18n.language)
+  const currentLabel = INTERFACE_LANGUAGE_OPTIONS.find(
+    (lang) => lang.code === currentLanguage
+  )?.label
   const handleChangeLanguage = useCallback(
     async (code: string) => {
       await i18n.changeLanguage(code)
@@ -56,27 +61,50 @@ export function LanguageSwitcher() {
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger
-        render={<Button variant='ghost' size='icon' className='h-9 w-9' />}
+        render={
+          <Button
+            variant='ghost'
+            className='el-btn el-btn-md el-btn-white min-w-30'
+          />
+        }
       >
-        <Languages className='size-[1.2rem]' />
         <span className='sr-only'>{t('Change language')}</span>
+        <HugeiconsIcon
+          icon={Globe02Icon}
+          data-icon='inline-start'
+          aria-hidden='true'
+        />
+        <span lang={toIntlLocale(currentLanguage)}>{currentLabel}</span>
+        <HugeiconsIcon
+          icon={ArrowUp01Icon}
+          data-icon='inline-end'
+          aria-hidden='true'
+          className='group-aria-expanded/button:rotate-180 motion-safe:transition-transform'
+        />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        {INTERFACE_LANGUAGE_OPTIONS.map((lang) => (
-          <DropdownMenuItem
-            key={lang.code}
-            onClick={() => handleChangeLanguage(lang.code)}
-          >
-            {lang.label}
-            <Check
-              size={14}
-              className={cn(
-                'ms-auto',
-                currentLanguage !== lang.code && 'hidden'
-              )}
-            />
-          </DropdownMenuItem>
-        ))}
+      <DropdownMenuContent
+        align='end'
+        side='top'
+        sideOffset={6}
+        aria-label={t('Change language')}
+        className='min-w-36 rounded-xl'
+      >
+        <DropdownMenuRadioGroup
+          value={currentLanguage}
+          onValueChange={handleChangeLanguage}
+        >
+          {INTERFACE_LANGUAGE_OPTIONS.map((lang) => (
+            <DropdownMenuRadioItem
+              key={lang.code}
+              value={lang.code}
+              lang={toIntlLocale(lang.code)}
+              closeOnClick
+              className='min-h-9 cursor-pointer rounded-lg pl-2.5'
+            >
+              {lang.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )

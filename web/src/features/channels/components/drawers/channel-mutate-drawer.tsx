@@ -110,7 +110,6 @@ import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -121,7 +120,6 @@ import {
   parseChannelConnectionInfo,
   type ChannelConnectionInfo,
 } from '@/lib/channel-connection-info'
-import { sortGroupNamesByOrder } from '@/lib/group-order'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
 import { ROLE } from '@/lib/roles'
@@ -139,7 +137,6 @@ import {
   getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
-  getGroups,
   getPrefillGroups,
   getTaskPluginOptions,
   refreshCodexCredential,
@@ -163,6 +160,7 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../../constants'
+import { useChannelGroupOptions } from '../../hooks/use-channel-group-options'
 import { useChannelKeyDisclosure } from '../../hooks/use-channel-key-disclosure'
 import {
   useChannelModelDiscovery,
@@ -616,14 +614,6 @@ export function ChannelMutateDrawer({
     meta: { errorToast: false },
   })
 
-  // Fetch available groups
-  const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
-    queryKey: ['groups', 'billing'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-    enabled: open && !showProviderPicker,
-  })
-  const configuredGroupOrder = useConfiguredGroupOrder()
-
   // Fetch all available models
   const { data: allModelsData } = useQuery({
     queryKey: ['channel_models'],
@@ -658,7 +648,10 @@ export function ChannelMutateDrawer({
   const multiKeyMode = formValues.multi_key_mode
   const multiKeyType = formValues.multi_key_type
   const keyMode = formValues.key_mode
-  const currentGroups = formValues.group
+  const { groupOptions, groupsData, isLoadingGroups } = useChannelGroupOptions(
+    open && !showProviderPicker,
+    formValues.group
+  )
   const currentType = formValues.type
   const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
     currentType
@@ -824,18 +817,6 @@ export function ChannelMutateDrawer({
     () => prefillGroupsData?.data || [],
     [prefillGroupsData]
   )
-
-  // Transform groups to multi-select options
-  const groupOptions = useMemo(() => {
-    if (!groupsData?.data) return []
-    const allGroups = new Set([...groupsData.data, ...(currentGroups || [])])
-    return sortGroupNamesByOrder([...allGroups], configuredGroupOrder).map(
-      (group) => ({
-        value: group,
-        label: group,
-      })
-    )
-  }, [groupsData, currentGroups, configuredGroupOrder])
 
   // Parse current models as array
   const currentModelsArray = useMemo(

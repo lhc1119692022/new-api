@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -79,6 +80,88 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database: %s %s, separate log database: %v", dialect, version, logDB != db)
 	return db
+}
+
+func TestUserFirstSuccessfulRequest(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	gin.SetMode(gin.TestMode)
+	server := miniredis.RunT(t)
+	oldRDB := common.RDB
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		common.RDB = oldRDB
+	})
+
+	for _, tc := range []struct {
+		name         string
+		tokenID      int
+		requestCount int
+		useRedis     bool
+	}{
+		{name: "api", tokenID: 12, requestCount: 2},
+		{name: "playground", tokenID: 0, useRedis: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			common.RedisEnabled = tc.useRedis
+			user := model.User{Username: tc.name, AffCode: tc.name, RequestCount: tc.requestCount}
+			require.NoError(t, db.Create(&user).Error)
+			checkSelf := func(want bool) {
+				t.Helper()
+				recorder := securityEnrollmentRequest(http.MethodGet, "/api/user/self", "", "", service.AuthIdentity{UserID: user.Id}, GetSelf)
+				var result struct {
+					Success bool           `json:"success"`
+					Data    map[string]any `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+				require.True(t, result.Success)
+				assert.Equal(t, want, result.Data["has_successful_request"])
+				assert.Equal(t, float64(tc.requestCount), result.Data["request_count"])
+			}
+			request := func() *gin.Context {
+				t.Helper()
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				cache, err := model.GetUserCache(user.Id)
+				require.NoError(t, err)
+				cache.WriteContext(c)
+				require.NoError(t, middleware.SetupContextForToken(c, &model.Token{Id: tc.tokenID, UserId: user.Id}))
+				return c
+			}
+
+			probe, _ := gin.CreateTestContext(httptest.NewRecorder())
+			user.ToBaseUser().WriteContext(probe)
+			probe.Set("id", user.Id)
+			service.MarkRequestPolicySuccess(probe, nil)
+			failed := relaycommon.NewStreamStatus()
+			failed.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+			failed.MarkFailed("failed", "", http.StatusBadGateway)
+			service.MarkRequestPolicySuccess(request(), failed)
+			disconnected := request()
+			service.MarkClientDisconnected(disconnected, nil)
+			service.MarkRequestPolicySuccess(disconnected, nil)
+			checkSelf(false)
+
+			first, inFlight := request(), request()
+			var updates int
+			var rows int64
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:first_success", func(tx *gorm.DB) {
+				updates++
+				rows += tx.RowsAffected
+			}))
+			service.MarkRequestPolicySuccess(first, nil)
+			checkSelf(true)
+			service.MarkRequestPolicySuccess(inFlight, nil)
+			assert.EqualValues(t, 1, rows, "overlapping requests should set the flag once")
+			before := updates
+			service.MarkRequestPolicySuccess(request(), nil)
+			assert.Equal(t, before, updates, "returning users should skip the database update")
+			require.NoError(t, db.Callback().Update().Remove("test:first_success"))
+
+			user.DisplayName = "updated"
+			require.NoError(t, user.Update(false))
+			checkSelf(true)
+		})
+	}
 }
 
 func performManageUserRequest(t *testing.T, body string) *httptest.ResponseRecorder {

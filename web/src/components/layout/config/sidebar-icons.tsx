@@ -1,3 +1,4 @@
+import { ChartColumn, Tags } from 'lucide-react'
 import type { ReactNode, SVGProps } from 'react'
 
 function glyph(shapes: ReactNode) {
@@ -41,6 +42,7 @@ export const sidebarIcons = {
     </>
   ),
   console: glyph(<path d='M22 12h-4l-3 9L9 3l-3 9H2' />),
+  'model-analytics': ChartColumn,
   'site-overview': glyph(
     <>
       <circle cx='12' cy='12' r='9' />
@@ -123,6 +125,7 @@ export const sidebarIcons = {
   docs: glyph(
     <path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20' />
   ),
+  'admin-group-pricing': Tags,
   'admin-channels': channel,
   'admin-upstream-balance': glyph(
     <>

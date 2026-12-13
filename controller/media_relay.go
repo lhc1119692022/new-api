@@ -18,50 +18,60 @@ import (
 )
 
 type mediaRelayConfigResponse struct {
-	Enabled                   bool           `json:"enabled"`
-	IsReady                   bool           `json:"is_ready"`
-	Provider                  string         `json:"provider"`
-	Endpoint                  string         `json:"endpoint"`
-	Region                    string         `json:"region"`
-	Bucket                    string         `json:"bucket"`
-	PublicBaseURL             string         `json:"public_base_url"`
-	KeyPrefix                 string         `json:"key_prefix"`
-	AccessKeyId               string         `json:"access_key_id"`
-	AccessKeySecretConfigured bool           `json:"access_key_secret_configured"`
-	ForcePathStyle            bool           `json:"force_path_style"`
-	PresignTTLSeconds         int            `json:"presign_ttl_seconds"`
-	RetentionDays             int            `json:"retention_days"`
-	MaxFileSizeMB             int            `json:"max_file_size_mb"`
-	DefaultDailyTrafficMB     int            `json:"default_daily_traffic_mb"`
-	GroupDailyBonusMB         map[string]int `json:"group_daily_bonus_mb"`
-	TempGlobalBonusMB         int            `json:"temp_global_bonus_mb"`
-	TempGlobalExpiresAt       int64          `json:"temp_global_expires_at"`
-	TempGlobalNote            string         `json:"temp_global_note"`
-	ActiveGlobalTempBonusMB   int            `json:"active_global_temp_bonus_mb"`
-	TrafficDate               string         `json:"traffic_date"`
-	ResetAt                   int64          `json:"reset_at"`
+	Enabled                    bool           `json:"enabled"`
+	IsReady                    bool           `json:"is_ready"`
+	Provider                   string         `json:"provider"`
+	Endpoint                   string         `json:"endpoint"`
+	Region                     string         `json:"region"`
+	Bucket                     string         `json:"bucket"`
+	PublicBaseURL              string         `json:"public_base_url"`
+	KeyPrefix                  string         `json:"key_prefix"`
+	AccessKeyId                string         `json:"access_key_id"`
+	AccessKeySecretConfigured  bool           `json:"access_key_secret_configured"`
+	ForcePathStyle             bool           `json:"force_path_style"`
+	PresignTTLSeconds          int            `json:"presign_ttl_seconds"`
+	RetentionDays              int            `json:"retention_days"`
+	MaxFileSizeMB              int            `json:"max_file_size_mb"`
+	StorageLimitMB             int            `json:"storage_limit_mb"`
+	DailyDownloadLimitMB       int            `json:"daily_download_limit_mb"`
+	DownloadBonusesEnabled     bool           `json:"download_bonuses_enabled"`
+	StoragePriceUSDPerGiBMonth float64        `json:"storage_price_usd_per_gib_month"`
+	DownloadPriceUSDPerGiB     float64        `json:"download_price_usd_per_gib"`
+	DefaultDailyTrafficMB      int            `json:"default_daily_traffic_mb"`
+	GroupDailyBonusMB          map[string]int `json:"group_daily_bonus_mb"`
+	TempGlobalBonusMB          int            `json:"temp_global_bonus_mb"`
+	TempGlobalExpiresAt        int64          `json:"temp_global_expires_at"`
+	TempGlobalNote             string         `json:"temp_global_note"`
+	ActiveGlobalTempBonusMB    int            `json:"active_global_temp_bonus_mb"`
+	TrafficDate                string         `json:"traffic_date"`
+	ResetAt                    int64          `json:"reset_at"`
 }
 
 type mediaRelayConfigUpdateRequest struct {
-	Enabled               bool           `json:"enabled"`
-	Provider              string         `json:"provider"`
-	Endpoint              string         `json:"endpoint"`
-	Region                string         `json:"region"`
-	Bucket                string         `json:"bucket"`
-	PublicBaseURL         string         `json:"public_base_url"`
-	KeyPrefix             string         `json:"key_prefix"`
-	AccessKeyId           string         `json:"access_key_id"`
-	AccessKeySecret       string         `json:"access_key_secret"`
-	ClearAccessKeySecret  bool           `json:"clear_access_key_secret"`
-	ForcePathStyle        bool           `json:"force_path_style"`
-	PresignTTLSeconds     int            `json:"presign_ttl_seconds"`
-	RetentionDays         int            `json:"retention_days"`
-	MaxFileSizeMB         int            `json:"max_file_size_mb"`
-	DefaultDailyTrafficMB int            `json:"default_daily_traffic_mb"`
-	GroupDailyBonusMB     map[string]int `json:"group_daily_bonus_mb"`
-	TempGlobalBonusMB     int            `json:"temp_global_bonus_mb"`
-	TempGlobalExpiresAt   int64          `json:"temp_global_expires_at"`
-	TempGlobalNote        string         `json:"temp_global_note"`
+	Enabled                    bool           `json:"enabled"`
+	Provider                   string         `json:"provider"`
+	Endpoint                   string         `json:"endpoint"`
+	Region                     string         `json:"region"`
+	Bucket                     string         `json:"bucket"`
+	PublicBaseURL              string         `json:"public_base_url"`
+	KeyPrefix                  string         `json:"key_prefix"`
+	AccessKeyId                string         `json:"access_key_id"`
+	AccessKeySecret            string         `json:"access_key_secret"`
+	ClearAccessKeySecret       bool           `json:"clear_access_key_secret"`
+	ForcePathStyle             bool           `json:"force_path_style"`
+	PresignTTLSeconds          int            `json:"presign_ttl_seconds"`
+	RetentionDays              int            `json:"retention_days"`
+	MaxFileSizeMB              int            `json:"max_file_size_mb"`
+	StorageLimitMB             *int           `json:"storage_limit_mb"`
+	DailyDownloadLimitMB       *int           `json:"daily_download_limit_mb"`
+	DownloadBonusesEnabled     *bool          `json:"download_bonuses_enabled"`
+	StoragePriceUSDPerGiBMonth *float64       `json:"storage_price_usd_per_gib_month"`
+	DownloadPriceUSDPerGiB     *float64       `json:"download_price_usd_per_gib"`
+	DefaultDailyTrafficMB      int            `json:"default_daily_traffic_mb"`
+	GroupDailyBonusMB          map[string]int `json:"group_daily_bonus_mb"`
+	TempGlobalBonusMB          int            `json:"temp_global_bonus_mb"`
+	TempGlobalExpiresAt        int64          `json:"temp_global_expires_at"`
+	TempGlobalNote             string         `json:"temp_global_note"`
 }
 
 type mediaPresignRequest struct {
@@ -115,28 +125,33 @@ func buildMediaRelayConfigResponse(cfg operation_setting.MediaRelaySetting, now 
 	dateKey, resetAt := operation_setting.MediaTrafficDayWindow(now)
 	activeGlobalBytes, _, _ := normalized.ActiveGlobalTempBonusBytes(now)
 	return mediaRelayConfigResponse{
-		Enabled:                   normalized.Enabled,
-		IsReady:                   normalized.IsReady(),
-		Provider:                  normalized.Provider,
-		Endpoint:                  normalized.Endpoint,
-		Region:                    normalized.Region,
-		Bucket:                    normalized.Bucket,
-		PublicBaseURL:             normalized.PublicBaseURL,
-		KeyPrefix:                 normalized.KeyPrefix,
-		AccessKeyId:               normalized.AccessKeyId,
-		AccessKeySecretConfigured: normalized.AccessKeySecret != "",
-		ForcePathStyle:            normalized.ForcePathStyle,
-		PresignTTLSeconds:         normalized.PresignTTLSeconds,
-		RetentionDays:             normalized.RetentionDays,
-		MaxFileSizeMB:             normalized.MaxFileSizeMB,
-		DefaultDailyTrafficMB:     normalized.DefaultDailyTrafficMB,
-		GroupDailyBonusMB:         normalized.GroupDailyBonusMB,
-		TempGlobalBonusMB:         normalized.TempGlobalBonusMB,
-		TempGlobalExpiresAt:       normalized.TempGlobalExpiresAt,
-		TempGlobalNote:            normalized.TempGlobalNote,
-		ActiveGlobalTempBonusMB:   int(activeGlobalBytes / operation_setting.BytesPerMiB),
-		TrafficDate:               dateKey,
-		ResetAt:                   resetAt,
+		Enabled:                    normalized.Enabled,
+		IsReady:                    normalized.IsReady(),
+		Provider:                   normalized.Provider,
+		Endpoint:                   normalized.Endpoint,
+		Region:                     normalized.Region,
+		Bucket:                     normalized.Bucket,
+		PublicBaseURL:              normalized.PublicBaseURL,
+		KeyPrefix:                  normalized.KeyPrefix,
+		AccessKeyId:                normalized.AccessKeyId,
+		AccessKeySecretConfigured:  normalized.AccessKeySecret != "",
+		ForcePathStyle:             normalized.ForcePathStyle,
+		PresignTTLSeconds:          normalized.PresignTTLSeconds,
+		RetentionDays:              normalized.RetentionDays,
+		MaxFileSizeMB:              normalized.MaxFileSizeMB,
+		StorageLimitMB:             normalized.StorageLimitMB,
+		DailyDownloadLimitMB:       normalized.DailyDownloadLimitMB,
+		DownloadBonusesEnabled:     normalized.DownloadBonusesEnabled,
+		StoragePriceUSDPerGiBMonth: normalized.StoragePriceUSDPerGiBMonth,
+		DownloadPriceUSDPerGiB:     normalized.DownloadPriceUSDPerGiB,
+		DefaultDailyTrafficMB:      normalized.DefaultDailyTrafficMB,
+		GroupDailyBonusMB:          normalized.GroupDailyBonusMB,
+		TempGlobalBonusMB:          normalized.TempGlobalBonusMB,
+		TempGlobalExpiresAt:        normalized.TempGlobalExpiresAt,
+		TempGlobalNote:             normalized.TempGlobalNote,
+		ActiveGlobalTempBonusMB:    int(activeGlobalBytes / operation_setting.BytesPerMiB),
+		TrafficDate:                dateKey,
+		ResetAt:                    resetAt,
 	}
 }
 
@@ -149,25 +164,45 @@ func mergeMediaRelayUpdateRequest(current operation_setting.MediaRelaySetting, r
 	if groupBonus == nil {
 		groupBonus = map[string]int{}
 	}
+	if req.StorageLimitMB != nil {
+		current.StorageLimitMB = *req.StorageLimitMB
+	}
+	if req.DailyDownloadLimitMB != nil {
+		current.DailyDownloadLimitMB = *req.DailyDownloadLimitMB
+	}
+	if req.DownloadBonusesEnabled != nil {
+		current.DownloadBonusesEnabled = *req.DownloadBonusesEnabled
+	}
+	if req.StoragePriceUSDPerGiBMonth != nil {
+		current.StoragePriceUSDPerGiBMonth = *req.StoragePriceUSDPerGiBMonth
+	}
+	if req.DownloadPriceUSDPerGiB != nil {
+		current.DownloadPriceUSDPerGiB = *req.DownloadPriceUSDPerGiB
+	}
 	return operation_setting.MediaRelaySetting{
-		Enabled:               req.Enabled,
-		Provider:              req.Provider,
-		Endpoint:              req.Endpoint,
-		Region:                req.Region,
-		Bucket:                req.Bucket,
-		PublicBaseURL:         req.PublicBaseURL,
-		KeyPrefix:             req.KeyPrefix,
-		AccessKeyId:           req.AccessKeyId,
-		AccessKeySecret:       secret,
-		ForcePathStyle:        req.ForcePathStyle,
-		PresignTTLSeconds:     req.PresignTTLSeconds,
-		RetentionDays:         req.RetentionDays,
-		MaxFileSizeMB:         req.MaxFileSizeMB,
-		DefaultDailyTrafficMB: req.DefaultDailyTrafficMB,
-		GroupDailyBonusMB:     groupBonus,
-		TempGlobalBonusMB:     req.TempGlobalBonusMB,
-		TempGlobalExpiresAt:   req.TempGlobalExpiresAt,
-		TempGlobalNote:        req.TempGlobalNote,
+		Enabled:                    req.Enabled,
+		Provider:                   req.Provider,
+		Endpoint:                   req.Endpoint,
+		Region:                     req.Region,
+		Bucket:                     req.Bucket,
+		PublicBaseURL:              req.PublicBaseURL,
+		KeyPrefix:                  req.KeyPrefix,
+		AccessKeyId:                req.AccessKeyId,
+		AccessKeySecret:            secret,
+		ForcePathStyle:             req.ForcePathStyle,
+		PresignTTLSeconds:          req.PresignTTLSeconds,
+		RetentionDays:              req.RetentionDays,
+		MaxFileSizeMB:              req.MaxFileSizeMB,
+		StorageLimitMB:             current.StorageLimitMB,
+		DailyDownloadLimitMB:       current.DailyDownloadLimitMB,
+		DownloadBonusesEnabled:     current.DownloadBonusesEnabled,
+		StoragePriceUSDPerGiBMonth: current.StoragePriceUSDPerGiBMonth,
+		DownloadPriceUSDPerGiB:     current.DownloadPriceUSDPerGiB,
+		DefaultDailyTrafficMB:      req.DefaultDailyTrafficMB,
+		GroupDailyBonusMB:          groupBonus,
+		TempGlobalBonusMB:          req.TempGlobalBonusMB,
+		TempGlobalExpiresAt:        req.TempGlobalExpiresAt,
+		TempGlobalNote:             req.TempGlobalNote,
 	}.Normalized()
 }
 
@@ -178,7 +213,9 @@ func GetMediaQuota(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized"))
 		return
 	}
-	summary, err := model.GetUserMediaTrafficQuota(userId, time.Now())
+	now := time.Now()
+	service.ReconcileUserMediaUploads(c.Request.Context(), userId, now)
+	summary, err := model.GetUserMediaTrafficQuota(userId, now)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load daily media transfer quota"))
 		return
@@ -320,7 +357,26 @@ func GetMediaPricing(c *gin.Context) {
 	})
 }
 
-// PresignMediaUpload 校验每日流量并签发对象存储直传 PUT 预签名地址（同内容 SHA-256 自动去重免扣流量）
+func DownloadMediaObject(ctx *gin.Context) {
+	objectKey := strings.TrimPrefix(ctx.Param("object_key"), "/")
+	if objectKey == "" || len(objectKey) > 512 || !operation_setting.GetMediaRelaySettingSnapshot().IsReady() {
+		ctx.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	obj, err := model.GetReadyMediaRelayObject(objectKey, time.Now())
+	if errors.Is(err, model.ErrMediaRelayObjectNotFound) {
+		ctx.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		ctx.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	if err := service.ServeMediaDownload(ctx, obj.UserId, obj.ObjectKey, obj.ContentType, obj.SizeBytes); err != nil && !ctx.Writer.Written() {
+		ctx.AbortWithStatus(http.StatusBadGateway)
+	}
+}
+
 func PresignMediaUpload(c *gin.Context) {
 	userId := c.GetInt("id")
 	if userId <= 0 {
@@ -356,6 +412,7 @@ func PresignMediaUpload(c *gin.Context) {
 		return
 	}
 	normalizedSHA := strings.ToLower(strings.TrimSpace(req.SHA256))
+	service.ReconcileUserMediaUploads(c.Request.Context(), userId, now)
 
 	if existing, err := model.FindReusableMediaRelayObject(userId, normalizedSHA, req.SizeBytes, now); err == nil && existing != nil {
 		quota, qErr := model.GetUserMediaTrafficQuota(userId, now)
@@ -367,7 +424,7 @@ func PresignMediaUpload(c *gin.Context) {
 			"reused":     true,
 			"object_id":  existing.Id,
 			"object_key": existing.ObjectKey,
-			"public_url": existing.PublicURL,
+			"public_url": service.MediaDownloadURL(existing.ObjectKey),
 			"expires_at": existing.ExpiresAt,
 			"quota":      quota,
 		})
@@ -396,15 +453,16 @@ func PresignMediaUpload(c *gin.Context) {
 		SizeBytes:   req.SizeBytes,
 		ContentType: contentType,
 		FileName:    fileName,
-		PublicURL:   presigned.PublicURL,
+		PublicURL:   service.MediaDownloadURL(presigned.ObjectKey),
+		SignedUntil: presigned.SignedUntil,
 		ExpiresAt:   objectExpiresAt,
 	}
 
 	quota, err := model.ReserveUserMediaDailyTraffic(userId, req.SizeBytes, now, obj)
 	if err != nil {
-		if errors.Is(err, model.ErrMediaDailyTrafficExceeded) {
-			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Daily cloud media transfer traffic limit exceeded"), gin.H{
-				"code": "MEDIA_DAILY_TRAFFIC_EXCEEDED",
+		if errors.Is(err, model.ErrMediaStorageExceeded) {
+			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Media storage limit exceeded"), gin.H{
+				"code": "MEDIA_STORAGE_EXCEEDED",
 				"data": quota,
 			})
 			return
@@ -420,7 +478,7 @@ func PresignMediaUpload(c *gin.Context) {
 		"upload_url":     presigned.UploadURL,
 		"upload_method":  presigned.UploadMethod,
 		"upload_headers": presigned.UploadHeaders,
-		"public_url":     presigned.PublicURL,
+		"public_url":     obj.PublicURL,
 		"signed_until":   presigned.SignedUntil,
 		"expires_at":     objectExpiresAt,
 		"quota":          quota,
@@ -444,29 +502,37 @@ func CompleteMediaUpload(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load upload record"))
 		return
 	}
-	if existing.Status == model.MediaRelayObjectStatusPending {
+	var measured int64
+	if existing.Status == model.MediaRelayObjectStatusPending || existing.Status == model.MediaRelayObjectStatusReleased {
 		cfg := operation_setting.GetMediaRelaySettingSnapshot()
-		if cfg.IsReady() {
-			exists, actualSize, _, headErr := service.HeadMediaRelayObject(c.Request.Context(), cfg, existing.ObjectKey)
-			if headErr != nil {
-				common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Failed to verify uploaded media object"))
-				return
-			}
-			maxBytes := int64(cfg.MaxFileSizeMB) * operation_setting.BytesPerMiB
-			if !exists {
-				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Uploaded media object not found"))
-				return
-			}
-			if actualSize > existing.SizeBytes || (maxBytes > 0 && actualSize > maxBytes) {
-				_ = service.DeleteMediaRelayObject(c.Request.Context(), cfg, existing.ObjectKey)
-				_, _ = model.AbortUserMediaRelayObject(userId, req.ObjectId, time.Now())
-				common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("File size exceeds allowed single-file limit"))
-				return
-			}
+		if !cfg.IsReady() {
+			common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Cloud media relay is not enabled or configured"))
+			return
 		}
+		exists, actualSize, _, headErr := service.HeadMediaRelayObject(c.Request.Context(), cfg, existing.ObjectKey)
+		if headErr != nil || (exists && actualSize <= 0) {
+			common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Failed to verify uploaded media object"))
+			return
+		}
+		if !exists {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Uploaded media object not found"))
+			return
+		}
+		maxBytes := int64(cfg.MaxFileSizeMB) * operation_setting.BytesPerMiB
+		if actualSize > existing.SizeBytes || (maxBytes > 0 && actualSize > maxBytes) {
+			_ = service.DeleteMediaRelayObject(c.Request.Context(), cfg, existing.ObjectKey)
+			_, _ = model.AbortUserMediaRelayObject(userId, req.ObjectId, time.Now())
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("File size exceeds allowed single-file limit"))
+			return
+		}
+		measured = actualSize
 	}
-	obj, quota, err := model.CompleteUserMediaRelayObject(userId, req.ObjectId, time.Now())
+	obj, quota, err := model.CompleteVerifiedMediaUpload(userId, req.ObjectId, measured, time.Now())
 	if err != nil {
+		if errors.Is(err, model.ErrMediaStorageExceeded) {
+			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Media storage limit exceeded"), gin.H{"code": "MEDIA_STORAGE_EXCEEDED"})
+			return
+		}
 		if errors.Is(err, model.ErrMediaRelayObjectNotFound) {
 			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Upload record not found"))
 			return
@@ -477,7 +543,7 @@ func CompleteMediaUpload(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{
 		"object_id":  obj.Id,
 		"object_key": obj.ObjectKey,
-		"public_url": obj.PublicURL,
+		"public_url": service.MediaDownloadURL(obj.ObjectKey),
 		"expires_at": obj.ExpiresAt,
 		"quota":      quota,
 	})
@@ -491,24 +557,8 @@ func AbortMediaUpload(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid upload parameters"))
 		return
 	}
-	existing, lookupErr := model.GetUserMediaRelayObject(userId, req.ObjectId)
-	if lookupErr != nil {
-		if errors.Is(lookupErr, model.ErrMediaRelayObjectNotFound) {
-			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Upload record not found"))
-			return
-		}
-		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to abort upload reservation"))
-		return
-	}
-	if existing.Status == model.MediaRelayObjectStatusPending {
-		cfg := operation_setting.GetMediaRelaySettingSnapshot()
-		if cfg.IsReady() {
-			if delErr := service.DeleteMediaRelayObject(c.Request.Context(), cfg, existing.ObjectKey); delErr != nil {
-				common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Failed to abort upload reservation"))
-				return
-			}
-		}
-	}
+	// Claim the cancellation before removing the object. A concurrent verified
+	// completion may already have promoted it to ready.
 	quota, err := model.AbortUserMediaRelayObject(userId, req.ObjectId, time.Now())
 	if err != nil {
 		if errors.Is(err, model.ErrMediaRelayObjectNotFound) {
@@ -518,8 +568,22 @@ func AbortMediaUpload(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to abort upload reservation"))
 		return
 	}
+	existing, err := model.GetUserMediaRelayObject(userId, req.ObjectId)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load upload record"))
+		return
+	}
+	if existing.Status == model.MediaRelayObjectStatusAborted {
+		cfg := operation_setting.GetMediaRelaySettingSnapshot()
+		if cfg.IsReady() && service.IsUserMediaRelayObjectKey(cfg.KeyPrefix, userId, existing.ObjectKey) {
+			if delErr := service.DeleteMediaRelayObject(c.Request.Context(), cfg, existing.ObjectKey); delErr != nil {
+				common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Failed to abort upload reservation"))
+				return
+			}
+		}
+	}
 	common.ApiSuccess(c, gin.H{
-		"aborted": true,
+		"aborted": existing.Status == model.MediaRelayObjectStatusAborted,
 		"quota":   quota,
 	})
 }
@@ -535,6 +599,10 @@ func UpdateMediaRelayConfig(c *gin.Context) {
 	var req mediaRelayConfigUpdateRequest
 	if err := common.DecodeJsonBody(c.Request.Body, &req); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if (req.StorageLimitMB != nil && *req.StorageLimitMB < 1) || (req.DailyDownloadLimitMB != nil && *req.DailyDownloadLimitMB < 1) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Storage and download limits must be between 1 and 1048576 MiB"))
 		return
 	}
 	current := operation_setting.GetMediaRelaySettingSnapshot()
@@ -553,13 +621,18 @@ func UpdateMediaRelayConfig(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "option.media_relay_update", map[string]any{
-		"enabled":                  next.Enabled,
-		"provider":                 next.Provider,
-		"region":                   next.Region,
-		"bucket":                   next.Bucket,
-		"default_daily_traffic_mb": next.DefaultDailyTrafficMB,
-		"temp_global_bonus_mb":     next.TempGlobalBonusMB,
-		"temp_global_expires_at":   next.TempGlobalExpiresAt,
+		"enabled":                         next.Enabled,
+		"provider":                        next.Provider,
+		"region":                          next.Region,
+		"bucket":                          next.Bucket,
+		"default_daily_traffic_mb":        next.DefaultDailyTrafficMB,
+		"storage_limit_mb":                next.StorageLimitMB,
+		"daily_download_limit_mb":         next.DailyDownloadLimitMB,
+		"download_bonuses_enabled":        next.DownloadBonusesEnabled,
+		"storage_price_usd_per_gib_month": next.StoragePriceUSDPerGiBMonth,
+		"download_price_usd_per_gib":      next.DownloadPriceUSDPerGiB,
+		"temp_global_bonus_mb":            next.TempGlobalBonusMB,
+		"temp_global_expires_at":          next.TempGlobalExpiresAt,
 	})
 	common.ApiSuccess(c, buildMediaRelayConfigResponse(next, time.Now()))
 }

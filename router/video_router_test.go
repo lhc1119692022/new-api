@@ -30,7 +30,7 @@ func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 	t.Setenv("SQL_DSN", "")
 	require.NoError(t, model.InitDB())
 	database := model.DB
-	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}))
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}, &model.MediaDailyTraffic{}))
 	t.Cleanup(func() {
 		sqlDB, closeErr := database.DB()
 		require.NoError(t, closeErr)
@@ -150,6 +150,9 @@ func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 			}
 		})
 	}
+	var usage model.MediaDailyTraffic
+	require.NoError(t, database.Where("user_id = ?", task.UserId).First(&usage).Error)
+	assert.Equal(t, int64(4), usage.DownloadBytes)
 }
 
 func TestGetOpenAIVideoRouteHandsNativeXAITaskToPluginQuery(t *testing.T) {

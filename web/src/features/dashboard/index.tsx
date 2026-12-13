@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import { Eye, EyeOff } from 'lucide-react'
 import { useState, lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -30,8 +30,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { ROLE } from '@/lib/roles'
-import { useAuthStore } from '@/stores/auth-store'
+import { useAnalyticsView } from '@/stores/analytics-store'
 
 import { DashboardSectionNavigation } from './components/dashboard-section-navigation'
 import { ModelsFilter } from './components/models/models-filter-dialog'
@@ -46,13 +45,9 @@ import {
   type DashboardSectionId,
   DASHBOARD_DEFAULT_SECTION,
 } from './section-registry'
-import type { DashboardFilters, UserChartsFilters } from './types'
+import type { UserChartsFilters } from './types'
 
 const route = getRouteApi('/_authenticated/dashboard/$section')
-
-const LazyModelAnalytics = lazy(
-  () => import('./components/models/model-analytics')
-)
 
 const LazyUserCharts = lazy(() =>
   import('./components/users/user-charts').then((m) => ({
@@ -68,7 +63,7 @@ const LazyFlowCharts = lazy(() =>
 
 function ModelChartsFallback() {
   return (
-    <div className='overflow-hidden rounded-lg border'>
+    <div className='mr-card-paper overflow-hidden'>
       <div className='flex items-center justify-between border-b px-4 py-3 sm:px-5'>
         <Skeleton className='h-5 w-32' />
         <Skeleton className='h-8 w-72' />
@@ -80,54 +75,24 @@ function ModelChartsFallback() {
   )
 }
 
-const SECTION_META: Record<DashboardSectionId, { titleKey: string }> = {
-  overview: {
-    titleKey: 'Overview',
-  },
-  models: {
-    titleKey: 'Model Call Analytics',
-  },
-  flow: {
-    titleKey: 'Flow',
-  },
-  users: {
-    titleKey: 'User Analytics',
-  },
-}
-
 export function Dashboard() {
-  const { t } = useTranslation()
   const params = route.useParams()
-  const userRole = useAuthStore((state) => state.auth.user?.role)
   const activeSection = (params.section ??
     DASHBOARD_DEFAULT_SECTION) as DashboardSectionId
 
-  const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
   if (activeSection === 'overview') return <OverviewDashboard />
-  if (activeSection === 'models' || (!isAdmin && activeSection === 'users')) {
-    return (
-      <SectionPageLayout scrollWithDocument>
-        <SectionPageLayout.Title>{t('Console')}</SectionPageLayout.Title>
-        <SectionPageLayout.Actions>
-          <DashboardSectionNavigation current='models' />
-        </SectionPageLayout.Actions>
-        <SectionPageLayout.Content>
-          <Suspense fallback={<ModelChartsFallback />}>
-            <LazyModelAnalytics />
-          </Suspense>
-        </SectionPageLayout.Content>
-      </SectionPageLayout>
-    )
-  }
   return <DetailedDashboard section={activeSection} />
 }
 
 function DetailedDashboard({ section }: { section: DashboardSectionId }) {
   const { t } = useTranslation()
   const [chartPreferences] = useState(getSavedChartPreferences)
-  const [modelFilters, setModelFilters] = useState<DashboardFilters>(() =>
-    buildDefaultDashboardFilters(chartPreferences)
-  )
+  const {
+    filters: modelFilters,
+    setFilters: setModelFilters,
+    sensitiveVisible: flowSensitiveVisible,
+    toggleSensitive,
+  } = useAnalyticsView(chartPreferences)
   const [userChartsFilters, setUserChartsFilters] = useState<UserChartsFilters>(
     () => {
       const granularity = getSavedGranularity()
@@ -138,7 +103,6 @@ function DetailedDashboard({ section }: { section: DashboardSectionId }) {
       }
     }
   )
-  const [flowSensitiveVisible, setFlowSensitiveVisible] = useState(true)
 
   const flowActions =
     section === 'flow' ? (
@@ -149,7 +113,7 @@ function DetailedDashboard({ section }: { section: DashboardSectionId }) {
               <Button
                 variant='ghost'
                 size='icon'
-                onClick={() => setFlowSensitiveVisible((prev) => !prev)}
+                onClick={toggleSensitive}
                 aria-label={
                   flowSensitiveVisible
                     ? t('Hide sensitive data')
@@ -183,14 +147,18 @@ function DetailedDashboard({ section }: { section: DashboardSectionId }) {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
-        {t(SECTION_META[section].titleKey)}
+        {section === 'flow' ? t('Model Call Analytics') : t('User Analytics')}
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        <DashboardSectionNavigation current={section} />
-        {flowActions != null && (
-          <div className='flex flex-wrap items-center gap-1.5 sm:gap-2'>
-            {flowActions}
-          </div>
+        {section === 'flow' ? (
+          <>
+            <div className='dashboard-flow-actions'>{flowActions}</div>
+            <DashboardSectionNavigation />
+          </>
+        ) : (
+          <Link to='/model-analytics' className='dash-panel-link'>
+            {t('Model Call Analytics')}
+          </Link>
         )}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>

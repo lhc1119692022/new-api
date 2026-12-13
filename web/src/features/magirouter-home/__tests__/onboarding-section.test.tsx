@@ -5,14 +5,23 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import i18next from 'i18next'
 import { afterEach, expect, test } from 'vitest'
+
+import zh from '@/i18n/locales/zh.json'
 
 import { IntegrationSection } from '../components/integration-section'
 
-afterEach(cleanup)
+afterEach(async () => {
+  cleanup()
+  await i18next.changeLanguage('en')
+  i18next.removeResourceBundle('zhCN', 'translation')
+})
 
-async function renderOnboarding(isAuthenticated: boolean) {
+async function renderOnboarding(isAuthenticated: boolean, language = 'zhCN') {
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation)
+  await i18next.changeLanguage(language)
   const root = createRootRoute()
   const home = createRoute({
     getParentRoute: () => root,
@@ -26,6 +35,58 @@ async function renderOnboarding(isAuthenticated: boolean) {
   await router.load()
   return render(<RouterProvider router={router} />)
 }
+
+test('keeps each numbered step and its action on an independent card, stacked on small screens', async () => {
+  await renderOnboarding(true, 'en')
+
+  const workflow = screen.getByRole('region', {
+    name: 'Three steps to get started',
+  })
+  const cards = within(workflow).getAllByRole('article')
+  expect(cards).toHaveLength(3)
+  const grid = cards[0].parentElement
+  expect(grid).toHaveClass('grid-cols-1', 'gap-4', 'lg:grid-cols-3')
+  expect(grid).not.toHaveClass('mr-ruled-grid')
+  const steps = [
+    ['Create an account and top up', 'Online top-up'],
+    ['Choose models & create key', 'Create API Key'],
+    ['Connect your AI apps', 'View setup guide'],
+  ]
+  for (const [index, card] of cards.entries()) {
+    const [title, action] = steps[index]
+    expect(card).toHaveClass('mr-card-paper')
+    const heading = within(card).getByRole('heading', {
+      name: `${index + 1} ${title}`,
+    })
+    expect(heading).toAppearBefore(
+      within(card).getByRole('link', { name: action })
+    )
+  }
+})
+
+test.each([
+  { signedIn: true, action: 'Go to Dashboard' },
+  { signedIn: false, action: 'Register an account' },
+])(
+  'stacks $action above top-up with large icon links instead of a separate illustration',
+  async ({ signedIn, action }) => {
+    await renderOnboarding(signedIn, 'en')
+
+    const firstStep = screen.getAllByRole('article')[0]
+    const account = within(firstStep).getByRole('link', { name: action })
+    const wallet = within(firstStep).getByRole('link', {
+      name: 'Online top-up',
+    })
+    expect(account.parentElement).toHaveClass('flex-col', 'w-full')
+    expect(account.parentElement).toContainElement(wallet)
+    expect(account).toAppearBefore(wallet)
+    expect(firstStep.querySelectorAll('svg')).toHaveLength(2)
+    for (const link of [account, wallet]) {
+      expect(link).toHaveClass('el-btn-xl')
+      expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    }
+  }
+)
 
 test('renders three beginner-friendly workflow cards with model and app icons for signed-in users', async () => {
   await renderOnboarding(true)

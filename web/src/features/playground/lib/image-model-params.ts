@@ -218,6 +218,7 @@ export interface ImageStudioParams {
 
 export interface ImagePresetSeed {
   imageSize?: string
+  aspectRatio?: ImageAspectRatio
   quality?: ImageQuality
   imageCount?: number
   imageFormat?: ImageOutputFormat
@@ -2083,6 +2084,12 @@ export function createDefaultImageParams(
   let sizeMode: ImageSizeMode = profile.defaultSizeMode
   let sizeTier = profile.defaultSizeTier
   let aspectRatio: ImageAspectRatio = profile.defaultAspectRatio
+  if (
+    preset?.aspectRatio &&
+    profile.sizeSpec.aspectRatios.includes(preset.aspectRatio)
+  ) {
+    aspectRatio = preset.aspectRatio
+  }
   let pixelSize =
     profile.sizeSpec.strategy === 'discrete_presets' ||
     profile.defaultSizeTier === 'auto'

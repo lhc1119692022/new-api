@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -196,7 +198,8 @@ afterEach(() => {
 async function renderAt(
   path: string,
   withUptime = false,
-  metricsOverride?: Record<string, unknown>
+  metricsOverride?: Record<string, unknown>,
+  compact = false
 ) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['status'], { uptime_kuma_enabled: true })
@@ -239,7 +242,7 @@ async function renderAt(
   const overview = createRoute({
     getParentRoute: () => root,
     path: '/',
-    component: GroupStatusPanel,
+    component: () => <GroupStatusPanel compact={compact} />,
   })
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const status = createRoute({
@@ -262,6 +265,44 @@ async function renderAt(
 }
 
 describe('channel status real-request metrics', () => {
+  it('uses dashboard paper for status filters and group cards without framing their curves separately', async () => {
+    await renderAt('/channel-status', true)
+    const group = await screen.findByRole('button', {
+      name: 'View model details for default',
+    })
+    const summary = screen.getByRole('button', { name: /^Monitored groups/ })
+    const styles = readFileSync('src/styles/overview-publication.css', 'utf8')
+    render(<style>{styles}</style>)
+
+    expect(getComputedStyle(summary).background).toBe('var(--card-paper)')
+    expect(getComputedStyle(group).background).toBe('var(--card-paper)')
+    expect(getComputedStyle(group).boxShadow).toBe('var(--card-paper-shadow)')
+    const [curves] = group.querySelectorAll('.gm-curves-grid')
+    expect(curves).toContainElement(within(group).getByText('Throughput'))
+    expect(getComputedStyle(curves).boxShadow || 'none').toBe('none')
+  })
+
+  it('shrinks the sparkline before a long throughput value can crowd the next metric', async () => {
+    await renderAt('/channel-status', false, {
+      groups: [{ ...realMetricsFixture.groups[0], avg_tps: 184.5 }],
+    })
+    const group = await screen.findByRole('button', {
+      name: 'View model details for default',
+    })
+    const styles = readFileSync('src/styles/overview-publication.css', 'utf8')
+    render(<style>{styles}</style>)
+
+    const value = within(group).getByText('184.5 tok/s')
+    const [throughput] = group.querySelectorAll('.gm-curve-main')
+    const [sparkline] = throughput.querySelectorAll('svg')
+    expect(throughput).toContainElement(value)
+    expect(getComputedStyle(sparkline).flexShrink).toBe('1')
+    expect(getComputedStyle(sparkline).minWidth).toBe('0px')
+    expect(getComputedStyle(value).flexShrink).toBe('0')
+    expect(getComputedStyle(throughput).flexWrap).toBe('wrap')
+    expect(value).toBeVisible()
+  })
+
   it('renders real-request cards with cache rate for token groups, avg duration for media groups, and opens slide-over detail drawer on click', async () => {
     useAuthStore
       .getState()
@@ -314,6 +355,41 @@ describe('channel status real-request metrics', () => {
     const defaultRow = await screen.findByRole('link', { name: /default/ })
     expect(defaultRow).toHaveTextContent('99.60%')
     expect(defaultRow).toHaveAttribute('href', '/channel-status?group=default')
+  })
+
+  it('shows first-token time and health beside the real group name without a success rate', async () => {
+    await renderAt('/', false, undefined, true)
+    const defaultRow = await screen.findByRole('link', { name: /default/ })
+    expect(defaultRow).toHaveAttribute('data-compact', 'true')
+    expect(defaultRow).toHaveTextContent('Operational')
+    expect(within(defaultRow).getByText('TTFT 450ms')).toBeVisible()
+    expect(defaultRow).not.toHaveTextContent(/%|1x/)
+    const mediaRow = screen.getByRole('link', { name: /media-studio/ })
+    expect(mediaRow).toHaveTextContent('Operational')
+    expect(mediaRow).not.toHaveTextContent(/TTFT|18\.40s|%/)
+    expect(within(defaultRow).getByText('default')).toHaveAttribute(
+      'title',
+      'default'
+    )
+    expect(defaultRow).toHaveAttribute('href', '/channel-status?group=default')
+  })
+
+  it('distinguishes missing first-token samples from the measured probe latency', async () => {
+    const group = realMetricsFixture.groups[0]
+    await renderAt(
+      '/',
+      false,
+      {
+        groups: [
+          { ...group, request_count: 0, avg_ttft_ms: 0, status: 'idle' },
+        ],
+      },
+      true
+    )
+    const row = await screen.findByRole('link', { name: /default/ })
+    expect(row).toHaveTextContent('TTFT —')
+    expect(row).toHaveTextContent('Awaiting data')
+    expect(row).not.toHaveTextContent(/340ms|0ms|%/)
   })
 
   it('hides card reorder controls for non-admin users', async () => {

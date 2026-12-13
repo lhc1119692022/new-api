@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -386,15 +392,29 @@ describe('ProfitAnalytics page', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('1 low-balance channel(s)')).toBeInTheDocument()
 
-    // Switch to Today and 24h ranges -> passes range=today / range=24h.
-    await user.click(screen.getByRole('button', { name: 'Today' }))
+    const todayRange = screen.getByRole('button', {
+      name: 'Today',
+      pressed: true,
+    })
+    const dayRange = screen.getByRole('button', {
+      name: '24h',
+      pressed: false,
+    })
+    expect(todayRange).toHaveClass('console-subtab-btn', 'is-active')
+    expect(dayRange).toHaveClass('console-subtab-btn')
+    expect(dayRange).not.toHaveClass('is-active')
+
+    // Today is the default range. Switching to 24h updates the report query.
     await waitFor(() => {
       expect(getSpy).toHaveBeenCalledWith('/api/data/profit', {
         params: { range: 'today', order_limit: 50 },
       })
     })
 
-    await user.click(screen.getByRole('button', { name: '24h' }))
+    dayRange.focus()
+    await user.keyboard('{Enter}')
+    expect(dayRange).toHaveAttribute('aria-pressed', 'true')
+    expect(todayRange).toHaveAttribute('aria-pressed', 'false')
     await waitFor(() => {
       expect(getSpy).toHaveBeenCalledWith('/api/data/profit', {
         params: { range: '24h', order_limit: 50 },
@@ -1103,6 +1123,11 @@ describe('MediaTraffic page', () => {
                 retention_days: 3,
                 max_file_size_mb: 200,
                 default_daily_traffic_mb: 500,
+                storage_limit_mb: 500,
+                daily_download_limit_mb: 500,
+                download_bonuses_enabled: false,
+                storage_price_usd_per_gib_month: 0.1,
+                download_price_usd_per_gib: 0.04,
                 group_daily_bonus_mb: {},
                 active_global_temp_bonus_mb: 0,
                 temp_global_expires_at: 0,
@@ -1114,6 +1139,9 @@ describe('MediaTraffic page', () => {
                 days: 30,
                 start_date: '2026-10-28',
                 end_date: '2026-11-26',
+                range_storage_gib_months: 1.25,
+                range_download_bytes: 1536 * mib,
+                today_download_bytes: 125 * mib,
                 today_used_bytes: 256 * mib,
                 yesterday_used_bytes: 128 * mib,
                 today_upload_count: 5,
@@ -1136,6 +1164,7 @@ describe('MediaTraffic page', () => {
                 {
                   date: '2026-11-26',
                   used_bytes: 256 * mib,
+                  download_bytes: 125 * mib,
                   upload_count: 5,
                   active_users: 1,
                 },
@@ -1156,8 +1185,11 @@ describe('MediaTraffic page', () => {
                   group: 'vip',
                   today_used_bytes: 256 * mib,
                   today_upload_count: 5,
+                  today_download_bytes: 125 * mib,
+                  range_download_bytes: 1536 * mib,
+                  storage_used_bytes: 64 * mib,
                   effective_daily_bytes: 500 * mib,
-                  today_usage_percent: 51.2,
+                  today_usage_percent: 25,
                   range_used_bytes: 512 * mib,
                   range_upload_count: 10,
                   active_override_bytes: 0,
@@ -1212,6 +1244,23 @@ describe('MediaTraffic page', () => {
 
     expect(await screen.findByText('creator_a')).toBeInTheDocument()
     expect(screen.getByText('Relay active')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: /Storage & Traffic/ })
+    ).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Limits & pricing' })).toBeVisible()
+    expect(screen.queryByText('Unlimited')).not.toBeInTheDocument()
+    const creator = within(screen.getByRole('row', { name: /creator_a/ }))
+    expect(creator.getByRole('cell', { name: /creator_a.*vip/i })).toBeVisible()
+    expect(screen.getByText('Creator A', { exact: false })).toHaveClass(
+      'truncate'
+    )
+    expect(creator.getByText('125 MiB / 500 MiB')).toBeVisible()
+    expect(creator.getByText('64 MiB / 500 MiB')).toBeVisible()
+    expect(creator.queryByRole('button', { name: 'Adjust quota' })).toBeNull()
+    const costs = within(screen.getByRole('region', { name: 'Estimated cost' }))
+    expect(costs.getByText('$0.125')).toBeVisible()
+    expect(costs.getByText('$0.06')).toBeVisible()
+    expect(costs.getByText('$0.185')).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: 'Reset today' }))
     await user.click(await screen.findByRole('button', { name: 'Reset today' }))
@@ -1223,6 +1272,114 @@ describe('MediaTraffic page', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Uploaded objects' }))
     expect(await screen.findByText('hero.png')).toBeInTheDocument()
+  })
+
+  it('keeps unpriced downloads distinct from zero cost without exposing admin settings', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'admin', role: ROLE.ADMIN })
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          config: {
+            storage_limit_mb: 500,
+            daily_download_limit_mb: 500,
+            download_bonuses_enabled: false,
+            storage_price_usd_per_gib_month: 0.04,
+            download_price_usd_per_gib: 0,
+          },
+          summary: {
+            range_storage_gib_months: 2,
+            range_download_bytes: 1073741824,
+          },
+          daily_trend: [
+            {
+              date: '2026-11-26',
+              used_bytes: 0,
+              download_bytes: 1073741824,
+              upload_count: 0,
+            },
+          ],
+          content_types: [],
+          top_users: [],
+        },
+      },
+    })
+
+    renderWithQuery(<MediaTraffic />)
+
+    const costs = within(
+      await screen.findByRole('region', { name: 'Estimated cost' })
+    )
+    expect(costs.getByText('Not configured')).toBeVisible()
+    expect(costs.getByText('$0.08')).toBeVisible()
+    expect(costs.queryByText('$0')).not.toBeInTheDocument()
+    expect(screen.queryByText('Limits & pricing')).not.toBeInTheDocument()
+    expect(await screen.findByTestId('mock-vchart')).toBeVisible()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('updates metered costs for the selected period and prevents download resets for upload-only users', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'get').mockImplementation(async (_url, options) => {
+      const params = options?.params as { days?: number } | undefined
+      return {
+        data: {
+          success: true,
+          data: {
+            config: {
+              storage_limit_mb: 500,
+              daily_download_limit_mb: 500,
+              download_bonuses_enabled: true,
+              storage_price_usd_per_gib_month: 0.1,
+              download_price_usd_per_gib: 0.2,
+            },
+            summary: {
+              range_storage_gib_months: 0,
+              range_download_bytes: params?.days === 7 ? 536870912 : 1073741824,
+            },
+            daily_trend: [],
+            content_types: [],
+            top_users: [
+              {
+                user_id: 9,
+                username: 'uploader',
+                group: 'default',
+                today_used_bytes: 1024,
+                today_download_bytes: 0,
+                effective_daily_bytes: 524288000,
+                today_usage_percent: 0,
+                active_override_bytes: 0,
+              },
+            ],
+          },
+        },
+      }
+    })
+
+    renderWithQuery(<MediaTraffic />)
+
+    expect(await screen.findByText('uploader')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Reset today' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Adjust quota' })).toBeEnabled()
+    const period = screen.getByRole('button', { name: '7d' })
+    const monthPeriod = screen.getByRole('button', { name: '30d' })
+    expect(monthPeriod).toHaveClass('console-subtab-btn', 'is-active')
+    expect(period).toHaveClass('console-subtab-btn')
+    expect(period).not.toHaveClass('is-active')
+    expect(screen.getByRole('button', { name: '14d' })).not.toHaveClass(
+      'is-active'
+    )
+    await user.click(period)
+    expect(period).toHaveAttribute('aria-pressed', 'true')
+    expect(period).toHaveClass('is-active')
+    expect(monthPeriod).not.toHaveClass('is-active')
+    const costs = within(
+      await screen.findByRole('region', { name: 'Estimated cost' })
+    )
+    expect(costs.getByText('0.5 GiB × $0.2')).toBeVisible()
+    expect(costs.getAllByText('$0.1')).toHaveLength(2)
   })
 
   it('displays auto-derived channel upstream ratio in profit analytics and preserves auto mode in cost settings', async () => {

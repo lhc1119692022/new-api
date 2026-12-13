@@ -16,24 +16,28 @@ import (
 )
 
 const (
-	MediaRelayObjectStatusPending = "pending"
-	MediaRelayObjectStatusReady   = "ready"
-	MediaRelayObjectStatusAborted = "aborted"
+	MediaRelayObjectStatusPending  = "pending"
+	MediaRelayObjectStatusReady    = "ready"
+	MediaRelayObjectStatusAborted  = "aborted"
+	MediaRelayObjectStatusReleased = "released"
 )
 
 var (
 	ErrMediaDailyTrafficExceeded = errors.New("daily media transfer traffic limit exceeded")
+	ErrMediaStorageExceeded      = errors.New("media storage limit exceeded")
 	ErrMediaRelayObjectNotFound  = errors.New("media relay object not found")
 )
 
 // MediaDailyTraffic 记录用户每日已消耗的云端中转流量（按日重置，非永久存储空间）
 type MediaDailyTraffic struct {
-	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	UserId      int    `json:"user_id" gorm:"not null;uniqueIndex:idx_media_daily_user_date"`
-	TrafficDate string `json:"traffic_date" gorm:"type:varchar(10);not null;uniqueIndex:idx_media_daily_user_date"`
-	UsedBytes   int64  `json:"used_bytes" gorm:"type:bigint;not null;default:0"`
-	UploadCount int    `json:"upload_count" gorm:"type:int;not null;default:0"`
-	UpdatedAt   int64  `json:"updated_at" gorm:"type:bigint;not null;default:0"`
+	Id                 int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	UserId             int    `json:"user_id" gorm:"not null;uniqueIndex:idx_media_daily_user_date"`
+	TrafficDate        string `json:"traffic_date" gorm:"type:varchar(10);not null;uniqueIndex:idx_media_daily_user_date"`
+	UsedBytes          int64  `json:"used_bytes" gorm:"type:bigint;not null;default:0"`
+	DownloadBytes      int64  `json:"download_bytes" gorm:"type:bigint;not null;default:0"`
+	DownloadResetBytes int64  `json:"download_reset_bytes" gorm:"type:bigint;not null;default:0"`
+	UploadCount        int    `json:"upload_count" gorm:"type:int;not null;default:0"`
+	UpdatedAt          int64  `json:"updated_at" gorm:"type:bigint;not null;default:0"`
 }
 
 func (MediaDailyTraffic) TableName() string {
@@ -67,6 +71,7 @@ type MediaRelayObject struct {
 	PublicURL   string `json:"public_url" gorm:"type:text;not null"`
 	Status      string `json:"status" gorm:"type:varchar(16);not null;default:'pending';index"`
 	TrafficDate string `json:"traffic_date" gorm:"type:varchar(10);not null;index"`
+	SignedUntil int64  `json:"-" gorm:"type:bigint;not null;default:0"`
 	ExpiresAt   int64  `json:"expires_at" gorm:"type:bigint;not null;default:0;index"`
 	CreatedAt   int64  `json:"created_at" gorm:"type:bigint;not null;default:0"`
 }
@@ -75,29 +80,70 @@ func (MediaRelayObject) TableName() string {
 	return "media_relay_objects"
 }
 
+func InitializeMediaArtifactStorage(now time.Time) error {
+	marker := Option{Key: "MediaArtifactStorageIndexed", Value: "true"}
+	var done int64
+	if err := DB.Model(&Option{}).Where(&Option{Key: marker.Key}).Count(&done).Error; err != nil || done != 0 {
+		return err
+	}
+	var tasks []Task
+	cutoff := now.AddDate(0, 0, -operation_setting.MaxMediaRelayRetentionDays).Unix()
+	err := DB.Select("id", "user_id", "private_data").
+		Where("user_id > 0 AND status = ? AND private_data IS NOT NULL AND (updated_at >= ? OR updated_at = 0)", TaskStatusSuccess, cutoff).
+		FindInBatches(&tasks, 200, func(tx *gorm.DB, batch int) error {
+			var objects []MediaRelayObject
+			for _, task := range tasks {
+				for _, artifact := range task.PrivateData.StoredArtifacts {
+					if artifact == nil || artifact.Size <= 0 || artifact.ObjectKey == "" || (artifact.ExpiresAt > 0 && artifact.ExpiresAt <= now.Unix()) {
+						continue
+					}
+					day, _ := operation_setting.MediaTrafficDayWindow(time.Unix(artifact.StoredAt, 0))
+					objects = append(objects, MediaRelayObject{
+						UserId: task.UserId, ObjectKey: artifact.ObjectKey, SizeBytes: artifact.Size,
+						ContentType: artifact.MimeType, PublicURL: artifact.PublicURL, Status: MediaRelayObjectStatusReady,
+						TrafficDate: day, CreatedAt: artifact.StoredAt, ExpiresAt: artifact.ExpiresAt,
+					})
+				}
+			}
+			if len(objects) == 0 {
+				return nil
+			}
+			return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&objects, 50).Error
+		}).Error
+	if err != nil {
+		return err
+	}
+	return DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&marker).Error
+}
+
 // MediaTrafficQuotaSummary 汇总用户当日云端中转流量使用与有效配额明细
 type MediaTrafficQuotaSummary struct {
-	Enabled              bool   `json:"enabled"`
-	Unlimited            bool   `json:"unlimited"`
-	Provider             string `json:"provider"`
-	Region               string `json:"region"`
-	TrafficDate          string `json:"traffic_date"`
-	ResetAt              int64  `json:"reset_at"`
-	RetentionDays        int    `json:"retention_days"`
-	MaxFileSizeBytes     int64  `json:"max_file_size_bytes"`
-	UsedBytes            int64  `json:"used_bytes"`
-	UploadCount          int    `json:"upload_count"`
-	BaseDailyBytes       int64  `json:"base_daily_bytes"`
-	GroupName            string `json:"group_name"`
-	GroupBonusBytes      int64  `json:"group_bonus_bytes"`
-	GlobalTempBonusBytes int64  `json:"global_temp_bonus_bytes"`
-	GlobalTempExpiresAt  int64  `json:"global_temp_expires_at"`
-	GlobalTempNote       string `json:"global_temp_note"`
-	UserBonusBytes       int64  `json:"user_bonus_bytes"`
-	UserBonusExpiresAt   int64  `json:"user_bonus_expires_at"`
-	UserBonusNote        string `json:"user_bonus_note"`
-	EffectiveDailyBytes  int64  `json:"effective_daily_bytes"`
-	RemainingBytes       int64  `json:"remaining_bytes"`
+	Enabled                bool   `json:"enabled"`
+	Unlimited              bool   `json:"unlimited"`
+	Provider               string `json:"provider"`
+	Region                 string `json:"region"`
+	TrafficDate            string `json:"traffic_date"`
+	ResetAt                int64  `json:"reset_at"`
+	RetentionDays          int    `json:"retention_days"`
+	ImageRetentionHours    int    `json:"image_retention_hours"`
+	MaxFileSizeBytes       int64  `json:"max_file_size_bytes"`
+	UsedBytes              int64  `json:"used_bytes"`
+	StorageUsedBytes       int64  `json:"storage_used_bytes"`
+	StorageLimitBytes      int64  `json:"storage_limit_bytes"`
+	DownloadBytes          int64  `json:"download_bytes"`
+	DailyDownloadUsedBytes int64  `json:"daily_download_used_bytes"`
+	UploadCount            int    `json:"upload_count"`
+	BaseDailyBytes         int64  `json:"base_daily_bytes"`
+	GroupName              string `json:"group_name"`
+	GroupBonusBytes        int64  `json:"group_bonus_bytes"`
+	GlobalTempBonusBytes   int64  `json:"global_temp_bonus_bytes"`
+	GlobalTempExpiresAt    int64  `json:"global_temp_expires_at"`
+	GlobalTempNote         string `json:"global_temp_note"`
+	UserBonusBytes         int64  `json:"user_bonus_bytes"`
+	UserBonusExpiresAt     int64  `json:"user_bonus_expires_at"`
+	UserBonusNote          string `json:"user_bonus_note"`
+	EffectiveDailyBytes    int64  `json:"effective_daily_bytes"`
+	RemainingBytes         int64  `json:"remaining_bytes"`
 }
 
 // MediaTrafficOverrideView 用于后台管理面板展示针对性增量及实时当日用量
@@ -114,6 +160,7 @@ type MediaTrafficOverrideView struct {
 	UpdatedBy           int    `json:"updated_by"`
 	UpdatedAt           int64  `json:"updated_at"`
 	TodayUsedBytes      int64  `json:"today_used_bytes"`
+	TodayDownloadBytes  int64  `json:"today_download_bytes"`
 	EffectiveDailyBytes int64  `json:"effective_daily_bytes"`
 }
 
@@ -130,7 +177,7 @@ func computeMediaTrafficSummary(
 		normalizedGroup = "default"
 	}
 
-	baseBytes := int64(cfg.DefaultDailyTrafficMB) * operation_setting.BytesPerMiB
+	baseBytes := int64(cfg.DailyDownloadLimitMB) * operation_setting.BytesPerMiB
 	groupBonusBytes := cfg.GroupBonusBytes(normalizedGroup)
 	globalBonusBytes, globalExpiresAt, globalNote := cfg.ActiveGlobalTempBonusBytes(now)
 
@@ -145,34 +192,45 @@ func computeMediaTrafficSummary(
 		}
 	}
 
+	if !cfg.DownloadBonusesEnabled {
+		groupBonusBytes, globalBonusBytes, userBonusBytes = 0, 0, 0
+		globalExpiresAt, userBonusExpiresAt = 0, 0
+		globalNote, userBonusNote = "", ""
+	}
+	limit := baseBytes + groupBonusBytes + globalBonusBytes + userBonusBytes
+	used := max(0, usage.DownloadBytes-usage.DownloadResetBytes)
 	return MediaTrafficQuotaSummary{
-		Enabled:              cfg.IsReady(),
-		Unlimited:            true,
-		Provider:             cfg.Provider,
-		Region:               cfg.Region,
-		TrafficDate:          dateKey,
-		ResetAt:              resetAt,
-		RetentionDays:        cfg.RetentionDays,
-		MaxFileSizeBytes:     int64(cfg.MaxFileSizeMB) * operation_setting.BytesPerMiB,
-		UsedBytes:            usage.UsedBytes,
-		UploadCount:          usage.UploadCount,
-		BaseDailyBytes:       baseBytes,
-		GroupName:            normalizedGroup,
-		GroupBonusBytes:      groupBonusBytes,
-		GlobalTempBonusBytes: globalBonusBytes,
-		GlobalTempExpiresAt:  globalExpiresAt,
-		GlobalTempNote:       globalNote,
-		UserBonusBytes:       userBonusBytes,
-		UserBonusExpiresAt:   userBonusExpiresAt,
-		UserBonusNote:        userBonusNote,
-		EffectiveDailyBytes:  0,
-		RemainingBytes:       0,
+		Enabled:                cfg.IsReady(),
+		Unlimited:              false,
+		Provider:               cfg.Provider,
+		Region:                 cfg.Region,
+		TrafficDate:            dateKey,
+		ResetAt:                resetAt,
+		RetentionDays:          cfg.RetentionDays,
+		ImageRetentionHours:    operation_setting.ImageArtifactRetentionHours(),
+		MaxFileSizeBytes:       int64(cfg.MaxFileSizeMB) * operation_setting.BytesPerMiB,
+		UsedBytes:              usage.UsedBytes,
+		StorageLimitBytes:      int64(cfg.StorageLimitMB) * operation_setting.BytesPerMiB,
+		DownloadBytes:          usage.DownloadBytes,
+		DailyDownloadUsedBytes: used,
+		UploadCount:            usage.UploadCount,
+		BaseDailyBytes:         baseBytes,
+		GroupName:              normalizedGroup,
+		GroupBonusBytes:        groupBonusBytes,
+		GlobalTempBonusBytes:   globalBonusBytes,
+		GlobalTempExpiresAt:    globalExpiresAt,
+		GlobalTempNote:         globalNote,
+		UserBonusBytes:         userBonusBytes,
+		UserBonusExpiresAt:     userBonusExpiresAt,
+		UserBonusNote:          userBonusNote,
+		EffectiveDailyBytes:    limit,
+		RemainingBytes:         max(0, limit-used),
 	}
 }
 
 func loadUserGroupAndOverrideTx(tx *gorm.DB, userId int) (string, *MediaTrafficOverride, error) {
 	var user User
-	if err := tx.Select("id", commonGroupCol).Where("id = ?", userId).First(&user).Error; err != nil {
+	if err := tx.Select("id", "group").Where("id = ?", userId).First(&user).Error; err != nil {
 		return "", nil, err
 	}
 	var override MediaTrafficOverride
@@ -195,6 +253,114 @@ func loadUserDailyTrafficTx(tx *gorm.DB, userId int, dateKey string) (MediaDaily
 	return usage, err
 }
 
+func activeMediaStorage(tx *gorm.DB, userID int, now time.Time) (int64, error) {
+	var used int64
+	err := tx.Model(&MediaRelayObject{}).Select("COALESCE(SUM(size_bytes), 0)").
+		Where("user_id = ? AND status IN ? AND (expires_at = 0 OR expires_at > ?)", userID, []string{MediaRelayObjectStatusPending, MediaRelayObjectStatusReady}, now.Unix()).
+		Scan(&used).Error
+	return used, err
+}
+
+func ensureMediaDay(tx *gorm.DB, userID int, dateKey string, now time.Time) error {
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}, {Name: "traffic_date"}},
+		DoNothing: true,
+	}).Create(&MediaDailyTraffic{UserId: userID, TrafficDate: dateKey, UpdatedAt: now.Unix()}).Error
+}
+
+func checkMediaStorageTx(tx *gorm.DB, userID int, size, limit int64, now time.Time) (int64, error) {
+	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		if err := lockForUpdate(tx).Select("id").First(&User{}, userID).Error; err != nil {
+			return 0, err
+		}
+	}
+	day, _ := operation_setting.MediaTrafficDayWindow(now)
+	if err := ensureMediaDay(tx, userID, day, now); err != nil {
+		return 0, err
+	}
+	stored, err := activeMediaStorage(tx, userID, now)
+	if err != nil {
+		return 0, err
+	}
+	if size > limit-stored {
+		return stored, ErrMediaStorageExceeded
+	}
+	return stored, nil
+}
+
+func RegisterLocalMediaStorage(userID int, objects []MediaRelayObject, now time.Time) error {
+	if len(objects) == 0 {
+		return nil
+	}
+	var total int64
+	day, _ := operation_setting.MediaTrafficDayWindow(now)
+	for index := range objects {
+		object := &objects[index]
+		object.UserId = userID
+		object.ObjectKey = "local-image/" + object.FileName
+		object.Status = MediaRelayObjectStatusReady
+		object.TrafficDate = day
+		object.CreatedAt = now.Unix()
+		total += object.SizeBytes
+	}
+	limit := int64(operation_setting.GetMediaRelaySettingSnapshot().StorageLimitMB) * operation_setting.BytesPerMiB
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := checkMediaStorageTx(tx, userID, total, limit, now); err != nil {
+			return err
+		}
+		return tx.Create(&objects).Error
+	})
+}
+
+func ReleaseLocalMediaStorage(userID int, filename string, now time.Time) error {
+	return DB.Model(&MediaRelayObject{}).Where("user_id = ? AND object_key = ? AND expires_at > ?", userID, "local-image/"+filename, now.Unix()).
+		Update("expires_at", now.Unix()).Error
+}
+
+func ReserveMediaDownload(userID int, size int64, now time.Time) error {
+	if userID <= 0 || size <= 0 {
+		return errors.New("invalid media download reservation")
+	}
+	cfg := operation_setting.GetMediaRelaySettingSnapshot()
+	dateKey, _ := operation_setting.MediaTrafficDayWindow(now)
+	limit := int64(cfg.DailyDownloadLimitMB) * operation_setting.BytesPerMiB
+	if cfg.DownloadBonusesEnabled {
+		group, override, err := loadUserGroupAndOverrideTx(DB, userID)
+		if err != nil {
+			return err
+		}
+		limit = computeMediaTrafficSummary(cfg, group, MediaDailyTraffic{}, override, now).EffectiveDailyBytes
+	}
+	if size > limit {
+		return ErrMediaDailyTrafficExceeded
+	}
+	if err := ensureMediaDay(DB, userID, dateKey, now); err != nil {
+		return err
+	}
+	result := DB.Model(&MediaDailyTraffic{}).
+		Where("user_id = ? AND traffic_date = ? AND download_bytes - download_reset_bytes <= ?", userID, dateKey, limit-size).
+		Updates(map[string]any{"download_bytes": gorm.Expr("download_bytes + ?", size), "updated_at": now.Unix()})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrMediaDailyTrafficExceeded
+	}
+	return nil
+}
+
+func RefundMediaDownload(userID int, size int64, now time.Time) error {
+	if size <= 0 {
+		return nil
+	}
+	dateKey, _ := operation_setting.MediaTrafficDayWindow(now)
+	return DB.Model(&MediaDailyTraffic{}).Where("user_id = ? AND traffic_date = ? AND download_bytes >= ?", userID, dateKey, size).
+		Clauses(clause.Set{
+			{Column: clause.Column{Name: "download_reset_bytes"}, Value: gorm.Expr("CASE WHEN download_reset_bytes > download_bytes - ? THEN download_bytes - ? ELSE download_reset_bytes END", size, size)},
+			{Column: clause.Column{Name: "download_bytes"}, Value: gorm.Expr("download_bytes - ?", size)},
+		}).Updates(&MediaDailyTraffic{}).Error
+}
+
 // GetUserMediaTrafficQuota 查询用户当前每日中转流量配额与今日使用量
 func GetUserMediaTrafficQuota(userId int, now time.Time) (*MediaTrafficQuotaSummary, error) {
 	cfg := operation_setting.GetMediaRelaySettingSnapshot()
@@ -209,6 +375,10 @@ func GetUserMediaTrafficQuota(userId int, now time.Time) (*MediaTrafficQuotaSumm
 		return nil, err
 	}
 	summary := computeMediaTrafficSummary(cfg, group, usage, override, now)
+	summary.StorageUsedBytes, err = activeMediaStorage(DB, userId, now)
+	if err != nil {
+		return nil, err
+	}
 	return &summary, nil
 }
 
@@ -234,14 +404,13 @@ func FindReusableMediaRelayObject(userId int, sha256Hex string, sizeBytes int64,
 	return &existing, nil
 }
 
-// ReserveUserMediaDailyTraffic 记录用户当日云端中转用量并登记待上传对象（不限制每日上传流量）
 func ReserveUserMediaDailyTraffic(
 	userId int,
 	sizeBytes int64,
 	now time.Time,
 	obj *MediaRelayObject,
 ) (*MediaTrafficQuotaSummary, error) {
-	if sizeBytes <= 0 {
+	if sizeBytes <= 0 || obj == nil || userId <= 0 {
 		return nil, common.NewMessage("File size must be greater than zero")
 	}
 	cfg := operation_setting.GetMediaRelaySettingSnapshot()
@@ -250,22 +419,12 @@ func ReserveUserMediaDailyTraffic(
 
 	var summary MediaTrafficQuotaSummary
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		group, override, err := loadUserGroupAndOverrideTx(tx, userId)
+		stored, err := checkMediaStorageTx(tx, userId, sizeBytes, int64(cfg.StorageLimitMB)*operation_setting.BytesPerMiB, now)
 		if err != nil {
 			return err
 		}
-
-		seed := MediaDailyTraffic{
-			UserId:      userId,
-			TrafficDate: dateKey,
-			UsedBytes:   0,
-			UploadCount: 0,
-			UpdatedAt:   nowUnix,
-		}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "user_id"}, {Name: "traffic_date"}},
-			DoNothing: true,
-		}).Create(&seed).Error; err != nil {
+		group, override, err := loadUserGroupAndOverrideTx(tx, userId)
+		if err != nil {
 			return err
 		}
 
@@ -294,15 +453,26 @@ func ReserveUserMediaDailyTraffic(
 			return err
 		}
 		summary = computeMediaTrafficSummary(cfg, group, afterUsage, override, now)
+		summary.StorageUsedBytes = stored + sizeBytes
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrMediaDailyTrafficExceeded) {
-			return &summary, err
+		if errors.Is(err, ErrMediaStorageExceeded) {
+			current, _ := GetUserMediaTrafficQuota(userId, now)
+			return current, err
 		}
 		return nil, err
 	}
 	return &summary, nil
+}
+
+func GetReadyMediaRelayObject(objectKey string, now time.Time) (*MediaRelayObject, error) {
+	var obj MediaRelayObject
+	err := DB.Where("object_key = ? AND status = ? AND public_url <> '' AND (expires_at = 0 OR expires_at > ?)", objectKey, MediaRelayObjectStatusReady, now.Unix()).First(&obj).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && obj.ObjectKey != objectKey) {
+		return nil, ErrMediaRelayObjectNotFound
+	}
+	return &obj, err
 }
 
 // GetUserMediaRelayObject 按用户归属查询单条媒体上传记录
@@ -317,25 +487,88 @@ func GetUserMediaRelayObject(userId int, objectId int) (*MediaRelayObject, error
 	return &obj, nil
 }
 
+// Signatures allow requests to start before expiry and finish afterwards. Wait
+// five minutes before probing. Older records lack an exact deadline, so wait
+// for the longest signature the server could have issued.
+func ExpiredMediaReservations(userID, afterID, limit int, now time.Time) ([]MediaRelayObject, error) {
+	cutoff := now.Add(-5 * time.Minute).Unix()
+	query := DB.Where("status = ? AND id > ? AND (expires_at = 0 OR expires_at > ?)", MediaRelayObjectStatusPending, afterID, now.Unix()).
+		Where("(signed_until > 0 AND signed_until <= ?) OR (signed_until = 0 AND created_at > 0 AND created_at <= ?)",
+			cutoff, cutoff-operation_setting.MaxMediaRelayPresignTTL)
+	if userID > 0 {
+		query = query.Where("user_id = ?", userID)
+	}
+	var rows []MediaRelayObject
+	err := query.Order("id").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // CompleteUserMediaRelayObject 将直传成功的对象标记为 ready
 func CompleteUserMediaRelayObject(userId int, objectId int, now time.Time) (*MediaRelayObject, *MediaTrafficQuotaSummary, error) {
+	return CompleteVerifiedMediaUpload(userId, objectId, 0, now)
+}
+
+// CompleteVerifiedMediaUpload accepts a measured size from object storage.
+// Late completions can reclaim a released reservation, but never a user cancellation.
+func CompleteVerifiedMediaUpload(userId, objectId int, actualSize int64, now time.Time) (*MediaRelayObject, *MediaTrafficQuotaSummary, error) {
 	var obj MediaRelayObject
-	if err := DB.Where("id = ? AND user_id = ?", objectId, userId).First(&obj).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, ErrMediaRelayObjectNotFound
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", objectId, userId).First(&obj).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMediaRelayObjectNotFound
+			}
+			return err
 		}
-		return nil, nil, err
-	}
-	if obj.Status == MediaRelayObjectStatusAborted {
-		return nil, nil, common.NewMessage("Upload reservation has already been aborted")
-	}
-	if obj.Status != MediaRelayObjectStatusReady {
-		if err := DB.Model(&MediaRelayObject{}).
-			Where("id = ? AND user_id = ? AND status = ?", objectId, userId, MediaRelayObjectStatusPending).
-			Update("status", MediaRelayObjectStatusReady).Error; err != nil {
-			return nil, nil, err
+		if obj.ExpiresAt > 0 && obj.ExpiresAt <= now.Unix() {
+			return ErrMediaRelayObjectNotFound
 		}
+		if obj.Status == MediaRelayObjectStatusReady {
+			return nil
+		}
+		released := obj.Status == MediaRelayObjectStatusReleased && actualSize > 0
+		if !released && obj.Status != MediaRelayObjectStatusPending {
+			return common.NewMessage("Upload reservation has already been aborted")
+		}
+		if actualSize > obj.SizeBytes {
+			return ErrMediaStorageExceeded
+		}
+		if actualSize <= 0 {
+			actualSize = obj.SizeBytes
+		}
+		var countDelta int
+		sizeDelta := actualSize - obj.SizeBytes
+		if released {
+			limit := int64(operation_setting.GetMediaRelaySettingSnapshot().StorageLimitMB) * operation_setting.BytesPerMiB
+			if _, err := checkMediaStorageTx(tx, userId, actualSize, limit, now); err != nil {
+				return err
+			}
+			countDelta, sizeDelta = 1, actualSize
+		}
+		if sizeDelta != 0 {
+			if err := tx.Model(&MediaDailyTraffic{}).
+				Where("user_id = ? AND traffic_date = ?", userId, obj.TrafficDate).
+				Updates(map[string]any{
+					"used_bytes":   gorm.Expr("used_bytes + ?", sizeDelta),
+					"upload_count": gorm.Expr("upload_count + ?", countDelta),
+					"updated_at":   now.Unix(),
+				}).Error; err != nil {
+				return err
+			}
+		}
+		res := tx.Model(&MediaRelayObject{}).Where("id = ? AND user_id = ? AND status = ?", objectId, userId, obj.Status).
+			Updates(map[string]any{"status": MediaRelayObjectStatusReady, "size_bytes": actualSize})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrMediaRelayObjectNotFound
+		}
+		obj.SizeBytes = actualSize
 		obj.Status = MediaRelayObjectStatusReady
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	summary, err := GetUserMediaTrafficQuota(userId, now)
 	if err != nil {
@@ -346,18 +579,32 @@ func CompleteUserMediaRelayObject(userId int, objectId int, now time.Time) (*Med
 
 // AbortUserMediaRelayObject 在浏览器直传失败时撤销预扣流量
 func AbortUserMediaRelayObject(userId int, objectId int, now time.Time) (*MediaTrafficQuotaSummary, error) {
+	if err := releaseMediaReservation(userId, objectId, MediaRelayObjectStatusAborted, now); err != nil {
+		return nil, err
+	}
+	return GetUserMediaTrafficQuota(userId, now)
+}
+
+func ReleaseMissingMediaUpload(userID, objectID int, now time.Time) error {
+	return releaseMediaReservation(userID, objectID, MediaRelayObjectStatusReleased, now)
+}
+
+func releaseMediaReservation(userId, objectId int, status string, now time.Time) error {
 	nowUnix := now.Unix()
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
 		var obj MediaRelayObject
-		if err := tx.Where("id = ? AND user_id = ?", objectId, userId).First(&obj).Error; err != nil {
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", objectId, userId).First(&obj).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrMediaRelayObjectNotFound
 			}
 			return err
 		}
+		if status == MediaRelayObjectStatusAborted && obj.Status == MediaRelayObjectStatusReleased {
+			return tx.Model(&MediaRelayObject{}).Where("id = ? AND status = ?", objectId, obj.Status).Update("status", status).Error
+		}
 		res := tx.Model(&MediaRelayObject{}).
 			Where("id = ? AND user_id = ? AND status = ?", objectId, userId, MediaRelayObjectStatusPending).
-			Update("status", MediaRelayObjectStatusAborted)
+			Update("status", status)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -372,10 +619,6 @@ func AbortUserMediaRelayObject(userId int, objectId int, now time.Time) (*MediaT
 				"updated_at":   nowUnix,
 			}).Error
 	})
-	if err != nil {
-		return nil, err
-	}
-	return GetUserMediaTrafficQuota(userId, now)
 }
 
 // UpsertMediaTrafficOverride 为指定用户新增或更新针对性每日流量增量
@@ -432,7 +675,8 @@ func DeleteMediaTrafficOverride(userId int) error {
 // ResetUserMediaDailyTraffic 清零指定用户当日已消耗的中转流量
 func ResetUserMediaDailyTraffic(userId int, now time.Time) (*MediaTrafficQuotaSummary, error) {
 	dateKey, _ := operation_setting.MediaTrafficDayWindow(now)
-	if err := DB.Where("user_id = ? AND traffic_date = ?", userId, dateKey).Delete(&MediaDailyTraffic{}).Error; err != nil {
+	if err := DB.Model(&MediaDailyTraffic{}).Where("user_id = ? AND traffic_date = ?", userId, dateKey).
+		Update("download_reset_bytes", gorm.Expr("download_bytes")).Error; err != nil {
 		return nil, err
 	}
 	return GetUserMediaTrafficQuota(userId, now)
@@ -502,11 +746,12 @@ func ListMediaTrafficOverrides(keyword string, now time.Time) ([]MediaTrafficOve
 			ExtraDailyBytes:     row.ExtraDailyBytes,
 			ExtraDailyMB:        row.ExtraDailyBytes / operation_setting.BytesPerMiB,
 			ExpiresAt:           row.ExpiresAt,
-			Active:              row.ExpiresAt == 0 || row.ExpiresAt > nowUnix,
+			Active:              cfg.DownloadBonusesEnabled && (row.ExpiresAt == 0 || row.ExpiresAt > nowUnix),
 			Note:                row.Note,
 			UpdatedBy:           row.UpdatedBy,
 			UpdatedAt:           row.UpdatedAt,
 			TodayUsedBytes:      usage.UsedBytes,
+			TodayDownloadBytes:  summary.DailyDownloadUsedBytes,
 			EffectiveDailyBytes: summary.EffectiveDailyBytes,
 		})
 	}
@@ -514,50 +759,59 @@ func ListMediaTrafficOverrides(keyword string, now time.Time) ([]MediaTrafficOve
 }
 
 type MediaTrafficPublicConfig struct {
-	Enabled                 bool           `json:"enabled"`
-	IsReady                 bool           `json:"is_ready"`
-	Provider                string         `json:"provider"`
-	Region                  string         `json:"region"`
-	Bucket                  string         `json:"bucket"`
-	RetentionDays           int            `json:"retention_days"`
-	MaxFileSizeMB           int            `json:"max_file_size_mb"`
-	DefaultDailyTrafficMB   int            `json:"default_daily_traffic_mb"`
-	GroupDailyBonusMB       map[string]int `json:"group_daily_bonus_mb"`
-	ActiveGlobalTempBonusMB int            `json:"active_global_temp_bonus_mb"`
-	TempGlobalExpiresAt     int64          `json:"temp_global_expires_at"`
-	TempGlobalNote          string         `json:"temp_global_note"`
-	TrafficDate             string         `json:"traffic_date"`
-	ResetAt                 int64          `json:"reset_at"`
+	StorageLimitMB             int            `json:"storage_limit_mb"`
+	DailyDownloadLimitMB       int            `json:"daily_download_limit_mb"`
+	DownloadBonusesEnabled     bool           `json:"download_bonuses_enabled"`
+	StoragePriceUSDPerGiBMonth float64        `json:"storage_price_usd_per_gib_month"`
+	DownloadPriceUSDPerGiB     float64        `json:"download_price_usd_per_gib"`
+	Enabled                    bool           `json:"enabled"`
+	IsReady                    bool           `json:"is_ready"`
+	Provider                   string         `json:"provider"`
+	Region                     string         `json:"region"`
+	Bucket                     string         `json:"bucket"`
+	RetentionDays              int            `json:"retention_days"`
+	MaxFileSizeMB              int            `json:"max_file_size_mb"`
+	DefaultDailyTrafficMB      int            `json:"default_daily_traffic_mb"`
+	GroupDailyBonusMB          map[string]int `json:"group_daily_bonus_mb"`
+	ActiveGlobalTempBonusMB    int            `json:"active_global_temp_bonus_mb"`
+	TempGlobalExpiresAt        int64          `json:"temp_global_expires_at"`
+	TempGlobalNote             string         `json:"temp_global_note"`
+	TrafficDate                string         `json:"traffic_date"`
+	ResetAt                    int64          `json:"reset_at"`
 }
 
 type MediaTrafficAnalyticsSummary struct {
-	Days                 int    `json:"days"`
-	StartDate            string `json:"start_date"`
-	EndDate              string `json:"end_date"`
-	TodayUsedBytes       int64  `json:"today_used_bytes"`
-	YesterdayUsedBytes   int64  `json:"yesterday_used_bytes"`
-	TodayUploadCount     int64  `json:"today_upload_count"`
-	TodayActiveUsers     int    `json:"today_active_users"`
-	RangeUsedBytes       int64  `json:"range_used_bytes"`
-	RangeUploadCount     int64  `json:"range_upload_count"`
-	RangeActiveUsers     int    `json:"range_active_users"`
-	AvgDailyBytes        int64  `json:"avg_daily_bytes"`
-	PeakDailyBytes       int64  `json:"peak_daily_bytes"`
-	PeakDate             string `json:"peak_date"`
-	ActiveObjectsCount   int64  `json:"active_objects_count"`
-	ActiveObjectsBytes   int64  `json:"active_objects_bytes"`
-	ReadyObjectsCount    int64  `json:"ready_objects_count"`
-	PendingObjectsCount  int64  `json:"pending_objects_count"`
-	AbortedObjectsCount  int64  `json:"aborted_objects_count"`
-	ActiveOverridesCount int    `json:"active_overrides_count"`
-	NearLimitUsersCount  int    `json:"near_limit_users_count"`
+	TodayDownloadBytes    int64   `json:"today_download_bytes"`
+	RangeDownloadBytes    int64   `json:"range_download_bytes"`
+	RangeStorageGiBMonths float64 `json:"range_storage_gib_months"`
+	Days                  int     `json:"days"`
+	StartDate             string  `json:"start_date"`
+	EndDate               string  `json:"end_date"`
+	TodayUsedBytes        int64   `json:"today_used_bytes"`
+	YesterdayUsedBytes    int64   `json:"yesterday_used_bytes"`
+	TodayUploadCount      int64   `json:"today_upload_count"`
+	TodayActiveUsers      int     `json:"today_active_users"`
+	RangeUsedBytes        int64   `json:"range_used_bytes"`
+	RangeUploadCount      int64   `json:"range_upload_count"`
+	RangeActiveUsers      int     `json:"range_active_users"`
+	AvgDailyBytes         int64   `json:"avg_daily_bytes"`
+	PeakDailyBytes        int64   `json:"peak_daily_bytes"`
+	PeakDate              string  `json:"peak_date"`
+	ActiveObjectsCount    int64   `json:"active_objects_count"`
+	ActiveObjectsBytes    int64   `json:"active_objects_bytes"`
+	ReadyObjectsCount     int64   `json:"ready_objects_count"`
+	PendingObjectsCount   int64   `json:"pending_objects_count"`
+	AbortedObjectsCount   int64   `json:"aborted_objects_count"`
+	ActiveOverridesCount  int     `json:"active_overrides_count"`
+	NearLimitUsersCount   int     `json:"near_limit_users_count"`
 }
 
 type MediaDailyTrendPoint struct {
-	Date        string `json:"date"`
-	UsedBytes   int64  `json:"used_bytes"`
-	UploadCount int64  `json:"upload_count"`
-	ActiveUsers int    `json:"active_users"`
+	Date          string `json:"date"`
+	UsedBytes     int64  `json:"used_bytes"`
+	DownloadBytes int64  `json:"download_bytes"`
+	UploadCount   int64  `json:"upload_count"`
+	ActiveUsers   int    `json:"active_users"`
 }
 
 type MediaContentTypeStat struct {
@@ -568,6 +822,9 @@ type MediaContentTypeStat struct {
 }
 
 type MediaUserTrafficRankItem struct {
+	StorageUsedBytes    int64   `json:"storage_used_bytes"`
+	TodayDownloadBytes  int64   `json:"today_download_bytes"`
+	RangeDownloadBytes  int64   `json:"range_download_bytes"`
 	UserId              int     `json:"user_id"`
 	Username            string  `json:"username"`
 	DisplayName         string  `json:"display_name"`
@@ -644,6 +901,9 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 	todayDate, resetAt := operation_setting.MediaTrafficDayWindow(now)
 	nowUnix := now.Unix()
 	globalBonusBytes, globalExpiresAt, globalNote := cfg.ActiveGlobalTempBonusBytes(now)
+	if !cfg.DownloadBonusesEnabled {
+		globalBonusBytes, globalExpiresAt, globalNote = 0, 0, ""
+	}
 
 	loc := loadProfitLocation()
 	todayParsed, parseErr := time.ParseInLocation("2006-01-02", todayDate, loc)
@@ -673,10 +933,13 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 	}
 
 	type userTrafficAgg struct {
-		todayUsed    int64
-		todayUploads int
-		rangeUsed    int64
-		rangeUploads int
+		storageUsed   int64
+		todayDownload int64
+		rangeDownload int64
+		todayUsed     int64
+		todayUploads  int
+		rangeUsed     int64
+		rangeUploads  int
 	}
 	userAggMap := make(map[int]*userTrafficAgg)
 	dayActiveUsers := make(map[string]map[int]struct{}, days)
@@ -695,16 +958,19 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 		if row.TrafficDate < startDate || row.TrafficDate > todayDate {
 			continue
 		}
-		if row.UsedBytes > 0 || row.UploadCount > 0 {
+		if row.UsedBytes > 0 || row.UploadCount > 0 || row.DownloadBytes > 0 {
 			if row.TrafficDate == todayDate {
 				summary.TodayUsedBytes += row.UsedBytes
+				summary.TodayDownloadBytes += row.DownloadBytes
 				summary.TodayUploadCount += int64(row.UploadCount)
 			}
 			summary.RangeUsedBytes += row.UsedBytes
+			summary.RangeDownloadBytes += row.DownloadBytes
 			summary.RangeUploadCount += int64(row.UploadCount)
 
 			if point, ok := dailyMap[row.TrafficDate]; ok {
 				point.UsedBytes += row.UsedBytes
+				point.DownloadBytes += row.DownloadBytes
 				point.UploadCount += int64(row.UploadCount)
 				if dayActiveUsers[row.TrafficDate] == nil {
 					dayActiveUsers[row.TrafficDate] = make(map[int]struct{})
@@ -719,9 +985,11 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 				userAggMap[row.UserId] = agg
 			}
 			agg.rangeUsed += row.UsedBytes
+			agg.rangeDownload += row.DownloadBytes
 			agg.rangeUploads += row.UploadCount
 			if row.TrafficDate == todayDate {
 				agg.todayUsed += row.UsedBytes
+				agg.todayDownload += max(0, row.DownloadBytes-row.DownloadResetBytes)
 				agg.todayUploads += row.UploadCount
 			}
 		}
@@ -746,30 +1014,20 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 	}
 	summary.AvgDailyBytes = summary.RangeUsedBytes / int64(max(1, days))
 
-	// Active (ready & non-expired) stored object footprint snapshot.
-	var activeFootprint struct {
-		Count int64
-		Bytes int64
-	}
-	if err := DB.Model(&MediaRelayObject{}).
-		Select("COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes").
-		Where("status = ? AND (expires_at = 0 OR expires_at > ?)", MediaRelayObjectStatusReady, nowUnix).
-		Scan(&activeFootprint).Error; err != nil {
-		return nil, err
-	}
-	summary.ActiveObjectsCount = activeFootprint.Count
-	summary.ActiveObjectsBytes = activeFootprint.Bytes
-
-	// Range object stats by status and content type.
 	type objectRangeRow struct {
+		UserId      int
+		TrafficDate string
+		CreatedAt   int64
+		ExpiresAt   int64
 		Status      string
 		ContentType string
 		SizeBytes   int64
 	}
 	var objectRows []objectRangeRow
 	if err := DB.Model(&MediaRelayObject{}).
-		Select("status, content_type, size_bytes").
+		Select("user_id, traffic_date, created_at, expires_at, status, content_type, size_bytes").
 		Where("traffic_date >= ? AND traffic_date <= ?", startDate, todayDate).
+		Or("status IN ? AND (expires_at = 0 OR expires_at > ?)", []string{MediaRelayObjectStatusReady, MediaRelayObjectStatusPending}, startDay.Unix()).
 		Scan(&objectRows).Error; err != nil {
 		return nil, err
 	}
@@ -777,15 +1035,36 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 	categoryMap := make(map[string]*MediaContentTypeStat)
 	var totalClassifiedBytes int64
 	for _, row := range objectRows {
+		if row.Status == MediaRelayObjectStatusReady || row.Status == MediaRelayObjectStatusPending {
+			if row.ExpiresAt == 0 || row.ExpiresAt > nowUnix {
+				if userAggMap[row.UserId] == nil {
+					userAggMap[row.UserId] = &userTrafficAgg{}
+				}
+				userAggMap[row.UserId].storageUsed += row.SizeBytes
+				if row.Status == MediaRelayObjectStatusReady {
+					summary.ActiveObjectsCount++
+					summary.ActiveObjectsBytes += row.SizeBytes
+				}
+			}
+			if row.Status == MediaRelayObjectStatusReady && row.CreatedAt > 0 {
+				end := nowUnix
+				if row.ExpiresAt > 0 {
+					end = min(end, row.ExpiresAt)
+				}
+				seconds := max(0, end-max(startDay.Unix(), row.CreatedAt))
+				summary.RangeStorageGiBMonths += float64(row.SizeBytes) / (1 << 30) * float64(seconds) / (30 * 86400)
+			}
+		}
+		if row.TrafficDate < startDate || row.TrafficDate > todayDate {
+			continue
+		}
 		switch row.Status {
 		case MediaRelayObjectStatusReady:
 			summary.ReadyObjectsCount++
 		case MediaRelayObjectStatusPending:
 			summary.PendingObjectsCount++
-		case MediaRelayObjectStatusAborted:
+		case MediaRelayObjectStatusAborted, MediaRelayObjectStatusReleased:
 			summary.AbortedObjectsCount++
-		}
-		if row.Status == MediaRelayObjectStatusAborted {
 			continue
 		}
 		category := classifyMediaContentType(row.ContentType)
@@ -822,7 +1101,7 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 	for idx := range overrides {
 		row := overrides[idx]
 		overrideMap[row.UserId] = &row
-		if row.ExtraDailyBytes > 0 && (row.ExpiresAt == 0 || row.ExpiresAt > nowUnix) {
+		if cfg.DownloadBonusesEnabled && row.ExtraDailyBytes > 0 && (row.ExpiresAt == 0 || row.ExpiresAt > nowUnix) {
 			summary.ActiveOverridesCount++
 		}
 	}
@@ -850,15 +1129,16 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 		user := userMap[userId]
 		override := overrideMap[userId]
 		quotaSummary := computeMediaTrafficSummary(cfg, user.Group, MediaDailyTraffic{
-			UserId:      userId,
-			TrafficDate: todayDate,
-			UsedBytes:   agg.todayUsed,
-			UploadCount: agg.todayUploads,
+			UserId:        userId,
+			TrafficDate:   todayDate,
+			UsedBytes:     agg.todayUsed,
+			DownloadBytes: agg.todayDownload,
+			UploadCount:   agg.todayUploads,
 		}, override, now)
 
 		usagePercent := 0.0
 		if quotaSummary.EffectiveDailyBytes > 0 {
-			usagePercent = math.Round((float64(agg.todayUsed)/float64(quotaSummary.EffectiveDailyBytes))*10000) / 100
+			usagePercent = math.Round((float64(agg.todayDownload)/float64(quotaSummary.EffectiveDailyBytes))*10000) / 100
 			if usagePercent >= 80 {
 				summary.NearLimitUsersCount++
 			}
@@ -880,6 +1160,9 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 			DisplayName:         user.DisplayName,
 			Group:               quotaSummary.GroupName,
 			TodayUsedBytes:      agg.todayUsed,
+			StorageUsedBytes:    agg.storageUsed,
+			TodayDownloadBytes:  agg.todayDownload,
+			RangeDownloadBytes:  agg.rangeDownload,
 			TodayUploadCount:    agg.todayUploads,
 			EffectiveDailyBytes: quotaSummary.EffectiveDailyBytes,
 			TodayUsagePercent:   usagePercent,
@@ -891,6 +1174,9 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 		})
 	}
 	slices.SortFunc(topUsers, func(a, b MediaUserTrafficRankItem) int {
+		if res := cmp.Compare(b.RangeDownloadBytes, a.RangeDownloadBytes); res != 0 {
+			return res
+		}
 		if res := cmp.Compare(b.RangeUsedBytes, a.RangeUsedBytes); res != 0 {
 			return res
 		}
@@ -905,20 +1191,25 @@ func GetAdminMediaTrafficAnalytics(days int, userKeyword string, now time.Time) 
 
 	return &MediaTrafficAnalyticsReport{
 		Config: MediaTrafficPublicConfig{
-			Enabled:                 cfg.Enabled,
-			IsReady:                 cfg.IsReady(),
-			Provider:                cfg.Provider,
-			Region:                  cfg.Region,
-			Bucket:                  cfg.Bucket,
-			RetentionDays:           cfg.RetentionDays,
-			MaxFileSizeMB:           cfg.MaxFileSizeMB,
-			DefaultDailyTrafficMB:   cfg.DefaultDailyTrafficMB,
-			GroupDailyBonusMB:       cfg.GroupDailyBonusMB,
-			ActiveGlobalTempBonusMB: int(globalBonusBytes / operation_setting.BytesPerMiB),
-			TempGlobalExpiresAt:     globalExpiresAt,
-			TempGlobalNote:          globalNote,
-			TrafficDate:             todayDate,
-			ResetAt:                 resetAt,
+			StorageLimitMB:             cfg.StorageLimitMB,
+			DailyDownloadLimitMB:       cfg.DailyDownloadLimitMB,
+			DownloadBonusesEnabled:     cfg.DownloadBonusesEnabled,
+			StoragePriceUSDPerGiBMonth: cfg.StoragePriceUSDPerGiBMonth,
+			DownloadPriceUSDPerGiB:     cfg.DownloadPriceUSDPerGiB,
+			Enabled:                    cfg.Enabled,
+			IsReady:                    cfg.IsReady(),
+			Provider:                   cfg.Provider,
+			Region:                     cfg.Region,
+			Bucket:                     cfg.Bucket,
+			RetentionDays:              cfg.RetentionDays,
+			MaxFileSizeMB:              cfg.MaxFileSizeMB,
+			DefaultDailyTrafficMB:      cfg.DefaultDailyTrafficMB,
+			GroupDailyBonusMB:          cfg.GroupDailyBonusMB,
+			ActiveGlobalTempBonusMB:    int(globalBonusBytes / operation_setting.BytesPerMiB),
+			TempGlobalExpiresAt:        globalExpiresAt,
+			TempGlobalNote:             globalNote,
+			TrafficDate:                todayDate,
+			ResetAt:                    resetAt,
 		},
 		Summary:      summary,
 		DailyTrend:   dailyTrend,
@@ -944,7 +1235,9 @@ func ListAdminMediaRelayObjects(page, pageSize int, status, category, keyword st
 	tx := DB.Model(&MediaRelayObject{})
 	normalizedStatus := strings.ToLower(strings.TrimSpace(status))
 	switch normalizedStatus {
-	case MediaRelayObjectStatusReady, MediaRelayObjectStatusPending, MediaRelayObjectStatusAborted:
+	case MediaRelayObjectStatusAborted:
+		tx = tx.Where("status IN ?", []string{MediaRelayObjectStatusAborted, MediaRelayObjectStatusReleased})
+	case MediaRelayObjectStatusReady, MediaRelayObjectStatusPending, MediaRelayObjectStatusReleased:
 		tx = tx.Where("status = ?", normalizedStatus)
 	}
 

@@ -20,7 +20,6 @@ import { useNavigate } from '@tanstack/react-router'
 import { useMemo } from 'react'
 
 import { ConfigDrawer } from '@/components/config-drawer'
-import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
@@ -185,7 +184,6 @@ export function AppHeader({
               <span className='nav-balance-tag'>充值</span>
             </button>
           )}
-          <LanguageSwitcher />
           {showConfigDrawer && <ConfigDrawer />}
           {showProfileDropdown && <ProfileDropdown />}
         </div>

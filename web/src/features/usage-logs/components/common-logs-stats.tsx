@@ -43,10 +43,7 @@ import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
-function formatRatePerSecond(
-  perMinute: number,
-  locale?: string
-): string {
+function formatRatePerSecond(perMinute: number, locale?: string): string {
   const rate = perMinute / 60
   if (!Number.isFinite(rate) || rate <= 0) return '0'
   if (rate < 0.01) return '<0.01'
@@ -124,7 +121,11 @@ export function CommonLogsStats(props: CommonLogsStatsProps = {}) {
 
   const pageSummary = useMemo(() => {
     if (!logs || logs.length === 0) {
-      return { promptTokens: 0, completionTokens: 0, avgTtftMs: null as number | null }
+      return {
+        promptTokens: 0,
+        completionTokens: 0,
+        avgTtftMs: null as number | null,
+      }
     }
     let promptTokens = 0
     let completionTokens = 0
@@ -201,7 +202,8 @@ export function CommonLogsStats(props: CommonLogsStatsProps = {}) {
       },
       {
         label: 'TPM / TPS',
-        value: tpm >= 1000 ? formatMetricCompact(tpm) : formatNumber(tpm, locale),
+        value:
+          tpm >= 1000 ? formatMetricCompact(tpm) : formatNumber(tpm, locale),
         sub: `TPS ${tpsDisplay}`,
       },
       !isAdmin
@@ -231,17 +233,17 @@ export function CommonLogsStats(props: CommonLogsStatsProps = {}) {
       <StatBadge
         label={t('Usage')}
         value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
-        accent='bg-sky-500/70'
+        accent='bg-chart-series-1'
       />
       <StatBadge
         label='RPM / RPS'
         value={`${formatNumber(rpm, locale)} (${rpsDisplay}/s)`}
-        accent='bg-rose-500/65'
+        accent='bg-chart-series-2'
       />
       <StatBadge
         label='TPM / TPS'
         value={`${tpm >= 1000 ? formatMetricCompact(tpm) : formatNumber(tpm, locale)} (${tpsDisplay}/s)`}
-        accent='bg-slate-400/70'
+        accent='bg-chart-series-3'
       />
     </div>
   )

@@ -254,9 +254,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
               now={now}
               locale={locale}
               justNowLabel={justNowLabel}
-              className={
-                isStale ? 'text-warning' : 'text-muted-foreground'
-              }
+              className={isStale ? 'text-warning' : 'text-muted-foreground'}
             />
           )
         },

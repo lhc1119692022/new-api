@@ -4,7 +4,8 @@ const routes: Record<string, SidebarModuleRef> = {
   '/playground': ['chat', 'playground'],
   '/dashboard': ['console', 'detail'],
   '/dashboard/overview': ['console', 'detail'],
-  '/dashboard/models': ['console', 'boards'],
+  '/model-analytics': ['console', 'boards'],
+  '/dashboard/flow': ['console', 'boards'],
   '/dashboard/users': ['console', 'detail'],
   '/site-overview': ['admin', 'site_overview'],
   '/pricing': ['console', 'model_square'],
@@ -20,6 +21,7 @@ const routes: Record<string, SidebarModuleRef> = {
   '/security': ['personal', 'security'],
   '/about': ['personal', 'support'],
   '/docs': ['personal', 'docs'],
+  '/group-pricing': ['admin', 'setting'],
   '/channels': ['admin', 'channel'],
   '/upstream-balance': ['admin', 'upstream_balance'],
   '/models': ['admin', 'models'],
@@ -36,6 +38,7 @@ const routes: Record<string, SidebarModuleRef> = {
   '/media-traffic': ['admin', 'media_traffic'],
   '/system-settings': ['admin', 'setting'],
   '/system-settings/site': ['admin', 'setting'],
+  '/system-settings/billing/group-pricing': ['admin', 'setting'],
 }
 
 export const CHAT_PRESETS_MODULE: SidebarModuleRef = ['chat', 'chat']

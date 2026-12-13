@@ -94,6 +94,42 @@ async function visit(url: string, catalogAvailable = true) {
   return router
 }
 
+it('keeps the manufacturer selected while switching between plain and media banners by keyboard', async () => {
+  const user = userEvent.setup()
+  await visit('/pricing?vendor=Alba')
+  act(() => {
+    client.setQueryData(['status'], {
+      pricing_banner: [
+        { title: 'Browse models', cta_label: 'Explore', cta_href: '/pricing' },
+        { title: 'Video preview', media_url: '/example.mp4' },
+      ],
+    })
+  })
+
+  const heading = await screen.findByRole('heading', { name: 'Browse models' })
+  const banner = heading.closest('.compact-banner')
+  expect(banner).not.toHaveAttribute('data-media')
+  expect(screen.getByRole('button', { name: 'Explore' })).toBeVisible()
+  const firstSlide = screen.getByRole('button', {
+    name: '第 1 条',
+    pressed: true,
+  })
+  const secondSlide = screen.getByRole('button', { name: '第 2 条' })
+  await user.click(firstSlide)
+  await user.tab()
+  expect(secondSlide).toHaveFocus()
+  await user.keyboard('{Enter}')
+
+  expect(secondSlide).toHaveAttribute('aria-pressed', 'true')
+  expect(firstSlide).toHaveAttribute('aria-pressed', 'false')
+  expect(banner).toHaveAttribute('data-media', 'video')
+  expect(banner?.querySelector('video')).toHaveAttribute('src', '/example.mp4')
+  expect(banner?.querySelector('.compact-banner-scrim')).toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Alba', pressed: true })
+  ).toBeVisible()
+})
+
 it('unions the selected manufacturers’ groups, drops an unsupported group and restores the old single-manufacturer link on history navigation', async () => {
   const router = await visit('/pricing?vendor=Alba&group=alpha')
   const user = userEvent.setup()

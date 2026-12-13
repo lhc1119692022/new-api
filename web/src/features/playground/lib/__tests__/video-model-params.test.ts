@@ -36,6 +36,164 @@ function makeModel(
   }
 }
 
+describe('wan-3.0-按秒 video requests', () => {
+  const model = 'wan-3.0-按秒'
+  const profile = resolveVideoModelProfile(makeModel(model))
+  const first = 'https://cdn.example.com/first.png'
+  const last = 'https://cdn.example.com/last.png'
+
+  it('replays an old single input_reference as the required first_frame_url', () => {
+    const previous = { model, input_reference: first, generate_audio: false }
+    const payload = buildVideoRequestPayload({
+      model,
+      profile,
+      prompt: 'Slow pan',
+      params: syncVideoParamsFromJson(
+        previous,
+        profile,
+        createDefaultVideoParams(profile)
+      ),
+      media: extractVideoMediaFromPayload(previous, profile),
+    })
+    expect(payload).toMatchObject({ first_frame_url: first, audio: false })
+    expect(payload).not.toHaveProperty('input_reference')
+    expect(payload).not.toHaveProperty('last_frame_url')
+    expect(payload).not.toHaveProperty('media')
+  })
+
+  it('sends first and last frame URLs and restores the adaptive ratio and muted audio', () => {
+    const params = createDefaultVideoParams(profile, {
+      videoTask: 'i2v',
+      resolution: '720P',
+      aspectRatio: 'adaptive',
+      duration: 7,
+      nativeAudio: false,
+    })
+    params.promptExtend = false
+    params.watermark = true
+    params.seed = '0'
+    params.shotType = 'multi'
+    params.negativePrompt = 'noise'
+
+    const payload = buildVideoRequestPayload({
+      model,
+      profile,
+      prompt: '',
+      params,
+      media: [
+        { id: 'first', role: 'first_frame', url: first },
+        { id: 'last', role: 'last_frame', url: last },
+        { id: 'unused', role: 'reference_image', url: first },
+      ],
+    })
+
+    expect(payload).toEqual({
+      model,
+      seconds: 7,
+      resolution: '720p',
+      aspect_ratio: 'auto',
+      audio: false,
+      prompt_extend: false,
+      watermark: true,
+      seed: 0,
+      shot_type: 'multi',
+      negative_prompt: 'noise',
+      first_frame_url: first,
+      last_frame_url: last,
+    })
+    expect(
+      syncVideoParamsFromJson(
+        payload,
+        profile,
+        createDefaultVideoParams(profile)
+      )
+    ).toEqual(params)
+    expect(extractVideoMediaFromPayload(payload, profile)).toMatchObject([
+      { role: 'first_frame', url: first },
+      { role: 'last_frame', url: last },
+    ])
+  })
+
+  it('replays legacy media as ordered URL arrays and keeps smart duration', () => {
+    const video = 'https://cdn.example.com/clip.mp4'
+    const audio = 'https://cdn.example.com/sound.mp3'
+    const previous = {
+      model,
+      prompt: 'Dusk',
+      duration: -1,
+      resolution: '480P',
+      ratio: '9:16',
+      audio: true,
+      media: [
+        { type: 'reference_image', url: first },
+        { type: 'reference_video', url: video },
+        { type: 'reference_audio', url: audio },
+        { type: 'reference_image', url: last },
+      ],
+    }
+    const params = syncVideoParamsFromJson(
+      previous,
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    const payload = buildVideoRequestPayload({
+      model,
+      profile,
+      prompt: previous.prompt,
+      params,
+      media: extractVideoMediaFromPayload(previous, profile),
+    })
+
+    expect(payload).toEqual({
+      model,
+      prompt: 'Dusk',
+      seconds: -1,
+      resolution: '480p',
+      aspect_ratio: '9:16',
+      audio: true,
+      prompt_extend: true,
+      watermark: false,
+      shot_type: 'single',
+      reference_images: [first, last],
+      reference_videos: [video],
+      reference_audios: [audio],
+    })
+    expect(extractVideoMediaFromPayload(payload, profile)).toMatchObject([
+      { role: 'reference_image', url: first },
+      { role: 'reference_image', url: last },
+      { role: 'reference_video', url: video },
+      { role: 'reference_audio', url: audio },
+    ])
+  })
+
+  it('restores text mode when replaying a prompt without media over a frame request', () => {
+    const previous = createDefaultVideoParams(profile, { videoTask: 'i2v' })
+    const text = { model, prompt: 'Mist', seconds: 5, aspect_ratio: '16:9' }
+    expect(syncVideoParamsFromJson(text, profile, previous).videoTask).toBe(
+      't2v'
+    )
+  })
+
+  it('keeps the media array on other Wan 3.0 models', () => {
+    const other = 'wan-3.0'
+    const otherProfile = resolveVideoModelProfile(other)
+    const payload = buildVideoRequestPayload({
+      model: other,
+      profile: otherProfile,
+      prompt: '',
+      params: createDefaultVideoParams(otherProfile, { videoTask: 'i2v' }),
+      media: [{ id: 'first', role: 'first_frame', url: first }],
+    })
+    expect(payload).toMatchObject({
+      duration: 5,
+      resolution: '1080P',
+      ratio: '16:9',
+      media: [{ type: 'first_frame', url: first }],
+    })
+    expect(payload).not.toHaveProperty('first_frame_url')
+  })
+})
+
 describe('video-model-params profiles', () => {
   it('matches all 9 target video models with accurate capabilities', () => {
     const seedance2 = resolveVideoModelProfile('Seedance 2.0')

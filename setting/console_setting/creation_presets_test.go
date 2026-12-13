@@ -42,6 +42,30 @@ func TestCreationPresets(t *testing.T) {
 	}
 }
 
+func TestCreationPresetImageParameters(t *testing.T) {
+	const preset = `[{"id":"frame","mode":"image","title":"Scene","model":"site-image","prompt":"Sea","parameters":{"imageSize":"2816x1584","imageCount":10,"quality":"xhigh","imageFormat":"webp"}}]`
+	for _, raw := range []string{preset, strings.Replace(preset, `"2816x1584"`, `"2k","aspectRatio":"16:9"`, 1)} {
+		_, err := ParseCreationPresets(raw)
+		require.NoError(t, err)
+	}
+	for _, raw := range []string{strings.Replace(preset, `:10,`, `:11,`, 1), strings.Replace(preset, `"2816x1584"`, `"0x1584"`, 1)} {
+		_, err := ParseCreationPresets(raw)
+		require.ErrorIs(t, err, ErrInvalidCreationPreset)
+	}
+}
+
+func TestCreationPresetVideoParameters(t *testing.T) {
+	const preset = `[{"id":"clip","mode":"video","title":"Clip","model":"site-video","prompt":"Sea","parameters":{"resolution":"1080P","aspectRatio":"adaptive","duration":-1,"qualityMode":"4k"}}]`
+	for _, duration := range []string{"-1", "1", "300"} {
+		_, err := ParseCreationPresets(strings.Replace(preset, `:-1,`, `:`+duration+`,`, 1))
+		require.NoError(t, err)
+	}
+	for _, duration := range []string{"-2", "0", "1.5", "301"} {
+		_, err := ParseCreationPresets(strings.Replace(preset, `:-1,`, `:`+duration+`,`, 1))
+		require.ErrorIs(t, err, ErrInvalidCreationPreset)
+	}
+}
+
 func TestChatPresetOverrides(t *testing.T) {
 	const preset = `[{"id":"reasoned","mode":"chat","title":"Edit","model":"site-alias","prompt":"Edit.","parameters":{"reasoning_effort":"low","seed":0,"presence_penalty":0,"frequency_penalty":-2}}]`
 	if _, err := ParseCreationPresets(preset); err != nil {

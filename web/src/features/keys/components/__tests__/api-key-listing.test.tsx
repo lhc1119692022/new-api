@@ -351,7 +351,14 @@ async function renderKeysPage(status = 1, overrides: Partial<ApiKey> = {}) {
 
 it('splits creation and last use into separate columns and hides models and IP restriction columns', async () => {
   await renderKeysPage()
-  for (const name of ['Name', 'API Key', 'Group', 'Created', 'Last Used', 'Expires']) {
+  for (const name of [
+    'Name',
+    'API Key',
+    'Group',
+    'Created',
+    'Last Used',
+    'Expires',
+  ]) {
     expect(screen.getByRole('columnheader', { name })).toBeInTheDocument()
   }
   expect(
@@ -636,7 +643,5 @@ it('does not show a protective-disable warning icon for healthy keys', async () 
     protective_disabled: false,
   })
 
-  expect(
-    document.querySelector('[data-protective-disable-warning]')
-  ).toBeNull()
+  expect(document.querySelector('[data-protective-disable-warning]')).toBeNull()
 })

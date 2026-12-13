@@ -173,6 +173,18 @@ func MarkRequestPolicySuccess(c *gin.Context, stream *relaycommon.StreamStatus) 
 		}
 	}
 	state.AddEvent(PolicyEvent{ChannelID: channelID, Decision: decision})
+
+	if !state.Successful || c == nil || !common.GetContextKeyBool(c, constant.ContextKeyAwaitFirstSuccess) {
+		return
+	}
+	// Both API and playground requests set token_id (zero for the playground).
+	// Channel probes load a user but have no token context.
+	if _, ok := common.GetContextKey(c, constant.ContextKeyTokenId); !ok {
+		return
+	}
+	if err := model.MarkUserRequestSuccessful(common.GetContextKeyInt(c, constant.ContextKeyUserId)); err != nil {
+		common.SysLog(common.LogText("failed to record first successful request: %s", err.Error()))
+	}
 }
 
 // Rules explicitly inherit the global default or override it. Rules without a

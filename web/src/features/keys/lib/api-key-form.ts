@@ -32,7 +32,10 @@ export function normalizeTokenRoutePolicy(value: unknown): TokenRoutePolicy {
 }
 
 export function getApiKeyInvalidGroupMessage(
-  apiKey: Pick<ApiKey, 'group' | 'protective_disabled' | 'group_invalid_reason'>,
+  apiKey: Pick<
+    ApiKey,
+    'group' | 'protective_disabled' | 'group_invalid_reason'
+  >,
   t: TFunction
 ): string | null {
   const reason = apiKey.group_invalid_reason

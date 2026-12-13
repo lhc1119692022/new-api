@@ -473,7 +473,7 @@ export function UpstreamBalance() {
 
         <div
           data-slot='upstream-balance-workspace'
-          className='bg-card overflow-hidden rounded-2xl border shadow-xs'
+          className='mr-card-paper overflow-hidden'
         >
           <div className='bg-muted/15 grid grid-cols-1 divide-y border-b sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4'>
             <div className='flex items-start justify-between gap-3 px-4 py-3'>
@@ -594,8 +594,9 @@ export function UpstreamBalance() {
               <Tabs
                 value={activeTab}
                 onValueChange={(value) => setActiveTab(value as FilterTab)}
+                className='w-full max-w-full min-w-0 sm:w-fit'
               >
-                <TabsList>
+                <TabsList className='h-auto w-full max-w-full flex-wrap sm:h-8 sm:w-fit sm:flex-nowrap'>
                   <TabsTrigger value='all'>
                     {t('All')} ({displayCounts.total})
                   </TabsTrigger>

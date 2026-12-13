@@ -1,8 +1,9 @@
+import type { MediaLimitValues } from '@/features/system-settings/media-relay/lib/media-limit-schema'
 import type { MediaTrafficOverrideItem } from '@/features/system-settings/media-relay/types'
 
 export type { MediaTrafficOverrideItem }
 
-export interface MediaTrafficPublicConfig {
+export interface MediaTrafficPublicConfig extends MediaLimitValues {
   enabled: boolean
   is_ready: boolean
   provider: string
@@ -11,6 +12,7 @@ export interface MediaTrafficPublicConfig {
   retention_days: number
   max_file_size_mb: number
   default_daily_traffic_mb: number
+  download_bonuses_enabled: boolean
   group_daily_bonus_mb: Record<string, number>
   active_global_temp_bonus_mb: number
   temp_global_expires_at: number
@@ -24,10 +26,13 @@ export interface MediaTrafficAnalyticsSummary {
   start_date: string
   end_date: string
   today_used_bytes: number
+  today_download_bytes: number
   yesterday_used_bytes: number
   today_upload_count: number
   today_active_users: number
   range_used_bytes: number
+  range_download_bytes: number
+  range_storage_gib_months: number
   range_upload_count: number
   range_active_users: number
   avg_daily_bytes: number
@@ -45,6 +50,7 @@ export interface MediaTrafficAnalyticsSummary {
 export interface MediaDailyTrendPoint {
   date: string
   used_bytes: number
+  download_bytes: number
   upload_count: number
   active_users: number
 }
@@ -62,10 +68,13 @@ export interface MediaUserTrafficRankItem {
   display_name: string
   group: string
   today_used_bytes: number
+  today_download_bytes: number
+  storage_used_bytes: number
   today_upload_count: number
   effective_daily_bytes: number
   today_usage_percent: number
   range_used_bytes: number
+  range_download_bytes: number
   range_upload_count: number
   active_override_bytes: number
   override_expires_at: number

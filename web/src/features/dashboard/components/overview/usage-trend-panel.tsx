@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { useId, useState, type ReactNode } from 'react'
+import { ArrowUpRight } from 'lucide-react'
+import { useInView } from 'motion/react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -27,65 +29,95 @@ import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { toIntlLocale } from '@/i18n/languages'
 import { cn } from '@/lib/utils'
 
-import '@/styles/overview-report.css'
-
 import {
   ModelSpendingPanel,
   VendorBreakdownPanel,
 } from './overview-distributions'
-import { OverviewTrendChart, type OverviewMetric } from './overview-trend-chart'
+import {
+  OverviewTrendChart,
+  UsageMetricSwitch,
+  type OverviewMetric,
+} from './overview-trend-chart'
+import { TokenUsageTrendPanel } from './token-usage-trend-panel'
+import { UsageActivityPanel } from './usage-activity-panel'
 import {
   overviewPeriods,
+  useOverviewDailyReport,
+  type OverviewDailyReport,
   type OverviewRange,
   type OverviewReport,
 } from './use-overview-report'
 
 const periodIds: OverviewRange[] = ['today', '7d', '30d', 'all']
-const metrics = [
-  { id: 'quota', label: 'Spend' },
-  { id: 'count', label: 'Requests' },
-  { id: 'token', label: 'Tokens' },
-] as const
 
 export function UsageTrendPanel(props: {
   report: OverviewReport
-  notices?: ReactNode
   showDistributions?: boolean
 }) {
-  const { t, i18n } = useTranslation()
-  const periodId = useId()
-  const [metric, setMetric] = useState<OverviewMetric>('quota')
   const report = props.report
+  const monthly = useOverviewDailyReport(30)
   const showDistributions = props.showDistributions !== false
   const catalog = usePricingData(
-    showDistributions && report.query.isSuccess && report.rows.length > 0
+    showDistributions && (report.rows.length > 0 || monthly.rows.length > 0)
   )
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const dates = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
-  const periodText = `${dates.format(report.start * 1000)} – ${dates.format(report.end * 1000)}`
-  const trendSection = (
+  const activity = useRef<HTMLDivElement>(null)
+  const loadActivity = useInView(activity, {
+    once: true,
+    margin: '0px 0px 240px 0px',
+    initial: typeof IntersectionObserver === 'undefined',
+  })
+
+  return (
+    <div className='overview-reports'>
+      <div className='overview-trends overview-model-token-row overview-report-distributions'>
+        {showDistributions && !report.query.isError && (
+          <ModelSpendingPanel
+            rows={report.rows}
+            catalog={catalog}
+            isPending={report.query.isPending}
+          />
+        )}
+        <TokenUsageTrendPanel report={report} />
+      </div>
+      <div className='overview-trends overview-monthly-row overview-report-distributions'>
+        <MonthlyUsageTrend report={monthly} />
+        {showDistributions && !monthly.query.isError && (
+          <VendorBreakdownPanel
+            rows={monthly.rows}
+            catalog={catalog}
+            isPending={monthly.query.isPending}
+          />
+        )}
+      </div>
+      <div ref={activity} className='overview-activity-slot'>
+        {loadActivity && <AnnualUsageActivity />}
+      </div>
+    </div>
+  )
+}
+
+function AnnualUsageActivity() {
+  const report = useOverviewDailyReport(365)
+  return <UsageActivityPanel report={report} />
+}
+
+function MonthlyUsageTrend(props: { report: OverviewDailyReport }) {
+  const { t } = useTranslation()
+  const [metric, setMetric] = useState<OverviewMetric>('quota')
+  const report = props.report
+  return (
     <section
       className='dash-panel overview-report-trend'
-      aria-label={t(report.title)}
+      aria-label={t('Usage trend')}
     >
       <div className='dash-panel-head'>
-        <h2 className='dash-panel-title'>{t(report.title)}</h2>
-        <div className='dash-metric-pills' role='group' aria-label={t('Usage')}>
-          {metrics.map((item) => (
-            <Button
-              key={item.id}
-              variant='ghost'
-              className={cn(
-                'dash-metric-pill',
-                metric === item.id && 'is-active'
-              )}
-              aria-pressed={metric === item.id}
-              onClick={() => setMetric(item.id)}
-            >
-              {t(item.label)}
-            </Button>
-          ))}
+        <div className='overview-monthly-heading'>
+          <h2 className='dash-panel-title'>{t('Usage trend')}</h2>
+          <span className='console-head-meta'>
+            {t('Last 30 days')} · {t('Daily buckets')}
+          </span>
         </div>
+        <UsageMetricSwitch metric={metric} onChange={setMetric} />
       </div>
       {report.query.isPending && (
         <LoadingState size='sm' className='overview-report-state' />
@@ -102,10 +134,10 @@ export function UsageTrendPanel(props: {
       {report.query.isSuccess &&
         (report.rows.length ? (
           <OverviewTrendChart
-            key={report.range}
             buckets={report.buckets}
             models={report.models}
-            range={report.range}
+            granularity='day'
+            availableStart={report.availableStart}
             metric={metric}
           />
         ) : (
@@ -113,66 +145,44 @@ export function UsageTrendPanel(props: {
         ))}
     </section>
   )
+}
+
+export function ReportingPeriod({ report }: { report: OverviewReport }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const dates = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
+  const periodText = `${dates.format(report.start * 1000)} – ${dates.format(report.end * 1000)}`
+
   return (
-    <>
-      <div className='dash-period-bar overview-report-period'>
-        <div className='dash-period-left'>
-          <span className='dash-period-title' id={periodId}>
-            {t('Reporting period')}
-          </span>
-          <div
-            className='console-subtabs'
-            role='group'
-            aria-labelledby={periodId}
+    <div className='overview-report-period'>
+      <div
+        className='console-subtabs'
+        role='group'
+        aria-label={t('Reporting period')}
+      >
+        {periodIds.map((id) => (
+          <Button
+            key={id}
+            variant='ghost'
+            aria-pressed={report.range === id}
+            className={cn(
+              'console-subtab-btn',
+              report.range === id && 'is-active'
+            )}
+            onClick={() => report.setRange(id)}
           >
-            {periodIds.map((id) => (
-              <Button
-                key={id}
-                variant='ghost'
-                aria-pressed={report.range === id}
-                className={cn(
-                  'console-subtab-btn',
-                  report.range === id && 'is-active'
-                )}
-                onClick={() => report.setRange(id)}
-              >
-                {t(overviewPeriods[id].label)}
-              </Button>
-            ))}
-          </div>
-          <span className='console-head-meta tabular-nums' title={periodText}>
-            {t(report.meta)}
-            {report.range === 'all' && ` · ${periodText}`}
-          </span>
-        </div>
-        <Link
-          to='/dashboard/$section'
-          params={{ section: 'models' }}
-          className='dash-panel-link'
-        >
-          {t('View detailed analytics')} <span aria-hidden='true'>→</span>
-        </Link>
+            {t(overviewPeriods[id].label)}
+          </Button>
+        ))}
       </div>
-      <div className='overview-trends overview-report-mid'>
-        {showDistributions ? (
-          <ModelSpendingPanel
-            rows={report.rows}
-            catalog={catalog}
-            isPending={report.query.isPending}
-            isError={report.query.isError}
-            onRetry={() => void report.query.refetch()}
-          />
-        ) : (
-          trendSection
-        )}
-        {props.notices}
-      </div>
-      {showDistributions && report.query.isSuccess && (
-        <div className='dash-split-row overview-report-distributions'>
-          {trendSection}
-          <VendorBreakdownPanel rows={report.rows} catalog={catalog} />
-        </div>
-      )}
-    </>
+      <span className='console-head-meta tabular-nums' title={periodText}>
+        {t(report.meta)}
+        {report.range === 'all' && ` · ${periodText}`}
+      </span>
+      <Link to='/model-analytics' className='dash-panel-link'>
+        {t('View detailed analytics')}
+        <ArrowUpRight className='size-3.5' aria-hidden='true' />
+      </Link>
+    </div>
   )
 }

@@ -441,6 +441,7 @@ func InitResources() error {
 	}
 
 	service.StartAuthArtifactCleanup()
+	service.StartMediaUploadReconciliation()
 
 	return nil
 }

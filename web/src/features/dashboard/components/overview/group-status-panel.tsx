@@ -15,6 +15,7 @@ import type {
   GroupChannelStatusItem,
   UptimeGroupResult,
 } from '@/features/dashboard/types'
+import { formatLatency } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
@@ -36,15 +37,21 @@ function realGroupHealthMeta(status: GroupChannelHealthStatus): {
   }
 }
 
-function RealGroupStatusRow({ item }: { item: GroupChannelStatusItem }) {
+function RealGroupStatusRow(props: {
+  item: GroupChannelStatusItem
+  compact?: boolean
+}) {
   const { i18n, t } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const item = props.item
   const health = realGroupHealthMeta(item.status)
   const ratioLabel = item.is_auto
     ? t('Auto')
     : `${Number(item.ratio.toFixed(2))}x`
   let metrics = '—'
-  if (item.request_count > 0) {
+  if (props.compact) {
+    metrics = `${t('TTFT')} ${formatLatency(item.request_count > 0 ? item.avg_ttft_ms : 0)}`
+  } else if (item.request_count > 0) {
     metrics = `${item.success_rate.toFixed(2)}%`
     if (!item.media_only && item.avg_ttft_ms > 0) {
       metrics += ` · ${t('TTFT')} ${formatNumber(Math.round(item.avg_ttft_ms), locale)} ${t('ms')}`
@@ -62,28 +69,77 @@ function RealGroupStatusRow({ item }: { item: GroupChannelStatusItem }) {
   return (
     <Link
       className='dash-gs-row'
+      data-compact={props.compact || undefined}
       to='/channel-status'
       search={{ group: item.group }}
     >
       <span className='dash-gs-head'>
-        <span>{item.group}</span>
-        <span className='dash-gs-ratio'>{ratioLabel}</span>
+        <span
+          className={props.compact ? 'dash-gs-name truncate' : undefined}
+          title={props.compact ? item.group : undefined}
+        >
+          {item.group}
+        </span>
+        {!props.compact && <span className='dash-gs-ratio'>{ratioLabel}</span>}
       </span>
       <span className='dash-gs-right'>
+        {props.compact && !item.media_only && (
+          <span className='dash-gs-ttft tabular-nums'>{metrics}</span>
+        )}
         <span className='dash-gs-status' data-tone={health.tone}>
           <span aria-hidden='true' className='dash-gs-dot' />
           {t(health.label)}
         </span>
-        <span className='dash-gs-metrics tabular-nums'>{metrics}</span>
+        {!props.compact && (
+          <span className='dash-gs-metrics tabular-nums'>{metrics}</span>
+        )}
       </span>
     </Link>
   )
 }
 
-function GroupStatusRow({ group }: { group: UptimeGroupResult }) {
+function GroupStatusRow(props: {
+  group: UptimeGroupResult
+  compact?: boolean
+}) {
   const { i18n, t } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const group = props.group
   const health = monitorHealth(group.monitors)
+  if (props.compact) {
+    return (
+      <Link
+        className='dash-gs-row'
+        data-compact='true'
+        to='/channel-status'
+        search={{ group: group.categoryName }}
+      >
+        <span className='dash-gs-name truncate' title={group.categoryName}>
+          {group.categoryName}
+        </span>
+        <span className='dash-gs-monitors'>
+          {group.monitors.map((monitor) => {
+            const state = monitorHealth([monitor])
+            const name = monitor.name.trim() || t('Unknown')
+            const label = `${name} · ${t(state.label)}`
+            return (
+              <span
+                key={`${monitor.group}-${monitor.name}`}
+                className='dash-gs-monitor'
+                data-tone={state.tone}
+                role='img'
+                aria-label={label}
+                title={label}
+              >
+                <span aria-hidden='true'>{[...name][0]}</span>
+                <span aria-hidden='true' className='dash-gs-dot' />
+              </span>
+            )
+          })}
+        </span>
+      </Link>
+    )
+  }
   const availability = group.monitors
     .map(measuredAvailability)
     .filter((value): value is number => value !== undefined)
@@ -140,7 +196,7 @@ function GroupStatusRow({ group }: { group: UptimeGroupResult }) {
   )
 }
 
-export function GroupStatusPanel() {
+export function GroupStatusPanel(props: { compact?: boolean }) {
   const { t } = useTranslation()
   const { enabled, externalProbesEnabled, query } = usePublicMonitoring()
   const realStatus = useGroupChannelStatus(24)
@@ -162,6 +218,7 @@ export function GroupStatusPanel() {
   return (
     <section
       className='dash-panel overview-group-status'
+      data-compact={props.compact || undefined}
       aria-label={t('Group status')}
     >
       <div className='dash-panel-head'>
@@ -197,10 +254,18 @@ export function GroupStatusPanel() {
         (hasAny ? (
           <div className='dash-group-status-list'>
             {realGroups.slice(0, 6).map((item) => (
-              <RealGroupStatusRow key={`real-${item.group}`} item={item} />
+              <RealGroupStatusRow
+                key={`real-${item.group}`}
+                item={item}
+                compact={props.compact}
+              />
             ))}
             {uptimeGroups.map((group) => (
-              <GroupStatusRow key={group.categoryName} group={group} />
+              <GroupStatusRow
+                key={group.categoryName}
+                group={group}
+                compact={props.compact}
+              />
             ))}
           </div>
         ) : (

@@ -26,6 +26,7 @@ import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
+import { LOG_TYPE_ENUM } from '../../constants'
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
@@ -230,6 +231,20 @@ it('keeps input, output and cache quantities readable without empty metric cells
 it('shows the established empty state when no logs exist', () => {
   renderLogs({ logs: [] })
   expect(screen.getByText('No Logs Found')).toBeVisible()
+})
+
+it('keeps error and refund tints on separate mobile cards in both themes', () => {
+  renderLogs({
+    logs: [
+      { ...log, type: LOG_TYPE_ENUM.ERROR },
+      { ...log, id: 2, type: LOG_TYPE_ENUM.REFUND },
+    ],
+  })
+  const error = screen.getByText('Error').closest('.mr-card-inset')
+  const refund = screen.getByText('Refund').closest('.mr-card-inset')
+  expect(error).toHaveClass(/^bg-rose-/, /^dark:bg-rose-/)
+  expect(refund).toHaveClass(/^bg-blue-/, /^dark:bg-blue-/)
+  expect(error).not.toBe(refund)
 })
 
 it.each([false, true])(

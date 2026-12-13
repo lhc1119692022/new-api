@@ -24,8 +24,8 @@ import {
   resolveCatalogPriceDisplay,
 } from '../lib/catalog-display'
 import { getDynamicPricingSummary } from '../lib/dynamic-price'
-import { withGroupPricing } from '../lib/group-pricing'
 import { getModelPlaygroundModes } from '../lib/filters'
+import { withGroupPricing } from '../lib/group-pricing'
 import { resolveDisplayGroup } from '../lib/model-helpers'
 import {
   buildHourlyMonitorSlots,

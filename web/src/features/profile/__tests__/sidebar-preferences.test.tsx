@@ -113,7 +113,7 @@ it('does not overwrite existing preferences when the original settings cannot be
   expect(write).not.toHaveBeenCalled()
 })
 
-it('saves independent dashboard and model catalog preferences while preserving unknown legacy switches', async () => {
+it('saves independent model analytics and catalog preferences while preserving unknown legacy switches', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -131,7 +131,9 @@ it('saves independent dashboard and model catalog preferences while preserving u
       <SidebarModulesCard />
     </QueryClientProvider>
   )
-  const boards = await screen.findByRole('switch', { name: 'Dashboard' })
+  const boards = await screen.findByRole('switch', {
+    name: 'Model Call Analytics',
+  })
   const catalog = screen.getByRole('switch', { name: 'Model Square' })
   await waitFor(() => expect(boards).not.toBeChecked())
   expect(catalog).toBeChecked()

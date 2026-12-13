@@ -146,8 +146,12 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Create(admin).Error)
 
-			now := time.Now()
+			// Site overview uses Shanghai business days regardless of the test host's zone.
+			now := time.Now().In(time.FixedZone("CST", 8*60*60))
 			todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+			todayAt := func(ago time.Duration) int64 {
+				return max(todayStart.Unix(), now.Add(-ago).Unix())
+			}
 			currentBucket := now.Unix() - (now.Unix() % 3600)
 			prevWindowBucket := todayStart.AddDate(0, 0, -9).Unix()
 			prevWindowBucket -= prevWindowBucket % 3600
@@ -173,7 +177,7 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 				Status:      common.UserStatusEnabled,
 				Group:       "default",
 				Quota:       500_000,
-				CreatedAt:   todayStart.Add(30 * time.Minute).Unix(),
+				CreatedAt:   todayStart.Unix(),
 				LastLoginAt: now.Add(-30 * time.Minute).Unix(),
 				AuthVersion: 1,
 				AffCode:     "ov-bob",
@@ -259,8 +263,8 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 				Money:         50,
 				Amount:        10,
 				Status:        common.TopUpStatusSuccess,
-				CreateTime:    now.Add(-1 * time.Hour).Unix(),
-				CompleteTime:  now.Add(-1 * time.Hour).Unix(),
+				CreateTime:    todayAt(time.Hour),
+				CompleteTime:  todayAt(time.Hour),
 			}).Error)
 			require.NoError(t, db.Create(&model.TopUp{
 				UserId:        oldUser.Id,
@@ -290,8 +294,8 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 				PaymentMethod: "wxpay",
 				Money:         30,
 				Status:        common.TopUpStatusSuccess,
-				CreateTime:    now.Add(-45 * time.Minute).Unix(),
-				CompleteTime:  now.Add(-45 * time.Minute).Unix(),
+				CreateTime:    todayAt(45 * time.Minute),
+				CompleteTime:  todayAt(45 * time.Minute),
 			}).Error)
 			require.NoError(t, db.Create(&model.TopUp{
 				UserId:        newUser.Id,
@@ -300,8 +304,8 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 				Money:         30,
 				Amount:        0,
 				Status:        common.TopUpStatusSuccess,
-				CreateTime:    now.Add(-45 * time.Minute).Unix(),
-				CompleteTime:  now.Add(-45 * time.Minute).Unix(),
+				CreateTime:    todayAt(45 * time.Minute),
+				CompleteTime:  todayAt(45 * time.Minute),
 			}).Error)
 			require.NoError(t, db.Create(&model.SubscriptionOrder{
 				UserId:        oldUser.Id,
@@ -310,8 +314,8 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 				PaymentMethod: model.PaymentMethodBalance,
 				Money:         15,
 				Status:        common.TopUpStatusSuccess,
-				CreateTime:    now.Add(-20 * time.Minute).Unix(),
-				CompleteTime:  now.Add(-20 * time.Minute).Unix(),
+				CreateTime:    todayAt(20 * time.Minute),
+				CompleteTime:  todayAt(20 * time.Minute),
 			}).Error)
 
 			perfRows := []model.PerfMetric{

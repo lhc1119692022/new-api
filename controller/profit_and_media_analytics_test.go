@@ -6,18 +6,363 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type legacyMediaDailyTraffic struct {
+	Id          int    `gorm:"primaryKey;autoIncrement"`
+	UserId      int    `gorm:"not null;uniqueIndex:idx_media_daily_user_date"`
+	TrafficDate string `gorm:"type:varchar(10);not null;uniqueIndex:idx_media_daily_user_date"`
+	UsedBytes   int64  `gorm:"type:bigint;not null;default:0"`
+	UploadCount int    `gorm:"type:int;not null;default:0"`
+	UpdatedAt   int64  `gorm:"type:bigint;not null;default:0"`
+}
+
+func (legacyMediaDailyTraffic) TableName() string { return "media_daily_traffic" }
+
+// The last version of the object index recorded only the file retention deadline.
+type legacyMediaRelayObject struct {
+	Id          int    `gorm:"primaryKey;autoIncrement"`
+	UserId      int    `gorm:"not null;index:idx_media_obj_user_sha"`
+	ObjectKey   string `gorm:"type:varchar(512);not null;uniqueIndex"`
+	SHA256      string `gorm:"type:varchar(64);not null;default:'';index:idx_media_obj_user_sha"`
+	SizeBytes   int64  `gorm:"type:bigint;not null;default:0"`
+	ContentType string `gorm:"type:varchar(128);not null;default:''"`
+	FileName    string `gorm:"type:varchar(255);not null;default:''"`
+	PublicURL   string `gorm:"type:text;not null"`
+	Status      string `gorm:"type:varchar(16);not null;default:'pending';index"`
+	TrafficDate string `gorm:"type:varchar(10);not null;index"`
+	ExpiresAt   int64  `gorm:"type:bigint;not null;default:0;index"`
+	CreatedAt   int64  `gorm:"type:bigint;not null;default:0"`
+}
+
+func (legacyMediaRelayObject) TableName() string { return "media_relay_objects" }
+
+func TestMediaUploadLinksMeterOnlyReadyContentForOwner(t *testing.T) {
+	task := setupGenericTaskTest(t)
+	startMockMediaRelayOSS(t)
+	router := gin.New()
+	router.GET("/api/media/content/*object_key", DownloadMediaObject)
+	router.HEAD("/api/media/content/*object_key", DownloadMediaObject)
+	owner := router.Group("/api/user/media", func(ctx *gin.Context) { ctx.Set("id", task.UserId) })
+	owner.GET("/quota", GetMediaQuota)
+	owner.POST("/presign", PresignMediaUpload)
+	owner.POST("/complete", CompleteMediaUpload)
+	owner.POST("/abort", AbortMediaUpload)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return recorder
+	}
+	presign := `{"file_name":"sample.png","content_type":"image/png","size_bytes":4,"sha256":"` + strings.Repeat("a", 64) + `"}`
+	recorder := request(http.MethodPost, "/api/user/media/presign", presign)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Data struct {
+			ID          int    `json:"object_id"`
+			Key         string `json:"object_key"`
+			UploadURL   string `json:"upload_url"`
+			PublicURL   string `json:"public_url"`
+			SignedUntil int64  `json:"signed_until"`
+			ExpiresAt   int64  `json:"expires_at"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	object := response.Data
+	require.NotEmpty(t, object.Key)
+	pending, err := model.GetUserMediaRelayObject(task.UserId, object.ID)
+	require.NoError(t, err)
+	assert.Positive(t, pending.SignedUntil)
+	assert.Equal(t, object.SignedUntil, pending.SignedUntil)
+	assert.Less(t, pending.SignedUntil, object.ExpiresAt)
+	assert.Equal(t, service.MediaDownloadURL(object.Key), object.PublicURL)
+	assert.NotContains(t, object.PublicURL, "media-oss.magirouter.com")
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, object.PublicURL, "").Code)
+	put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, object.UploadURL, strings.NewReader("data"))
+	require.NoError(t, err)
+	put.Header.Set("Content-Type", "image/png")
+	uploaded, err := http.DefaultClient.Do(put)
+	require.NoError(t, err)
+	_ = uploaded.Body.Close()
+	require.Equal(t, http.StatusOK, uploaded.StatusCode)
+	completed := request(http.MethodPost, "/api/user/media/complete", `{"object_id":`+strconv.Itoa(object.ID)+`}`)
+	require.Equal(t, http.StatusOK, completed.Code)
+	assert.Contains(t, completed.Body.String(), object.PublicURL)
+	cancelled := request(http.MethodPost, "/api/user/media/abort", `{"object_id":`+strconv.Itoa(object.ID)+`}`)
+	assert.Contains(t, cancelled.Body.String(), `"aborted":false`)
+	assert.Equal(t, http.StatusOK, request(http.MethodHead, object.PublicURL, "").Code)
+	require.Equal(t, "data", request(http.MethodGet, object.PublicURL, "").Body.String())
+	assert.Contains(t, request(http.MethodPost, "/api/user/media/presign", presign).Body.String(), `"reused":true`)
+	quota, err := model.GetUserMediaTrafficQuota(task.UserId, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), quota.StorageUsedBytes)
+	assert.Equal(t, int64(4), quota.DownloadBytes)
+	missing := request(http.MethodPost, "/api/user/media/presign", `{"file_name":"closed.png","content_type":"image/png","size_bytes":7}`)
+	require.Equal(t, http.StatusOK, missing.Code)
+	require.NoError(t, common.Unmarshal(missing.Body.Bytes(), &response))
+	require.NoError(t, model.DB.Model(&model.MediaRelayObject{}).Where("id = ?", response.Data.ID).
+		Update("signed_until", time.Now().Add(-6*time.Minute).Unix()).Error)
+	account := request(http.MethodGet, "/api/user/media/quota", "")
+	require.Equal(t, http.StatusOK, account.Code)
+	var current struct {
+		Data model.MediaTrafficQuotaSummary `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(account.Body.Bytes(), &current))
+	assert.Equal(t, int64(4), current.Data.StorageUsedBytes)
+	assert.Positive(t, current.Data.ImageRetentionHours)
+	require.NoError(t, model.ReserveMediaDownload(task.UserId, quota.RemainingBytes, time.Now()))
+	blocked := request(http.MethodGet, object.PublicURL, "")
+	assert.Equal(t, http.StatusTooManyRequests, blocked.Code)
+	assert.Contains(t, blocked.Body.String(), "MEDIA_DAILY_DOWNLOAD_EXCEEDED")
+	require.NoError(t, model.DB.Model(&model.MediaRelayObject{}).Where("id = ?", object.ID).Update("expires_at", time.Now().Unix()).Error)
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, object.PublicURL, "").Code)
+}
+
+func TestMediaUploadReservationRecovery(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		if dialect.env != "" && os.Getenv(dialect.env) == "" {
+			continue
+		}
+		t.Run(dialect.kind, func(t *testing.T) {
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			if dialect.kind == "sqlite" {
+				connection, err := db.DB()
+				require.NoError(t, err)
+				connection.SetMaxOpenConns(1)
+			}
+			oss, _ := startMockMediaRelayOSS(t)
+			cfg := operation_setting.GetMediaRelaySettingSnapshot()
+			owner := model.User{Username: "upload-test", AffCode: "upltest1", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&owner).Error)
+			now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+			day, _ := operation_setting.MediaTrafficDayWindow(now)
+			const size = 180 * operation_setting.BytesPerMiB
+			makeObject := func() *model.MediaRelayObject {
+				key := service.BuildMediaRelayObjectKey(cfg.KeyPrefix, owner.Id, day, "", "test.png", "image/png")
+				return &model.MediaRelayObject{
+					ObjectKey: key, ContentType: "image/png", FileName: "test.png", PublicURL: service.MediaDownloadURL(key),
+					SignedUntil: now.Add(10 * time.Minute).Unix(), ExpiresAt: now.Add(24 * time.Hour).Unix(),
+				}
+			}
+			upload := func(object *model.MediaRelayObject) {
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, oss.URL+"/"+cfg.Bucket+"/"+object.ObjectKey, strings.NewReader("data"))
+				require.NoError(t, err)
+				response, err := http.DefaultClient.Do(request)
+				require.NoError(t, err)
+				_ = response.Body.Close()
+				require.Equal(t, http.StatusOK, response.StatusCode)
+			}
+			checkStorage := func(at time.Time, expected int64) {
+				quota, err := model.GetUserMediaTrafficQuota(owner.Id, at)
+				require.NoError(t, err)
+				assert.Equal(t, expected, quota.StorageUsedBytes)
+				assert.Equal(t, expected, quota.UsedBytes)
+				assert.Zero(t, quota.DownloadBytes)
+			}
+			first, late, third := makeObject(), makeObject(), makeObject()
+			_, err := model.ReserveUserMediaDailyTraffic(owner.Id, size, now, first)
+			require.NoError(t, err)
+			_, err = model.ReserveUserMediaDailyTraffic(owner.Id, size, now, late)
+			require.NoError(t, err)
+			_, err = model.ReserveUserMediaDailyTraffic(owner.Id, size, now, third)
+			require.ErrorIs(t, err, model.ErrMediaStorageExceeded)
+			service.ReconcileUserMediaUploads(t.Context(), owner.Id, now.Add(14*time.Minute))
+			checkStorage(now, 2*size)
+
+			expired := now.Add(15 * time.Minute)
+			var workers sync.WaitGroup
+			for range 2 {
+				workers.Go(func() { service.ReconcileUserMediaUploads(t.Context(), owner.Id, expired) })
+			}
+			workers.Wait()
+			checkStorage(expired, 0)
+			_, err = model.ReserveUserMediaDailyTraffic(owner.Id, size, expired, third)
+			require.NoError(t, err)
+			upload(third)
+			service.ReconcileUserMediaUploads(t.Context(), owner.Id, expired.Add(time.Hour))
+			checkStorage(expired, 4)
+			stored, err := model.GetUserMediaRelayObject(owner.Id, third.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.MediaRelayObjectStatusReady, stored.Status)
+			assert.Equal(t, third.ExpiresAt, stored.ExpiresAt)
+
+			// The PUT started before signature expiry and completed after reclamation.
+			upload(late)
+			other := makeObject()
+			limit := int64(cfg.StorageLimitMB) * operation_setting.BytesPerMiB
+			_, err = model.ReserveUserMediaDailyTraffic(owner.Id, limit-4, expired, other)
+			require.NoError(t, err)
+			_, _, err = model.CompleteVerifiedMediaUpload(owner.Id, late.Id, 4, expired)
+			require.ErrorIs(t, err, model.ErrMediaStorageExceeded)
+			checkStorage(expired, limit)
+			_, err = model.AbortUserMediaRelayObject(owner.Id, other.Id, expired)
+			require.NoError(t, err)
+			for range 2 {
+				_, _, err := model.CompleteVerifiedMediaUpload(owner.Id, late.Id, 4, expired)
+				require.NoError(t, err)
+			}
+			checkStorage(expired, 8)
+			_, err = model.AbortUserMediaRelayObject(owner.Id, first.Id, expired)
+			require.NoError(t, err)
+			_, _, err = model.CompleteVerifiedMediaUpload(owner.Id, first.Id, 4, expired)
+			require.Error(t, err, "an explicit cancellation cannot be revived")
+
+			legacy := makeObject()
+			legacy.SignedUntil = 0
+			_, err = model.ReserveUserMediaDailyTraffic(owner.Id, size, now, legacy)
+			require.NoError(t, err)
+			service.ReconcileUserMediaUploads(t.Context(), owner.Id, expired)
+			checkStorage(expired, size+8)
+			service.ReconcileUserMediaUploads(t.Context(), owner.Id, now.Add(66*time.Minute))
+			checkStorage(expired, 8)
+			offline := makeObject()
+			_, err = model.ReserveUserMediaDailyTraffic(owner.Id, size, now, offline)
+			require.NoError(t, err)
+			oss.Close()
+			service.ReconcileUserMediaUploads(t.Context(), owner.Id, expired)
+			checkStorage(expired, size+8)
+		})
+	}
+}
+
+func TestMediaUploadReservationImageRetention(t *testing.T) {
+	task := setupGenericTaskTest(t)
+	startMockMediaRelayOSS(t)
+	dir := t.TempDir()
+	t.Setenv("IMAGE_ARTIFACT_DIR", dir)
+	t.Setenv("IMAGE_ARTIFACT_TTL_HOURS", "")
+	require.NoError(t, os.WriteFile(dir+"/fixture.png", []byte("01234567890"), 0600))
+	now := time.Now()
+	require.NoError(t, service.RegisterLocalImageArtifacts(task.UserId, &service.OpenAIImageTaskResult{
+		Images: []service.OpenAIImageArtifact{{LocalFile: "fixture.png", MimeType: "image/png"}},
+	}))
+	quota, err := model.GetUserMediaTrafficQuota(task.UserId, now.Add(71*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 72, quota.ImageRetentionHours)
+	assert.Equal(t, int64(11), quota.StorageUsedBytes)
+	quota, err = model.GetUserMediaTrafficQuota(task.UserId, now.Add(73*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, quota.StorageUsedBytes)
+	t.Setenv("IMAGE_ARTIFACT_TTL_HOURS", "17")
+	quota, err = model.GetUserMediaTrafficQuota(task.UserId, now)
+	require.NoError(t, err)
+	assert.Equal(t, 17, quota.ImageRetentionHours)
+}
+
+func TestMediaLimitsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		if dialect.env != "" && os.Getenv(dialect.env) == "" {
+			continue
+		}
+		for _, mode := range []string{"fresh", "upgrade"} {
+			t.Run(dialect.kind+"/"+mode, func(t *testing.T) {
+				database := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+				if dialect.kind == "sqlite" {
+					connection, err := database.DB()
+					require.NoError(t, err)
+					connection.SetMaxOpenConns(1)
+				}
+				now := time.Date(2026, 12, 12, 15, 59, 59, 0, time.UTC)
+				day, _ := operation_setting.MediaTrafficDayWindow(now)
+				owner := model.User{Username: "owner", AffCode: "quota001", Status: common.UserStatusEnabled}
+				other := model.User{Username: "another", AffCode: "quota002", Status: common.UserStatusEnabled}
+				require.NoError(t, database.Create(&owner).Error)
+				require.NoError(t, database.Create(&other).Error)
+				const limit = 500 * operation_setting.BytesPerMiB
+				var oldUploads, oldStorage int64
+				if mode == "upgrade" {
+					require.NoError(t, database.AutoMigrate(&legacyMediaDailyTraffic{}, &legacyMediaRelayObject{}, &model.MediaTrafficOverride{}, &model.Task{}))
+					oldUploads, oldStorage = 123, 100*operation_setting.BytesPerMiB
+					require.NoError(t, database.Create(&legacyMediaRelayObject{
+						UserId: owner.Id, ObjectKey: "old-record", SizeBytes: 99, Status: model.MediaRelayObjectStatusAborted,
+						CreatedAt: now.Unix() - 20, ExpiresAt: now.Unix() + 86400, TrafficDate: day,
+					}).Error)
+					require.NoError(t, database.Create(&legacyMediaDailyTraffic{UserId: owner.Id, TrafficDate: day, UsedBytes: oldUploads, UploadCount: 2}).Error)
+					require.NoError(t, database.Create(&model.Task{UserId: owner.Id, Status: model.TaskStatusSuccess, UpdatedAt: now.Unix(), PrivateData: model.TaskPrivateData{
+						StoredArtifacts: map[string]*model.StoredTaskArtifact{
+							"video":   {ObjectKey: "previous-video", Size: oldStorage, StoredAt: now.Unix() - 86400, ExpiresAt: now.Unix() + 3600},
+							"expired": {ObjectKey: "expired-video", Size: oldStorage, StoredAt: now.Unix() - 86400, ExpiresAt: now.Unix()},
+						},
+					}}).Error)
+				}
+				for range 2 {
+					require.NoError(t, database.AutoMigrate(&model.MediaDailyTraffic{}, &model.MediaRelayObject{}, &model.MediaTrafficOverride{}, &model.Task{}))
+					require.NoError(t, model.InitializeMediaArtifactStorage(now))
+				}
+				require.True(t, database.Migrator().HasIndex(&model.MediaDailyTraffic{}, "idx_media_daily_user_date"))
+				require.True(t, database.Migrator().HasIndex(&model.MediaRelayObject{}, "idx_media_obj_user_sha"))
+				if mode == "upgrade" {
+					var oldRecord model.MediaRelayObject
+					require.NoError(t, database.Where("object_key = ?", "old-record").First(&oldRecord).Error)
+					assert.Zero(t, oldRecord.SignedUntil)
+					assert.Equal(t, now.Unix()+86400, oldRecord.ExpiresAt)
+					assert.Equal(t, int64(99), oldRecord.SizeBytes)
+					assert.Error(t, database.Create(&model.MediaRelayObject{UserId: owner.Id, ObjectKey: oldRecord.ObjectKey}).Error)
+				}
+				quota, err := model.GetUserMediaTrafficQuota(owner.Id, now)
+				require.NoError(t, err)
+				assert.Equal(t, oldUploads, quota.UsedBytes)
+				assert.Equal(t, oldStorage, quota.StorageUsedBytes)
+				assert.Zero(t, quota.DownloadBytes)
+				assert.Equal(t, limit, quota.RemainingBytes)
+				_, err = model.UpsertMediaTrafficOverride(owner.Id, 1, 0, "legacy", other.Id)
+				require.NoError(t, err)
+				var workers sync.WaitGroup
+				var uploads, downloads [2]error
+				for index := range 2 {
+					workers.Go(func() {
+						_, uploads[index] = model.ReserveUserMediaDailyTraffic(owner.Id, limit-oldStorage, now, &model.MediaRelayObject{ObjectKey: "file-" + strconv.Itoa(index)})
+						downloads[index] = model.ReserveMediaDownload(owner.Id, limit, now)
+					})
+				}
+				workers.Wait()
+				assert.ElementsMatch(t, []error{nil, model.ErrMediaStorageExceeded}, uploads[:])
+				assert.ElementsMatch(t, []error{nil, model.ErrMediaDailyTrafficExceeded}, downloads[:])
+				assert.ErrorIs(t, model.ReserveMediaDownload(owner.Id, 1, now), model.ErrMediaDailyTrafficExceeded)
+				require.NoError(t, model.RefundMediaDownload(owner.Id, 5, now))
+				require.NoError(t, model.ReserveMediaDownload(owner.Id, 5, now))
+				require.NoError(t, model.ReserveMediaDownload(other.Id, 12, now))
+				require.NoError(t, model.ReserveMediaDownload(owner.Id, limit, now.Add(time.Second)))
+				quota, err = model.ResetUserMediaDailyTraffic(owner.Id, now)
+				require.NoError(t, err)
+				assert.Equal(t, limit, quota.DownloadBytes)
+				assert.Equal(t, limit, quota.RemainingBytes)
+				assert.Equal(t, limit, quota.StorageUsedBytes)
+				require.NoError(t, model.ReserveMediaDownload(owner.Id, 9, now))
+				require.NoError(t, model.RefundMediaDownload(owner.Id, 6, now))
+				report, err := model.GetAdminMediaTrafficAnalytics(2, "", now)
+				require.NoError(t, err)
+				assert.Equal(t, limit+15, report.Summary.RangeDownloadBytes)
+				assert.Equal(t, limit+15, report.DailyTrend[1].DownloadBytes)
+				assert.InDelta(t, float64(oldStorage)/(1<<30)/30, report.Summary.RangeStorageGiBMonths, 1e-10)
+				require.Len(t, report.TopUsers, 2)
+				assert.Equal(t, int64(3), report.TopUsers[0].TodayDownloadBytes)
+				assert.Equal(t, limit, report.TopUsers[0].StorageUsedBytes)
+				local := []model.MediaRelayObject{{FileName: "temporary.png", SizeBytes: 1, ExpiresAt: now.Unix() + 3600}}
+				assert.ErrorIs(t, model.RegisterLocalMediaStorage(owner.Id, local, now), model.ErrMediaStorageExceeded)
+				require.NoError(t, model.RegisterLocalMediaStorage(other.Id, local, now))
+				require.NoError(t, model.ReleaseLocalMediaStorage(other.Id, "temporary.png", now))
+				quota, err = model.GetUserMediaTrafficQuota(other.Id, now)
+				require.NoError(t, err)
+				assert.Zero(t, quota.StorageUsedBytes)
+				assert.Error(t, database.Create(&model.MediaDailyTraffic{UserId: owner.Id, TrafficDate: day}).Error)
+			})
+		}
+	}
+}
 
 func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -29,11 +374,13 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 	}
 	common.OptionMapRWMutex.Unlock()
 	previousProfitCfg := operation_setting.GetProfitAnalyticsSettingSnapshot()
+	previousMediaCfg := operation_setting.GetMediaRelaySettingSnapshot()
 	t.Cleanup(func() {
 		if optionMap, err := previousProfitCfg.ToOptionMap(); err == nil && model.DB != nil {
 			_ = model.UpdateOptionsBulk(optionMap)
 		}
 		common.OptionMapRWMutex.Lock()
+		*operation_setting.GetMediaRelaySetting() = previousMediaCfg
 		common.OptionMap = previousOptionMap
 		common.OptionMapRWMutex.Unlock()
 	})
@@ -75,6 +422,7 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 	router.GET("/api/data/media_traffic/overrides", middleware.AdminAuth(), ListAdminMediaTrafficOverrides)
 	router.GET("/api/option/profit_analytics", middleware.RootAuth(), GetProfitAnalyticsSettings)
 	router.PUT("/api/option/profit_analytics", middleware.RootAuth(), UpdateProfitAnalyticsSettings)
+	router.PUT("/api/option/media_relay", middleware.RootAuth(), UpdateMediaRelayConfig)
 
 	for _, tc := range []struct {
 		name, method, path, credential, body string
@@ -87,6 +435,10 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 		{"media traffic admin session", http.MethodGet, "/api/data/media_traffic", adminSession, "", http.StatusOK},
 		{"media objects admin session", http.MethodGet, "/api/data/media_traffic/objects", adminSession, "", http.StatusOK},
 		{"media overrides admin session", http.MethodGet, "/api/data/media_traffic/overrides", adminSession, "", http.StatusOK},
+		{"media settings non-root admin", http.MethodPut, "/api/option/media_relay", adminSession, `{}`, http.StatusForbidden},
+		{"media settings zero storage", http.MethodPut, "/api/option/media_relay", rootSession, `{"storage_limit_mb":0}`, http.StatusBadRequest},
+		{"media settings negative price", http.MethodPut, "/api/option/media_relay", rootSession, `{"download_price_usd_per_gib":-1}`, http.StatusBadRequest},
+		{"media settings save", http.MethodPut, "/api/option/media_relay", rootSession, `{"storage_limit_mb":750,"daily_download_limit_mb":300,"download_bonuses_enabled":true,"storage_price_usd_per_gib_month":0.02,"download_price_usd_per_gib":0.075,"temp_global_bonus_mb":20}`, http.StatusOK},
 		{"profit settings non-root admin", http.MethodGet, "/api/option/profit_analytics", adminSession, "", http.StatusForbidden},
 		{"profit settings root option:read PAT", http.MethodGet, "/api/option/profit_analytics", optReader, "", http.StatusOK},
 		{"profit settings write with read PAT", http.MethodPut, "/api/option/profit_analytics", optReader, `{"default_cost_ratio":0.4}`, http.StatusForbidden},
@@ -104,6 +456,14 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 			require.Equal(t, tc.status, resp.Code, resp.Body.String())
 		})
 	}
+	quota, err := model.GetUserMediaTrafficQuota(normalUser.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 750*operation_setting.BytesPerMiB, quota.StorageLimitBytes)
+	assert.Equal(t, 320*operation_setting.BytesPerMiB, quota.EffectiveDailyBytes)
+	report, err := model.GetAdminMediaTrafficAnalytics(1, "", time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 0.02, report.Config.StoragePriceUSDPerGiBMonth)
+	assert.Equal(t, 0.075, report.Config.DownloadPriceUSDPerGiB)
 }
 
 func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
@@ -555,7 +915,10 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 20*operation_setting.BytesPerMiB, mediaResp.Data.Summary.ActiveObjectsBytes)
 			assert.Equal(t, int64(2), mediaResp.Data.Summary.ReadyObjectsCount)
 			assert.Equal(t, int64(1), mediaResp.Data.Summary.AbortedObjectsCount)
-			assert.Equal(t, 1, mediaResp.Data.Summary.ActiveOverridesCount)
+			assert.Equal(t, 0, mediaResp.Data.Summary.ActiveOverridesCount)
+			assert.Zero(t, mediaResp.Data.Summary.RangeDownloadBytes)
+			assert.Equal(t, 500, mediaResp.Data.Config.StorageLimitMB)
+			assert.Equal(t, 500, mediaResp.Data.Config.DailyDownloadLimitMB)
 			assert.Len(t, mediaResp.Data.DailyTrend, 7)
 			assert.Len(t, mediaResp.Data.TopUsers, 2)
 			assert.Equal(t, "alice", mediaResp.Data.TopUsers[0].Username)

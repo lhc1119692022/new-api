@@ -1,6 +1,5 @@
 import type { TFunction } from 'i18next'
 import {
-  ChartColumn,
   CreditCard,
   FlaskConical,
   MessagesSquare,
@@ -51,8 +50,31 @@ export function buildConsoleNavigation(
           url: signedIn ? '/dashboard/overview' : '/',
           icon: signedIn ? sidebarIcons.console : sidebarIcons.home,
         },
+        ...(signedIn
+          ? [
+              entry(
+                'model-analytics',
+                t('Model Call Analytics'),
+                '/model-analytics',
+                { activeUrls: ['/dashboard/flow', '/dashboard/users'] }
+              ),
+            ]
+          : []),
         ...(admin
-          ? [entry('site-overview', t('Site Overview'), '/site-overview')]
+          ? [
+              entry('site-overview', t('Site Overview'), '/site-overview'),
+              entry(
+                'admin-upstream-balance',
+                t('Upstream Balance'),
+                '/upstream-balance'
+              ),
+              entry('admin-profit', t('Profit Analysis'), '/profit-analytics'),
+              entry(
+                'admin-media-traffic',
+                t('Storage & Traffic'),
+                '/media-traffic'
+              ),
+            ]
           : []),
         entry('models', t('Model Square'), '/pricing'),
       ],
@@ -127,12 +149,17 @@ export function buildConsoleNavigation(
             id: 'admin',
             title: t('Admin', { context: 'sidebar' }),
             items: [
+              ...(role === ROLE.SUPER_ADMIN
+                ? [
+                    entry(
+                      'admin-group-pricing',
+                      t('Group Pricing'),
+                      '/group-pricing',
+                      { configUrls: [] }
+                    ),
+                  ]
+                : []),
               entry('admin-channels', t('Channel management'), '/channels'),
-              entry(
-                'admin-upstream-balance',
-                t('Upstream Balance'),
-                '/upstream-balance'
-              ),
               entry('admin-users', t('Users & billing'), '/users'),
               entry(
                 'admin-models-sort',
@@ -144,12 +171,6 @@ export function buildConsoleNavigation(
                 'admin-ops',
                 t('Models & operations'),
                 '/models/deployments'
-              ),
-              entry('admin-profit', t('Profit Analysis'), '/profit-analytics'),
-              entry(
-                'admin-media-traffic',
-                t('Media Traffic'),
-                '/media-traffic'
               ),
               ...(root
                 ? [
@@ -174,11 +195,6 @@ export function buildConsoleNavigation(
             id: 'more',
             title: t('More tools'),
             items: [
-              {
-                title: t('Dashboard'),
-                url: '/dashboard/models',
-                icon: ChartColumn,
-              },
               {
                 title: t('Chat'),
                 type: 'chat-presets' as const,

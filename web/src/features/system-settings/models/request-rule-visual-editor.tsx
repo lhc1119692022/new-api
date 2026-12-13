@@ -421,7 +421,7 @@ function RequestRuleCard(props: {
       open={open}
       onOpenChange={setOpen}
       render={<section role='group' aria-label={title} />}
-      className='bg-background min-w-0 overflow-hidden rounded-xl border data-open:border-blue-300 dark:data-open:border-blue-800'
+      className='bg-background data-open:border-info/60 min-w-0 overflow-hidden rounded-(--rounded-card-sm) border'
     >
       <div className='flex items-start gap-1 p-3'>
         <CollapsibleTrigger
@@ -612,9 +612,7 @@ function RequestRuleCard(props: {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() =>
-                handleAddCondition(createEditableParamCondition())
-              }
+              onClick={() => handleAddCondition(createEditableParamCondition())}
             >
               <Plus aria-hidden='true' className='size-3.5' />
               {t('Add condition')}

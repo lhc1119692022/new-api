@@ -1,11 +1,12 @@
 package controller
 
 import (
-	"encoding/json"
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -25,22 +26,43 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 	gin.SetMode(gin.TestMode)
 	require.NoError(t, i18n.Init())
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	for _, dialect := range []struct {
+		name   string
+		env    string
+		dbType common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "TEST_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "TEST_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(dialect.name, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db, _ := newAuditTestDatabase(t, dialect.name, dsn)
+			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+			common.SetDatabaseTypes(dialect.dbType, dialect.dbType)
+			t.Cleanup(func() { common.SetDatabaseTypes(previousMain, previousLog) })
+			testVerifiedRegistration(t, db)
+		})
+	}
+}
+
+func testVerifiedRegistration(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}, &model.Option{}))
 
 	previousDB := model.DB
 	previousRedis := common.RedisEnabled
 	previousRegister := common.RegisterEnabled
 	previousPasswordRegister := common.PasswordRegisterEnabled
-	previousEmailVerify := common.EmailVerificationEnabled
 	previousDomainRestrict := common.EmailDomainRestrictionEnabled
 	previousDefaultToken := constant.GenerateDefaultToken
 	model.DB = db
 	common.RedisEnabled = false
 	common.RegisterEnabled = true
 	common.PasswordRegisterEnabled = true
-	common.EmailVerificationEnabled = true
 	common.EmailDomainRestrictionEnabled = false
 	constant.GenerateDefaultToken = false
 	email := "123456789@qq.com"
@@ -50,7 +72,6 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 		common.RedisEnabled = previousRedis
 		common.RegisterEnabled = previousRegister
 		common.PasswordRegisterEnabled = previousPasswordRegister
-		common.EmailVerificationEnabled = previousEmailVerify
 		common.EmailDomainRestrictionEnabled = previousDomainRestrict
 		constant.GenerateDefaultToken = previousDefaultToken
 	})
@@ -70,7 +91,7 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 		}
 		rawBody, readErr := io.ReadAll(request.Body)
 		require.NoError(t, readErr)
-		require.NoError(t, json.Unmarshal(rawBody, &payload))
+		require.NoError(t, common.Unmarshal(rawBody, &payload))
 		capturedSubject = payload.Subject
 		capturedHTML = payload.HTML
 		return &http.Response{
@@ -79,6 +100,14 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 			Body:       io.NopCloser(strings.NewReader(`{"id":"email-1"}`)),
 		}, nil
 	})
+
+	require.Error(t, model.UpdateOption("EmailVerificationEnabled", "false"))
+	foreignRecorder := httptest.NewRecorder()
+	foreignContext, _ := gin.CreateTestContext(foreignRecorder)
+	foreignContext.Request = httptest.NewRequest(http.MethodGet, "/api/verification?email=test@example.com", nil)
+	SendEmailVerification(foreignContext)
+	assert.Contains(t, foreignRecorder.Body.String(), `"success":false`)
+	assert.Empty(t, capturedSubject)
 
 	sendRecorder := httptest.NewRecorder()
 	sendContext, _ := gin.CreateTestContext(sendRecorder)
@@ -97,13 +126,38 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 	assert.Contains(t, capturedHTML, "#FA4028")
 	assert.Contains(t, capturedHTML, "#FFF4F2")
 
-	wrongBody := `{"username":"qqtester","password":"Password123!","email":"` + email + `","verification_code":"abcdef"}`
-	wrongRecorder := httptest.NewRecorder()
-	wrongContext, _ := gin.CreateTestContext(wrongRecorder)
-	wrongContext.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(wrongBody))
-	wrongContext.Request.Header.Set("Content-Type", "application/json")
-	Register(wrongContext)
-	assert.Contains(t, wrongRecorder.Body.String(), `"success":false`)
+	const foreignAddress = "test@example.com"
+	common.RegisterVerificationCodeWithKey(foreignAddress, sentCode, common.EmailVerificationPurpose)
+	t.Cleanup(func() { common.DeleteKey(foreignAddress, common.EmailVerificationPurpose) })
+	for _, test := range []struct {
+		name    string
+		address string
+		code    string
+	}{
+		{"missing code", email, ""},
+		{"wrong code", email, "abcdef"},
+		{"missing email", "", sentCode},
+		{"different mailbox", "87654321@qq.com", sentCode},
+		{"non-QQ mailbox", foreignAddress, sentCode},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload, err := common.Marshal(map[string]string{
+				"username":          "unverified",
+				"password":          "RegisterFixture1!",
+				"email":             test.address,
+				"verification_code": test.code,
+			})
+			require.NoError(t, err)
+			recorder := httptest.NewRecorder()
+			context, _ := gin.CreateTestContext(recorder)
+			context.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", bytes.NewReader(payload))
+			Register(context)
+			assert.Contains(t, recorder.Body.String(), `"success":false`)
+			var count int64
+			require.NoError(t, db.Model(&model.User{}).Count(&count).Error)
+			assert.Zero(t, count)
+		})
+	}
 
 	validBody := `{"username":"qqtester","password":"Password123!","email":"` + email + `","verification_code":" ` + sentCode + ` "}`
 	validRecorder := httptest.NewRecorder()
@@ -115,6 +169,15 @@ func TestSendEmailVerificationGeneratesSixDigitNumericCodeAndRegisterConsumesIt(
 	assert.Contains(t, validRecorder.Body.String(), `"success":true`)
 
 	assert.False(t, common.VerifyCodeWithKey(email, sentCode, common.EmailVerificationPurpose), "registration must consume verification code")
+	var registered model.User
+	require.NoError(t, db.Where("username = ?", "qqtester").First(&registered).Error)
+	assert.Equal(t, email, registered.Email)
+
+	replay := httptest.NewRecorder()
+	replayContext, _ := gin.CreateTestContext(replay)
+	replayContext.Request = httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(validBody))
+	Register(replayContext)
+	assert.Contains(t, replay.Body.String(), "Verification code is incorrect or has expired")
 }
 
 func TestSendEmailVerificationDoesNotRegisterCodeOnDeliveryFailure(t *testing.T) {
@@ -149,7 +212,7 @@ func TestSendEmailVerificationDoesNotRegisterCodeOnDeliveryFailure(t *testing.T)
 		}
 		rawBody, readErr := io.ReadAll(request.Body)
 		require.NoError(t, readErr)
-		require.NoError(t, json.Unmarshal(rawBody, &payload))
+		require.NoError(t, common.Unmarshal(rawBody, &payload))
 		if matches := regexp.MustCompile(`<strong>([^<]+)</strong>`).FindStringSubmatch(payload.HTML); len(matches) == 2 {
 			attemptedCode = matches[1]
 		}

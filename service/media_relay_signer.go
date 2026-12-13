@@ -61,7 +61,7 @@ func BuildMediaRelayObjectKey(prefix string, userId int, dateKey string, sha256H
 		hashPart = randomMediaHex(8)
 	}
 	ext := resolveMediaExtension(fileName, contentType)
-	randPart := randomMediaHex(4)
+	randPart := randomMediaHex(16)
 	return fmt.Sprintf("%s/u%d/%s/%s-%s%s", cleanPrefix, userId, dayCompact, hashPart, randPart, ext)
 }
 
@@ -79,7 +79,7 @@ func BuildTaskArtifactObjectKey(prefix, dateKey, taskID, artifactKey, contentTyp
 	taskStem := sanitizeTaskArtifactSegment(taskID, "task", 64)
 	keyStem := sanitizeTaskArtifactSegment(artifactKey, "artifact", 48)
 	ext := resolveMediaExtension("", contentType)
-	randPart := randomMediaHex(6)
+	randPart := randomMediaHex(16)
 	return fmt.Sprintf("%s/task-artifacts/%s/%s-%s/%s%s", cleanPrefix, dayCompact, taskStem, randPart, keyStem, ext)
 }
 
@@ -288,9 +288,8 @@ func ExtractMediaRelayObjectKeyFromPublicURL(cfg operation_setting.MediaRelaySet
 		return strings.TrimLeft(unescapedPath, "/"), true
 	}
 
-	var candidateKey string
-	var matched bool
-	if normalized.PublicBaseURL != "" {
+	candidateKey, matched := matchPrefix(MediaDownloadURL(""))
+	if !matched && normalized.PublicBaseURL != "" {
 		candidateKey, matched = matchPrefix(normalized.PublicBaseURL)
 	}
 	if !matched {

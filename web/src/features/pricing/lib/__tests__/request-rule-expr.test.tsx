@@ -138,7 +138,9 @@ describe('request rule OR, multi-value, and != parsing', () => {
       '((param("size") == "8K" || param("size") == "8k") && param("quality") != "draft" && param("quality") != "low" && header("x-priority") == "1" ? 2 : 1) * ((param("mode") != nil && has(param("mode"), "ultra")) || (param("steps") != nil && param("steps") > 50) || header("x-beta") != "" ? 1.5 : 1)'
     )
 
-    const compiled = compileBillingExpression(`tier("base", fixed(0.1)) * ${expr}`)
+    const compiled = compileBillingExpression(
+      `tier("base", fixed(0.1)) * ${expr}`
+    )
     assert(compiled.status === 'ready')
 
     const parsed = tryParseRequestRuleExpr(expr)

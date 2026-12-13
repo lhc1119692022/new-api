@@ -26,6 +26,19 @@ export const MAX_STORED_MESSAGES_BYTES = 1024 * 1024
 export const MAX_LOADED_MESSAGES_CHARS = 120_000
 export const MAX_LOADED_MESSAGE_CHARS = 40_000
 
+export const pendingImageTaskSchema = z.object({
+  taskId: z.string().min(1),
+  outputFormat: z.string(),
+  requestedPixelSize: z.string().optional(),
+  requestedLabel: z.string(),
+})
+
+export const pendingImageSessionSchema = z.tuple([
+  z.literal('image'),
+  z.number().int().positive(),
+  z.string().min(1),
+])
+
 export const parameterEnabledSchema = z.object({
   temperature: z.boolean(),
   top_p: z.boolean(),

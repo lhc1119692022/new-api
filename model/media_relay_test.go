@@ -57,8 +57,8 @@ func TestMediaRelayDailyTrafficReserveAbortAndOverrides(t *testing.T) {
 
 	quota, err := GetUserMediaTrafficQuota(user.Id, now)
 	require.NoError(t, err)
-	assert.True(t, quota.Unlimited)
-	assert.Equal(t, int64(0), quota.EffectiveDailyBytes)
+	assert.False(t, quota.Unlimited)
+	assert.Equal(t, 500*operation_setting.BytesPerMiB, quota.EffectiveDailyBytes)
 
 	// Reserve 180 MB
 	obj1 := &MediaRelayObject{
@@ -71,14 +71,15 @@ func TestMediaRelayDailyTrafficReserveAbortAndOverrides(t *testing.T) {
 	}
 	q1, err := ReserveUserMediaDailyTraffic(user.Id, 180*operation_setting.BytesPerMiB, now, obj1)
 	require.NoError(t, err)
-	assert.True(t, q1.Unlimited)
+	assert.Equal(t, quota.EffectiveDailyBytes, q1.RemainingBytes)
 	assert.Equal(t, int64(180)*operation_setting.BytesPerMiB, q1.UsedBytes)
 
-	// Attempting another 150 MB succeeds even past the legacy daily cap because traffic limits are removed
 	obj2 := &MediaRelayObject{ObjectKey: "magicanva/media/u1/obj2.mp4", PublicURL: "https://media-hk.magirouter.com/obj2.mp4"}
 	q2, err := ReserveUserMediaDailyTraffic(user.Id, 150*operation_setting.BytesPerMiB, now, obj2)
 	require.NoError(t, err)
 	assert.Equal(t, int64(330)*operation_setting.BytesPerMiB, q2.UsedBytes)
+	_, err = ReserveUserMediaDailyTraffic(user.Id, 170*operation_setting.BytesPerMiB+1, now, &MediaRelayObject{ObjectKey: "one-byte-too-many"})
+	require.Error(t, err)
 
 	// Aborting pending obj2 refunds 150 MB
 	q3, err := AbortUserMediaRelayObject(user.Id, obj2.Id, now)
@@ -92,4 +93,10 @@ func TestMediaRelayDailyTrafficReserveAbortAndOverrides(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, reused)
 	assert.Equal(t, obj1.PublicURL, reused.PublicURL)
+	_, err = ReserveUserMediaDailyTraffic(user.Id, 320*operation_setting.BytesPerMiB, now.Add(24*time.Hour), &MediaRelayObject{ObjectKey: "exact-limit"})
+	require.NoError(t, err)
+	_, err = ReserveUserMediaDailyTraffic(user.Id, 1, now.Add(24*time.Hour), &MediaRelayObject{ObjectKey: "over-limit"})
+	require.Error(t, err)
+	_, err = ReserveUserMediaDailyTraffic(user.Id, 1, now.Add(72*time.Hour), &MediaRelayObject{ObjectKey: "after-expiry"})
+	require.NoError(t, err)
 }

@@ -1,9 +1,10 @@
 package operation_setting
 
 import (
-	"encoding/json"
 	"maps"
+	"math"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -16,23 +17,34 @@ const (
 	MediaRelayProviderAliyunOSS = "aliyun-oss"
 	MediaRelayProviderS3        = "s3"
 
-	DefaultMediaRelayProvider        = MediaRelayProviderAliyunOSS
-	DefaultMediaRelayEndpoint        = "https://oss-cn-hongkong.aliyuncs.com"
-	DefaultMediaRelayRegion          = "oss-cn-hongkong"
-	DefaultMediaRelayKeyPrefix       = "magicanva/media"
-	DefaultMediaRelayPresignTTL      = 600
-	DefaultMediaRelayRetentionDays   = 1
-	DefaultMediaRelayMaxFileSizeMB   = 200
-	DefaultMediaRelayDailyTrafficMB  = 500
-	MaxMediaRelayPresignTTL          = 3600
-	MinMediaRelayPresignTTL          = 60
-	MaxMediaRelayRetentionDays       = 365
-	MaxMediaRelayFileSizeMB          = 2048
-	MaxMediaRelayDailyTrafficMB      = 1024 * 1024
-	BytesPerMiB                      = int64(1024 * 1024)
+	DefaultMediaRelayProvider       = MediaRelayProviderAliyunOSS
+	DefaultMediaRelayEndpoint       = "https://oss-cn-hongkong.aliyuncs.com"
+	DefaultMediaRelayRegion         = "oss-cn-hongkong"
+	DefaultMediaRelayKeyPrefix      = "magicanva/media"
+	DefaultMediaRelayPresignTTL     = 600
+	DefaultMediaRelayRetentionDays  = 1
+	DefaultMediaRelayMaxFileSizeMB  = 200
+	DefaultMediaRelayDailyTrafficMB = 500
+	DefaultMediaStorageLimitMB      = 500
+	DefaultMediaDownloadLimitMB     = 500
+	MaxMediaRelayPresignTTL         = 3600
+	MinMediaRelayPresignTTL         = 60
+	MaxMediaRelayRetentionDays      = 365
+	MaxMediaRelayFileSizeMB         = 2048
+	MaxMediaRelayDailyTrafficMB     = 1024 * 1024
+	BytesPerMiB                     = int64(1024 * 1024)
 )
 
 var mediaRelayTrafficLocation = loadMediaRelayLocation()
+
+// ImageArtifactRetentionHours is shared by local image cleanup, capacity accounting and the quota UI.
+func ImageArtifactRetentionHours() int {
+	hours, err := strconv.Atoi(strings.TrimSpace(os.Getenv("IMAGE_ARTIFACT_TTL_HOURS")))
+	if err != nil || hours <= 0 || int64(hours) > math.MaxInt64/int64(time.Hour) {
+		return 72
+	}
+	return hours
+}
 
 func loadMediaRelayLocation() *time.Location {
 	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil && loc != nil {
@@ -43,24 +55,29 @@ func loadMediaRelayLocation() *time.Location {
 
 // MediaRelaySetting 画布云端媒体中转（默认阿里云中国站·中国香港 OSS）与每日流量配额配置
 type MediaRelaySetting struct {
-	Enabled               bool           `json:"enabled"`
-	Provider              string         `json:"provider"`
-	Endpoint              string         `json:"endpoint"`
-	Region                string         `json:"region"`
-	Bucket                string         `json:"bucket"`
-	PublicBaseURL         string         `json:"public_base_url"`
-	KeyPrefix             string         `json:"key_prefix"`
-	AccessKeyId           string         `json:"access_key_id"`
-	AccessKeySecret       string         `json:"access_key_secret"`
-	ForcePathStyle        bool           `json:"force_path_style"`
-	PresignTTLSeconds     int            `json:"presign_ttl_seconds"`
-	RetentionDays         int            `json:"retention_days"`
-	MaxFileSizeMB         int            `json:"max_file_size_mb"`
-	DefaultDailyTrafficMB int            `json:"default_daily_traffic_mb"`
-	GroupDailyBonusMB     map[string]int `json:"group_daily_bonus_mb"`
-	TempGlobalBonusMB     int            `json:"temp_global_bonus_mb"`
-	TempGlobalExpiresAt   int64          `json:"temp_global_expires_at"`
-	TempGlobalNote        string         `json:"temp_global_note"`
+	Enabled                    bool           `json:"enabled"`
+	Provider                   string         `json:"provider"`
+	Endpoint                   string         `json:"endpoint"`
+	Region                     string         `json:"region"`
+	Bucket                     string         `json:"bucket"`
+	PublicBaseURL              string         `json:"public_base_url"`
+	KeyPrefix                  string         `json:"key_prefix"`
+	AccessKeyId                string         `json:"access_key_id"`
+	AccessKeySecret            string         `json:"access_key_secret"`
+	ForcePathStyle             bool           `json:"force_path_style"`
+	PresignTTLSeconds          int            `json:"presign_ttl_seconds"`
+	RetentionDays              int            `json:"retention_days"`
+	MaxFileSizeMB              int            `json:"max_file_size_mb"`
+	StorageLimitMB             int            `json:"storage_limit_mb"`
+	DailyDownloadLimitMB       int            `json:"daily_download_limit_mb"`
+	DownloadBonusesEnabled     bool           `json:"download_bonuses_enabled"`
+	StoragePriceUSDPerGiBMonth float64        `json:"storage_price_usd_per_gib_month"`
+	DownloadPriceUSDPerGiB     float64        `json:"download_price_usd_per_gib"`
+	DefaultDailyTrafficMB      int            `json:"default_daily_traffic_mb"`
+	GroupDailyBonusMB          map[string]int `json:"group_daily_bonus_mb"`
+	TempGlobalBonusMB          int            `json:"temp_global_bonus_mb"`
+	TempGlobalExpiresAt        int64          `json:"temp_global_expires_at"`
+	TempGlobalNote             string         `json:"temp_global_note"`
 }
 
 var mediaRelaySetting = MediaRelaySetting{
@@ -77,6 +94,8 @@ var mediaRelaySetting = MediaRelaySetting{
 	PresignTTLSeconds:     DefaultMediaRelayPresignTTL,
 	RetentionDays:         DefaultMediaRelayRetentionDays,
 	MaxFileSizeMB:         DefaultMediaRelayMaxFileSizeMB,
+	StorageLimitMB:        DefaultMediaStorageLimitMB,
+	DailyDownloadLimitMB:  DefaultMediaDownloadLimitMB,
 	DefaultDailyTrafficMB: DefaultMediaRelayDailyTrafficMB,
 	GroupDailyBonusMB:     map[string]int{},
 	TempGlobalBonusMB:     0,
@@ -140,6 +159,12 @@ func (s MediaRelaySetting) Normalized() MediaRelaySetting {
 	if out.MaxFileSizeMB <= 0 {
 		out.MaxFileSizeMB = DefaultMediaRelayMaxFileSizeMB
 	}
+	if out.StorageLimitMB == 0 {
+		out.StorageLimitMB = DefaultMediaStorageLimitMB
+	}
+	if out.DailyDownloadLimitMB == 0 {
+		out.DailyDownloadLimitMB = DefaultMediaDownloadLimitMB
+	}
 	if out.DefaultDailyTrafficMB < 0 {
 		out.DefaultDailyTrafficMB = DefaultMediaRelayDailyTrafficMB
 	}
@@ -177,6 +202,14 @@ func (s MediaRelaySetting) Validate() error {
 	}
 	if cfg.MaxFileSizeMB < 1 || cfg.MaxFileSizeMB > MaxMediaRelayFileSizeMB {
 		return common.NewMessage("Max file size must be between 1 and 2048 MB")
+	}
+	if cfg.StorageLimitMB < 1 || cfg.StorageLimitMB > MaxMediaRelayDailyTrafficMB || cfg.DailyDownloadLimitMB < 1 || cfg.DailyDownloadLimitMB > MaxMediaRelayDailyTrafficMB {
+		return common.NewMessage("Storage and download limits must be between 1 and 1048576 MiB")
+	}
+	for _, price := range []float64{cfg.StoragePriceUSDPerGiBMonth, cfg.DownloadPriceUSDPerGiB} {
+		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > 1000000 {
+			return common.NewMessage("Invalid storage or download price")
+		}
 	}
 	if cfg.DefaultDailyTrafficMB < 0 || cfg.DefaultDailyTrafficMB > MaxMediaRelayDailyTrafficMB {
 		return common.NewMessage("Default daily traffic must be between 0 and 1048576 MB")
@@ -283,29 +316,34 @@ func (s MediaRelaySetting) GroupBonusBytes(group string) int64 {
 // ToOptionMap 将配置转换为持久化到 options 表的键值对
 func (s MediaRelaySetting) ToOptionMap() (map[string]string, error) {
 	cfg := s.Normalized()
-	groupBytes, err := json.Marshal(cfg.GroupDailyBonusMB)
+	groupBytes, err := common.Marshal(cfg.GroupDailyBonusMB)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]string{
-		"media_relay_setting.enabled":                  strconv.FormatBool(cfg.Enabled),
-		"media_relay_setting.provider":                 cfg.Provider,
-		"media_relay_setting.endpoint":                 cfg.Endpoint,
-		"media_relay_setting.region":                   cfg.Region,
-		"media_relay_setting.bucket":                   cfg.Bucket,
-		"media_relay_setting.public_base_url":          cfg.PublicBaseURL,
-		"media_relay_setting.key_prefix":               cfg.KeyPrefix,
-		"media_relay_setting.access_key_id":            cfg.AccessKeyId,
-		"media_relay_setting.access_key_secret":        cfg.AccessKeySecret,
-		"media_relay_setting.force_path_style":         strconv.FormatBool(cfg.ForcePathStyle),
-		"media_relay_setting.presign_ttl_seconds":      strconv.Itoa(cfg.PresignTTLSeconds),
-		"media_relay_setting.retention_days":           strconv.Itoa(cfg.RetentionDays),
-		"media_relay_setting.max_file_size_mb":         strconv.Itoa(cfg.MaxFileSizeMB),
-		"media_relay_setting.default_daily_traffic_mb": strconv.Itoa(cfg.DefaultDailyTrafficMB),
-		"media_relay_setting.group_daily_bonus_mb":     string(groupBytes),
-		"media_relay_setting.temp_global_bonus_mb":     strconv.Itoa(cfg.TempGlobalBonusMB),
-		"media_relay_setting.temp_global_expires_at":   strconv.FormatInt(cfg.TempGlobalExpiresAt, 10),
-		"media_relay_setting.temp_global_note":         cfg.TempGlobalNote,
+		"media_relay_setting.enabled":                         strconv.FormatBool(cfg.Enabled),
+		"media_relay_setting.provider":                        cfg.Provider,
+		"media_relay_setting.endpoint":                        cfg.Endpoint,
+		"media_relay_setting.region":                          cfg.Region,
+		"media_relay_setting.bucket":                          cfg.Bucket,
+		"media_relay_setting.public_base_url":                 cfg.PublicBaseURL,
+		"media_relay_setting.key_prefix":                      cfg.KeyPrefix,
+		"media_relay_setting.access_key_id":                   cfg.AccessKeyId,
+		"media_relay_setting.access_key_secret":               cfg.AccessKeySecret,
+		"media_relay_setting.force_path_style":                strconv.FormatBool(cfg.ForcePathStyle),
+		"media_relay_setting.presign_ttl_seconds":             strconv.Itoa(cfg.PresignTTLSeconds),
+		"media_relay_setting.retention_days":                  strconv.Itoa(cfg.RetentionDays),
+		"media_relay_setting.max_file_size_mb":                strconv.Itoa(cfg.MaxFileSizeMB),
+		"media_relay_setting.storage_limit_mb":                strconv.Itoa(cfg.StorageLimitMB),
+		"media_relay_setting.daily_download_limit_mb":         strconv.Itoa(cfg.DailyDownloadLimitMB),
+		"media_relay_setting.download_bonuses_enabled":        strconv.FormatBool(cfg.DownloadBonusesEnabled),
+		"media_relay_setting.storage_price_usd_per_gib_month": strconv.FormatFloat(cfg.StoragePriceUSDPerGiBMonth, 'f', -1, 64),
+		"media_relay_setting.download_price_usd_per_gib":      strconv.FormatFloat(cfg.DownloadPriceUSDPerGiB, 'f', -1, 64),
+		"media_relay_setting.default_daily_traffic_mb":        strconv.Itoa(cfg.DefaultDailyTrafficMB),
+		"media_relay_setting.group_daily_bonus_mb":            string(groupBytes),
+		"media_relay_setting.temp_global_bonus_mb":            strconv.Itoa(cfg.TempGlobalBonusMB),
+		"media_relay_setting.temp_global_expires_at":          strconv.FormatInt(cfg.TempGlobalExpiresAt, 10),
+		"media_relay_setting.temp_global_note":                cfg.TempGlobalNote,
 	}, nil
 }
 

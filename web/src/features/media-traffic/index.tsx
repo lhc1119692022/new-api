@@ -3,11 +3,10 @@ import { Link } from '@tanstack/react-router'
 import {
   Cloud,
   Database,
-  Gauge,
+  DownloadCloud,
   HardDrive,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Settings2,
   Trash2,
@@ -23,7 +22,7 @@ import { ErrorState } from '@/components/error-state'
 import { GroupBadge } from '@/components/group-badge'
 import { SectionPageLayout } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -33,6 +32,7 @@ import {
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { Progress } from '@/components/ui/progress'
 import {
   Table,
   TableBody,
@@ -49,9 +49,10 @@ import {
   upsertMediaTrafficOverride,
 } from '@/features/system-settings/media-relay/api'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatBinaryBytes as formatBytes, formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -59,6 +60,7 @@ import {
   listAdminMediaTrafficObjects,
   listAdminMediaTrafficOverrides,
 } from './api'
+import { MediaCostSummary } from './components/media-cost-summary'
 import {
   MediaOverrideDialog,
   type MediaOverrideTarget,
@@ -68,19 +70,6 @@ import { MediaTrafficTrendChart } from './components/media-traffic-trend-chart'
 const RANGE_OPTIONS = [7, 14, 30, 90] as const
 const BYTES_PER_MIB = 1024 * 1024
 const PAGE_SIZE = 20
-
-function formatBytes(bytes: number, locale: string | undefined): string {
-  if (!bytes || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let val = bytes
-  let idx = 0
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024
-    idx++
-  }
-  const digits = idx <= 1 ? 0 : 2
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(val)} ${units[idx]}`
-}
 
 function formatDateTime(
   unixSeconds: number,
@@ -96,9 +85,9 @@ function formatDateTime(
 }
 
 function quotaBarClass(percent: number): string {
-  if (percent >= 100) return 'bg-destructive'
-  if (percent >= 80) return 'bg-amber-500'
-  return 'bg-sky-500'
+  if (percent >= 100) return '[&_[data-slot=progress-indicator]]:bg-destructive'
+  if (percent >= 80) return '[&_[data-slot=progress-indicator]]:bg-amber-500'
+  return '[&_[data-slot=progress-indicator]]:bg-chart-series-2'
 }
 
 function objectStatusVariant(
@@ -231,6 +220,7 @@ export function MediaTraffic() {
   const report = analyticsQuery.data
   const config = report?.config
   const summary = report?.summary
+  const bonusesEnabled = config?.download_bonuses_enabled === true
 
   const filteredUsers = useMemo(() => {
     const list = report?.top_users ?? []
@@ -244,16 +234,6 @@ export function MediaTraffic() {
         item.group.toLowerCase().includes(needle)
     )
   }, [report?.top_users, userKeyword])
-
-  const dailySparkline = useMemo(
-    () => (report?.daily_trend ?? []).map((item) => item.used_bytes),
-    [report?.daily_trend]
-  )
-
-  const uploadsSparkline = useMemo(
-    () => (report?.daily_trend ?? []).map((item) => item.upload_count),
-    [report?.daily_trend]
-  )
 
   const categoryLabel = (category: string): string => {
     if (category === 'image') return t('Images')
@@ -298,21 +278,29 @@ export function MediaTraffic() {
     <SectionPageLayout>
       <SectionPageLayout.Title>
         <div className='flex flex-wrap items-center gap-2'>
-          <span>{t('Media Traffic')}</span>
+          <span>{t('Storage & Traffic')}</span>
           {relayStatusBadge}
         </div>
       </SectionPageLayout.Title>
 
       <SectionPageLayout.Actions>
         <div className='flex flex-wrap items-center gap-2'>
-          <div className='bg-muted/60 inline-flex items-center rounded-md border p-0.5'>
+          <div
+            role='group'
+            aria-label={t('Time range')}
+            className='console-subtabs max-w-full flex-wrap'
+          >
             {RANGE_OPTIONS.map((option) => (
               <Button
                 key={option}
                 type='button'
                 size='sm'
-                variant={days === option ? 'secondary' : 'ghost'}
-                className='h-7 px-2.5 text-xs'
+                variant='ghost'
+                aria-pressed={days === option}
+                className={cn(
+                  'console-subtab-btn',
+                  days === option && 'is-active'
+                )}
                 onClick={() => setDays(option)}
               >
                 {t('{{days}}d', { days: option })}
@@ -332,19 +320,14 @@ export function MediaTraffic() {
             {t('Refresh')}
           </Button>
           {isRoot && (
-            <Button
-              variant='outline'
-              size='sm'
-              render={
-                <Link
-                  to='/system-settings/operations/$section'
-                  params={{ section: 'media-relay' }}
-                />
-              }
+            <Link
+              to='/system-settings/operations/$section'
+              params={{ section: 'media-relay' }}
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
             >
               <Settings2 className='mr-1.5 h-3.5 w-3.5' />
-              {t('Relay settings')}
-            </Button>
+              {t('Limits & pricing')}
+            </Link>
           )}
         </div>
       </SectionPageLayout.Actions>
@@ -370,15 +353,22 @@ export function MediaTraffic() {
                       {config.region ? ` (${config.region})` : ''}
                     </span>
                     <span className='text-muted-foreground'>
-                      {t('Base daily quota')}:{' '}
-                      <strong className='text-foreground'>
-                        {t('Unlimited')}
-                      </strong>
+                      {t('Storage per user')}:{' '}
+                      <span className='text-foreground font-medium'>
+                        {formatNumber(config.storage_limit_mb, locale)} MiB
+                      </span>
+                    </span>
+                    <span className='text-muted-foreground'>
+                      {t('Daily downloads per user')}:{' '}
+                      <span className='text-foreground font-medium'>
+                        {formatNumber(config.daily_download_limit_mb, locale)}{' '}
+                        MiB
+                      </span>
                     </span>
                     <span className='text-muted-foreground'>
                       {t('Max file size')}:{' '}
                       <strong className='text-foreground'>
-                        {formatNumber(config.max_file_size_mb, locale)} MB
+                        {formatNumber(config.max_file_size_mb, locale)} MiB
                       </strong>
                     </span>
                     <span className='text-muted-foreground'>
@@ -387,16 +377,17 @@ export function MediaTraffic() {
                         {t('{{days}}d', { days: config.retention_days })}
                       </strong>
                     </span>
-                    {config.active_global_temp_bonus_mb > 0 && (
-                      <Badge variant='secondary'>
-                        {t('Global temp bonus')}: +
-                        {formatNumber(
-                          config.active_global_temp_bonus_mb,
-                          locale
-                        )}{' '}
-                        MB
-                      </Badge>
-                    )}
+                    {bonusesEnabled &&
+                      config.active_global_temp_bonus_mb > 0 && (
+                        <Badge variant='secondary'>
+                          {t('Global temp bonus')}: +
+                          {formatNumber(
+                            config.active_global_temp_bonus_mb,
+                            locale
+                          )}{' '}
+                          MiB
+                        </Badge>
+                      )}
                   </div>
                   <span className='text-muted-foreground tabular-nums'>
                     {t('Next daily reset')}:{' '}
@@ -406,9 +397,18 @@ export function MediaTraffic() {
               </Card>
             )}
 
+            {report && (
+              <MediaCostSummary
+                config={report.config}
+                summary={report.summary}
+              />
+            )}
+
             <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
               <StatCard
-                title={t("Today's media traffic")}
+                surface='paper'
+                valueClassName='font-sans font-medium'
+                title={t('Today’s uploads (bytes)')}
                 value={
                   summary ? formatBytes(summary.today_used_bytes, locale) : '-'
                 }
@@ -420,8 +420,6 @@ export function MediaTraffic() {
                 icon={UploadCloud}
                 tone='accent-1'
                 loading={analyticsQuery.isLoading}
-                sparkline={uploadsSparkline}
-                sparklineVariant='bars'
                 details={
                   summary
                     ? [
@@ -445,7 +443,9 @@ export function MediaTraffic() {
               />
 
               <StatCard
-                title={t('Range total traffic')}
+                surface='paper'
+                valueClassName='font-sans font-medium'
+                title={t('Range upload volume')}
                 value={
                   summary ? formatBytes(summary.range_used_bytes, locale) : '-'
                 }
@@ -453,8 +453,6 @@ export function MediaTraffic() {
                 icon={Database}
                 tone='accent-2'
                 loading={analyticsQuery.isLoading}
-                sparkline={dailySparkline}
-                sparklineVariant='line'
                 details={
                   summary
                     ? [
@@ -481,6 +479,8 @@ export function MediaTraffic() {
               />
 
               <StatCard
+                surface='paper'
+                valueClassName='font-sans font-medium'
                 title={t('Active stored footprint')}
                 value={
                   summary
@@ -518,14 +518,20 @@ export function MediaTraffic() {
               />
 
               <StatCard
-                title={t('Quota & overrides')}
+                surface='paper'
+                valueClassName='font-sans font-medium'
+                title={t('Today’s downloads')}
                 value={
                   summary
-                    ? formatNumber(summary.active_overrides_count, locale)
+                    ? formatBytes(summary.today_download_bytes, locale)
                     : '-'
                 }
-                description={t('Active targeted user quota overrides')}
-                icon={Gauge}
+                description={
+                  summary
+                    ? `${t('Range download volume')}: ${formatBytes(summary.range_download_bytes, locale)}`
+                    : ''
+                }
+                icon={DownloadCloud}
                 tone='accent-1'
                 loading={analyticsQuery.isLoading}
                 details={
@@ -543,11 +549,20 @@ export function MediaTraffic() {
                               : 'default',
                         },
                         {
-                          label: t('Active uploaders in range'),
+                          label: t('Active users'),
                           value: formatNumber(
                             summary.range_active_users,
                             locale
                           ),
+                        },
+                        {
+                          label: t('Targeted overrides'),
+                          value: bonusesEnabled
+                            ? formatNumber(
+                                summary.active_overrides_count,
+                                locale
+                              )
+                            : t('Disabled'),
                         },
                       ]
                     : undefined
@@ -562,9 +577,7 @@ export function MediaTraffic() {
                     {t('Daily media transfer trend')}
                   </CardTitle>
                   <CardDescription>
-                    {t(
-                      'Daily uploaded volume (MB) and upload count across the selected window.'
-                    )}
+                    {t('Daily uploads, downloads and upload count.')}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -606,7 +619,7 @@ export function MediaTraffic() {
                           </div>
                           <div className='bg-muted h-2 w-full overflow-hidden rounded-full'>
                             <div
-                              className='h-full rounded-full bg-sky-500 transition-all'
+                              className='bg-chart-series-2 h-full rounded-full transition-all'
                               style={{
                                 width: `${Math.min(100, Math.max(2, item.share_percent))}%`,
                               }}
@@ -666,7 +679,7 @@ export function MediaTraffic() {
                         className='h-9 pl-8'
                       />
                     </div>
-                    {isRoot && (
+                    {isRoot && bonusesEnabled && (
                       <Button
                         type='button'
                         size='sm'
@@ -696,86 +709,111 @@ export function MediaTraffic() {
                         title={t('No user media traffic found')}
                       />
                     ) : (
-                      <div className='overflow-x-auto'>
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>{t('User')}</TableHead>
-                              <TableHead>{t('Group')}</TableHead>
-                              <TableHead>{t("Today's quota usage")}</TableHead>
-                              <TableHead className='text-right'>
-                                {t('Range traffic')}
-                              </TableHead>
-                              <TableHead className='text-right'>
-                                {t('Range uploads')}
-                              </TableHead>
+                      <Table className='[&_td]:px-2 [&_th]:px-2'>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>{t('User')}</TableHead>
+                            <TableHead>{t('Storage used')}</TableHead>
+                            <TableHead>{t('Today’s downloads')}</TableHead>
+                            <TableHead className='text-right'>
+                              {t('Range download volume')}
+                            </TableHead>
+                            <TableHead className='text-right'>
+                              {t('Range upload volume')}
+                            </TableHead>
+                            {bonusesEnabled && (
                               <TableHead>{t('Targeted bonus')}</TableHead>
-                              {isRoot && (
-                                <TableHead className='text-right'>
-                                  {t('Actions')}
-                                </TableHead>
-                              )}
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {filteredUsers.map((user) => (
-                              <TableRow key={user.user_id}>
-                                <TableCell>
-                                  <div className='font-medium'>
+                            )}
+                            {isRoot && (
+                              <TableHead className='text-right'>
+                                {t('Actions')}
+                              </TableHead>
+                            )}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {filteredUsers.map((user) => (
+                            <TableRow key={user.user_id}>
+                              <TableCell>
+                                <div className='flex max-w-44 items-center gap-1.5'>
+                                  <span
+                                    className='truncate'
+                                    title={user.username}
+                                  >
                                     {user.username || `#${user.user_id}`}
-                                  </div>
-                                  <div className='text-muted-foreground text-xs'>
-                                    ID: {user.user_id}
-                                    {user.display_name
-                                      ? ` · ${user.display_name}`
+                                  </span>
+                                  <GroupBadge
+                                    group={user.group}
+                                    className='max-w-24'
+                                  />
+                                </div>
+                                <div
+                                  className='text-muted-foreground max-w-44 truncate'
+                                  data-table-text='secondary'
+                                  title={user.display_name}
+                                >
+                                  ID: {user.user_id}
+                                  {user.display_name
+                                    ? ` · ${user.display_name}`
+                                    : ''}
+                                </div>
+                              </TableCell>
+                              <TableCell>
+                                {formatBytes(user.storage_used_bytes, locale)}
+                                {config &&
+                                  config.storage_limit_mb > 0 &&
+                                  ` / ${formatBytes(config.storage_limit_mb * BYTES_PER_MIB, locale)}`}
+                              </TableCell>
+                              <TableCell className='min-w-36'>
+                                <div className='flex items-center justify-between gap-2 text-xs tabular-nums'>
+                                  <span>
+                                    {formatBytes(
+                                      user.today_download_bytes,
+                                      locale
+                                    )}
+                                    {user.effective_daily_bytes > 0
+                                      ? ` / ${formatBytes(
+                                          user.effective_daily_bytes,
+                                          locale
+                                        )}`
                                       : ''}
-                                  </div>
-                                </TableCell>
-                                <TableCell>
-                                  <GroupBadge group={user.group} />
-                                </TableCell>
-                                <TableCell className='min-w-[200px]'>
-                                  <div className='flex items-center justify-between text-xs tabular-nums'>
-                                    <span>
-                                      {formatBytes(
-                                        user.today_used_bytes,
-                                        locale
-                                      )}
-                                      {user.effective_daily_bytes > 0
-                                        ? ` / ${formatBytes(
-                                            user.effective_daily_bytes,
-                                            locale
-                                          )}`
-                                        : ''}
-                                    </span>
-                                    <span className='text-muted-foreground'>
-                                      {user.effective_daily_bytes > 0
-                                        ? `${new Intl.NumberFormat(locale, {
-                                            maximumFractionDigits: 1,
-                                          }).format(user.today_usage_percent)}%`
-                                        : t('Unlimited')}
-                                    </span>
-                                  </div>
-                                  {user.effective_daily_bytes > 0 ? (
-                                    <div className='bg-muted mt-1 h-1.5 w-full overflow-hidden rounded-full'>
-                                      <div
-                                        className={`h-full rounded-full ${quotaBarClass(user.today_usage_percent)}`}
-                                        style={{
-                                          width: `${Math.min(100, Math.max(0, user.today_usage_percent))}%`,
-                                        }}
-                                      />
-                                    </div>
-                                  ) : null}
-                                </TableCell>
-                                <TableCell className='text-right font-medium tabular-nums'>
-                                  {formatBytes(user.range_used_bytes, locale)}
-                                </TableCell>
-                                <TableCell className='text-right tabular-nums'>
+                                  </span>
+                                  <span className='text-muted-foreground'>
+                                    {user.effective_daily_bytes > 0
+                                      ? `${new Intl.NumberFormat(locale, {
+                                          maximumFractionDigits: 1,
+                                        }).format(user.today_usage_percent)}%`
+                                      : '—'}
+                                  </span>
+                                </div>
+                                {user.effective_daily_bytes > 0 ? (
+                                  <Progress
+                                    value={Math.min(
+                                      100,
+                                      Math.max(0, user.today_usage_percent)
+                                    )}
+                                    aria-label={t("Today's quota usage")}
+                                    className={`mt-1 ${quotaBarClass(user.today_usage_percent)}`}
+                                  />
+                                ) : null}
+                              </TableCell>
+                              <TableCell className='text-right font-medium tabular-nums'>
+                                {formatBytes(user.range_download_bytes, locale)}
+                              </TableCell>
+                              <TableCell className='text-right tabular-nums'>
+                                {formatBytes(user.range_used_bytes, locale)}
+                                <div
+                                  className='text-muted-foreground'
+                                  data-table-text='secondary'
+                                >
+                                  {t('Uploads')}:{' '}
                                   {formatNumber(
                                     user.range_upload_count,
                                     locale
                                   )}
-                                </TableCell>
+                                </div>
+                              </TableCell>
+                              {bonusesEnabled && (
                                 <TableCell>
                                   {user.active_override_bytes > 0 ? (
                                     <div>
@@ -798,9 +836,11 @@ export function MediaTraffic() {
                                     </span>
                                   )}
                                 </TableCell>
-                                {isRoot && (
-                                  <TableCell className='text-right'>
-                                    <div className='flex justify-end gap-1'>
+                              )}
+                              {isRoot && (
+                                <TableCell className='text-right'>
+                                  <div className='flex justify-end gap-1'>
+                                    {bonusesEnabled && (
                                       <Button
                                         type='button'
                                         variant='ghost'
@@ -822,31 +862,31 @@ export function MediaTraffic() {
                                       >
                                         {t('Adjust quota')}
                                       </Button>
-                                      <Button
-                                        type='button'
-                                        variant='ghost'
-                                        size='sm'
-                                        disabled={user.today_used_bytes <= 0}
-                                        onClick={() =>
-                                          setResetUserTarget({
-                                            userId: user.user_id,
-                                            username:
-                                              user.username ||
-                                              `#${user.user_id}`,
-                                          })
-                                        }
-                                      >
-                                        <RotateCcw className='mr-1 h-3.5 w-3.5' />
-                                        {t('Reset today')}
-                                      </Button>
-                                    </div>
-                                  </TableCell>
-                                )}
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </div>
+                                    )}
+                                    <Button
+                                      type='button'
+                                      variant='ghost'
+                                      size='sm'
+                                      disabled={
+                                        !(user.today_download_bytes > 0)
+                                      }
+                                      onClick={() =>
+                                        setResetUserTarget({
+                                          userId: user.user_id,
+                                          username:
+                                            user.username || `#${user.user_id}`,
+                                        })
+                                      }
+                                    >
+                                      {t('Reset today')}
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              )}
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
                     )}
                   </TabsContent>
 
@@ -1067,6 +1107,11 @@ export function MediaTraffic() {
                   </TabsContent>
 
                   <TabsContent value='overrides' className='mt-0'>
+                    {config && !bonusesEnabled && (
+                      <p className='text-muted-foreground mb-2 text-sm'>
+                        {t('Download bonuses disabled')}
+                      </p>
+                    )}
                     {overridesQuery.isError && (
                       <ErrorState
                         title={t('Failed to load targeted traffic overrides')}
@@ -1092,12 +1137,12 @@ export function MediaTraffic() {
                                   {t('Extra daily quota')}
                                 </TableHead>
                                 <TableHead className='text-right'>
-                                  {t("Today's usage / Effective")}
+                                  {t('Today’s downloads')}
                                 </TableHead>
                                 <TableHead>{t('Status')}</TableHead>
                                 <TableHead>{t('Expires at')}</TableHead>
                                 <TableHead>{t('Note')}</TableHead>
-                                {isRoot && (
+                                {isRoot && bonusesEnabled && (
                                   <TableHead className='text-right'>
                                     {t('Actions')}
                                   </TableHead>
@@ -1126,21 +1171,32 @@ export function MediaTraffic() {
                                     )}
                                   </TableCell>
                                   <TableCell className='text-right text-xs tabular-nums'>
-                                    {formatBytes(item.today_used_bytes, locale)}
+                                    {formatBytes(
+                                      item.today_download_bytes,
+                                      locale
+                                    )}
                                     {item.effective_daily_bytes > 0
                                       ? ` / ${formatBytes(
                                           item.effective_daily_bytes,
                                           locale
                                         )}`
-                                      : ` · ${t('Unlimited')}`}
+                                      : ''}
                                   </TableCell>
                                   <TableCell>
                                     <Badge
                                       variant={
-                                        item.active ? 'secondary' : 'outline'
+                                        bonusesEnabled && item.active
+                                          ? 'secondary'
+                                          : 'outline'
                                       }
                                     >
-                                      {item.active ? t('Active') : t('Expired')}
+                                      {bonusesEnabled &&
+                                        item.active &&
+                                        t('Active')}
+                                      {bonusesEnabled &&
+                                        !item.active &&
+                                        t('Expired')}
+                                      {!bonusesEnabled && t('Disabled')}
                                     </Badge>
                                   </TableCell>
                                   <TableCell className='text-muted-foreground text-xs tabular-nums'>
@@ -1151,7 +1207,7 @@ export function MediaTraffic() {
                                   <TableCell className='max-w-[200px] truncate text-xs'>
                                     {item.note || '-'}
                                   </TableCell>
-                                  {isRoot && (
+                                  {isRoot && bonusesEnabled && (
                                     <TableCell className='text-right'>
                                       <div className='flex justify-end gap-1'>
                                         <Button
@@ -1207,7 +1263,7 @@ export function MediaTraffic() {
         {isRoot && (
           <>
             <MediaOverrideDialog
-              open={overrideDialogOpen}
+              open={bonusesEnabled && overrideDialogOpen}
               onOpenChange={(open) => {
                 setOverrideDialogOpen(open)
                 if (!open) setOverrideTarget(null)
@@ -1226,7 +1282,7 @@ export function MediaTraffic() {
               }}
               title={t('Reset daily media traffic')}
               desc={t(
-                "Reset today's cloud media transfer usage to 0 for {{username}}?",
+                'Reset today’s download allowance for {{username}}? Traffic and cost records will be kept.',
                 { username: resetUserTarget?.username ?? '' }
               )}
               confirmText={t('Reset today')}

@@ -65,6 +65,7 @@ const (
 	ContextKeyUsingGroup         ContextKey = "group"
 	ContextKeyUserName           ContextKey = "username"
 	ContextKeyUserMaxConcurrency ContextKey = "user_max_concurrency"
+	ContextKeyAwaitFirstSuccess  ContextKey = "await_first_success"
 
 	ContextKeyLocalCountTokens ContextKey = "local_count_tokens"
 

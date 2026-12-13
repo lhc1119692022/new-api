@@ -30,10 +30,11 @@ import { useEffect } from 'react'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeCustomizationProvider } from '@/context/theme-customization-provider'
+import { sessionCheckError } from '@/features/auth/lib/session-check-error'
 import { saveAffiliateCode } from '@/features/auth/lib/storage'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
-import { getSetupStatus } from '@/features/setup/api'
+import { isSetupComplete } from '@/features/setup/api'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import {
   bootstrapAuthentication,
@@ -42,14 +43,18 @@ import {
 } from '@/lib/auth-session'
 import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
 import { resolveLegacyRoute } from '@/lib/legacy-route'
+import { getServerErrorStatus } from '@/lib/server-error-message'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 function RootComponent() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  // Load system configuration (logo, system name, etc.) from backend
-  useSystemConfig({ autoLoad: true })
+  // The startup request already tried to load branding. Do not repeat it
+  // while the service is asking us to wait.
+  const statusError = queryClient.getQueryState(STATUS_QUERY_KEY)?.error
+  useSystemConfig({ autoLoad: getServerErrorStatus(statusError) !== 429 })
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -108,46 +113,32 @@ function RootComponent() {
   )
 }
 
-// 同一页面会话内避免重复检查；刷新后重新校验当前服务实例。
-let setupStatusChecked = false
-
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient
 }>()({
   // 应用初始化与路由解析前统一校验会话
-  beforeLoad: async ({ location }) => {
+  beforeLoad: async ({ location, context }) => {
     const legacyTarget = resolveLegacyRoute(location.href)
     if (legacyTarget) {
       throw redirect({ href: legacyTarget, replace: true })
     }
 
     const pathname = location?.pathname || ''
-    const needsSetupCheck =
-      !setupStatusChecked && !pathname.startsWith('/setup')
-    const authBootstrap = bootstrapAuthentication()
+    const [auth, complete] = await Promise.all([
+      bootstrapAuthentication(),
+      pathname.startsWith('/setup')
+        ? undefined
+        : isSetupComplete(context.queryClient).catch((error) => {
+            if (import.meta.env.DEV) {
+              // eslint-disable-next-line no-console
+              console.warn('[root.beforeLoad] setup status check failed', error)
+            }
+            return null
+          }),
+    ])
 
-    // 只检查 setup 状态（如果需要）
-    if (needsSetupCheck) {
-      const [status] = await Promise.all([
-        getSetupStatus().catch((error) => {
-          if (import.meta.env.DEV) {
-            // eslint-disable-next-line no-console
-            console.warn('[root.beforeLoad] setup status check failed', error)
-          }
-          return null
-        }),
-        authBootstrap,
-      ])
-
-      if (status?.success && status.data) {
-        if (!status.data.status) {
-          throw redirect({ to: '/setup' })
-        }
-        setupStatusChecked = true
-      }
-    } else {
-      await authBootstrap
-    }
+    if (complete === false) throw redirect({ to: '/setup' })
+    return { sessionCheckFailure: sessionCheckError(auth) }
   },
   component: RootComponent,
   notFoundComponent: NotFoundError,

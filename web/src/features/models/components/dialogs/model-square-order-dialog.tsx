@@ -153,16 +153,16 @@ export function ModelSquareOrderDialog(props: ModelSquareOrderDialogProps) {
     if (!props.initialBatchModels?.length) return []
     return [
       ...new Set(
-        props.initialBatchModels
-          .map((name) => name.trim())
-          .filter(Boolean)
-      )
+        props.initialBatchModels.map((name) => name.trim()).filter(Boolean)
+      ),
     ]
   }, [props.initialBatchModels])
 
   const applyBatchModels = (position: 'top' | 'bottom') => {
     if (pendingBatchModels.length === 0) return
-    const remaining = listed.filter((name) => !pendingBatchModels.includes(name))
+    const remaining = listed.filter(
+      (name) => !pendingBatchModels.includes(name)
+    )
     const nextList =
       position === 'top'
         ? [...pendingBatchModels, ...remaining]

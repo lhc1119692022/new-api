@@ -36,6 +36,7 @@ const runnable: PricingModel = {
   id: 2,
   model_name: 'studio/film',
   output_modalities: ['video'],
+  supported_endpoint_types: ['openai-video'],
   quota_type: 0,
   model_ratio: 1,
   completion_ratio: 1,
@@ -59,6 +60,13 @@ it.each([
   {
     label: 'opens the general workspace when video is only a catalog label',
     models: [catalogOnly],
+    heading: /^Playground$/,
+    search: {},
+  },
+  {
+    label:
+      'does not promote video output without a compatible generation endpoint',
+    models: [{ ...runnable, supported_endpoint_types: ['openai'] }],
     heading: /^Playground$/,
     search: {},
   },

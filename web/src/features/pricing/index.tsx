@@ -38,6 +38,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
+import { supportsStudioTask } from '@/features/creation/presets'
 import { BrandFooter } from '@/features/magirouter-home/components/brand-footer'
 import { useStatus } from '@/hooks/use-status'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -277,8 +278,12 @@ export function Pricing() {
     }
 
     const flagshipModel = models?.[0]?.model_name
-    const videoModel = models?.find((item) =>
-      getModelPlaygroundModes(item).includes('video')
+    const videoModel = models?.find(
+      (item) =>
+        getModelPlaygroundModes(item).includes('video') &&
+        (supportsStudioTask(item, 'video', 't2v') ||
+          supportsStudioTask(item, 'video', 'i2v') ||
+          supportsStudioTask(item, 'video', 'ref2v'))
     )?.model_name
     const lowestRatioEntry = Object.entries(groupRatio || {})
       .filter(
@@ -460,7 +465,10 @@ export function Pricing() {
 
           <div className='models-main'>
             <div className='models-main-inner'>
-              <div className='compact-banner'>
+              <div
+                className='compact-banner'
+                data-media={activeBannerMediaKind}
+              >
                 {activeBannerMediaKind && activeSlide.mediaUrl && (
                   <div
                     className='compact-banner-media-layer'
@@ -497,12 +505,7 @@ export function Pricing() {
                 {activeSlide.ctaLabel && (
                   <button
                     type='button'
-                    className='el-btn el-btn-md compact-banner-cta'
-                    style={{
-                      background: '#FFFFFF',
-                      color: '#000000',
-                      flexShrink: 0,
-                    }}
+                    className='el-btn el-btn-white el-btn-md compact-banner-cta'
                     onClick={activeSlide.onAction}
                   >
                     {activeSlide.ctaLabel}
@@ -511,18 +514,15 @@ export function Pricing() {
                 {bannerSlides.length > 1 && (
                   <div
                     className='compact-banner-dots'
-                    role='tablist'
+                    role='group'
                     aria-label='横幅轮播'
                   >
                     {bannerSlides.map((slide, slideIndex) => (
                       <button
                         key={slide.id}
                         type='button'
-                        className={
-                          slideIndex === activeSlideIndex
-                            ? 'banner-dot is-active'
-                            : 'banner-dot'
-                        }
+                        className='banner-dot'
+                        aria-pressed={slideIndex === activeSlideIndex}
                         aria-label={`第 ${slideIndex + 1} 条`}
                         onClick={() => setBannerSlide(slideIndex)}
                       />

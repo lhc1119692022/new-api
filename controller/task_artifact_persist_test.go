@@ -2,14 +2,15 @@ package controller
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -24,6 +25,10 @@ import (
 
 func startMockMediaRelayOSS(t *testing.T) (*httptest.Server, func() map[string][]byte) {
 	t.Helper()
+	previousMain := common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseType(model.DB.Dialector.Name()))
+	t.Cleanup(func() { common.SetMainDatabaseType(previousMain) })
+	require.NoError(t, model.DB.AutoMigrate(&model.MediaRelayObject{}, &model.MediaDailyTraffic{}, &model.MediaTrafficOverride{}))
 	var (
 		mu      sync.Mutex
 		objects = map[string][]byte{}
@@ -50,6 +55,7 @@ func startMockMediaRelayOSS(t *testing.T) (*httptest.Server, func() map[string][
 				return
 			}
 			w.Header().Set("Content-Type", mimeType)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			w.WriteHeader(http.StatusOK)
 			if r.Method == http.MethodGet {
 				_, _ = w.Write(data)
@@ -124,7 +130,9 @@ func TestPersistLegacyVideoTaskArtifactToOSSAndServeAfterUpstreamExpires(t *test
 	require.True(t, exists)
 	require.Contains(t, reloaded.PrivateData.StoredArtifacts, "video")
 	stored := reloaded.PrivateData.StoredArtifacts["video"]
-	assert.True(t, strings.HasPrefix(stored.PublicURL, "https://media-oss.magirouter.com/magicanva/media/task-artifacts/"))
+	assert.NotEmpty(t, stored.PublicURL)
+	assert.NotContains(t, stored.PublicURL, "media-oss.magirouter.com")
+	assert.True(t, isManagedMediaRelayURL(operation_setting.GetMediaRelaySettingSnapshot(), stored.PublicURL))
 	assert.Equal(t, stored.PublicURL, reloaded.GetResultURL())
 	assert.Len(t, snapshotObjects(), 1)
 
@@ -150,6 +158,19 @@ func TestPersistLegacyVideoTaskArtifactToOSSAndServeAfterUpstreamExpires(t *test
 	TaskArtifactContent(artCtx)
 	assert.Equal(t, http.StatusOK, artRec.Code)
 	assert.Equal(t, "mp4-video-payload", artRec.Body.String())
+	var usage model.MediaDailyTraffic
+	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
+	assert.Equal(t, int64(len("mp4-video-payload")), usage.UsedBytes)
+	assert.Equal(t, 2*usage.UsedBytes, usage.DownloadBytes)
+	require.NoError(t, model.ReserveMediaDownload(task.UserId, 500*operation_setting.BytesPerMiB-usage.DownloadBytes, time.Now()))
+	blocked := httptest.NewRecorder()
+	blockedCtx, _ := gin.CreateTestContext(blocked)
+	blockedCtx.Set("id", task.UserId)
+	blockedCtx.Params = videoCtx.Params
+	blockedCtx.Request = videoCtx.Request.Clone(t.Context())
+	VideoProxy(blockedCtx)
+	assert.Equal(t, http.StatusTooManyRequests, blocked.Code)
+	assert.NotContains(t, blocked.Body.String(), "mp4-video-payload")
 }
 
 func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
@@ -172,7 +193,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 
 	task.Platform = constant.TaskPlatformOpenAIImage
 	b64Payload := base64.StdEncoding.EncodeToString([]byte("b64-png-bytes"))
-	responseJSON, err := json.Marshal(map[string]any{
+	responseJSON, err := common.Marshal(map[string]any{
 		"created": 1796000000,
 		"data": []map[string]any{
 			{"b64_json": b64Payload},
@@ -189,8 +210,10 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	changed := persistOpenAIImageTaskArtifacts(t.Context(), task, extracted)
 	require.True(t, changed)
 	assert.Empty(t, extracted.Images[0].LocalFile, "local file should be replaced once persisted to OSS")
-	assert.True(t, strings.HasPrefix(extracted.Images[0].URL, "https://media-oss.magirouter.com/magicanva/media/task-artifacts/"))
-	assert.True(t, strings.HasPrefix(extracted.Images[1].URL, "https://media-oss.magirouter.com/magicanva/media/task-artifacts/"))
+	for _, image := range extracted.Images {
+		assert.NotEmpty(t, image.URL)
+		assert.NotContains(t, image.URL, "media-oss.magirouter.com")
+	}
 	assert.Len(t, snapshotObjects(), 2)
 
 	task.SetData(extracted)
@@ -212,7 +235,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 			URL string `json:"url"`
 		} `json:"data"`
 	}
-	require.NoError(t, json.Unmarshal(urlRec.Body.Bytes(), &urlResp))
+	require.NoError(t, common.Unmarshal(urlRec.Body.Bytes(), &urlResp))
 	require.Len(t, urlResp.Data, 2)
 	assert.Equal(t, extracted.Images[0].URL, urlResp.Data[0].URL)
 	assert.Equal(t, extracted.Images[1].URL, urlResp.Data[1].URL)
@@ -229,8 +252,41 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 			B64JSON string `json:"b64_json"`
 		} `json:"data"`
 	}
-	require.NoError(t, json.Unmarshal(b64Rec.Body.Bytes(), &b64Resp))
+	require.NoError(t, common.Unmarshal(b64Rec.Body.Bytes(), &b64Resp))
 	require.Len(t, b64Resp.Data, 2)
 	assert.Equal(t, b64Payload, b64Resp.Data[0].B64JSON)
 	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("upstream-png-bytes")), b64Resp.Data[1].B64JSON)
+	var usage model.MediaDailyTraffic
+	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
+	totalBytes := int64(len("b64-png-bytes") + len("upstream-png-bytes"))
+	assert.Equal(t, totalBytes, usage.UsedBytes)
+	assert.Equal(t, totalBytes, usage.DownloadBytes)
+	second := task.PrivateData.StoredArtifacts[extracted.Images[1].Key]
+	secondKey := second.ObjectKey
+	second.ObjectKey = "missing-image"
+	require.NoError(t, model.DB.Save(task).Error)
+	unavailable := httptest.NewRecorder()
+	unavailableCtx, _ := gin.CreateTestContext(unavailable)
+	unavailableCtx.Set("id", task.UserId)
+	unavailableCtx.Params = b64Ctx.Params
+	unavailableCtx.Request = b64Ctx.Request.Clone(t.Context())
+	GetOpenAIImageTask(unavailableCtx)
+	assert.Equal(t, http.StatusBadGateway, unavailable.Code)
+	assert.NotContains(t, unavailable.Body.String(), b64Payload)
+	require.NoError(t, model.DB.First(&usage).Error)
+	assert.Equal(t, totalBytes, usage.DownloadBytes)
+	second.ObjectKey = secondKey
+	require.NoError(t, model.DB.Save(task).Error)
+	remainingOneShort := 500*operation_setting.BytesPerMiB - totalBytes + 1
+	require.NoError(t, model.ReserveMediaDownload(task.UserId, remainingOneShort-usage.DownloadBytes, time.Now()))
+	blocked := httptest.NewRecorder()
+	blockedCtx, _ := gin.CreateTestContext(blocked)
+	blockedCtx.Set("id", task.UserId)
+	blockedCtx.Params = b64Ctx.Params
+	blockedCtx.Request = b64Ctx.Request.Clone(t.Context())
+	GetOpenAIImageTask(blockedCtx)
+	assert.Equal(t, http.StatusTooManyRequests, blocked.Code)
+	assert.NotContains(t, blocked.Body.String(), b64Payload)
+	require.NoError(t, model.DB.First(&usage).Error)
+	assert.Equal(t, remainingOneShort, usage.DownloadBytes)
 }

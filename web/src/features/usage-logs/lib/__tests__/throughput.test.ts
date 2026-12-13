@@ -106,7 +106,10 @@ describe('getLogTokensPerSecond', () => {
     ).toBe(250)
 
     expect(
-      roundedTps({ is_stream: false, use_time: 5, completion_tokens: 500 }, null)
+      roundedTps(
+        { is_stream: false, use_time: 5, completion_tokens: 500 },
+        null
+      )
     ).toBe(100)
   })
 })

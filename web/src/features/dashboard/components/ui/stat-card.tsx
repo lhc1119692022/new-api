@@ -56,6 +56,7 @@ export interface SparklinePointDetail {
 }
 
 interface StatCardProps {
+  surface?: 'paper' | 'default'
   title: string
   value: string | number
   valueAddon?: ReactNode
@@ -467,20 +468,34 @@ function BarSparkline(props: { values?: number[]; tone: StatCardTone }) {
   )
 }
 
-function StatCardDetails(props: { details: StatCardDetail[] }) {
+function StatCardDetails(props: {
+  details: StatCardDetail[]
+  surface?: StatCardProps['surface']
+}) {
+  const paper = props.surface === 'paper'
   return (
-    <div className='grid grid-cols-2 gap-2'>
+    <div
+      className={cn(
+        'grid grid-cols-1',
+        paper
+          ? 'border-border border-t pt-2'
+          : 'gap-1.5 @min-[20rem]/stat:grid-cols-2'
+      )}
+    >
       {props.details.map((detail) => (
         <div
           key={detail.label}
-          className='bg-muted/40 rounded-lg border border-transparent px-2.5 py-2'
+          className={cn(
+            'flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5',
+            paper ? 'py-1' : 'mr-card-inset px-2.5 py-1.5'
+          )}
         >
-          <div className='text-muted-foreground truncate text-[11px] leading-none font-medium'>
+          <div className='text-muted-foreground text-[11px] leading-snug font-medium wrap-anywhere'>
             {detail.label}
           </div>
           <div
             className={cn(
-              'mt-1.5 truncate text-xs font-semibold tabular-nums',
+              'ms-auto truncate text-xs font-semibold tabular-nums',
               DETAIL_TONE_CLASSES[detail.tone ?? 'default']
             )}
             title={detail.value}
@@ -524,7 +539,7 @@ export function StatCard(props: StatCardProps) {
         </div>
         <p
           className={cn(
-            'text-muted-foreground/60 line-clamp-1 text-[11px] sm:text-xs',
+            'text-muted-foreground text-[11px] wrap-anywhere sm:text-xs',
             props.compactMobile && 'hidden sm:block'
           )}
         >
@@ -548,7 +563,7 @@ export function StatCard(props: StatCardProps) {
         </div>
         <p
           className={cn(
-            'text-muted-foreground/60 line-clamp-1 text-[11px] leading-relaxed sm:text-xs',
+            'text-muted-foreground text-[11px] leading-relaxed wrap-anywhere sm:text-xs',
             props.compactMobile && 'hidden sm:block'
           )}
         >
@@ -560,7 +575,9 @@ export function StatCard(props: StatCardProps) {
 
   let visualization: ReactNode
   if (props.details?.length) {
-    visualization = <StatCardDetails details={props.details} />
+    visualization = (
+      <StatCardDetails details={props.details} surface={props.surface} />
+    )
   } else if (sparklineVariant === 'line') {
     visualization = <LineSparkline values={props.sparkline} tone={tone} />
   } else {
@@ -570,12 +587,15 @@ export function StatCard(props: StatCardProps) {
   return (
     <div
       className={cn(
-        'group flex flex-col justify-between sm:min-h-32 sm:gap-3',
+        'group flex min-w-0 flex-col justify-between p-3 sm:min-h-32 sm:gap-3 sm:p-4',
+        props.surface === 'paper'
+          ? 'mr-card-paper [--spark-dot-bg:var(--card-paper)]'
+          : 'mr-card [--spark-dot-bg:var(--card-surface)]',
         props.compactMobile ? 'gap-1' : 'gap-1.5'
       )}
     >
       <div className='flex items-start justify-between gap-1'>
-        <div className='text-muted-foreground flex items-center gap-1 text-[11px] font-medium sm:gap-2 sm:text-xs'>
+        <div className='text-muted-foreground flex min-w-0 items-center gap-1 text-[11px] font-medium sm:gap-2 sm:text-xs'>
           <IconBadge
             tone={iconTone}
             size='stat'
@@ -595,7 +615,14 @@ export function StatCard(props: StatCardProps) {
 
       {valueContent}
 
-      <div className='hidden sm:block'>{visualization}</div>
+      <div
+        className={cn(
+          'hidden sm:block',
+          props.details?.length && '@container/stat mt-auto'
+        )}
+      >
+        {visualization}
+      </div>
     </div>
   )
 }

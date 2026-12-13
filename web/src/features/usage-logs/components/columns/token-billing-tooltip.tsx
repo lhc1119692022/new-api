@@ -135,13 +135,20 @@ export function TokenBillingTooltipContent(props: {
             : `${formatBillingCurrencyFromUSD(entry.price, priceOpts)}/M`,
         })
       }
-    } else if (other.fixed_price != null && Number.isFinite(other.fixed_price)) {
+    } else if (
+      other.fixed_price != null &&
+      Number.isFinite(other.fixed_price)
+    ) {
       pricingRows.push({
         label: t('Fixed price'),
         value: formatBillingCurrencyFromUSD(other.fixed_price, priceOpts),
       })
     }
-  } else if (other && isPerCallBilling(other.model_price) && other.model_price != null) {
+  } else if (
+    other &&
+    isPerCallBilling(other.model_price) &&
+    other.model_price != null
+  ) {
     pricingRows.push({
       label: t('Fixed price'),
       value: `${formatBillingCurrencyFromUSD(other.model_price, priceOpts)}/${t('request')}`,
@@ -181,9 +188,7 @@ export function TokenBillingTooltipContent(props: {
 
   if (effectiveGroupRatio != null && Number.isFinite(effectiveGroupRatio)) {
     pricingRows.push({
-      label: hasUserGroupRatio
-        ? t('User Exclusive Ratio')
-        : t('Group Ratio'),
+      label: hasUserGroupRatio ? t('User Exclusive Ratio') : t('Group Ratio'),
       value: `${formatRatio(effectiveGroupRatio)}x`,
     })
   }

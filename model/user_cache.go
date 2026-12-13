@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -27,6 +28,9 @@ type UserBase struct {
 	CacheSchema    int    `json:"-"`
 	CacheExpiresAt int64  `json:"-"`
 	CacheMAC       string `json:"-"`
+
+	// This mutable dashboard hint is independent of authorization and the cache MAC.
+	HasSuccessfulRequest bool `json:"-"`
 }
 
 func (user UserBase) cacheMAC() (string, error) {
@@ -47,6 +51,27 @@ func (user *UserBase) WriteContext(c *gin.Context) {
 	common.SetContextKey(c, constant.ContextKeyUserName, user.Username)
 	common.SetContextKey(c, constant.ContextKeyUserSetting, user.GetSetting())
 	common.SetContextKey(c, constant.ContextKeyUserMaxConcurrency, user.MaxConcurrency)
+	if !user.HasSuccessfulRequest {
+		common.SetContextKey(c, constant.ContextKeyAwaitFirstSuccess, true)
+	}
+}
+
+func MarkUserRequestSuccessful(userID int) error {
+	if userID <= 0 {
+		return nil
+	}
+	err := DB.Model(&User{}).Where("id = ? AND (has_successful_request = ? OR has_successful_request IS NULL)", userID, false).
+		UpdateColumn("has_successful_request", true).Error
+	if err != nil || !common.RedisEnabled {
+		return err
+	}
+	// Refresh only this hint. An expired hash must stay absent for a full refill.
+	const script = `
+if redis.call('HEXISTS', KEYS[1], 'Id') == 1 then
+  redis.call('HSET', KEYS[1], 'HasSuccessfulRequest', '1')
+end
+return 1`
+	return common.RDB.Eval(context.Background(), script, []string{getUserCacheKey(userID)}).Err()
 }
 
 func (user *UserBase) GetSetting() dto.UserSetting {

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { useTheme } from '@/context/theme-provider'
 import { toIntlLocale } from '@/i18n/languages'
+import { CHART_COLORS } from '@/lib/colors'
 import { formatNumber } from '@/lib/format'
 
 import { formatTrendAxisLabel } from '../lib/format'
@@ -65,18 +66,19 @@ export function ProfitTrendChart(props: ProfitTrendChartProps) {
     let firstBarLabel = t('Cash revenue')
     let secondBarLabel = t('Estimated total cost')
     let lineLabel = t('Net cash profit')
-    let colors = ['#267BFF', '#FA5428', '#00B578']
+    const [cashColor, billedColor, costColor] = CHART_COLORS
+    let colors = [cashColor, costColor, billedColor]
 
     if (props.basis === 'flow') {
       firstBarLabel = t('Cash revenue')
       secondBarLabel = t('Billed consumption')
       lineLabel = t('Upstream variable cost')
-      colors = ['#267BFF', '#00B578', '#FA5428']
+      colors = [cashColor, billedColor, costColor]
     } else if (props.basis === 'billed') {
       firstBarLabel = t('Billed consumption')
       secondBarLabel = t('Upstream variable cost')
       lineLabel = t('Billed gross profit')
-      colors = ['#00B578', '#FA5428', '#267BFF']
+      colors = [billedColor, costColor, cashColor]
     }
 
     const barValues = props.data.flatMap((point) => {

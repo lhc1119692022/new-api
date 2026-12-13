@@ -66,6 +66,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('shows the documentation without the public site footer', async () => {
+  await showDocs(undefined, async () => [])
+  expect(await screen.findByRole('heading', { level: 1 })).toBeVisible()
+  expect(screen.queryByRole('contentinfo', { hidden: true })).toBeNull()
+})
+
 it('keeps the requested model link pending, then renders only a catalog-backed article', async () => {
   let resolveCatalog: (models: object[]) => void = () => {
     throw new Error('Uninitialized catalog')

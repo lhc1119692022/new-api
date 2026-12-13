@@ -49,6 +49,37 @@ func TestOpenAIVideoPluginPassthroughAndCompletion(t *testing.T) {
 		assert.Equal(t, "1080p", metadata["resolution"])
 	})
 
+	for _, tc := range []struct {
+		name   string
+		prompt string
+		audio  any
+		action string
+	}{
+		{"audio enabled", "ocean waves", true, "text_to_video"},
+		{"audio disabled", "ocean waves", false, "text_to_video"},
+		{"audio switch alone requires a prompt", "", true, ""},
+		{"audio URL is reference media", "", "https://example.com/waves.mp3", "image_to_video"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawDesc, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+				"baseUrl":     "https://example.com",
+				"model":       "openai-video",
+				"requestBody": map[string]any{"prompt": tc.prompt, "audio": tc.audio},
+			})
+			if tc.action == "" {
+				require.ErrorContains(t, err, "field prompt or reference media is required")
+				return
+			}
+			require.NoError(t, err)
+			desc, ok := rawDesc.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.action, desc["action"])
+			body, ok := desc["body"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.audio, body["audio"])
+		})
+	}
+
 	t.Run("buildSubmitRequest allows empty prompt when Wan media is provided", func(t *testing.T) {
 		rawDesc, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
 			"baseUrl":       "https://newapi.prompt-hubs.com",

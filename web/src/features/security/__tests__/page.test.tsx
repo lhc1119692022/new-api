@@ -275,9 +275,15 @@ describe('security page migration', () => {
     expect(screen.getByText('default')).toBeVisible()
     expect(screen.getByText('User ID 1')).toBeVisible()
     expect(screen.getAllByRole('term').map((term) => term.textContent)).toEqual(
-      ['Current Balance', 'Total Usage', 'API Requests', 'Concurrency Limit']
+      [
+        'Current Balance',
+        'Total Usage',
+        'Concurrency Limit',
+        'Registration Date',
+      ]
     )
     expect(screen.getAllByRole('definition')).toHaveLength(4)
+    expect(screen.queryByText('API Requests')).not.toBeInTheDocument()
     expect(screen.queryByText('Daily Check-in')).not.toBeInTheDocument()
     expect(screen.queryByText('Sidebar Modules')).not.toBeInTheDocument()
   })

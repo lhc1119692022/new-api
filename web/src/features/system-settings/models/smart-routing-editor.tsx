@@ -354,7 +354,7 @@ export function SmartRoutingEditor({
 
   return (
     <div className='space-y-5'>
-      <Card className='gap-4 rounded-xl py-4 shadow-none sm:gap-5 sm:py-5'>
+      <Card className='sm:gap-5 sm:py-5'>
         <CardHeader className='space-y-1'>
           <CardTitle>{t('Smart routing')}</CardTitle>
           <CardDescription>
@@ -635,7 +635,7 @@ export function SmartRoutingEditor({
         </CardContent>
       </Card>
 
-      <Card className='gap-4 rounded-xl py-4 shadow-none sm:gap-5 sm:py-5'>
+      <Card className='sm:gap-5 sm:py-5'>
         <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-3 space-y-0'>
           <div className='space-y-1'>
             <CardTitle>{t('Live routing preview')}</CardTitle>

@@ -67,7 +67,6 @@ import {
 } from '@/features/pricing/lib/cache-pricing'
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
-import { TaskArtifacts } from '../task-artifacts'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
@@ -107,6 +106,7 @@ import {
   RequestPluginAdminSteps,
   RequestPluginRecord,
 } from '../request-plugin-record'
+import { TaskArtifacts } from '../task-artifacts'
 import { DetailRow, DetailSection } from './log-detail-layout'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
@@ -432,8 +432,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   const rows: Array<{ label: string; value: string }> = []
 
   const showTotalInput =
-    tokenSummary.isAdditiveInput &&
-    tokenSummary.totalInputTokens > promptTokens
+    tokenSummary.isAdditiveInput && tokenSummary.totalInputTokens > promptTokens
   if (showTotalInput) {
     rows.push({
       label: t('Total Input'),
@@ -444,7 +443,10 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
       value: promptTokens.toLocaleString(),
     })
   } else {
-    rows.push({ label: t('Input Tokens'), value: promptTokens.toLocaleString() })
+    rows.push({
+      label: t('Input Tokens'),
+      value: promptTokens.toLocaleString(),
+    })
   }
   rows.push({
     label: t('Output Tokens'),
@@ -818,51 +820,53 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-          {showTiming && getLogDurationSeconds(props.log, other) > 0 && (() => {
-            const durationSec = getLogDurationSeconds(props.log, other)
-            const tokensPerSecond = getLogTokensPerSecond(props.log, other)
-            return (
-            <DetailRow
-              label={t('Response Time')}
-              value={
-                <span
-                  className={cn(
-                    'font-medium',
-                    timingTextColorClass(
-                      getResponseTimeColor(
-                        durationSec,
-                        props.log.completion_tokens
-                      )
-                    )
-                  )}
-                >
-                  {formatUseTime(durationSec)}
-                  {props.log.is_stream &&
-                    other?.frt != null &&
-                    other.frt > 0 && (
-                      <span
-                        className={cn(
-                          'font-normal',
-                          timingTextColorClass(
-                            getFirstResponseTimeColor(other.frt / 1000)
+          {showTiming &&
+            getLogDurationSeconds(props.log, other) > 0 &&
+            (() => {
+              const durationSec = getLogDurationSeconds(props.log, other)
+              const tokensPerSecond = getLogTokensPerSecond(props.log, other)
+              return (
+                <DetailRow
+                  label={t('Response Time')}
+                  value={
+                    <span
+                      className={cn(
+                        'font-medium',
+                        timingTextColorClass(
+                          getResponseTimeColor(
+                            durationSec,
+                            props.log.completion_tokens
                           )
+                        )
+                      )}
+                    >
+                      {formatUseTime(durationSec)}
+                      {props.log.is_stream &&
+                        other?.frt != null &&
+                        other.frt > 0 && (
+                          <span
+                            className={cn(
+                              'font-normal',
+                              timingTextColorClass(
+                                getFirstResponseTimeColor(other.frt / 1000)
+                              )
+                            )}
+                          >
+                            {' '}
+                            (FRT: {formatUseTime(other.frt / 1000)})
+                          </span>
                         )}
-                      >
-                        {' '}
-                        (FRT: {formatUseTime(other.frt / 1000)})
-                      </span>
-                    )}
-                  {tokensPerSecond != null && (
-                    <span className='text-muted-foreground font-normal'>
-                      {' '}
-                      · {Math.round(tokensPerSecond)} t/s
+                      {tokensPerSecond != null && (
+                        <span className='text-muted-foreground font-normal'>
+                          {' '}
+                          · {Math.round(tokensPerSecond)} t/s
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-              }
-            />
-            )
-          })()}
+                  }
+                />
+              )
+            })()}
         </div>
 
         {/* Request conversion (admin only, not for refund) */}

@@ -39,6 +39,7 @@ export interface AuthUser {
   quota?: number
   used_quota?: number
   request_count?: number
+  has_successful_request?: boolean
   aff_code?: string
   aff_count?: number
   aff_quota?: number

@@ -30,11 +30,6 @@ const DASHBOARD_SECTIONS = [
     build: () => null,
   },
   {
-    id: 'models',
-    titleKey: 'Model Call Analytics',
-    build: () => null,
-  },
-  {
     id: 'flow',
     titleKey: 'Flow',
     build: () => null,

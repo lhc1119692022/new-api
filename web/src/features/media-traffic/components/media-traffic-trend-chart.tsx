@@ -5,15 +5,14 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { useTheme } from '@/context/theme-provider'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { CHART_COLORS } from '@/lib/colors'
+import { formatBinaryBytes, formatNumber } from '@/lib/format'
 
 import type { MediaDailyTrendPoint } from '../types'
 
 let themeManagerPromise: Promise<
   (typeof import('@visactor/vchart'))['ThemeManager']
 > | null = null
-
-const BYTES_PER_MIB = 1024 * 1024
 
 interface MediaTrafficTrendChartProps {
   data: MediaDailyTrendPoint[]
@@ -47,21 +46,31 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
   const hasActivity = useMemo(
     () =>
       props.data.some(
-        (point) => point.used_bytes > 0 || point.upload_count > 0
+        (point) =>
+          point.used_bytes > 0 ||
+          point.download_bytes > 0 ||
+          point.upload_count > 0
       ),
     [props.data]
   )
 
   const spec = useMemo(() => {
-    const trafficLabel = t('Traffic (MB)')
+    const trafficLabel = t('Upload')
+    const downloadsLabel = t('Download')
     const uploadsLabel = t('Uploads')
 
     const barValues = props.data.map((point) => ({
       date: point.date.slice(5),
       fullDate: point.date,
       series: trafficLabel,
-      value: Math.round((point.used_bytes / BYTES_PER_MIB) * 100) / 100,
-      activeUsers: point.active_users,
+      value: point.used_bytes,
+    }))
+
+    const downloadValues = props.data.map((point) => ({
+      date: point.date.slice(5),
+      fullDate: point.date,
+      series: downloadsLabel,
+      value: point.download_bytes ?? null,
     }))
 
     const lineValues = props.data.map((point) => ({
@@ -78,6 +87,7 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
       data: [
         { id: 'traffic', values: barValues },
         { id: 'uploads', values: lineValues },
+        { id: 'downloads', values: downloadValues },
       ],
       series: [
         {
@@ -112,8 +122,18 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
             },
           },
         },
+        {
+          type: 'line',
+          id: 'downloads-series',
+          dataIndex: 2,
+          xField: 'date',
+          yField: 'value',
+          seriesField: 'series',
+          line: { style: { lineWidth: 2.2 } },
+          point: { style: { size: 4 } },
+        },
       ],
-      color: ['#0ea5e9', '#8b5cf6'],
+      color: CHART_COLORS.slice(0, 3),
       axes: [
         {
           orient: 'bottom',
@@ -125,16 +145,18 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
         {
           orient: 'left',
           type: 'linear',
-          seriesId: ['traffic-series'],
+          seriesId: ['traffic-series', 'downloads-series'],
+          tick: { noDecimals: true },
           label: {
             formatMethod: (val: string | number) =>
-              `${formatNumber(Number(val), locale)} MB`,
+              formatBinaryBytes(Number(val), locale),
           },
         },
         {
           orient: 'right',
           type: 'linear',
           seriesId: ['uploads-series'],
+          tick: { noDecimals: true },
           grid: { visible: false },
           label: {
             formatMethod: (val: string | number) =>
@@ -159,8 +181,11 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
                 String(datum?.series ?? ''),
               value: (datum?: Record<string, unknown>) => {
                 const raw = Number(datum?.value ?? 0)
-                if (datum?.series === trafficLabel) {
-                  return `${formatNumber(raw, locale)} MB`
+                if (
+                  datum?.series === trafficLabel ||
+                  datum?.series === downloadsLabel
+                ) {
+                  return formatBinaryBytes(raw, locale)
                 }
                 return formatNumber(Math.round(raw), locale)
               },
@@ -178,8 +203,11 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
                 String(datum?.series ?? ''),
               value: (datum?: Record<string, unknown>) => {
                 const raw = Number(datum?.value ?? 0)
-                if (datum?.series === trafficLabel) {
-                  return `${formatNumber(raw, locale)} MB`
+                if (
+                  datum?.series === trafficLabel ||
+                  datum?.series === downloadsLabel
+                ) {
+                  return formatBinaryBytes(raw, locale)
                 }
                 return formatNumber(Math.round(raw), locale)
               },
@@ -195,9 +223,6 @@ export function MediaTrafficTrendChart(props: MediaTrafficTrendChartProps) {
       <EmptyState
         className='min-h-[260px]'
         title={t('No media traffic recorded in this period')}
-        description={t(
-          'Cloud media relay uploads will appear here once users upload assets.'
-        )}
       />
     )
   }

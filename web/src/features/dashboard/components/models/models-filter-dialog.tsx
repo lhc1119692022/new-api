@@ -42,11 +42,12 @@ import {
   buildDefaultDashboardFilters,
   cleanFilters,
 } from '@/features/dashboard/lib'
+import { getAnalyticsDateRange } from '@/features/dashboard/lib/filters'
 import type {
   DashboardChartPreferences,
   DashboardFilters,
 } from '@/features/dashboard/types'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import type { TimeGranularity } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -78,8 +79,12 @@ function detectQuickRangeDays(
   const start = filters?.start_timestamp
   const end = filters?.end_timestamp
   if (!start || !end) return null
-  const days = Math.round((end.getTime() - start.getTime()) / 86_400_000)
-  return TIME_RANGE_PRESETS.some((preset) => preset.days === days) ? days : null
+  return (
+    TIME_RANGE_PRESETS.find(
+      ({ days }) =>
+        getAnalyticsDateRange(days, end).start.getTime() === start.getTime()
+    )?.days ?? null
+  )
 }
 
 /**
@@ -134,12 +139,7 @@ export function ModelsFilter(props: ModelsFilterProps) {
 
   const handleReset = () => {
     const days = props.preferences.defaultTimeRangeDays
-    const { start, end } = getRollingDateRange(days)
-    setFilters({
-      ...buildDefaultDashboardFilters(props.preferences),
-      start_timestamp: start,
-      end_timestamp: end,
-    })
+    setFilters(buildDefaultDashboardFilters(props.preferences))
     setSelectedRange(days)
     props.onReset()
     setOpen(false)
@@ -156,7 +156,7 @@ export function ModelsFilter(props: ModelsFilterProps) {
   }
 
   const handleQuickRange = (days: number) => {
-    const { start, end } = getRollingDateRange(days)
+    const { start, end } = getAnalyticsDateRange(days)
 
     setFilters((prev) => ({
       ...prev,

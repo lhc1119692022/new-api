@@ -168,9 +168,7 @@ export function ModelBatchPricingDialog(props: {
           <Button
             type='button'
             disabled={
-              !sourceEntry ||
-              targetNames.length === 0 ||
-              savePricing.isPending
+              !sourceEntry || targetNames.length === 0 || savePricing.isPending
             }
             onClick={() => void handleApply()}
           >

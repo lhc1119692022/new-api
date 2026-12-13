@@ -581,6 +581,8 @@ describe('upstream-flow pure builders', () => {
       groups: 'Groups',
       upstreamSites: 'Upstream Sites',
       configuredModels: 'Configured models',
+      upstreamRatio: 'Upstream ratio',
+      groupRatio: 'Group Ratio',
       channelStatus: 'Status',
       enabled: 'Enabled',
       disabled: 'Disabled',
@@ -645,6 +647,8 @@ describe('upstream-flow pure builders', () => {
         groups: 'Groups',
         upstreamSites: 'Upstream Sites',
         configuredModels: 'Configured models',
+        upstreamRatio: 'Upstream ratio',
+        groupRatio: 'Group Ratio',
         channelStatus: 'Status',
         enabled: 'Enabled',
         disabled: 'Disabled',
@@ -680,6 +684,11 @@ describe('upstream-flow pure builders', () => {
         formatBalance: () => 'Healthy',
         locale: 'en-US',
         theme: 'light',
+      },
+      undefined,
+      {
+        channels: { 1: 1.125, 3: 0 },
+        groups: { default: 0.75, backup: 0, vip: 1.25 },
       }
     )
     const manualChNode = fullSpec.data[0].values[0].nodes.find(
@@ -691,8 +700,10 @@ describe('upstream-flow pure builders', () => {
     )
     expect(manualRich.type).toBe('rich')
     expect(manualRich.text[0].lineThrough).toBe(true)
-    expect(manualRich.text[2].text).toContain('Manual disabled')
-    expect(manualRich.text[2].background).toBeTruthy()
+    expect(manualRich.text[1].text.trim()).toBe('0x')
+    expect(manualRich.text[1].lineThrough).toBeFalsy()
+    expect(manualRich.text.at(-1).text).toContain('Manual disabled')
+    expect(manualRich.text.at(-1).background).toBeTruthy()
 
     const unavailGroupNode = fullSpec.data[0].values[0].nodes.find(
       (n: { key: string }) => n.key === 'group:backup'
@@ -702,8 +713,9 @@ describe('upstream-flow pure builders', () => {
       unavailGroupNode
     )
     expect(unavailRich.type).toBe('rich')
-    expect(unavailRich.text[2].text).toContain('Not available')
-    expect(unavailRich.text[2].background).toBe('#DC2626')
+    expect(unavailRich.text[1].text.trim()).toBe('0x')
+    expect(unavailRich.text.at(-1).text).toContain('Not available')
+    expect(unavailRich.text.at(-1).background).toBe('#DC2626')
 
     const lowAlertGroupNode = fullSpec.data[0].values[0].nodes.find(
       (n: { key: string }) => n.key === 'group:default'
@@ -713,6 +725,20 @@ describe('upstream-flow pure builders', () => {
       lowAlertGroupNode
     )
     expect(lowAlertRich.type).toBe('rich')
-    expect(lowAlertRich.text[2].text).toContain('Low upstream balance')
+    expect(lowAlertRich.text[1].text.trim()).toBe('0.75x')
+    expect(lowAlertRich.text.at(-1).text).toContain('Low upstream balance')
+    const richTooltip = fullSpec.tooltip.mark.content
+    const channelRatio = richTooltip.find(
+      (entry: { key: string }) => entry.key === 'Upstream ratio'
+    )
+    const groupRatio = richTooltip.find(
+      (entry: { key: string }) => entry.key === 'Group Ratio'
+    )
+    expect(channelRatio.visible(manualChNode)).toBe(true)
+    expect(channelRatio.value(manualChNode)).toBe('0x')
+    expect(channelRatio.visible(lowAlertGroupNode)).toBe(false)
+    expect(groupRatio.visible(lowAlertGroupNode)).toBe(true)
+    expect(groupRatio.value({ datum: [lowAlertGroupNode] })).toBe('0.75x')
+    expect(groupRatio.visible(manualChNode)).toBe(false)
   })
 })

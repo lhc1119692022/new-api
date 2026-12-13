@@ -1,50 +1,30 @@
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
-import { ROLE } from '@/lib/roles'
-import { useAuthStore } from '@/stores/auth-store'
-
-import type { DashboardSectionId } from '../section-registry'
-
 import './dashboard-section-navigation.css'
 
-export function DashboardSectionNavigation({
-  current,
-}: {
-  current: DashboardSectionId
-}) {
+export function DashboardSectionNavigation() {
   const { t } = useTranslation()
-  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const sections: { id: DashboardSectionId; label: string }[] = [
-    { id: 'overview', label: t('Overview') },
-    { id: 'models', label: t('Model Call Analytics') },
-  ]
-  if (current === 'flow' || current === 'users') {
-    sections.push({ id: 'flow', label: t('Flow') })
-    if (role >= ROLE.ADMIN) {
-      sections.push({ id: 'users', label: t('User Analytics') })
-    }
-  }
   return (
     <nav
-      className='console-subtabs dashboard-view-tabs'
-      aria-label={t('Console')}
+      className='dashboard-view-tabs console-subtabs'
+      aria-label={t('Model Call Analytics')}
     >
-      {sections.map(({ id, label }) => (
-        <Link
-          key={id}
-          to='/dashboard/$section'
-          params={{ section: id }}
-          aria-current={current === id ? 'page' : undefined}
-          className={
-            current === id
-              ? 'console-subtab-btn is-active'
-              : 'console-subtab-btn'
-          }
-        >
-          {label}
-        </Link>
-      ))}
+      <Link
+        to='/model-analytics'
+        className='console-subtab-btn'
+        activeProps={{ className: 'is-active' }}
+      >
+        {t('Overview')}
+      </Link>
+      <Link
+        to='/dashboard/$section'
+        params={{ section: 'flow' }}
+        className='console-subtab-btn'
+        activeProps={{ className: 'is-active' }}
+      >
+        {t('Flow')}
+      </Link>
     </nav>
   )
 }

@@ -29,13 +29,25 @@ export const loginFormSchema = z.object({
   password: z.string().min(1, 'Please enter your password'),
 })
 
+export const QQ_MAIL_SUFFIX = '@qq.com'
+
+export const registrationEmailSchema = z
+  .string()
+  .trim()
+  .min(1, 'Please enter your email')
+  .refine((prefix) => !prefix.includes('@'), 'Only QQ email is supported')
+  .transform((prefix) => `${prefix}${QQ_MAIL_SUFFIX}`)
+  .pipe(
+    z
+      .string()
+      .max(50, 'Please enter a valid email address')
+      .email({ message: 'Please enter a valid email address' })
+  )
+
 export const registerFormSchema = z
   .object({
     username: z.string().min(1, 'Please enter your username'),
-    email: z
-      .string()
-      .min(1, 'Please enter your email')
-      .email({ message: 'Please enter a valid email address' }),
+    email: registrationEmailSchema,
     password: accountPasswordSchema,
     confirmPassword: z.string().min(1, 'Please confirm your password'),
   })

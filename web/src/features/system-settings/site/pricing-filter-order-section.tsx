@@ -83,7 +83,7 @@ function OrderDimensionCard(props: {
   return (
     <fieldset
       disabled={props.disabled}
-      className='grid min-w-0 gap-3 rounded-xl border p-4'
+      className='mr-card-paper grid min-w-0 gap-3 p-4'
     >
       <div className='flex flex-wrap items-start justify-between gap-2'>
         <div className='grid gap-1'>

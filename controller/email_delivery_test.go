@@ -254,6 +254,15 @@ func TestEmailKeyStatusIsDerivedAndReadOnly(t *testing.T) {
 	assert.Contains(t, response.Body.String(), "read-only")
 }
 
+func TestPasswordResetReturnPath(t *testing.T) {
+	for _, target := range []string{"/workbench/#/drama", "/canvas/#/flows/aaa?node=one", "/dashboard"} {
+		assert.Equal(t, target, passwordResetReturnPath(target))
+	}
+	for _, target := range []string{"", "https://other.example/", "//other.example/", "dashboard", "/\\other.example", "/%2fother.example"} {
+		assert.Empty(t, passwordResetReturnPath(target))
+	}
+}
+
 func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -332,11 +341,13 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	// 2. Preserve the mailbox on file for delivery, but use the normalized key in the URL.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("VICTIM+TAG@EXAMPLE.COM"), nil)
+	const returnPath = "/workbench/#/drama"
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("VICTIM+TAG@EXAMPLE.COM")+"&redirect="+url.QueryEscape(returnPath), nil)
 	SendPasswordResetEmail(ctx)
 	require.Equal(t, http.StatusOK, resp.Code)
 	require.Len(t, delivered, 1)
 	assert.Equal(t, []string{victim.Email}, delivered[0].To)
+	assert.True(t, strings.Contains(delivered[0].HTML, "redirect="+url.QueryEscape(returnPath)))
 	matches := tokenRe.FindStringSubmatch(delivered[0].HTML)
 	require.Len(t, matches, 3)
 	assert.Equal(t, url.QueryEscape("victim+tag@example.com"), matches[1])

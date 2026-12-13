@@ -409,10 +409,20 @@ describe('SiteOverview page', () => {
     ).toHaveAttribute('href', '/profit-analytics')
 
     // Active range button exposes pressed state and high-contrast styling
+    const btn24h = screen.getByRole('button', { name: '24h' })
     const btn7d = screen.getByRole('button', { name: '7d' })
     const btn30d = screen.getByRole('button', { name: '30d' })
-    expect(btn7d).toHaveAttribute('aria-pressed', 'true')
+    expect(btn24h).toHaveAttribute('aria-pressed', 'true')
+    expect(btn7d).toHaveAttribute('aria-pressed', 'false')
     expect(btn30d).toHaveAttribute('aria-pressed', 'false')
+    expect(btn24h).toHaveClass('console-subtab-btn', 'is-active')
+    expect(btn7d).toHaveClass('console-subtab-btn')
+    expect(btn7d).not.toHaveClass('is-active')
+    await waitFor(() =>
+      expect(getSpy).toHaveBeenCalledWith('/api/data/site-overview', {
+        params: { range: '24h' },
+      })
+    )
 
     // Upstream channel stability and system / log backlog health
     expect(screen.getByText('Upstream Channel Health')).toBeVisible()
@@ -460,11 +470,16 @@ describe('SiteOverview page', () => {
       })
     )
 
+    btn24h.focus()
+    await user.keyboard('{Enter}')
+    expect(btn24h).toHaveAttribute('aria-pressed', 'true')
+    expect(btn30d).toHaveAttribute('aria-pressed', 'false')
+
     // Toggle exclude admins switch and verify API query param
     await user.click(screen.getByRole('switch', { name: 'Exclude admins' }))
     await waitFor(() =>
       expect(getSpy).toHaveBeenCalledWith('/api/data/site-overview', {
-        params: { range: '30d', exclude_admins: false },
+        params: { range: '24h', exclude_admins: false },
       })
     )
   })

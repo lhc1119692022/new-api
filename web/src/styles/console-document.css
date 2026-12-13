@@ -15,6 +15,16 @@
   padding-block: 28px 72px;
 }
 
+.console-document-page:has(
+  .dashboard-overview,
+  .model-analytics,
+  .dashboard-view-tabs
+) {
+  & .console-head-bar {
+    border-color: var(--grid-rule);
+  }
+}
+
 .console-document-page .console-page-inner,
 .console-page-wide .console-page-inner,
 .console-document-page.console-page-wide .console-page-inner {

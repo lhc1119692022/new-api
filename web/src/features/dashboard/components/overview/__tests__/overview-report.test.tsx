@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -7,6 +9,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -21,7 +24,7 @@ import { VendorMutateDialog } from '@/features/models/components/dialogs/vendor-
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { UsageTrendPanel } from '../usage-trend-panel'
+import { ReportingPeriod, UsageTrendPanel } from '../usage-trend-panel'
 import {
   buildOverviewBuckets,
   overviewModelColors,
@@ -39,6 +42,7 @@ afterEach(() => {
   client.clear()
   useAuthStore.setState(useAuthStore.getInitialState(), true)
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   vendorName = 'Assigned vendor'
   rejectUsage = false
   rejectCatalog = false
@@ -54,7 +58,7 @@ async function loadReport(
     .auth.setUser({ id: 12, username: 'reader', role: editVendor ? 10 : 1 })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['status'], {
-    log_max_range_days: 90,
+    log_max_range_days: 365,
     enable_data_export: false,
   })
   const received: { start_timestamp: number; end_timestamp: number }[] = []
@@ -131,11 +135,12 @@ async function loadReport(
     const [open, setOpen] = useState(editVendor)
     return (
       <>
+        <ReportingPeriod report={report} />
         <UsageTrendPanel
           report={report}
-          notices={<aside>Site notices</aside>}
           showDistributions={showDistributions}
         />
+        <aside>Site notices</aside>
         {editVendor && (
           <VendorMutateDialog
             open={open}
@@ -155,12 +160,12 @@ async function loadReport(
     getParentRoute: () => root,
     path: '/pricing/$modelId',
   })
-  const dashboard = createRoute({
+  const analytics = createRoute({
     getParentRoute: () => root,
-    path: '/dashboard/$section',
+    path: '/model-analytics',
   })
   const router = createRouter({
-    routeTree: root.addChildren([report, details, dashboard]),
+    routeTree: root.addChildren([report, details, analytics]),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
   await router.load()
@@ -172,7 +177,7 @@ async function loadReport(
   return { get, received }
 }
 
-it('still reads recorded spending with data export disabled, sharing one personal query per reporting period', async () => {
+it('shares the monthly personal report with the period controls and keeps annual activity independent', async () => {
   const { received } = await loadReport()
   const ranges = within(
     await screen.findByRole('group', { name: 'Reporting period' })
@@ -199,9 +204,18 @@ it('still reads recorded spending with data export disabled, sharing one persona
   expect(models.queryByRole('link', { name: /retired-model/ })).toBeNull()
   expect(await vendors.findByText('Assigned vendor')).toBeVisible()
   expect(vendors.getByText('Unassigned vendor')).toBeVisible()
-  expect(received).toHaveLength(1)
-  expect(new Date(received[0].start_timestamp * 1000).getHours()).toBe(0)
-  const today = new Date(received[0].start_timestamp * 1000)
+  expect(received).toHaveLength(3)
+  const today = new Date(
+    Math.max(...received.map((entry) => entry.start_timestamp)) * 1000
+  )
+  expect(today.getHours()).toBe(0)
+  const yearStart = new Date(today)
+  yearStart.setDate(yearStart.getDate() - 364)
+  expect(
+    received.some(
+      (entry) => entry.start_timestamp === yearStart.getTime() / 1000
+    )
+  ).toBe(true)
   for (const [label, dayOffset] of [
     ['7 Days', 6],
     ['30 days', 29],
@@ -209,25 +223,31 @@ it('still reads recorded spending with data export disabled, sharing one persona
     await userEvent.click(ranges.getByRole('button', { name: label }))
     const expected = new Date(today)
     expected.setDate(expected.getDate() - dayOffset)
-    await waitFor(() =>
-      expect(received.at(-1)?.start_timestamp).toBe(expected.getTime() / 1000)
+    await waitFor(() => {
+      expect(
+        received.filter(
+          (entry) => entry.start_timestamp === expected.getTime() / 1000
+        )
+      ).toHaveLength(1)
+    })
+    expect(ranges.getByRole('button', { name: label })).toHaveAttribute(
+      'aria-pressed',
+      'true'
     )
     expect(await screen.findByText('Assigned vendor')).toBeVisible()
   }
   await userEvent.click(ranges.getByRole('button', { name: 'All' }))
   expect(
-    await screen.findByRole('heading', {
-      name: 'Spending and requests over the available period',
-    })
+    await screen.findByRole('heading', { name: 'Usage trend' })
   ).toBeVisible()
   expect(
     await screen.findByRole('link', { name: /configured-model.*\$2/ })
   ).toBeVisible()
-  expect(received).toHaveLength(4)
-  expect(received[3].start_timestamp).toBe(0)
+  expect(received).toHaveLength(5)
+  expect(received.at(-1)?.start_timestamp).toBe(0)
   expect(
     screen.getByRole('link', { name: /View detailed analytics/ })
-  ).toHaveAttribute('href', '/dashboard/models')
+  ).toHaveAttribute('href', '/model-analytics')
 })
 
 it('reflects a saved rename from the original vendor editor without changing the underlying spending', async () => {
@@ -275,21 +295,71 @@ it('keeps a truthful empty state without model lookups, fabricated bars or place
   expect(get.mock.calls.some(([url]) => url === '/api/pricing')).toBe(false)
 })
 
-it('switches trend metrics and inspects the same bucket with the keyboard without reloading spending', async () => {
+it('loads the annual history once when the activity section approaches the viewport', async () => {
+  type OnIntersection = (
+    entries: Pick<IntersectionObserverEntry, 'target' | 'isIntersecting'>[]
+  ) => void
+  let onIntersection: OnIntersection | undefined
+  let target: Element | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: OnIntersection) {
+        onIntersection = callback
+      }
+      observe(element: Element) {
+        target = element
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  const { received } = await loadReport()
+  await screen.findByRole('slider', { name: 'Usage trend' })
+  expect(received).toHaveLength(2)
+  expect(target).toHaveClass('overview-activity-slot')
+  if (!target) throw new Error('Missing observed activity section')
+  const entry = { target, isIntersecting: true }
+  act(() => onIntersection?.([entry]))
+  await screen.findByRole('grid', { name: 'Daily request activity' })
+  expect(received).toHaveLength(3)
+})
+
+it('shares the column tracks of model totals with the header and keeps exact values available', async () => {
+  const styles = document.createElement('style')
+  styles.textContent = readFileSync('src/styles/overview-report.css', 'utf8')
+  document.head.append(styles)
+  try {
+    await loadReport()
+    const model = await screen.findByRole('link', { name: /configured-model/ })
+    const header = screen
+      .getByRole('region', { name: 'Model spending share' })
+      .querySelector('.dash-pie-head-row')
+    expect(header).not.toBeNull()
+    expect(getComputedStyle(header as HTMLElement).gridTemplateColumns).toBe(
+      'subgrid'
+    )
+    expect(getComputedStyle(model).gridTemplateColumns).toBe('subgrid')
+    expect(within(model).getByTitle('3 requests')).toHaveTextContent('3')
+    expect(within(model).getByTitle('$1')).toBeVisible()
+  } finally {
+    styles.remove()
+  }
+})
+
+it('switches monthly trend metrics and inspects the last day with the keyboard without reloading spending', async () => {
   const { received } = await loadReport()
   const user = userEvent.setup()
   const chart = await screen.findByRole('slider', { name: 'Usage trend' })
-  expect(chart).toHaveAttribute('aria-valuemax', '24')
+  expect(chart).toHaveAttribute('aria-valuemax', '30')
   await user.click(screen.getByRole('button', { name: 'Requests' }))
   expect(screen.getByRole('button', { name: 'Requests' })).toHaveAttribute(
     'aria-pressed',
     'true'
   )
-  const currentHour = new Date(received[0].end_timestamp * 1000).getHours()
   chart.focus()
-  for (let step = 0; step < currentHour; step++) {
-    await user.keyboard('{ArrowRight}')
-  }
+  await user.keyboard('{End}')
+  expect(chart).toHaveAttribute('aria-valuenow', '30')
   expect(chart).toHaveAttribute(
     'aria-valuetext',
     expect.stringContaining('Requests 5')
@@ -306,11 +376,16 @@ it('switches trend metrics and inspects the same bucket with the keyboard withou
     'aria-valuetext',
     expect.stringContaining('retired-model 2')
   )
-  await user.keyboard('{End}')
-  expect(chart).toHaveAttribute('aria-valuenow', '24')
+  await user.keyboard('{ArrowLeft}')
+  expect(chart).toHaveAttribute('aria-valuenow', '29')
   expect(chart).toHaveAttribute(
     'aria-valuetext',
-    expect.stringContaining('23:00')
+    expect.stringContaining('Requests 0')
+  )
+  await user.click(screen.getByRole('button', { name: 'Tokens' }))
+  expect(screen.getByRole('button', { name: 'Tokens' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
   )
   const legend = screen.getByRole('link', { name: /configured-model/ })
   legend.focus()
@@ -320,7 +395,7 @@ it('switches trend metrics and inspects the same bucket with the keyboard withou
       screen.queryByRole('group', { name: 'Reporting period' })
     ).not.toBeInTheDocument()
   )
-  expect(received).toHaveLength(1)
+  expect(received).toHaveLength(3)
 })
 
 it('reports catalogue failure without disguising it as missing vendor assignments', async () => {
@@ -342,12 +417,18 @@ it('does not fetch the model directory or render the distribution panels when sw
   const { get } = await loadReport(false)
   expect(
     await screen.findByRole('heading', {
-      name: 'Today’s spending and requests',
+      name: 'Usage trend',
     })
   ).toBeVisible()
   expect(
     screen.queryByRole('region', { name: 'Model spending share' })
   ).toBeNull()
+  expect(
+    screen.queryByRole('region', { name: 'Vendor spending breakdown' })
+  ).toBeNull()
+  expect(
+    screen.getByRole('region', { name: 'Token usage trend' })
+  ).toBeVisible()
   expect(get.mock.calls.some(([url]) => url === '/api/pricing')).toBe(false)
 })
 
@@ -355,11 +436,26 @@ it('retries a failed report instead of displaying zero spend or dropping site no
   rejectUsage = true
   await loadReport()
   expect(await screen.findByText('Site notices')).toBeVisible()
-  expect(await screen.findByText('Failed to load')).toBeVisible()
+  const trend = await screen.findByRole('region', {
+    name: 'Usage trend',
+  })
+  expect(await within(trend).findByText('Failed to load')).toBeVisible()
+  expect(within(trend).getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(
+    screen.queryByRole('region', { name: 'Model spending share' })
+  ).not.toBeInTheDocument()
   expect(screen.queryByText('No data available')).toBeNull()
   rejectUsage = false
-  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await userEvent.click(within(trend).getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('Assigned vendor')).toBeVisible()
+  expect(
+    within(trend).getByRole('slider', { name: 'Usage trend' })
+  ).toBeVisible()
+  expect(
+    within(screen.getByRole('region', { name: 'Usage heatmap' })).getByRole(
+      'alert'
+    )
+  ).toBeVisible()
 })
 
 it('keeps the final time label on the thirty-day plot without overlapping adjacent date labels', async () => {
@@ -433,41 +529,11 @@ it('always builds a full 24-hour bucket series for today with per-model totals',
   expect(buckets[18].models.size).toBe(0)
 })
 
-it('renders a 24-hour axis for today with stacked per-model bars and interactive model legend', async () => {
-  const { received } = await loadReport()
+it('filters the daily line by model and restores the total when the model is deselected', async () => {
+  await loadReport()
   const user = userEvent.setup()
   const chart = await screen.findByRole('slider', { name: 'Usage trend' })
-  const ticks = [...chart.querySelectorAll('text[text-anchor="middle"]')].map(
-    (tick) => tick.textContent
-  )
-  expect(ticks).toEqual([
-    '00:00',
-    '04:00',
-    '08:00',
-    '12:00',
-    '16:00',
-    '20:00',
-    '23:00',
-  ])
-
-  const currentHour = new Date(received[0].end_timestamp * 1000).getHours()
-  const segments = [
-    ...chart.querySelectorAll(
-      `rect.dash-chart-bar-segment[data-bucket-index="${currentHour}"]`
-    ),
-  ]
-  expect(segments).toHaveLength(2)
-  expect(segments.map((segment) => segment.getAttribute('data-model'))).toEqual(
-    ['configured-model', 'retired-model']
-  )
-
-  const bottomY = Number(segments[0].getAttribute('y'))
-  const bottomHeight = Number(segments[0].getAttribute('height'))
-  const topY = Number(segments[1].getAttribute('y'))
-  const topHeight = Number(segments[1].getAttribute('height'))
-  expect(bottomHeight).toBeGreaterThan(0)
-  expect(topHeight).toBeGreaterThan(0)
-  expect(topY + topHeight).toBeCloseTo(bottomY, 4)
+  expect(chart.querySelector('path.overview-usage-line')).toBeInTheDocument()
 
   const modelLegend = within(screen.getByRole('group', { name: 'Models' }))
   const configuredButton = modelLegend.getByRole('button', {
@@ -481,12 +547,24 @@ it('renders a 24-hour axis for today with stacked per-model bars and interactive
   await user.click(configuredButton)
   expect(configuredButton).toHaveAttribute('aria-pressed', 'true')
   expect(retiredButton).toHaveAttribute('aria-pressed', 'false')
-  expect(segments[0]).toHaveAttribute('opacity', '1')
-  expect(segments[1]).toHaveAttribute('opacity', '0.2')
+  chart.focus()
+  await user.keyboard('{End}')
+  expect(chart).toHaveAttribute(
+    'aria-valuetext',
+    expect.stringContaining('Requests 3')
+  )
 
   await user.click(configuredButton)
   expect(configuredButton).toHaveAttribute('aria-pressed', 'false')
+  chart.focus()
+  await user.keyboard('{End}')
+  expect(chart).toHaveAttribute(
+    'aria-valuetext',
+    expect.stringContaining('Requests 5')
+  )
+})
 
+it('assigns distinct chart colors beyond the first twelve models', () => {
   const summaries = summarizeOverviewModels([
     { created_at: 1, model_name: 'm1', quota: 100, count: 1, token_used: 10 },
     { created_at: 1, model_name: 'm2', quota: 90, count: 1, token_used: 10 },
@@ -503,24 +581,46 @@ it('renders a 24-hour axis for today with stacked per-model bars and interactive
     { created_at: 1, model_name: 'm13', quota: 1, count: 1, token_used: 10 },
   ])
   expect(new Set(summaries.map((item) => item.color)).size).toBe(13)
-  expect(summaries[0].color).toBe('#FA5428')
-  expect(overviewModelColors.at(-1)).toBe('#334155')
+  expect(summaries.map((item) => item.color)).toEqual(
+    overviewModelColors.slice(0, summaries.length)
+  )
 })
 
-it('places model spending share before the trend chart and enriches it with aligned requests, tokens, and Standard price', async () => {
-  await loadReport()
+it('pairs model share with token trends above daily monthly usage and vendor spending, followed by annual activity', async () => {
+  const { received } = await loadReport()
   const modelShare = await screen.findByRole('region', {
     name: 'Model spending share',
   })
-  const trend = await screen.findByRole('region', {
-    name: 'Today’s spending and requests',
+  const tokens = screen.getByRole('region', { name: 'Token usage trend' })
+  const trend = screen.getByRole('region', { name: 'Usage trend' })
+  const vendors = await screen.findByRole('region', {
+    name: 'Vendor spending breakdown',
   })
+  const activity = screen.getByRole('region', { name: 'Usage heatmap' })
+  expect(modelShare.closest('.overview-model-token-row')).toContainElement(
+    tokens
+  )
+  expect(trend.closest('.overview-monthly-row')).toContainElement(vendors)
+  expect(within(vendors).getByText('Last 30 days')).toBeVisible()
+  expect(modelShare).toAppearBefore(trend)
+  expect(tokens).toAppearBefore(trend)
+  expect(vendors).toAppearBefore(activity)
+  const monthly = await within(trend).findByRole('slider', {
+    name: 'Usage trend',
+  })
+  expect(monthly).toHaveAttribute('aria-valuemax', '30')
+  expect(received).toHaveLength(3)
+  const monthlyStart = received
+    .map((range) => range.start_timestamp)
+    .sort((left, right) => left - right)[1]
+  await userEvent.click(screen.getByRole('button', { name: '7 Days' }))
+  await waitFor(() => expect(received).toHaveLength(4))
   expect(
-    Boolean(
-      modelShare.compareDocumentPosition(trend) &
-      Node.DOCUMENT_POSITION_FOLLOWING
-    )
-  ).toBe(true)
+    within(trend).getByRole('slider', { name: 'Usage trend' })
+  ).toHaveAttribute('aria-valuemax', '30')
+  expect(
+    received.filter((range) => range.start_timestamp === monthlyStart)
+  ).toHaveLength(1)
 
   const share = within(modelShare)
   expect(await share.findByText(/Standard\s+\$4\b/)).toBeVisible()

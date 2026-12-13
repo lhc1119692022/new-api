@@ -76,7 +76,7 @@ function hasMediaInput(req, files) {
     trimmed(req.last_frame_url) ||
     trimmed(req.last_frame) ||
     trimmed(req.video) ||
-    trimmed(req.audio)
+    (typeof req.audio !== "boolean" && trimmed(req.audio))
   ) {
     return true;
   }

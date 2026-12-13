@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { Wallet } from 'lucide-react'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,11 +26,26 @@ export function BalanceCard(props: BalanceCardProps) {
   }
 
   return (
-    <section className='dash-balance-card' aria-labelledby={heading}>
-      <div className='dash-balance-head'>
-        <h2 id={heading} className='dash-kpi-label'>
+    <section
+      className='dash-kpi-card dash-balance-card'
+      data-kpi='balance'
+      aria-labelledby={heading}
+    >
+      <div className='dash-kpi-top dash-balance-head'>
+        <h3 id={heading} className='dash-panel-title'>
+          <Wallet aria-hidden='true' />
           {t('Available Balance')}
-        </h2>
+        </h3>
+        <div className='dash-balance-actions'>
+          <Link to='/wallet' className='el-btn el-btn-sm el-btn-primary'>
+            {t('Top up balance')}
+          </Link>
+        </div>
+      </div>
+      <div className='dash-kpi-value-row'>
+        <div className='dash-kpi-val dash-balance-amount tabular-nums'>
+          {props.balance === undefined ? '—' : formatQuota(props.balance)}
+        </div>
         {badge && (
           <span className={`dash-health-badge ${badge.tone}`}>
             <span className='dash-health-dot' aria-hidden='true' />
@@ -37,35 +53,13 @@ export function BalanceCard(props: BalanceCardProps) {
           </span>
         )}
       </div>
-      <div className='dash-balance-body'>
-        <div className='dash-balance-metrics'>
-          <div className='dash-balance-amount tabular-nums'>
-            {props.balance === undefined ? '—' : formatQuota(props.balance)}
-          </div>
-          <div className='dash-balance-usage'>
-            <span className='dash-balance-usage-label'>
-              {t('Last 24h usage')}
-            </span>
-            <span className='dash-balance-usage-val tabular-nums'>
-              {props.usage === undefined
-                ? t(props.loading ? 'Loading...' : 'Not available')
-                : formatQuota(props.usage)}
-            </span>
-          </div>
-        </div>
-        <div className='dash-balance-actions'>
-          <Link to='/wallet' className='el-btn el-btn-sm el-btn-primary'>
-            {t('Top up balance')}
-          </Link>
-          <Link
-            to='/keys'
-            search={{ action: 'create' }}
-            className='el-btn el-btn-sm el-btn-white'
-          >
-            <span aria-hidden='true'>+</span>
-            {t('Create key')}
-          </Link>
-        </div>
+      <div className='dash-kpi-foot dash-balance-usage'>
+        <span className='dash-balance-usage-label'>{t('Last 24h usage')}</span>
+        <span className='dash-balance-usage-val tabular-nums'>
+          {props.usage === undefined
+            ? t(props.loading ? 'Loading...' : 'Not available')
+            : formatQuota(props.usage)}
+        </span>
       </div>
     </section>
   )

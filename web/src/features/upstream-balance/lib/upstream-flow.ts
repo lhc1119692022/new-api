@@ -1,3 +1,4 @@
+import { formatChannelRatio } from '@/features/channels/lib/channel-ratio'
 import type { FlowQuotaDataItem } from '@/features/dashboard/types'
 import { formatNumber } from '@/lib/format'
 
@@ -256,6 +257,8 @@ export interface UpstreamFlowSankeyLabels {
   groups: string
   upstreamSites: string
   configuredModels: string
+  upstreamRatio: string
+  groupRatio: string
   channelStatus: string
   enabled: string
   disabled: string
@@ -1819,7 +1822,11 @@ export function buildUpstreamFlowSankeySpec(
   data: UpstreamFlowBuildResult,
   title: string,
   labels: UpstreamFlowSankeyLabels,
-  textColor?: string
+  textColor?: string,
+  ratios?: {
+    channels?: Record<number, number>
+    groups?: Record<string, number>
+  }
 ): UpstreamFlowVChartSpec {
   const labelColor = textColor ?? DEFAULT_LABEL_COLOR
   const isStaticMode = data.mode === 'topology' || data.mode === 'balance'
@@ -1870,6 +1877,23 @@ export function buildUpstreamFlowSankeySpec(
 
   const trimForBadge = (text: string, maxChars = 24) =>
     text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text
+
+  const nodeLabels = (node: UpstreamFlowNode) => {
+    let ratio: number | undefined
+    if (node.kind === 'channel' && node.channelId != null) {
+      ratio = ratios?.channels?.[node.channelId]
+    } else if (node.kind === 'group') {
+      ratio = ratios?.groups?.[node.label]
+    }
+    const ratioLabel = formatChannelRatio(ratio, locale)
+    return {
+      name: ratioLabel
+        ? `${node.displayLabel} · ${ratioLabel}`
+        : node.displayLabel,
+      rawLabel: node.label,
+      ratioLabel,
+    }
+  }
 
   const buildNodeRichLabel = (
     fallbackText: string,
@@ -2415,8 +2439,7 @@ export function buildUpstreamFlowSankeySpec(
           {
             nodes: data.nodes.map((node) => ({
               key: node.id,
-              name: node.displayLabel,
-              rawLabel: node.label,
+              ...nodeLabels(node),
               kind: node.kind,
               value: node.value,
               share: node.share,
@@ -2505,8 +2528,28 @@ export function buildUpstreamFlowSankeySpec(
       offset: 6,
       limit: 300,
       interactive: false,
-      formatMethod: (text: string, datum: Record<string, unknown>) =>
-        buildNodeRichLabel(text, datum),
+      formatMethod: (text: string, datum: Record<string, unknown>) => {
+        const label = buildNodeRichLabel(text, datum)
+        if (typeof label === 'string') return label
+        const ratio = sankeyDatumField(datum, 'ratioLabel')
+        if (typeof ratio !== 'string') return label
+        const [name, ...status] = label.text
+        return {
+          ...label,
+          text: [
+            { ...name, text: trimForBadge(name.text, status.length ? 16 : 22) },
+            {
+              text: `  ${ratio}`,
+              fill: richPalette.muted,
+              fontSize: 11,
+              fontWeight: '500',
+              lineHeight: 16,
+              fillOpacity: datumFlag(datum, 'dimmed') ? 0.36 : 1,
+            },
+            ...status,
+          ],
+        }
+      },
       style: {
         fill: labelColor,
         fontSize: 11,
@@ -2637,7 +2680,25 @@ export function buildUpstreamFlowSankeySpec(
             )
           },
         },
-        content: tooltipContent,
+        content: [
+          {
+            key: labels.upstreamRatio,
+            value: (datum: Record<string, unknown>) =>
+              String(sankeyDatumField(datum, 'ratioLabel') ?? ''),
+            visible: (datum: Record<string, unknown>) =>
+              sankeyDatumField(datum, 'kind') === 'channel' &&
+              Boolean(sankeyDatumField(datum, 'ratioLabel')),
+          },
+          {
+            key: labels.groupRatio,
+            value: (datum: Record<string, unknown>) =>
+              String(sankeyDatumField(datum, 'ratioLabel') ?? ''),
+            visible: (datum: Record<string, unknown>) =>
+              sankeyDatumField(datum, 'kind') === 'group' &&
+              Boolean(sankeyDatumField(datum, 'ratioLabel')),
+          },
+          ...tooltipContent,
+        ],
       },
     },
     background: { fill: 'transparent' },

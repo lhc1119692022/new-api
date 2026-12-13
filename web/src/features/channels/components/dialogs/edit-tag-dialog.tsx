@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -32,18 +32,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
-import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
-import { sortGroupNamesByOrder } from '@/lib/group-order'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { invalidatePublishedStatusQueries } from '@/lib/status-query'
 
-import {
-  editTagChannels,
-  getTagModels,
-  getAllModels,
-  getGroups,
-} from '../../api'
+import { editTagChannels, getTagModels, getAllModels } from '../../api'
+import { useChannelGroupOptions } from '../../hooks/use-channel-group-options'
 import { channelsQueryKeys } from '../../lib'
 import type { TagOperationParams } from '../../types'
 import { useChannels } from '../channels-provider'
@@ -83,20 +77,9 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
     enabled: open,
   })
 
-  // Fetch groups
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups', 'billing'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-    enabled: open,
-  })
-  const configuredGroupOrder = useConfiguredGroupOrder()
-
+  const { groupOptions } = useChannelGroupOptions(open, selectedGroups)
   const availableModels =
     allModelsData?.data?.map((m) => m.id).filter(Boolean) || []
-  const availableGroups = useMemo(
-    () => sortGroupNamesByOrder(groupsData?.data || [], configuredGroupOrder),
-    [groupsData, configuredGroupOrder]
-  )
 
   // Initialize form when tag changes
   useEffect(() => {
@@ -411,14 +394,15 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
               </span>
             </Label>
             <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
-              {availableGroups.map((group) => (
+              {groupOptions.map(({ value, label }) => (
                 <GroupBadge
-                  key={group}
-                  group={group}
+                  key={value}
+                  group={value}
+                  label={label}
                   className={`cursor-pointer rounded-sm transition-opacity hover:opacity-70 ${
-                    selectedGroups.includes(group) ? 'bg-muted/70 px-1' : ''
+                    selectedGroups.includes(value) ? 'bg-muted/70 px-1' : ''
                   }`}
-                  onClick={() => handleToggleGroup(group)}
+                  onClick={() => handleToggleGroup(value)}
                 />
               ))}
             </div>

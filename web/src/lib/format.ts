@@ -40,6 +40,21 @@ export function formatNumber(
 }
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
+const BINARY_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+
+export function formatBinaryBytes(
+  bytes: number,
+  locales?: Intl.LocalesArgument
+): string {
+  if (!Number.isFinite(bytes)) return '—'
+  let value = bytes
+  let unit = 0
+  while (Math.abs(value) >= 1024 && unit < BINARY_UNITS.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${formatNumber(value, locales)} ${BINARY_UNITS[unit]}`
+}
 
 /** A byte count in decimal units, for example 1.2 MB. */
 export function formatBytes(

@@ -101,7 +101,7 @@ export function UpstreamSyncPanel() {
   }
 
   return (
-    <section className='bg-card overflow-hidden rounded-lg border shadow-xs'>
+    <section className='mr-card-paper overflow-hidden'>
       <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
         <div className='flex min-w-0 items-center gap-2'>
           <span className='bg-muted text-muted-foreground inline-flex size-7 items-center justify-center rounded-md'>

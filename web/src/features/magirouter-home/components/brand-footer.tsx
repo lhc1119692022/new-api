@@ -2,9 +2,11 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { HtmlContent } from '@/components/html-content'
+import { LanguageSwitcher } from '@/components/language-switcher'
 import {
   LegalLinks,
   ProjectAttribution,
+  SupportContactLink,
 } from '@/components/layout/components/footer'
 import { MagiRouterWordmark } from '@/components/layout/components/magirouter-wordmark'
 import { useStatus } from '@/hooks/use-status'
@@ -36,7 +38,7 @@ export function BrandFooter() {
 
   return (
     <footer className='el-footer' id='site-footer'>
-      <div className='el-container'>
+      <div className='el-container @container'>
         <div className='footer-cols'>
           <div>
             <Link to='/' className='brand-lockup' aria-label={displayName}>
@@ -50,7 +52,7 @@ export function BrandFooter() {
           </div>
 
           <div>
-            <div className='el-eyebrow'>产品</div>
+            <div className='el-eyebrow'>{t('Product')}</div>
             <ul className='footer-list'>
               {modules.pricing.enabled && (
                 <li>
@@ -59,7 +61,7 @@ export function BrandFooter() {
               )}
               {modules.home && (
                 <li>
-                  <a href='/#home-billing'>平台计费体系</a>
+                  <a href='/#home-billing'>{t('Platform billing')}</a>
                 </li>
               )}
               {modules.creation && (
@@ -83,11 +85,11 @@ export function BrandFooter() {
           </div>
 
           <div>
-            <div className='el-eyebrow'>开发者</div>
+            <div className='el-eyebrow'>{t('Developers')}</div>
             <ul className='footer-list'>
               {modules.home && (
                 <li>
-                  <a href='/#home-integration'>快速接入</a>
+                  <a href='/#home-integration'>{t('Quickstart')}</a>
                 </li>
               )}
               {modules.docs && (
@@ -113,7 +115,7 @@ export function BrandFooter() {
                   target='_blank'
                   rel='noopener noreferrer'
                 >
-                  CC Switch 接入
+                  {t('CC Switch setup')}
                 </a>
               </li>
               {modules.rankings.enabled && (
@@ -125,7 +127,7 @@ export function BrandFooter() {
           </div>
 
           <div>
-            <div className='el-eyebrow'>平台与条款</div>
+            <div className='el-eyebrow'>{t('Platform & Legal')}</div>
             <ul className='footer-list'>
               {modules.about && (
                 <li>
@@ -133,15 +135,13 @@ export function BrandFooter() {
                 </li>
               )}
               <li>
-                <Link to='/user-agreement'>服务条款</Link>
+                <Link to='/user-agreement'>{t('Terms of Service')}</Link>
               </li>
               <li>
-                <Link to='/privacy-policy'>隐私政策</Link>
+                <Link to='/privacy-policy'>{t('Privacy Policy')}</Link>
               </li>
               <li>
-                <a href='mailto:support@magirouter.com'>
-                  客服支持：support@magirouter.com
-                </a>
+                <SupportContactLink />
               </li>
             </ul>
           </div>
@@ -154,27 +154,19 @@ export function BrandFooter() {
           />
         )}
 
-        <div
-          style={{
-            marginTop: 40,
-            paddingTop: 20,
-            borderTop: 'var(--hairline) solid var(--divider-color)',
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-            fontSize: 12.5,
-            color: 'var(--ink-muted)',
-          }}
-        >
-          <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
-            <span>
+        <div className='mt-10 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-3 border-t-(length:--hairline) border-(--divider-color) pt-5 text-[12.5px] text-(--ink-muted) @5xl:grid-cols-[1fr_auto_auto]'>
+          <div className='contents @lg:flex @lg:flex-wrap @lg:items-center @lg:gap-x-4 @lg:gap-y-1'>
+            <span className='wrap-anywhere'>
               © {currentYear} {displayName}
             </span>
-            <LegalLinks leadingSeparator />
+            <div className='order-1 col-span-full flex flex-wrap items-center gap-2 empty:hidden'>
+              <LegalLinks />
+            </div>
           </div>
-          <ProjectAttribution currentYear={currentYear} />
+          <div className='order-last col-span-full text-xs @5xl:order-none @5xl:col-span-1'>
+            <ProjectAttribution currentYear={currentYear} inline />
+          </div>
+          <LanguageSwitcher />
         </div>
       </div>
     </footer>

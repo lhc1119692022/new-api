@@ -58,7 +58,13 @@ afterEach(() => {
   client.clear()
 })
 
-async function setup(enabled: boolean, path = '/', role: number = ROLE.ADMIN) {
+async function setup(
+  enabled: boolean,
+  path = '/',
+  role: number = ROLE.ADMIN,
+  compact = false,
+  groups = sample
+) {
   useAuthStore.getState().auth.setUser({
     id: role >= ROLE.ADMIN ? 2 : 7,
     username: role >= ROLE.ADMIN ? 'admin' : 'member',
@@ -68,12 +74,12 @@ async function setup(enabled: boolean, path = '/', role: number = ROLE.ADMIN) {
   client.setQueryData(['status'], { uptime_kuma_enabled: enabled })
   const get = vi
     .spyOn(api, 'get')
-    .mockResolvedValue({ data: { success: true, data: sample } })
+    .mockResolvedValue({ data: { success: true, data: groups } })
   const root = createRootRoute()
   const overview = createRoute({
     getParentRoute: () => root,
     path: '/',
-    component: GroupStatusPanel,
+    component: () => <GroupStatusPanel compact={compact} />,
   })
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const status = createRoute({
@@ -113,6 +119,55 @@ it('navigates from partial group health to the original filtered monitor list an
   await userEvent.click(screen.getByRole('link', { name: 'Show all groups' }))
   expect(await screen.findByText('Voice')).toBeVisible()
   expect(router.state.location.search).not.toHaveProperty('group')
+})
+
+it('keeps compact group names and individual route states accessible without success rates or latency', async () => {
+  const groupName = 'North international traffic extended routing group'
+  await setup(true, '/', ROLE.ADMIN, true, [
+    {
+      categoryName: groupName,
+      monitors: [
+        {
+          name: '⚡ Primary route',
+          status: 1,
+          uptime: 0.99,
+          uptimeKnown: true,
+          latencyMs: 120,
+        },
+        {
+          name: '备用线路',
+          status: 0,
+          uptime: 0.95,
+          uptimeKnown: true,
+          latencyMs: 80,
+        },
+      ],
+    },
+    sample[2],
+  ])
+
+  const group = await screen.findByRole('link', { name: new RegExp(groupName) })
+  const row = within(group)
+  expect(group).toHaveAttribute('data-compact', 'true')
+  expect(row.getByText(groupName)).toHaveAttribute('title', groupName)
+  expect(row.getByText(groupName)).toHaveClass('truncate')
+  const primary = row.getByRole('img', {
+    name: '⚡ Primary route · Operational',
+  })
+  expect(primary).toHaveTextContent('⚡')
+  expect(primary).toHaveAttribute('title', '⚡ Primary route · Operational')
+  expect(primary).toHaveAttribute('data-tone', 'healthy')
+  expect(row.getByRole('img', { name: '备用线路 · Outage' })).toHaveTextContent(
+    '备'
+  )
+  expect(group).not.toHaveTextContent(/%|\bms\b|Monitors:/)
+  expect(
+    screen.getByRole('img', { name: 'New model · Awaiting data' })
+  ).toHaveAttribute('data-tone', 'unknown')
+
+  await userEvent.click(group)
+  expect(await screen.findByText('⚡ Primary route')).toBeVisible()
+  expect(screen.queryByText('New model')).not.toBeInTheDocument()
 })
 
 it('does not query monitoring on a disabled status-page deep link', async () => {

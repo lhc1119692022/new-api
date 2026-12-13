@@ -16,7 +16,6 @@ import { useTranslation } from 'react-i18next'
 import { PublicLayout } from '@/components/layout'
 import { Markdown } from '@/components/ui/markdown'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
-import { BrandFooter } from '@/features/magirouter-home/components/brand-footer'
 import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import { usePricingData } from '@/features/pricing/hooks'
 import type { PricingModel } from '@/features/pricing/types'
@@ -1101,7 +1100,6 @@ export function DocsCenter() {
           </div>
         </div>
       </section>
-      <BrandFooter />
     </PublicLayout>
   )
 }

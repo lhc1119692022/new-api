@@ -8,13 +8,28 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestServeLocalImageArtifactSetsSandboxHeadersAndBlocksSVG(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	connection, err := database.DB()
+	require.NoError(t, err)
+	previousDB := model.DB
+	model.DB = database
+	t.Cleanup(func() {
+		model.DB = previousDB
+		_ = connection.Close()
+	})
+	require.NoError(t, database.AutoMigrate(&model.MediaDailyTraffic{}))
+	t.Setenv("IMAGE_ARTIFACT_DIR", t.TempDir())
 	dir := ResolveImageArtifactDir()
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	name := "security-test-artifact.png"
@@ -29,7 +44,7 @@ func TestServeLocalImageArtifactSetsSandboxHeadersAndBlocksSVG(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/artifacts/a1/content", nil)
-	require.NoError(t, ServeLocalImageArtifact(ctx, name, "image/svg+xml"))
+	require.NoError(t, ServeLocalImageArtifact(ctx, 7, name, "image/svg+xml"))
 
 	assert.Equal(t, "sandbox; default-src 'none'", recorder.Header().Get("Content-Security-Policy"))
 	assert.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))

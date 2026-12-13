@@ -39,6 +39,7 @@ interface ApiInfoItemProps {
   item: ApiInfoItem
   status?: PingStatus
   onTest: (url: string) => void
+  compact?: boolean
 }
 
 export function ApiInfoItemComponent(props: ApiInfoItemProps) {
@@ -52,16 +53,33 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
   else if (typeof status?.latency === 'number') {
     pingLabel = `${formatNumber(status.latency, locale)} ${t('ms')}`
   }
+  const pingBadge = (
+    <span
+      className='dash-ping-badge tabular-nums'
+      data-measured={typeof status?.latency === 'number'}
+      data-testing={Boolean(status?.testing)}
+      data-error={Boolean(status?.error)}
+      aria-live='polite'
+      title={t('Browser round trip; not model latency.')}
+    >
+      {props.compact && !status ? t('Test latency') : pingLabel}
+    </span>
+  )
 
   return (
-    <div className='dash-route-row' role='group' aria-label={item.route}>
+    <div
+      className='dash-route-row'
+      data-compact={props.compact || undefined}
+      role='group'
+      aria-label={item.route}
+    >
       <div className='dash-route-info'>
         <a
           className='dash-route-url block hover:underline'
           href={item.url}
           target='_blank'
           rel='noopener noreferrer'
-          title={t('Open in New Tab')}
+          title={props.compact ? item.url : t('Open in New Tab')}
         >
           {item.url}
         </a>
@@ -77,14 +95,18 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
               }
               aria-label={`${item.route}: ${t('Details')}`}
             >
-              <span
-                aria-hidden='true'
-                className={cn(
-                  'size-1.5 shrink-0 rounded-full',
-                  getBgColorClass(item.color)
-                )}
-              />
-              <span className='truncate'>{item.route}</span>
+              {!props.compact && (
+                <span
+                  aria-hidden='true'
+                  className={cn(
+                    'size-1.5 shrink-0 rounded-full',
+                    getBgColorClass(item.color)
+                  )}
+                />
+              )}
+              <span className={props.compact ? undefined : 'truncate'}>
+                {item.route}
+              </span>
               <ChevronDown aria-hidden='true' />
             </PopoverTrigger>
             <PopoverContent
@@ -104,16 +126,12 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
               </Button>
             </PopoverContent>
           </Popover>
-          <span
-            className='dash-ping-badge tabular-nums'
-            data-measured={typeof status?.latency === 'number'}
-            data-testing={Boolean(status?.testing)}
-            data-error={Boolean(status?.error)}
-            aria-live='polite'
-            title={t('Browser round trip; not model latency.')}
-          >
-            {pingLabel}
-          </span>
+          {props.compact &&
+            item.description &&
+            item.description !== item.route && (
+              <span className='dash-route-description'>{item.description}</span>
+            )}
+          {!props.compact && pingBadge}
         </div>
       </div>
       <div className='dash-route-actions'>
@@ -122,9 +140,10 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
           size='sm'
           disabled={status?.testing}
           className='el-btn el-btn-xs el-btn-ghost'
+          aria-label={t('Test latency')}
           onClick={() => props.onTest(item.url)}
         >
-          {t('Test latency')}
+          {props.compact ? pingBadge : t('Test latency')}
         </Button>
         <CopyButton
           value={item.url}

@@ -16,9 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { MediaLimitValues } from './lib/media-limit-schema'
+
 export type MediaRelayProvider = 'aliyun-oss' | 's3'
 
-export interface MediaRelayConfig {
+export interface MediaRelayConfig extends MediaLimitValues {
+  download_bonuses_enabled: boolean
   enabled: boolean
   is_ready: boolean
   provider: MediaRelayProvider
@@ -43,7 +46,8 @@ export interface MediaRelayConfig {
   reset_at: number
 }
 
-export interface MediaRelayConfigUpdatePayload {
+export interface MediaRelayConfigUpdatePayload extends MediaLimitValues {
+  download_bonuses_enabled: boolean
   enabled: boolean
   provider: MediaRelayProvider
   endpoint: string
@@ -89,6 +93,7 @@ export interface MediaTrafficOverrideItem {
   updated_by: number
   updated_at: number
   today_used_bytes: number
+  today_download_bytes: number
   effective_daily_bytes: number
 }
 
@@ -107,6 +112,10 @@ export interface MediaTrafficQuotaSummary {
   retention_days: number
   max_file_size_bytes: number
   used_bytes: number
+  storage_used_bytes: number
+  storage_limit_bytes: number
+  download_bytes: number
+  daily_download_used_bytes: number
   upload_count: number
   base_daily_bytes: number
   group_name: string

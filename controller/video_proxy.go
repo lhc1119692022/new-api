@@ -183,7 +183,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 				message: "Artifact request was rejected", err: errTaskMediaRequestRejected,
 			}
 		}
-		if err := writeVideoDataURL(c, rawURL); err != nil {
+		if err := writeVideoDataURL(c, task.UserId, rawURL); err != nil {
 			return &taskMediaProxyError{
 				status: http.StatusBadGateway, code: "artifact_upstream_error",
 				message: "Failed to decode artifact content", err: err,
@@ -333,21 +333,14 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	defer resp.Body.Close()
 
 	if len(descriptor.ContentPath) > 0 && resp.StatusCode == http.StatusOK {
-		return writeTaskMediaContentPath(c, resp.Body, descriptor)
+		return writeTaskMediaContentPath(c, task.UserId, resp.Body, descriptor)
 	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified, http.StatusRequestedRangeNotSatisfiable:
-		copyTaskMediaResponseHeaders(c.Writer.Header(), resp.Header)
-		setTaskMediaResponseSecurityHeaders(c.Writer.Header())
-		c.Status(resp.StatusCode)
-		c.Writer.WriteHeaderNow()
-		if c.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified {
-			return nil
-		}
-		if _, err := io.Copy(c.Writer, resp.Body); err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("Failed to stream task media: %v", err))
-		}
-		return nil
+		headers := make(http.Header)
+		copyTaskMediaResponseHeaders(headers, resp.Header)
+		setTaskMediaResponseSecurityHeaders(headers)
+		return service.WriteMeteredMedia(c, task.UserId, resp.StatusCode, headers, resp.Body, resp.ContentLength)
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_upstream_auth_failed",
@@ -385,7 +378,7 @@ type taskMediaHTTPResult struct {
 // ContentPath of the JSON reply. An operation that failed is an upstream
 // error, one not yet done is not ready, and one without the string, expired
 // or written to storage instead, no longer has the content.
-func writeTaskMediaContentPath(c *gin.Context, body io.Reader, descriptor *relaychannel.TaskContentRequest) error {
+func writeTaskMediaContentPath(c *gin.Context, userID int, body io.Reader, descriptor *relaychannel.TaskContentRequest) error {
 	limitMB := constant.MaxFileDownloadMB
 	if limitMB <= 0 {
 		limitMB = 64
@@ -454,7 +447,7 @@ func writeTaskMediaContentPath(c *gin.Context, body io.Reader, descriptor *relay
 			message: "Artifact content is no longer available",
 		}
 	}
-	if err := writeTaskMediaBase64(c, descriptor.MimeType, content.Str); err != nil {
+	if err := writeTaskMediaBase64(c, userID, descriptor.MimeType, content.Str); err != nil {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_upstream_error",
 			message: "Failed to decode artifact content", err: err,
@@ -695,6 +688,11 @@ func writeTaskMediaProxyError(c *gin.Context, err error) {
 		logger.LogError(c.Request.Context(), err.Error())
 		return
 	}
+	c.Header("Cache-Control", "private, no-store")
+	if errors.Is(err, model.ErrMediaDailyTrafficExceeded) {
+		writeTaskArtifactError(c, http.StatusTooManyRequests, "media_daily_traffic_exceeded", "Daily media download limit exceeded")
+		return
+	}
 	var proxyErr *taskMediaProxyError
 	if !errors.As(err, &proxyErr) {
 		proxyErr = &taskMediaProxyError{
@@ -702,11 +700,10 @@ func writeTaskMediaProxyError(c *gin.Context, err error) {
 			message: "Failed to fetch artifact content", err: err,
 		}
 	}
-	c.Header("Cache-Control", "private, no-store")
 	writeTaskArtifactError(c, proxyErr.status, proxyErr.code, proxyErr.message)
 }
 
-func writeVideoDataURL(c *gin.Context, dataURL string) error {
+func writeVideoDataURL(c *gin.Context, userID int, dataURL string) error {
 	if len(dataURL) > taskMediaDataURLMaxEncodedBytes {
 		return errTaskMediaRequestRejected
 	}
@@ -723,13 +720,13 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 
 	mimeType := strings.TrimPrefix(header, "data:")
 	mimeType = strings.TrimSuffix(mimeType, ";base64")
-	return writeTaskMediaBase64(c, mimeType, payload)
+	return writeTaskMediaBase64(c, userID, mimeType, payload)
 }
 
 // writeTaskMediaBase64 answers with media the upstream delivered as base64,
 // decoding it while it streams; HEAD gets the headers only. The media type
 // defaults to video/mp4.
-func writeTaskMediaBase64(c *gin.Context, mimeType, payload string) error {
+func writeTaskMediaBase64(c *gin.Context, userID int, mimeType, payload string) error {
 	if mimeType == "" {
 		mimeType = "video/mp4"
 	}
@@ -751,13 +748,9 @@ func writeTaskMediaBase64(c *gin.Context, mimeType, payload string) error {
 		return fmt.Errorf("invalid base64 data")
 	}
 
-	c.Writer.Header().Set("Content-Type", mimeType)
-	c.Writer.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
-	setTaskMediaResponseSecurityHeaders(c.Writer.Header())
-	c.Writer.WriteHeader(http.StatusOK)
-	if c.Request.Method == http.MethodHead {
-		return nil
-	}
-	_, err := io.Copy(c.Writer, base64.NewDecoder(encoding, strings.NewReader(payload)))
-	return err
+	headers := make(http.Header)
+	headers.Set("Content-Type", mimeType)
+	headers.Set("Content-Length", strconv.FormatInt(contentLength, 10))
+	setTaskMediaResponseSecurityHeaders(headers)
+	return service.WriteMeteredMedia(c, userID, http.StatusOK, headers, base64.NewDecoder(encoding, strings.NewReader(payload)), contentLength)
 }

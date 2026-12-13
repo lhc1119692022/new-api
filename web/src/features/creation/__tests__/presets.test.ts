@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest'
 
+import {
+  createDefaultImageParams,
+  getActiveImageSize,
+  resolveImageModelProfile,
+} from '@/features/playground/lib/image-model-params'
 import type { PricingModel } from '@/features/pricing/types'
 
 import { creationPresetList, supportsStudioTask } from '../presets'
@@ -20,11 +25,42 @@ it('accepts typed controls, rejects duplicate IDs, unknown fields and cross-mode
     [{ ...base, prompt: '' }],
     [{ ...base, endpoint: 'https://example.invalid' }],
     [{ ...base, parameters: { voice: 'marin' } }],
-    [{ ...base, parameters: { imageCount: 3 } }],
+    [{ ...base, parameters: { imageCount: 1.5 } }],
+    [{ ...base, parameters: { imageCount: 0 } }],
+    [{ ...base, parameters: { imageCount: 11 } }],
+    [{ ...base, parameters: { imageSize: '0x1234' } }],
   ]) {
     expect(creationPresetList.safeParse(invalid).success).toBe(false)
   }
 })
+
+it.each([
+  { model: 'seedream-5.5', size: '2816x1584', count: 1 },
+  {
+    model: 'grok-imagine-image-2.0',
+    size: '2k',
+    count: 10,
+    aspectRatio: '16:9',
+  },
+])(
+  'reopens a saved $model preset with the requested dimensions and count',
+  ({ model, size, count, aspectRatio }) => {
+    const [preset] = creationPresetList.parse([
+      {
+        ...base,
+        model,
+        parameters: { imageSize: size, imageCount: count, aspectRatio },
+      },
+    ])
+    if (preset.mode !== 'image') throw new Error('Expected image preset')
+    const profile = resolveImageModelProfile(model)
+    const values = createDefaultImageParams(profile, preset.parameters)
+    expect(getActiveImageSize(profile, values)).toBe(
+      aspectRatio ? `${size} · ${aspectRatio}` : size
+    )
+    expect(values.imageCount).toBe(count)
+  }
+)
 
 it('requires both a supported operation and an actual compatible endpoint; never guesses from a model name', () => {
   const model = {

@@ -31,7 +31,6 @@ import {
   AnnouncementImagePreviewDialog,
   AnnouncementImages,
 } from '@/components/announcement-images'
-import { LanguageSwitcher } from '@/components/language-switcher'
 import { RichContent } from '@/components/rich-content'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { useTheme } from '@/context/theme-provider'
@@ -371,7 +370,6 @@ export function PublicHeader(props: PublicHeaderProps) {
             )}
 
             <div className='nav-right'>
-              <LanguageSwitcher />
               {showThemeSwitch && (
                 <button
                   type='button'

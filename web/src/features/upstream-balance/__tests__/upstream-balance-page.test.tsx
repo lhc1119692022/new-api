@@ -245,6 +245,36 @@ afterEach(() => {
 })
 
 describe('UpstreamBalance page', () => {
+  it('wraps status filters within the page width on mobile', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, message: '', data: buildOverviewFixture() },
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+
+    const statusTab = await screen.findByRole('tab', { name: /All/ })
+    const statusFilters = statusTab.closest('[data-slot="tabs-list"]')
+    const statusFilterGroup = statusTab.closest('[data-slot="tabs"]')
+    expect(statusFilters).not.toBeNull()
+    expect(statusFilterGroup).not.toBeNull()
+    if (!statusFilters || !statusFilterGroup) {
+      throw new Error('The status filter group is missing')
+    }
+    expect(statusFilters).toHaveClass(
+      'h-auto',
+      'w-full',
+      'max-w-full',
+      'flex-wrap',
+      'sm:flex-nowrap'
+    )
+    expect(statusFilterGroup).toHaveClass(
+      'min-w-0',
+      'w-full',
+      'max-w-full',
+      'sm:w-fit'
+    )
+  })
+
   it('displays site balance, channel independent limits, and supports quick provider setup', async () => {
     const user = userEvent.setup()
     const fixture = buildOverviewFixture()

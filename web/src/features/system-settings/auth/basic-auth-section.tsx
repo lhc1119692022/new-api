@@ -180,7 +180,7 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
           <FormField
             control={form.control}
             name='EmailVerificationEnabled'
-            render={({ field }) => (
+            render={() => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
                   <FormLabel>{t('Email Verification')}</FormLabel>
@@ -189,10 +189,7 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
                   </FormDescription>
                 </SettingsSwitchContent>
                 <FormControl>
-                  <Switch
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
+                  <Switch checked disabled />
                 </FormControl>
               </SettingsSwitchItem>
             )}

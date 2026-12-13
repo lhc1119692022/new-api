@@ -34,10 +34,41 @@ const chat = z.strictObject({
 })
 const image = z.strictObject({
   imageTask: z.enum(['generate', 'edit']).optional(),
-  imageSize: z.enum(['1024x1024', '1024x1536', '1536x1024']).optional(),
-  quality: z.enum(['auto', 'low', 'medium', 'high']).optional(),
-  imageCount: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional(),
-  imageFormat: z.enum(['png', 'jpeg', 'webp']).optional(),
+  imageSize: z
+    .string()
+    .regex(/^(?:[1-9]\d{0,4}x[1-9]\d{0,4}|auto|512px|(?:1|1\.5|2|3|4|8)[kK])$/)
+    .optional(),
+  aspectRatio: z
+    .enum([
+      'auto',
+      '1:1',
+      '16:9',
+      '9:16',
+      '4:3',
+      '3:4',
+      '3:2',
+      '2:3',
+      '2:1',
+      '1:2',
+      '19.5:9',
+      '9:19.5',
+      '20:9',
+      '9:20',
+      '21:9',
+      '5:2',
+      '4:5',
+      '5:4',
+      '1:4',
+      '4:1',
+      '1:8',
+      '8:1',
+    ])
+    .optional(),
+  quality: z
+    .enum(['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'standard', 'hd'])
+    .optional(),
+  imageCount: z.number().int().min(1).max(10).optional(),
+  imageFormat: z.enum(['png', 'jpeg', 'webp', 'gif', 'svg']).optional(),
 })
 const video = z.strictObject({
   videoTask: z.enum(['t2v', 'i2v', 'ref2v']).optional(),
@@ -83,11 +114,19 @@ const video = z.strictObject({
   cameraFixed: z.boolean().optional(),
   qualityMode: z.enum(['std', 'pro', '4k']).optional(),
 })
+export const audioVoices = [
+  'marin',
+  'cedar',
+  'alloy',
+  'ash',
+  'coral',
+  'nova',
+  'sage',
+] as const
+export const audioFormats = ['mp3', 'wav', 'opus', 'aac', 'flac'] as const
 const audio = z.strictObject({
-  voice: z
-    .enum(['marin', 'cedar', 'alloy', 'ash', 'coral', 'nova', 'sage'])
-    .optional(),
-  audioFormat: z.enum(['mp3', 'wav', 'opus', 'aac', 'flac']).optional(),
+  voice: z.enum(audioVoices).optional(),
+  audioFormat: z.enum(audioFormats).optional(),
   speed: z.number().min(0.5).max(2).optional(),
   instructions: z.string().max(2000).optional(),
 })

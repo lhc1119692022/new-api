@@ -25,6 +25,17 @@ interface MediaCompleteResponse {
   }
 }
 
+function notifyMediaQuotaChanged() {
+  if (typeof window === 'undefined' || !window.BroadcastChannel) return
+  try {
+    const channel = new window.BroadcastChannel('cnote-media-quota-v1')
+    channel.postMessage('changed')
+    channel.close()
+  } catch {
+    // Other pages also check usage when they regain focus.
+  }
+}
+
 export interface VideoRoleSlotOption {
   role: VideoMediaRole
   count: number
@@ -232,6 +243,7 @@ export async function uploadVideoReferenceMedia(
   } catch (error) {
     void api
       .post('/api/user/media/abort', { object_id: objectId })
+      .then(notifyMediaQuotaChanged)
       .catch(() => {})
     throw toVideoMediaUploadError(
       error,
@@ -245,6 +257,12 @@ export async function uploadVideoReferenceMedia(
       { object_id: objectId },
       { signal }
     )
+    if (completeResponse.data?.success === false) {
+      throw new VideoMediaUploadError(
+        completeResponse.data.message || '确认云端中转素材就绪失败，请重试。'
+      )
+    }
+    notifyMediaQuotaChanged()
     const finalUrl =
       completeResponse.data?.data?.public_url?.trim() ||
       data.public_url?.trim() ||

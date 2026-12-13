@@ -30,7 +30,7 @@ const items = [
 ]
 let client: QueryClient
 
-function renderRoutes(enabled: boolean, entries = items) {
+function renderRoutes(enabled: boolean, entries = items, compact = false) {
   useAuthStore.getState().auth.setUser({ id: 14, username: 'reader', role: 1 })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['status'], {
@@ -39,7 +39,7 @@ function renderRoutes(enabled: boolean, entries = items) {
   })
   return render(
     <QueryClientProvider client={client}>
-      <RouteLinesPanel />
+      <RouteLinesPanel compact={compact} />
     </QueryClientProvider>
   )
 }
@@ -80,6 +80,56 @@ it('shows the published lines to a regular user and measures only their explicit
   )
   await user.click(panel.getByRole('button', { name: 'Test all routes' }))
   expect(request).toHaveBeenCalledTimes(3)
+})
+
+it('shows each route name, description, address and both actions before opening any details', async () => {
+  const request = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', request)
+  const user = userEvent.setup()
+  const longUrl = `https://gateway.example/${'long-path/'.repeat(12)}v1`
+  renderRoutes(true, [{ ...items[0], url: longUrl }], true)
+
+  const group = screen.getByRole('group', { name: items[0].route })
+  const row = within(group)
+  expect(group).toHaveAttribute('data-compact', 'true')
+  const address = row.getByRole('link', { name: longUrl })
+  expect(address).toHaveAttribute('title', longUrl)
+  expect(address).not.toHaveClass('truncate')
+  expect(row.getByText(items[0].route)).toBeVisible()
+  expect(row.getByText(items[0].description)).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(row.queryByText('Not tested')).not.toBeInTheDocument()
+  const probe = row.getByRole('button', { name: 'Test latency' })
+  expect(probe).toHaveTextContent('Test latency')
+  await user.click(probe)
+  expect(await within(probe).findByText(/\d+\s*ms/)).toHaveAttribute(
+    'data-measured',
+    'true'
+  )
+  expect(row.getAllByText(/\d+\s*ms/)).toHaveLength(1)
+  const copy = row.getByRole('button', { name: 'Copy' })
+  expect(copy).toHaveTextContent('Copy')
+  await user.click(copy)
+  expect(await navigator.clipboard.readText()).toBe(longUrl)
+
+  const details = row.getByRole('button', { name: /Details/ })
+  details.focus()
+  await user.keyboard('{Enter}')
+  expect(
+    within(
+      await screen.findByRole('dialog', { name: items[0].route })
+    ).getByText(items[0].description)
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(details).toHaveFocus()
+})
+
+it('leaves the route name and address visible when the published description is blank', () => {
+  renderRoutes(true, [{ ...items[1], description: '' }], true)
+  const row = within(screen.getByRole('group', { name: 'Alternate' }))
+  expect(row.getByText('Alternate')).toBeVisible()
+  expect(row.getByRole('link', { name: items[1].url })).toBeVisible()
+  expect(row.getByRole('button', { name: 'Copy' })).toHaveTextContent('Copy')
 })
 
 it('does not label rejected or HTTP error responses as a successful latency measurement', async () => {

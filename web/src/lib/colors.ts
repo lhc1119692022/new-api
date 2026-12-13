@@ -86,30 +86,25 @@ export function getBgColorClass(color?: string): string {
   )
 }
 
-/**
- * Chart color palette - MagiRouter coral-orange led modern web SaaS palette.
- * Dark charcoal is intentionally placed at the very end (lowest priority) so
- * primary data series never default to black.
- */
 export const CHART_COLORS = [
-  '#FA5428', // magi coral-orange (primary)
-  '#267BFF', // luminous azure blue
-  '#00B578', // crisp mint-emerald
-  '#F59E0B', // luminous marigold-amber
-  '#06B6D4', // electric cyan
-  '#F43F5E', // cherry rose
-  '#22C55E', // fresh emerald
-  '#38BDF8', // glacier sky blue
-  '#FB923C', // sunlit tangerine
-  '#14B8A6', // jade teal
-  '#EAB308', // sunflower gold
-  '#60A5FA', // cloud sky blue
-  '#FB7185', // warm coral-pink
-  '#84CC16', // fresh lime
-  '#0284C7', // deep ocean blue
-  '#EA580C', // blazing ember orange
-  '#6366F1', // distant indigo
-  '#334155', // charcoal slate (lowest priority)
+  '#FF4B12',
+  '#8D4BFF',
+  '#009F79',
+  '#FF337D',
+  '#0789FC',
+  '#D939FB',
+  '#549A00',
+  '#F33143',
+  '#4F60FF',
+  '#0099B0',
+  '#CF7200',
+  '#AB47FC',
+  '#02A040',
+  '#EA20B9',
+  '#2563FF',
+  '#EF5B00',
+  '#5D8D00',
+  '#BC5FFF',
 ] as const
 
 /**
@@ -119,15 +114,23 @@ export function getChartColor(index: number): string {
   return CHART_COLORS[index % CHART_COLORS.length]
 }
 
-/**
- * Get a chart series color by index, generating vibrant web-balanced overflow
- * hues beyond the curated palette.
- */
+const lightnessByHueStep = [54, 39, 27, 30, 31, 31, 30, 48, 69, 63, 49, 55, 54]
+
 export function getChartSeriesColor(index: number): string {
   const curated = CHART_COLORS[index]
   if (curated) return curated
   const hue = Math.round(((index - CHART_COLORS.length) * 137.508 + 205) % 360)
-  return `hsl(${hue} 76% 58%)`
+  const step = (hue % 360) / 30
+  const lower = Math.floor(step)
+  const start = lightnessByHueStep[lower]
+  const end = lightnessByHueStep[lower + 1]
+  const lightness = Math.round(start + (end - start) * (step - lower))
+  return `hsl(${hue}, 90%, ${lightness}%)`
+}
+
+export function getChartSeriesColors(domainLength: number): string[] {
+  const length = Math.max(CHART_COLORS.length, domainLength)
+  return Array.from({ length }, (_, index) => getChartSeriesColor(index))
 }
 
 /**

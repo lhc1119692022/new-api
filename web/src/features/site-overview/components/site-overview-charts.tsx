@@ -17,6 +17,7 @@ import {
   formatUptimePct,
 } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
+import { CHART_COLORS } from '@/lib/colors'
 import { formatCompactNumber, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -150,7 +151,7 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
             point: { style: { size: 3.5 } },
           },
         ],
-        color: ['#FA5428', '#267BFF'],
+        color: CHART_COLORS.slice(0, 2),
         axes: [
           { orient: 'bottom', type: 'band', label: { autoHide: true } },
           {
@@ -261,7 +262,7 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
           point: { style: { size: 3 } },
         },
       ],
-      color: ['#FA5428', '#267BFF', '#00B578'],
+      color: CHART_COLORS.slice(0, 3),
       axes: [
         { orient: 'bottom', type: 'band', label: { autoHide: true } },
         {
@@ -370,7 +371,7 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
             point: { style: { size: 3.5 } },
           },
         ],
-        color: ['#00B578', '#F43F5E', '#FA5428'],
+        color: [CHART_COLORS[2], CHART_COLORS[3], CHART_COLORS[0]],
         axes: [
           { orient: 'bottom', type: 'band', label: { autoHide: true } },
           {
@@ -417,7 +418,7 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
       xField: 'bucket',
       yField: 'value',
       seriesField: 'series',
-      color: ['#FA5428'],
+      color: [CHART_COLORS[0]],
       line: { style: { lineWidth: 2.2 } },
       area: { style: { fillOpacity: 0.14 } },
       point: { style: { size: 3.5 } },

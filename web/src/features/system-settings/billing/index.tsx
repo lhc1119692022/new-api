@@ -128,14 +128,28 @@ const defaultBillingSettings: BillingSettings = {
   'checkin_setting.topup_upgrade_rules': '[]',
 }
 
+const billingPageProps = {
+  defaultSettings: defaultBillingSettings,
+  getSectionContent: getBillingSectionContent,
+  getSectionMeta: getBillingSectionMeta,
+}
+
 export function BillingSettings() {
   return (
     <SettingsPage
+      {...billingPageProps}
       routePath='/_authenticated/system-settings/billing/$section'
-      defaultSettings={defaultBillingSettings}
       defaultSection={BILLING_DEFAULT_SECTION}
-      getSectionContent={getBillingSectionContent}
-      getSectionMeta={getBillingSectionMeta}
+    />
+  )
+}
+
+export function GroupPricingPage() {
+  return (
+    <SettingsPage
+      {...billingPageProps}
+      routePath='/_authenticated/group-pricing'
+      defaultSection='group-pricing'
     />
   )
 }

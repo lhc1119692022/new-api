@@ -132,6 +132,22 @@ export function getServerErrorStatus(value: unknown): number | undefined {
   return undefined
 }
 
+export function getRetryAfterSeconds(value: unknown): number | undefined {
+  for (const source of getServerErrorSources(value)) {
+    const response = isRecord(source.response) ? source.response : source
+    if (response.status !== 429 || !isRecord(response.headers)) continue
+    const header =
+      response.headers['retry-after'] ?? response.headers['Retry-After']
+    if (typeof header !== 'number' && typeof header !== 'string') continue
+    const raw = String(header).trim()
+    const seconds = /^\d+$/.test(raw)
+      ? Number(raw)
+      : Math.ceil((Date.parse(raw) - Date.now()) / 1000)
+    if (Number.isSafeInteger(seconds) && seconds > 0) return seconds
+  }
+  return undefined
+}
+
 export function isServerErrorCancelled(value: unknown): boolean {
   return getServerErrorSources(value).some(
     (source) =>

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { VChart } from '@visactor/react-vchart'
 import type { EventParamsDefinition, IVChart } from '@visactor/vchart'
 import {
@@ -61,6 +60,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { getFlowQuotaDates } from '@/features/dashboard/api'
+import { useAnalyticsQuery } from '@/features/dashboard/hooks/use-analytics-query'
 import {
   buildDashboardFlowData,
   buildFlowSankeySpec,
@@ -337,14 +337,12 @@ export function FlowCharts(props: FlowChartsProps) {
     error: flowError,
     isError,
     isLoading,
-  } = useQuery({
-    queryKey: ['dashboard', 'flow', flowQueryParams, flowRole],
-    queryFn: async () =>
-      requireServerSuccess(await getFlowQuotaDates(flowQueryParams, isAdmin)),
-    select: (res) =>
-      requireSuccessfulFlowRows(res, t('Please try again later.')),
-    staleTime: 60_000,
-  })
+  } = useAnalyticsQuery('flow', flowQueryParams, async (params) =>
+    requireSuccessfulFlowRows(
+      requireServerSuccess(await getFlowQuotaDates(params, isAdmin)),
+      t('Please try again later.')
+    )
+  )
 
   const maskSensitive = props.sensitiveVisible === false
   const flowData = useMemo(
@@ -495,6 +493,16 @@ export function FlowCharts(props: FlowChartsProps) {
     linkCount: flowData.flow.links.length,
     themeReady: themeReady && textColor !== undefined,
   })
+  const plotSize = useMemo(() => {
+    const counts = new Map<FlowNodeKind, number>()
+    for (const node of flowData.flow.nodes) {
+      counts.set(node.kind, (counts.get(node.kind) ?? 0) + 1)
+    }
+    return {
+      minWidth: visibleStages.length * 148,
+      minHeight: Math.max(0, ...counts.values()) * 22 + 32,
+    }
+  }, [flowData.flow.nodes, visibleStages.length])
   const flowErrorMessage =
     flowError instanceof Error
       ? flowError.message
@@ -662,8 +670,10 @@ export function FlowCharts(props: FlowChartsProps) {
                 placeholder={t('All users')}
                 emptyText={t('No users')}
                 maxVisibleChips={2}
-                renderSelectedSummary={(values) =>
-                  compactFlowSelectionLabel(values.length)
+                renderSelectedSummary={
+                  selectedUsers.length
+                    ? (values) => compactFlowSelectionLabel(values.length)
+                    : undefined
                 }
               />
             </div>
@@ -674,7 +684,7 @@ export function FlowCharts(props: FlowChartsProps) {
         </div>
       </div>
 
-      <div className='overflow-hidden rounded-lg border'>
+      <div className='mr-card-paper overflow-hidden'>
         <div className='flex w-full flex-col gap-2 border-b px-3 py-2 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
           <div className='flex min-w-0 items-center gap-2'>
             <IconBadge tone='info' size='sm'>
@@ -732,8 +742,18 @@ export function FlowCharts(props: FlowChartsProps) {
             </div>
           </TooltipProvider>
         </div>
-        <div className='h-[560px] p-1.5 sm:h-[680px] sm:p-2 2xl:h-[760px]'>
-          {chartContent}
+        <div
+          className='overflow-x-auto p-1.5 sm:p-2'
+          role='region'
+          aria-label={chartTitle}
+          tabIndex={displayState === 'chart' ? 0 : undefined}
+        >
+          <div
+            className='h-[560px] sm:h-[680px] 2xl:h-[760px]'
+            style={displayState === 'chart' ? plotSize : undefined}
+          >
+            {chartContent}
+          </div>
         </div>
       </div>
     </div>

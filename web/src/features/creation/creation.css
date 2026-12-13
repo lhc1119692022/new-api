@@ -71,21 +71,25 @@
 .creation-pills button:disabled {
   opacity: 0.65;
 }
+.creation-card,
+.creation-featured-note,
+.creation-page .creation-state {
+  --ink-muted: var(--card-muted);
+  border-radius: var(--rounded-card);
+  background: var(--card-surface);
+  box-shadow: var(--card-shadow);
+}
 .creation-featured-note,
 .creation-page .creation-state {
   display: flex;
   justify-content: center;
   align-items: center;
   gap: 10px;
-  border: var(--hairline) solid var(--divider-color);
-  border-radius: 16px;
-  background: var(--bg-elevated);
   color: var(--ink-muted);
   font-size: 13px;
 }
 .creation-featured-note {
   min-height: 96px;
-  background: var(--bg-subtle);
 }
 .creation-page .creation-state {
   flex-direction: column;
@@ -95,7 +99,7 @@
 }
 .creation-page .creation-state [data-slot='empty-title'] {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--font-title-ui);
 }
 .creation-heading {
   margin-block: 26px 16px;
@@ -117,14 +121,7 @@
   font-variant-numeric: tabular-nums;
 }
 .creation-card {
-  border-radius: 16px;
-  background: var(--bg-elevated);
-  box-shadow:
-    inset 0 0 0 1px var(--ring-color),
-    var(--shadow-sm);
   overflow: hidden;
-}
-.creation-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -159,13 +156,12 @@
   border-radius: 99px;
   padding: 0 9px;
   font-size: 11px;
-  font-weight: 500;
-  color: #111;
+  font-weight: var(--font-medium-ui);
+  color: var(--ink-strong);
   background: rgb(255 255 255 / 88%);
 }
 .dark .creation-card-art span {
   background: rgb(12 10 9 / 72%);
-  color: #fdfcfc;
 }
 .creation-card-copy .el-body-sm {
   display: -webkit-box;
@@ -198,9 +194,6 @@
 .creation-page [role='status'] {
   margin-block: 16px;
 }
-.creation-card h3 {
-  letter-spacing: -0.015em;
-}
 .creation-page .creation-search input {
   font-size: 13.5px;
 }
@@ -220,9 +213,8 @@
 }
 .creation-card h3 {
   font-size: 15px;
-  font-weight: 500;
-}
-.creation-card h3 {
+  font-weight: var(--font-title-ui);
+  letter-spacing: -0.015em;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
