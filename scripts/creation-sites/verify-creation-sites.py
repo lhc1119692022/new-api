@@ -33,7 +33,10 @@ class EntryPage(HTMLParser):
 
 
 def read(url):
-    request = Request(url, headers={"Cache-Control": "no-cache"})
+    request = Request(url, headers={
+        "Cache-Control": "no-cache",
+        "User-Agent": "MagiRouter-Release-Check/1.0",
+    })
     with urlopen(request, timeout=15) as response:
         if response.status != 200 or response.url != url:
             raise ValueError(f"unexpected response for {url} (HTTP {response.status})")

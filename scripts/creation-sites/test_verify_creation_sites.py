@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -44,6 +45,19 @@ class CreationSitesTest(unittest.TestCase):
 
     def test_separate_apps_and_bridge(self):
         self.check()
+
+    def test_http_read_identifies_release_checker(self):
+        url = self.origin + "/api/status"
+        with patch.object(sites, "urlopen") as opened:
+            response = opened.return_value.__enter__.return_value
+            response.status = 200
+            response.url = url
+            response.headers.get_content_type.return_value = "application/json"
+            response.read.return_value = b"{}"
+            self.assertEqual(sites.read(url), ("application/json", b"{}"))
+            request = opened.call_args.args[0]
+            self.assertEqual(request.get_header("User-agent"), "MagiRouter-Release-Check/1.0")
+            self.assertEqual(request.get_header("Cache-control"), "no-cache")
 
     def test_fallback_pages_are_not_successful_mounts(self):
         for path, fallback in (("/workbench/", "/"), ("/canvas/asset-bridge.html", "/canvas/")):
