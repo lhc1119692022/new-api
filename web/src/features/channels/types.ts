@@ -18,6 +18,38 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type {
+  ProfitChannelCostConfig,
+  ProfitRouteCost,
+} from '@/features/profit-analytics/types'
+
+export interface UpstreamModelPrice {
+  upstream_model: string
+  pricing_mode: 'per_request' | 'per_output' | 'per_second' | 'ratio'
+  upstream_value: number
+  completion_ratio?: number
+  cache_ratio?: number
+  cache_creation_ratio?: number
+  cache_hour_ratio?: number
+  cache_long_ratio?: number
+  image_ratio?: number
+  image_output_ratio?: number
+  image_cache_ratio?: number
+  above_tokens?: number
+  long_context?: UpstreamModelPrice
+}
+
+export interface ChannelPriceList {
+  upstream_prices?: Record<string, UpstreamModelPrice>
+  unsupported_models?: string[]
+}
+
+export interface ChannelProfitCost extends ChannelPriceList {
+  default_rule: ProfitChannelCostConfig
+  overrides: ProfitRouteCost[]
+  shared_rules?: ProfitRouteCost[]
+}
+
 // ============================================================================
 // Channel Schema & Types
 // ============================================================================
@@ -121,6 +153,7 @@ export const channelSchema = z.object({
   other_info: z.string().default(''),
   tag: z.string().nullish(),
   setting: z.string().nullish(),
+  profit_cost: z.custom<ChannelProfitCost>().optional(),
   param_override: z.string().nullish(),
   header_override: z.string().nullish(),
   remark: z.string().default(''),

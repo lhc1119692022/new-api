@@ -23,6 +23,7 @@ const (
 	ProfitPricingModeUnitPrice = "unit_price"
 	ProfitPricingModeRequest   = "per_request"
 	ProfitPricingModeOutput    = "per_output"
+	ProfitPricingModeSecond    = "per_second"
 	ProfitPricingModeFree      = "free"
 )
 
@@ -40,6 +41,52 @@ type ProfitRouteCost struct {
 	ModelName string `json:"model_name"`
 	UseGroup  string `json:"use_group"`
 	ProfitChannelCostConfig
+}
+
+// Published upstream base prices, before the channel's group multiplier.
+// Model ratios use New API units ($2 per million input tokens at 1x).
+type UpstreamModelPrice struct {
+	UpstreamModel      string              `json:"upstream_model"`
+	PricingMode        string              `json:"pricing_mode"`
+	UpstreamValue      float64             `json:"upstream_value"`
+	CompletionRatio    *float64            `json:"completion_ratio,omitempty"`
+	CacheRatio         *float64            `json:"cache_ratio,omitempty"`
+	CacheCreationRatio *float64            `json:"cache_creation_ratio,omitempty"`
+	CacheHourRatio     *float64            `json:"cache_hour_ratio,omitempty"`
+	CacheLongRatio     *float64            `json:"cache_long_ratio,omitempty"`
+	ImageRatio         *float64            `json:"image_ratio,omitempty"`
+	ImageOutputRatio   *float64            `json:"image_output_ratio,omitempty"`
+	ImageCacheRatio    *float64            `json:"image_cache_ratio,omitempty"`
+	AboveTokens        int                 `json:"above_tokens,omitempty"`
+	LongContext        *UpstreamModelPrice `json:"long_context,omitempty"`
+}
+
+func (price UpstreamModelPrice) Validate() error {
+	if strings.TrimSpace(price.UpstreamModel) == "" {
+		return common.NewMessage("Missing upstream model name")
+	}
+	switch price.PricingMode {
+	case ProfitPricingModeRequest, ProfitPricingModeOutput, ProfitPricingModeSecond, ProfitPricingModeRatio:
+	default:
+		return common.NewMessage("Invalid pricing mode in cost configuration")
+	}
+	if price.LongContext != nil {
+		next := price.LongContext
+		if price.AboveTokens <= 0 || price.PricingMode != ProfitPricingModeRatio || next.PricingMode != ProfitPricingModeRatio || next.LongContext != nil || next.UpstreamModel != price.UpstreamModel {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
+		if err := next.Validate(); err != nil {
+			return err
+		}
+	} else if price.AboveTokens != 0 {
+		return common.NewMessage("Invalid upstream unit cost")
+	}
+	for _, value := range []*float64{&price.UpstreamValue, price.CompletionRatio, price.CacheRatio, price.CacheCreationRatio, price.CacheHourRatio, price.CacheLongRatio, price.ImageRatio, price.ImageOutputRatio, price.ImageCacheRatio} {
+		if value != nil && (*value < 0 || *value > MaxProfitFixedCost || math.IsNaN(*value) || math.IsInf(*value, 0)) {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
+	}
+	return nil
 }
 
 type ProfitFixedCostItem struct {
@@ -97,13 +144,17 @@ func normalizeProfitCost(item ProfitChannelCostConfig) (ProfitChannelCostConfig,
 	case mode == ProfitPricingModeFree:
 		normalized.PricingMode = mode
 		normalized.CostRatio = new(float64)
-	case (mode == ProfitPricingModeRequest || mode == ProfitPricingModeOutput) && item.UpstreamValue != nil:
+	case (mode == ProfitPricingModeRequest || mode == ProfitPricingModeOutput || mode == ProfitPricingModeSecond) && item.UpstreamValue != nil:
 		price := math.Round(*item.UpstreamValue*1e6) / 1e6
 		if price < 0 || price > MaxProfitFixedCost || math.IsNaN(price) || math.IsInf(price, 0) {
 			return ProfitChannelCostConfig{}, false
 		}
 		normalized.PricingMode = mode
 		normalized.UpstreamValue = &price
+	case mode == ProfitPricingModeRatio && item.UpstreamValue != nil && item.PlatformValue == nil:
+		upstream := math.Round(*item.UpstreamValue*1e6) / 1e6
+		normalized.PricingMode = mode
+		normalized.UpstreamValue = &upstream
 	case (mode == ProfitPricingModeRatio || mode == ProfitPricingModeUnitPrice || mode == ProfitPricingModeExchange) &&
 		item.UpstreamValue != nil && item.PlatformValue != nil &&
 		!math.IsNaN(*item.UpstreamValue) && !math.IsInf(*item.UpstreamValue, 0) && *item.UpstreamValue >= 0 &&
@@ -130,16 +181,22 @@ func normalizeProfitCost(item ProfitChannelCostConfig) (ProfitChannelCostConfig,
 func validateProfitCost(item ProfitChannelCostConfig) error {
 	mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
 	switch mode {
-	case ProfitPricingModeRequest, ProfitPricingModeOutput:
+	case ProfitPricingModeRequest, ProfitPricingModeOutput, ProfitPricingModeSecond:
 		if item.UpstreamValue == nil || math.IsNaN(*item.UpstreamValue) || math.IsInf(*item.UpstreamValue, 0) ||
 			*item.UpstreamValue < 0 || *item.UpstreamValue > MaxProfitFixedCost || (*item.UpstreamValue > 0 && *item.UpstreamValue < 0.0000005) {
 			return common.NewMessage("Invalid upstream unit cost")
 		}
-	case "", ProfitPricingModePercent, ProfitPricingModeRatio, ProfitPricingModeUnitPrice, ProfitPricingModeExchange, ProfitPricingModeFree:
+	case ProfitPricingModeRatio:
+		if item.UpstreamValue != nil && item.PlatformValue == nil {
+			if upstream := *item.UpstreamValue; math.IsNaN(upstream) || math.IsInf(upstream, 0) || upstream < 0 || upstream > MaxProfitFixedCost || upstream > 0 && upstream < 0.0000005 {
+				return common.NewMessage("Upstream ratio or unit price must be non-negative")
+			}
+		}
+	case "", ProfitPricingModePercent, ProfitPricingModeUnitPrice, ProfitPricingModeExchange, ProfitPricingModeFree:
 	default:
 		return common.NewMessage("Invalid pricing mode in cost configuration")
 	}
-	if mode == ProfitPricingModeRatio || mode == ProfitPricingModeUnitPrice || mode == ProfitPricingModeExchange {
+	if mode == ProfitPricingModeRatio && item.PlatformValue != nil || mode == ProfitPricingModeUnitPrice || mode == ProfitPricingModeExchange {
 		if mode == ProfitPricingModeExchange || item.UpstreamValue != nil || item.PlatformValue != nil {
 			if item.UpstreamValue == nil || item.PlatformValue == nil {
 				return common.NewMessage("Both upstream and platform values are required")

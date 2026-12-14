@@ -1378,8 +1378,8 @@ html[data-theme='dark'] .pg-composer-pill,
 }
 html[data-theme='dark'] .pg-compare-table tr[aria-current] .pg-compare-dot,
 .dark .pg-compare-table tr[aria-current] .pg-compare-dot {
-  background: #10b981;
-  box-shadow: 0 0 0 3px color-mix(in srgb, #10b981 22%, transparent);
+  background: var(--mint-green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint-green) 22%, transparent);
 }
 .pg-compare-status-badge {
   display: inline-flex;
@@ -1397,7 +1397,7 @@ html[data-theme='dark'] .pg-compare-table tr[aria-current] .pg-compare-dot,
 }
 .pg-compare-status-badge.is-available .pg-compare-status-dot,
 .pg-compare-status-badge.is-unmonitored .pg-compare-status-dot {
-  background: #10b981;
+  background: var(--mint-green);
 }
 .pg-compare-status-badge.is-degraded .pg-compare-status-dot {
   background: #6ee7b7;

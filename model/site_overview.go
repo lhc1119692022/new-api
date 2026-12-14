@@ -391,18 +391,9 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 	}
 
 	// 1. Quota & usage trend in current range.
-	type overviewChannelSettingRow struct {
-		Id      int
-		Group   string
-		Setting *string
-	}
-	var overviewChannelRows []overviewChannelSettingRow
-	if err := DB.Model(&Channel{}).Select("id", "group", "setting").Find(&overviewChannelRows).Error; err != nil {
+	var overviewChannelRows []Channel
+	if err := DB.Model(&Channel{}).Select("id", "group", "setting", "type", "base_url", "model_mapping").Find(&overviewChannelRows).Error; err != nil {
 		return nil, err
-	}
-	channelUpstreamMap := make(map[int]channelUpstreamRatioInfo, len(overviewChannelRows))
-	for _, row := range overviewChannelRows {
-		channelUpstreamMap[row.Id] = parseChannelUpstreamRatio(row.Setting, row.Group)
 	}
 	groupRatios, defaultGroupRatio := loadProfitGroupRatios()
 
@@ -411,7 +402,10 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		return nil, err
 	}
 	pricing := ProfitPricingReference{GroupRatios: groupRatios, DefaultGroupRatio: defaultGroupRatio}
-	book := newProfitPriceBook(costCfg, channelUpstreamMap, pricing)
+	book, err := loadProfitPriceBook(costCfg, overviewChannelRows, pricing, currency.USDToCurrencyRate)
+	if err != nil {
+		return nil, err
+	}
 	var coverage ProfitCoverage
 	quantities, err := profitQuantities(book, quotaTrendRows, startBucket, endTs)
 	if err != nil {
@@ -434,9 +428,7 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 
 		_, rowLocal := quotaToUSDAndLocal(row.Quota, currency)
 		rowVarCost, pending := row.upstreamCost(book, rowLocal, quantities)
-		if pending {
-			coverage.addPending(rowLocal, row.Count)
-		}
+		coverage.addPending(pending)
 		upstreamVariableCost += rowVarCost
 
 		label := siteOverviewBucketLabel(row.CreatedAt, bucketUnit, loc)
@@ -447,9 +439,7 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 			point.CacheReadTokens += row.CacheReadTokens
 			point.CacheCreationTokens += row.CacheCreationTokens
 			bucketUpstreamCost[label] += rowVarCost
-			if pending {
-				point.addPending(rowLocal, row.Count)
-			}
+			point.addPending(pending)
 		}
 	}
 

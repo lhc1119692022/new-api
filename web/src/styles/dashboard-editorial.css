@@ -60,8 +60,8 @@ html[data-theme='dark']
 html[data-theme='dark']
   .dash-editorial
   .dash-editorial-kind[data-tone='model'] {
-  --notice-tone-color: #34d399;
-  --notice-tone-bg: color-mix(in srgb, #34d399 15%, transparent);
+  --notice-tone-color: var(--mint-green);
+  --notice-tone-bg: color-mix(in srgb, var(--mint-green) 15%, transparent);
 }
 .dash-editorial .dash-editorial-kind[data-tone='warning'] {
   --notice-tone-color: #c2410c;

@@ -1,4 +1,43 @@
-import type { ProfitBucketUnit } from '../types'
+import type { TFunction } from 'i18next'
+
+import { formatNumber } from '@/lib/format'
+
+import type {
+  ProfitBucketUnit,
+  ProfitChannelBreakdown,
+  ProfitUserChannelItem,
+} from '../types'
+import { formatEditableDecimal } from './cost-calc'
+
+export function formatUnitPrice(
+  usage: ProfitChannelBreakdown | ProfitUserChannelItem,
+  rule: ProfitChannelBreakdown | ProfitUserChannelItem | undefined,
+  symbol: string,
+  locale: string | undefined,
+  t: TFunction
+) {
+  const mode = rule?.pricing_mode
+  if (
+    mode !== 'per_second' &&
+    mode !== 'per_request' &&
+    mode !== 'per_output'
+  ) {
+    return
+  }
+  const label = {
+    per_second: t('Per second'),
+    per_request: t('Per request'),
+    per_output: t('Per output'),
+  }[mode]
+  if (rule?.upstream_value == null) return label
+  const price = `${symbol}${formatEditableDecimal(rule.upstream_value)}`
+  const quantity =
+    mode === 'per_second'
+      ? usage.cost_seconds?.toLocaleString(locale, { maximumFractionDigits: 6 })
+      : formatNumber(usage.cost_units ?? usage.requests, locale)
+  if (quantity == null) return `${label} · ${price}`
+  return `${label} · ${quantity} × ${price}`
+}
 
 export function formatMoney(
   value: number,

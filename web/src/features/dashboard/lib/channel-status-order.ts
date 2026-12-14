@@ -1,3 +1,5 @@
+import { MINT_GREEN } from '@/lib/colors'
+
 import type { GroupChannelHealthStatus, GroupChannelStatusItem } from '../types'
 
 function compareGroupChannelStatusDefault(
@@ -81,7 +83,7 @@ export function getGroupStatusBadgeMeta(status: GroupChannelHealthStatus): {
 } {
   switch (status) {
     case 'operational':
-      return { label: 'Operational', tone: 'healthy', color: '#10b981' }
+      return { label: 'Operational', tone: 'healthy', color: MINT_GREEN }
     case 'degraded':
       return { label: 'Degraded', tone: 'warning', color: '#f59e0b' }
     case 'outage':

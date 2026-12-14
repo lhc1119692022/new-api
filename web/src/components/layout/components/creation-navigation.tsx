@@ -116,27 +116,27 @@ export function CreationNavigation({
     {
       id: 'center',
       title: t('AI Creation Center'),
-      description: t('Choose image, video and audio presets by scene.'),
+      description: t('Start with a scene preset'),
       link,
-    },
-    {
-      id: 'canvas',
-      title: t('Canvas'),
-      description: t('Visual workflow editor'),
-      link: destination(canvasUrl, 5173),
     },
     {
       id: 'workbench',
       title: t('Workbench'),
-      description: t('Manage project storyboards and assets'),
+      description: t('Chat, product art & short dramas'),
       link: destination(workbenchUrl, 5174),
+    },
+    {
+      id: 'canvas',
+      title: t('Canvas'),
+      description: t('Link media and models in a flow'),
+      link: destination(canvasUrl, 5173),
     },
     ...(pricingLink
       ? [
           {
             id: 'models' as const,
             title: t('All creative models'),
-            description: t('Browse image, video and audio model pricing.'),
+            description: t('Start from scratch with a model'),
             link: pricingLink,
           },
         ]

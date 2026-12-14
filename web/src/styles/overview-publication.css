@@ -262,7 +262,7 @@ html[data-theme='dark']
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: #10b981;
+  background: var(--mint-green);
 }
 
 .ch-capability-bar {
@@ -746,7 +746,7 @@ html[data-theme='dark'] .ch-stat-val[data-tone='error'] {
   font-size: 12px;
   font-weight: 500;
   flex-shrink: 0;
-  background: color-mix(in srgb, #10b981 12%, transparent);
+  background: color-mix(in srgb, var(--mint-green) 12%, transparent);
   color: #047857;
 }
 
@@ -810,7 +810,7 @@ html[data-theme='dark'] .channel-status-pill[data-tone='error'] {
   min-width: 2px;
   max-width: 4.5px;
   border-radius: 2px;
-  background: #10b981;
+  background: var(--mint-green);
   height: 22px;
   transition:
     transform 120ms ease,
@@ -945,7 +945,7 @@ html[data-theme='dark'] .channel-status-pill[data-tone='error'] {
   height: 6px;
   border-radius: 9999px;
   flex-shrink: 0;
-  background: #10b981;
+  background: var(--mint-green);
 }
 
 .gm-probe-badge-dot[data-ok='false'] {
@@ -1073,7 +1073,7 @@ html[data-theme='dark'] .channel-status-pill[data-tone='error'] {
 }
 
 .gm-model-rate[data-tone='good'] {
-  color: #10b981;
+  color: var(--mint-green);
 }
 
 .gm-model-rate[data-tone='warning'] {

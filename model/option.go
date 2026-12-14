@@ -27,7 +27,8 @@ type Option struct {
 func AllOption() ([]*Option, error) {
 	var options []*Option
 	var err error
-	err = DB.Not(clause.Like{Column: clause.Column{Name: "key"}, Value: manualSpentPrefix + "%"}).Find(&options).Error
+	err = DB.Not(clause.Like{Column: clause.Column{Name: "key"}, Value: manualSpentPrefix + "%"}).
+		Not(clause.Like{Column: clause.Column{Name: "key"}, Value: priceCachePrefix + "%"}).Find(&options).Error
 	return options, err
 }
 
@@ -251,7 +252,7 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
-	if strings.HasPrefix(key, manualSpentPrefix) {
+	if strings.HasPrefix(key, manualSpentPrefix) || strings.HasPrefix(key, priceCachePrefix) {
 		return common.NewMessage("Invalid option key")
 	}
 	if key == "EmailVerificationEnabled" && value != "true" {

@@ -99,7 +99,7 @@ func GetPlaygroundChatControls(groups []string) (map[string]PlaygroundChatContro
 	}
 	for _, route := range routes {
 		upstream, ok := providers[route.ChannelId]
-		name, cycle := followChannelModelMapping(upstream.aliases, route.Model)
+		name, cycle := FollowChannelModelMapping(upstream.aliases, route.Model)
 		var controls PlaygroundChatControls
 		if ok && !cycle && reasoning.BaseModelName(route.Model) == route.Model {
 			if upstream.passThrough || upstream.paramOverride {

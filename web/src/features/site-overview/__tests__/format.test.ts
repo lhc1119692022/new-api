@@ -2,41 +2,23 @@ import { describe, expect, it } from 'vitest'
 
 import { toIntlLocale } from '@/i18n/languages'
 
-import {
-  formatOverviewMoneyDelta,
-  formatRateDeltaPercent,
-  formatSignedCompactNumber,
-  formatSignedIntDelta,
-} from '../lib/format'
+import { formatOverviewMoney, formatSignedNumber } from '../lib/format'
 
-describe('site-overview delta formatters', () => {
-  it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'invalid-locale'])(
-    'formats signed numeric and rate deltas safely for %s',
+describe('site overview card values', () => {
+  it.each(['en', 'zhCN', 'zhTW', 'fr', 'ru', 'ja', 'vi', 'bad_locale!'])(
+    'distinguishes the actual amounts from signed money, user and rate changes for %s',
     (language) => {
       const locale = toIntlLocale(language)
-      const money = formatOverviewMoneyDelta(1250.5, '$', locale)
-      const compact = formatSignedCompactNumber(-12500, locale)
-      const count = formatSignedIntDelta(18, locale)
-      const rate = formatRateDeltaPercent(-1.99, locale)
-
-      expect(money).toMatch(/^\+\$/)
-      expect(money).not.toContain('%')
-      expect(compact).toMatch(/^-/)
-      expect(compact).not.toContain('%')
-      expect(count).toBe('+18')
-      expect(rate).toMatch(/^-1[.,]99%$/)
+      expect(formatOverviewMoney(10.5, '$', locale)).toMatch(/^\$10[.,]50$/)
+      expect(formatOverviewMoney(0, '$', locale)).toMatch(/^\$0[.,]00$/)
+      expect(formatOverviewMoney(10.5, '$', locale, true)).toMatch(
+        /^\+\$10[.,]50$/
+      )
+      expect(formatOverviewMoney(-2, '$', locale, true)).toMatch(/^-\$2[.,]00$/)
+      expect(formatSignedNumber(18, locale)).toBe('+18')
+      expect(formatSignedNumber(-2, locale)).toBe('-2')
+      expect(formatSignedNumber(0.31, locale)).toMatch(/^\+0[.,]31$/)
+      expect(formatSignedNumber(0, locale)).toBe('0')
     }
   )
-
-  it('returns null for zero, near-zero, and non-finite deltas', () => {
-    expect(formatOverviewMoneyDelta(0, '$', 'en-US')).toBeNull()
-    expect(formatOverviewMoneyDelta(0.001, '$', 'en-US')).toBeNull()
-    expect(formatOverviewMoneyDelta(null, '$', 'en-US')).toBeNull()
-    expect(formatSignedCompactNumber(0, 'en-US')).toBeNull()
-    expect(formatSignedCompactNumber(Number.NaN, 'en-US')).toBeNull()
-    expect(formatSignedIntDelta(0, 'en-US')).toBeNull()
-    expect(formatRateDeltaPercent(0, 'en-US')).toBeNull()
-    expect(formatRateDeltaPercent(0.001, 'en-US')).toBeNull()
-    expect(formatRateDeltaPercent(undefined, 'en-US')).toBeNull()
-  })
 })

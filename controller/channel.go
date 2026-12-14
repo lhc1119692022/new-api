@@ -567,6 +567,12 @@ func GetChannel(c *gin.Context) {
 	}
 	if channel != nil {
 		clearChannelInfo(channel)
+		if canAccessChannelCosts(c, "option:read") {
+			if err := channel.LoadProfitCost(); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
 		attachChannelResponseMetrics([]*model.Channel{channel})
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -887,6 +893,22 @@ func findUserManagementGroupInCSV(groupCSV string) string {
 	return ""
 }
 
+func canAccessChannelCosts(c *gin.Context, scope string) bool {
+	return c.GetInt("role") >= common.RoleRootUser &&
+		(!c.GetBool("use_access_token") || c.GetBool("access_token_legacy") ||
+			service.AccessTokenScopeGranted(c.GetStringSlice("access_token_scopes"), scope))
+}
+
+func validateChannelCostEdit(c *gin.Context, ch *model.Channel) error {
+	if ch == nil || ch.ProfitCost == nil {
+		return nil
+	}
+	if !canAccessChannelCosts(c, "option:write") {
+		return common.NewMessage("Unauthorized, insufficient privileges")
+	}
+	return ch.ProfitCost.Validate()
+}
+
 func AddChannel(c *gin.Context) {
 	addChannelRequest := AddChannelRequest{}
 	err := c.ShouldBindJSON(&addChannelRequest)
@@ -895,6 +917,10 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
+	if err := validateChannelCostEdit(c, addChannelRequest.Channel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	// Binding a plugin needs the same permission on a New API channel as the
 	// type-61 channel dedicated to it.
 	if addChannelRequest.Channel != nil &&
@@ -1328,6 +1354,10 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	clearChannelReadOnlyFields(&channel, requestData)
+	if err := validateChannelCostEdit(c, &channel.Channel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	if channel.Type == constant.ChannelTypeTaskPlugin &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
@@ -1574,6 +1604,9 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// 记录变更的字段名（语言无关的字段标识），密钥仅记录"已更换"绝不记录内容。
 	changedFields := make([]string, 0)
+	if channel.ProfitCost != nil {
+		changedFields = append(changedFields, "profit_cost")
+	}
 	if channel.Models != originChannel.Models {
 		changedFields = append(changedFields, "models")
 	}

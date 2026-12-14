@@ -422,6 +422,7 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 	router.GET("/api/data/media_traffic/overrides", middleware.AdminAuth(), ListAdminMediaTrafficOverrides)
 	router.GET("/api/option/profit_analytics", middleware.RootAuth(), GetProfitAnalyticsSettings)
 	router.PUT("/api/option/profit_analytics", middleware.RootAuth(), UpdateProfitAnalyticsSettings)
+	router.POST("/api/option/profit_analytics/sync_prices", middleware.RootAuth(), SyncProfitPrices)
 	router.PUT("/api/option/media_relay", middleware.RootAuth(), UpdateMediaRelayConfig)
 
 	for _, tc := range []struct {
@@ -444,6 +445,10 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 		{"profit settings write with read PAT", http.MethodPut, "/api/option/profit_analytics", optReader, `{"default_cost_ratio":0.4}`, http.StatusForbidden},
 		{"profit settings write with root session", http.MethodPut, "/api/option/profit_analytics", rootSession, `{"default_cost_ratio":0.4}`, http.StatusOK},
 		{"profit settings write with write PAT", http.MethodPut, "/api/option/profit_analytics", optWriter, `{"default_cost_ratio":0.45}`, http.StatusOK},
+		{"sync prices non-root", http.MethodPost, "/api/option/profit_analytics/sync_prices", adminSession, `{}`, http.StatusForbidden},
+		{"sync prices root read-only PAT", http.MethodPost, "/api/option/profit_analytics/sync_prices", optReader, `{}`, http.StatusForbidden},
+		{"sync prices root writer PAT", http.MethodPost, "/api/option/profit_analytics/sync_prices", optWriter, `{}`, http.StatusOK},
+		{"sync prices root session", http.MethodPost, "/api/option/profit_analytics/sync_prices", rootSession, `{}`, http.StatusOK},
 		{"profit deleted-user preview non-root admin", http.MethodGet, "/api/data/profit/deleted-user-records", adminSession, "", http.StatusForbidden},
 		{"profit deleted-user preview root log:read PAT", http.MethodGet, "/api/data/profit/deleted-user-records", rootLogReader, "", http.StatusOK},
 		{"profit deleted-user cleanup non-root admin", http.MethodPost, "/api/data/profit/deleted-user-records/cleanup", adminSession, `{}`, http.StatusForbidden},
@@ -464,6 +469,23 @@ func TestProfitAndMediaAnalyticsPermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0.02, report.Config.StoragePriceUSDPerGiBMonth)
 	assert.Equal(t, 0.075, report.Config.DownloadPriceUSDPerGiB)
+}
+
+func TestProfitChannelSettingsRequireCostPermission(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ch := &model.Channel{ProfitCost: &model.ChannelProfitCost{DefaultRule: operation_setting.ProfitChannelCostConfig{PricingMode: "free"}}}
+	ctx.Set("role", common.RoleAdminUser)
+	require.Error(t, validateChannelCostEdit(ctx, ch))
+	require.False(t, canAccessChannelCosts(ctx, "option:read"))
+	ctx.Set("role", common.RoleRootUser)
+	ctx.Set("use_access_token", true)
+	ctx.Set("access_token_scopes", []string{"channel:write", "option:read"})
+	require.True(t, canAccessChannelCosts(ctx, "option:read"))
+	require.Error(t, validateChannelCostEdit(ctx, ch))
+	ctx.Set("access_token_scopes", []string{"channel:write", "option:write"})
+	require.NoError(t, validateChannelCostEdit(ctx, ch))
+	ch.ProfitCost.Overrides = []operation_setting.ProfitRouteCost{{ModelName: "alias", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: "per_request"}}}
+	require.Error(t, validateChannelCostEdit(ctx, ch))
 }
 
 func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
@@ -1005,6 +1027,101 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 				}
 				assert.Equal(t, 3, routes)
 			}
+
+			// Saving one channel must not replace another channel's rules or
+			// the shared price for "video", even when a client supplies a foreign ID.
+			period := model.ProfitAnalyticsOptions{UserSearch: "alice"}
+			channelSetting := `{"upstream_group_ratio":0.08}`
+			groupRatio, outputRatio, cacheRatio := 0.08, 3.0, 0.25
+			priceList := model.ChannelPriceList{UpstreamPrices: map[string]operation_setting.UpstreamModelPrice{
+				"text": {PricingMode: "ratio", UpstreamModel: "text", UpstreamValue: 1.5, CompletionRatio: &outputRatio, CacheRatio: &cacheRatio, AboveTokens: 1000000,
+					LongContext: &operation_setting.UpstreamModelPrice{PricingMode: "ratio", UpstreamModel: "text", UpstreamValue: 3, CompletionRatio: &outputRatio, CacheRatio: &cacheRatio}},
+				"image": {PricingMode: "ratio", UpstreamModel: "image", UpstreamValue: 10, CompletionRatio: common.GetPointer(0.0), CacheRatio: &cacheRatio, ImageRatio: common.GetPointer(1.6), ImageOutputRatio: common.GetPointer(6.0), ImageCacheRatio: common.GetPointer(0.4)},
+				"clip":  {PricingMode: "per_request", UpstreamModel: "clip", UpstreamValue: 0.5},
+				"movie": {PricingMode: "per_second", UpstreamModel: "movie", UpstreamValue: 0.5},
+			}, UnsupportedModels: []string{"dynamic"}}
+			newChannels := []model.Channel{{
+				Name: "Costed", Key: "test-key", Type: 1, Models: "text,image,clip,video,dynamic,movie", Group: "vip,default",
+				Setting: &channelSetting, Status: common.ChannelStatusEnabled,
+				ProfitCost: &model.ChannelProfitCost{ChannelPriceList: priceList},
+			}}
+			require.NoError(t, model.BatchInsertChannels(newChannels))
+			edited := &newChannels[0]
+			require.Positive(t, edited.Id)
+			edited.ProfitCost = &model.ChannelProfitCost{
+				Overrides: []operation_setting.ProfitRouteCost{{
+					ChannelID: chRelay.Id, ModelName: "clip", UseGroup: "vip",
+					ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: "ratio", UpstreamValue: &groupRatio},
+				}},
+			}
+			require.NoError(t, edited.Update())
+			var operating struct{ Success bool }
+			modelManagementRequest(t, UpdateProfitAnalyticsSettings, http.MethodPut, "/api/option/profit_analytics", gin.H{
+				"operating_only": true, "exclude_admin_users": true, "payment_fee_rate": 0.02, "channel_costs": gin.H{}, "route_costs": []any{},
+			}, &operating)
+			require.True(t, operating.Success)
+			require.NoError(t, edited.LoadProfitCost())
+			require.Len(t, edited.ProfitCost.Overrides, 1)
+			require.Equal(t, edited.Id, edited.ProfitCost.Overrides[0].ChannelID)
+			require.Len(t, edited.ProfitCost.SharedRules, 1)
+			require.Len(t, edited.ProfitCost.UpstreamPrices, 4)
+			require.NoError(t, chRelay.LoadProfitCost())
+			assert.Equal(t, "per_request", chRelay.ProfitCost.DefaultRule.PricingMode)
+			for _, pair := range [][2]string{{"text", "default"}, {"text", "vip"}, {"image", "vip"}, {"image", "default"}, {"clip", "default"}, {"clip", "vip"}, {"video", "vip"}, {"dynamic", "vip"}, {"movie", "vip"}} {
+				require.NoError(t, db.Create(&model.QuotaData{
+					UserID: userA.Id, Username: userA.Username, CreatedAt: hourBucket, ChannelID: edited.Id, ModelName: pair[0], UseGroup: pair[1], Count: 1, Quota: 500000,
+				}).Error)
+			}
+			// One incomplete request must not hide the other costs in the same hour.
+			for _, name := range []string{"text", "movie"} {
+				require.NoError(t, db.Create(&model.QuotaData{
+					UserID: userA.Id, Username: userA.Username, CreatedAt: hourBucket, ChannelID: edited.Id, ModelName: name, UseGroup: "vip", Count: 1, Quota: 100000,
+				}).Error)
+			}
+			require.NoError(t, db.Create(&model.Log{
+				UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "default",
+				ModelName: "text", PromptTokens: 1000000, CompletionTokens: 100000, Other: `{"cache_tokens":400000}`,
+			}).Error)
+			require.NoError(t, db.Create(&[]model.Log{
+				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "text", PromptTokens: 1100000, CompletionTokens: 100000, Quota: 500000, Other: `{"cache_tokens":400000}`},
+				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "text", Quota: 100000, Other: `{"tool_surcharges":[{}]}`},
+				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "movie", Quota: 500000, Other: `{"usage_facts":{"seconds":3.5}}`},
+				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "image", PromptTokens: 1972, CompletionTokens: 2010, Other: `{"image_output":1508,"billing_tokens":{"img":1508,"img_o":2010}}`},
+				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "default", ModelName: "image", PromptTokens: 1972, CompletionTokens: 2010, Other: `{"image_output":1508}`},
+			}).Error)
+			reportWithPrices, err := model.GetProfitAnalytics(hourBucket, nowUnix, period)
+			require.NoError(t, err)
+			require.Len(t, reportWithPrices.Users, 1)
+			routes := make(map[string]model.ProfitUserChannelItem)
+			for _, item := range reportWithPrices.Users[0].TopChannels {
+				if item.ChannelId == edited.Id {
+					routes[item.RouteModel+"/"+item.UseGroup] = item
+				}
+			}
+			require.Len(t, routes, 9)
+			// 600k uncached + 400k at 0.25x + 100k at 3x = 1M. $3/M × 0.08 × ¥7/$.
+			assert.InDelta(t, 1.68, routes["text/default"].EstimatedCost, 0.000001)
+			assert.Equal(t, "upstream", routes["text/default"].CostSource)
+			assert.InDelta(t, 3.696, routes["text/vip"].EstimatedCost, 0.000001)
+			assert.InDelta(t, 1.4, routes["text/vip"].PendingBilled, 0.000001)
+			assert.InDelta(t, 0.528, routes["text/vip"].CostRatio, 0.000001)
+			assert.Equal(t, int64(1), routes["text/vip"].PendingRequests)
+			assert.InDelta(t, 0.98, routes["movie/vip"].EstimatedCost, 0.000001)
+			assert.InDelta(t, 1.4, routes["movie/vip"].PendingBilled, 0.000001)
+			assert.Equal(t, int64(1), routes["movie/vip"].PendingRequests)
+			assert.InDelta(t, (464*20+1508*32+2010*120)*0.08*7/1e6, routes["image/vip"].EstimatedCost, 0.000001)
+			assert.Equal(t, int64(1), routes["image/default"].PendingRequests)
+			assert.InDelta(t, 0.28, routes["clip/default"].EstimatedCost, 0.000001)
+			assert.InDelta(t, 7.0*0.08/1.2, routes["clip/vip"].EstimatedCost, 0.000005)
+			assert.Equal(t, "override", routes["clip/vip"].CostSource)
+			assert.Equal(t, 100.0, routes["video/vip"].MarginRate)
+			assert.Equal(t, int64(1), routes["dynamic/vip"].PendingRequests)
+			overview, err = model.GetSiteOverviewBase(model.SiteOverviewOptions{Range: "24h", Now: now})
+			require.NoError(t, err)
+			assert.Equal(t, reportWithPrices.Summary.UpstreamVariableCost, overview.Finance.UpstreamVariableCost)
+			edited.BaseURL = common.GetPointer("https://changed.example")
+			require.NoError(t, edited.LoadProfitCost())
+			assert.Empty(t, edited.ProfitCost.UpstreamPrices)
 
 			// Seed media traffic & objects for Media Traffic analytics verification.
 			require.NoError(t, db.Create(&model.MediaDailyTraffic{

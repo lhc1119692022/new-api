@@ -57,6 +57,7 @@ var auditRouteActions = map[string]string{
 	"DELETE /api/option/media_relay/overrides/:user_id":  "option.media_relay_override_delete",
 	"POST /api/option/media_relay/usage/:user_id/reset":  "option.media_relay_usage_reset",
 	"PUT /api/option/profit_analytics":                   "option.profit_analytics_update",
+	"POST /api/option/profit_analytics/sync_prices":      "option.profit_price_sync",
 	"POST /api/data/profit/deleted-user-records/cleanup": "profit.deleted_user_records_cleanup",
 	"PUT /api/option/upstream_balance":                   "option.upstream_balance_update",
 	"POST /api/option/upstream_balance/test_email":       "option.upstream_balance_test_email",

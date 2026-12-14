@@ -18,12 +18,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { ProfitCostSettingsDialog } from '../components/profit-cost-settings-dialog'
 import { ProfitHeroCards } from '../components/profit-hero-cards'
 import { ProfitAnalytics } from '../index'
-import {
-  computeQuickCostMetrics,
-  formatEditableDecimal,
-  formatSignedDecimal,
-} from '../lib/cost-calc'
-import type { ProfitChannelBreakdown, ProfitUserBreakdown } from '../types'
+import type { ProfitUserBreakdown } from '../types'
 
 vi.mock('@visactor/react-vchart', () => ({
   VChart: () => <div data-testid='mock-vchart' />,
@@ -102,140 +97,63 @@ describe('ProfitAnalytics page', () => {
     ).toBeVisible()
   })
 
-  it('shows missing spreads and saves a model and group exchange rate exception', async () => {
+  it('edits operating expenses without presenting channel pricing forms or a calculator', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn().mockResolvedValue(undefined)
     render(
       <ProfitCostSettingsDialog
         open
         onOpenChange={vi.fn()}
-        symbol='¥'
-        isSaving={false}
-        onSave={onSave}
-        channels={[
-          {
-            channel_id: 9,
-            channel_name: 'Image relay',
-            group: 'retail,pro',
-            pending_routes: [{ model_name: 'demo-gen', use_group: 'retail' }],
-          } as ProfitChannelBreakdown,
-        ]}
         settings={{
           exclude_admin_users: true,
           default_cost_ratio: 0.5,
-          payment_fee_rate: 0,
-          payment_fee_rates: {},
-          extra_fixed_costs: [],
-          channel_costs: {},
-        }}
-      />
-    )
-    await user.click(
-      await screen.findByRole('button', { name: /demo-gen.*retail/ })
-    )
-    await user.selectOptions(
-      screen.getByLabelText('Exception pricing'),
-      'exchange_rate'
-    )
-    await user.type(screen.getByLabelText('Upstream exchange rate'), '3.2')
-    await user.type(screen.getByLabelText('Selling exchange rate'), '4')
-    await user.click(screen.getByRole('button', { name: 'Save settings' }))
-    expect(onSave).toHaveBeenCalledWith(
-      expect.objectContaining({
-        route_costs: [
-          expect.objectContaining({
-            channel_id: 9,
-            model_name: 'demo-gen',
-            use_group: 'retail',
-            pricing_mode: 'exchange_rate',
-            upstream_value: 3.2,
-            platform_value: 4,
-          }),
-        ],
-      })
-    )
-  })
-
-  it('applies a purchase price to a filtered group while retaining exceptions and hidden channels', async () => {
-    const user = userEvent.setup()
-    const onSave = vi.fn().mockResolvedValue(undefined)
-    const channels = ['Video', 'Audio', 'Chat', 'Other'].map((name, i) => ({
-      channel_id: i + 1,
-      channel_name: name,
-      group: i === 3 ? 'alt' : 'pro, batch',
-      suggested_group_ratio: 0.2,
-      requests: 4,
-      billed_local: 2,
-    })) as ProfitChannelBreakdown[]
-    render(
-      <ProfitCostSettingsDialog
-        open
-        onOpenChange={vi.fn()}
-        symbol='¥'
-        isSaving={false}
-        onSave={onSave}
-        channels={channels}
-        settings={{
-          exclude_admin_users: true,
-          default_cost_ratio: 0.5,
-          payment_fee_rate: 0,
-          payment_fee_rates: {},
-          extra_fixed_costs: [],
+          payment_fee_rate: 0.01,
+          payment_fee_rates: { alipay: 0.02 },
+          extra_fixed_costs: [
+            {
+              id: 'hosting',
+              name: 'Hosting',
+              category: 'server',
+              monthly_cost: 120,
+              enabled: true,
+              note: '',
+            },
+          ],
           channel_costs: {
-            '3': {
+            '18': {
+              monthly_fixed_cost: 10,
+              note: 'pool',
               pricing_mode: 'free',
               cost_ratio: 0,
-              monthly_fixed_cost: 9,
-              note: 'pool',
-            },
-            '4': {
-              pricing_mode: 'per_output',
-              upstream_value: 0.01,
-              monthly_fixed_cost: 0,
-              note: '',
             },
           },
         }}
+        symbol='¥'
+        isSaving={false}
+        onSave={onSave}
       />
     )
-    await user.selectOptions(screen.getByLabelText('Filter by group'), 'batch')
-    expect(screen.queryByText('Other')).not.toBeInTheDocument()
-    await user.selectOptions(
-      screen.getByLabelText('Batch cost rule'),
-      'per_request'
-    )
-    await user.type(screen.getByLabelText('Batch unit cost'), '0.25')
-    await user.click(
-      screen.getByRole('button', { name: 'Apply to 2 channels' })
-    )
-    expect(screen.getByLabelText('Video Upstream unit price')).toHaveValue(0.25)
-    expect(screen.getByLabelText('Audio Upstream unit price')).toHaveValue(0.25)
-    expect(onSave).not.toHaveBeenCalled()
-    await user.click(
-      within(
-        screen.getByRole('group', { name: 'Audio Calculation mode' })
-      ).getByRole('button', { name: 'No upstream cost' })
-    )
+    expect(
+      screen.getByRole('dialog', { name: 'Operating costs & fees' })
+    ).toBeVisible()
+    expect(
+      screen.queryByText('Model and group exceptions')
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Channel cost rules')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Cost and margin calculator')
+    ).not.toBeInTheDocument()
+    const amount = screen.getByDisplayValue('120')
+    await user.clear(amount)
+    await user.type(amount, '180')
+    const fee = screen.getByDisplayValue('2')
+    await user.clear(fee)
+    await user.type(fee, '2.5')
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
-        channel_costs: {
-          '1': expect.objectContaining({
-            pricing_mode: 'per_request',
-            upstream_value: 0.25,
-          }),
-          '2': expect.objectContaining({ pricing_mode: 'free', cost_ratio: 0 }),
-          '3': expect.objectContaining({
-            pricing_mode: 'free',
-            cost_ratio: 0,
-            monthly_fixed_cost: 9,
-            note: 'pool',
-          }),
-          '4': expect.objectContaining({
-            pricing_mode: 'per_output',
-            upstream_value: 0.01,
-          }),
-        },
+        payment_fee_rates: { alipay: 0.025 },
+        extra_fixed_costs: [expect.objectContaining({ monthly_cost: 180 })],
       })
     )
   })
@@ -348,7 +266,7 @@ describe('ProfitAnalytics page', () => {
     expect(await screen.findByRole('textbox', { name: 'Search' })).toHaveValue(
       '#106'
     )
-    expect(screen.getByText('¥55.00')).toBeVisible()
+    expect(screen.getAllByText('¥55.00')[0]).toBeVisible()
     expect(screen.getByText('Usage updates every 5 min')).toBeVisible()
   })
 
@@ -660,10 +578,11 @@ describe('ProfitAnalytics page', () => {
 
     renderWithQuery(<ProfitAnalytics />)
 
-    expect(await screen.findByText('Alice')).toBeVisible()
     expect(
-      screen.getByRole('tab', { name: /By user/, selected: true })
+      await screen.findByRole('tab', { name: /By channel/, selected: true })
     ).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: /By user/ }))
+    expect(await screen.findByText('Alice')).toBeVisible()
     const row = screen.getByRole('row', { name: /Alice/ })
     expect(
       within(row)
@@ -675,7 +594,7 @@ describe('ProfitAnalytics page', () => {
     await user.click(
       screen.getByRole('button', { name: 'Cash flow & prepaid ledger' })
     )
-    expect(screen.getByText('¥170.00')).toBeInTheDocument()
+    expect(screen.getAllByText('¥170.00').length).toBeGreaterThan(0)
     expect(screen.getByText('Admins excluded (2)')).toBeInTheDocument()
     expect(
       screen.getByText('Consumption & upstream channel flow')
@@ -738,7 +657,7 @@ describe('ProfitAnalytics page', () => {
     const model = detail.getByRole('row', { name: /gpt-4o/ })
     expect(within(model).getByText('+¥28.00')).toBeVisible()
     expect(within(model).getByText('40%')).toBeVisible()
-    const costButton = detail.getByRole('button', { name: '60% · Custom' })
+    const costButton = detail.getByRole('link', { name: '60% · Custom' })
     expect(costButton).toBeVisible()
     expect(screen.getByText('TOPUP-1')).toBeInTheDocument()
     costButton.focus()
@@ -751,10 +670,14 @@ describe('ProfitAnalytics page', () => {
     await user.click(screen.getByRole('tab', { name: /Payments & orders/ }))
     expect(await screen.findByText('TOPUP-1')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Cost model' }))
-    const ratioInput = await screen.findByLabelText('Reference cost ratio (%)')
-    await user.clear(ratioInput)
-    await user.type(ratioInput, '40')
+    await user.click(
+      screen.getByRole('button', { name: 'Operating costs & fees' })
+    )
+    const feeInput = await screen.findByLabelText(
+      'Default payment gateway fee (%)'
+    )
+    await user.clear(feeInput)
+    await user.type(feeInput, '2.5')
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
 
     await waitFor(() => {
@@ -762,232 +685,8 @@ describe('ProfitAnalytics page', () => {
         '/api/option/profit_analytics',
         expect.objectContaining({
           exclude_admin_users: true,
-          default_cost_ratio: 0.4,
-        })
-      )
-    })
-  })
-
-  it('auto-fills platform ratio & unit price and computes quick cost ratios in settings dialog', async () => {
-    const user = userEvent.setup()
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: {
-        success: true,
-        message: '',
-        data: {
-          currency: {
-            quota_per_unit: 500000,
-            display_type: 'CNY',
-            symbol: '¥',
-            usd_exchange_rate: 7,
-            usd_to_currency_rate: 7,
-            topup_price: 7,
-          },
-          pricing_ref: {
-            default_group_ratio: 1,
-            group_ratios: { default: 1, vip: 1.2 },
-          },
-          cost_settings: {
-            exclude_admin_users: true,
-            default_cost_ratio: 0.5,
-            payment_fee_rate: 0,
-            payment_fee_rates: {},
-            channel_costs: {},
-            extra_fixed_costs: [],
-          },
-          summary: {
-            range_days: 30,
-            start_time: 1700000000,
-            end_time: 1702592000,
-            exclude_admin_users: true,
-            excluded_admin_count: 1,
-            cash_revenue: 0,
-            wallet_topup_money: 0,
-            wallet_topup_orders: 0,
-            subscription_direct_money: 0,
-            subscription_direct_orders: 0,
-            subscription_balance_money: 0,
-            subscription_balance_orders: 0,
-            payment_fee_cost: 0,
-            net_cash_inflow: 0,
-            billed_quota: 0,
-            billed_usd: 0,
-            billed_local: 0,
-            total_requests: 0,
-            total_tokens: 0,
-            paying_users: 0,
-            active_users: 0,
-            upstream_variable_cost: 0,
-            channel_fixed_cost: 0,
-            platform_fixed_cost: 0,
-            total_estimated_cost: 0,
-            cash_net_profit: 0,
-            cash_net_margin: 0,
-            billed_gross_profit: 0,
-            billed_gross_margin: 0,
-            billed_net_profit: 0,
-            billed_net_margin: 0,
-          },
-          liability: {
-            user_remaining_quota: 0,
-            user_remaining_usd: 0,
-            user_remaining_local: 0,
-            subscription_remaining_quota: 0,
-            subscription_remaining_usd: 0,
-            subscription_remaining_local: 0,
-            redeemed_quota: 0,
-            redeemed_usd: 0,
-            redeemed_local: 0,
-            redeemed_count: 0,
-            checkin_quota: 0,
-            checkin_usd: 0,
-            checkin_local: 0,
-            checkin_count: 0,
-          },
-          daily_trend: [],
-          channels: [
-            {
-              channel_id: 7,
-              channel_name: 'OpenAI Relay',
-              channel_type: 1,
-              group: 'vip',
-              tag: '',
-              status: 1,
-              balance: 0,
-              requests: 20,
-              tokens: 12000,
-              billed_quota: 5000000,
-              billed_usd: 10,
-              billed_local: 70,
-              cost_ratio: 0.5,
-              custom_cost_ratio: false,
-              suggested_group_ratio: 1.2,
-              variable_cost: 35,
-              monthly_fixed_cost: 0,
-              amortized_fixed_cost: 0,
-              gross_profit: 35,
-              net_profit: 35,
-              margin_rate: 50,
-              note: '',
-            },
-            {
-              channel_id: 8,
-              channel_name: 'Flux Per-Image',
-              channel_type: 1,
-              group: 'default',
-              tag: '',
-              status: 1,
-              balance: 0,
-              requests: 100,
-              tokens: 0,
-              billed_quota: 100000,
-              billed_usd: 0.2,
-              billed_local: 2.5,
-              cost_ratio: 0.5,
-              custom_cost_ratio: false,
-              suggested_group_ratio: 1,
-              suggested_unit_price: 0.025,
-              suggested_unit_price_model: 'flux-pro',
-              variable_cost: 1.25,
-              monthly_fixed_cost: 0,
-              amortized_fixed_cost: 0,
-              gross_profit: 1.25,
-              net_profit: 1.25,
-              margin_rate: 50,
-              note: '',
-            },
-          ],
-          models: [],
-          groups: [],
-          payment_methods: [],
-          recent_orders: [],
-        },
-      },
-    })
-
-    const putSpy = vi.spyOn(api, 'put').mockResolvedValue({
-      data: {
-        success: true,
-        message: '',
-        data: {
-          exclude_admin_users: false,
-          default_cost_ratio: 0.8,
-          payment_fee_rate: 0,
-          payment_fee_rates: {},
-          channel_costs: {},
-          extra_fixed_costs: [],
-        },
-      },
-    })
-
-    renderWithQuery(<ProfitAnalytics />)
-    await user.click(await screen.findByRole('tab', { name: /By channel/ }))
-    expect(await screen.findByText('OpenAI Relay')).toBeVisible()
-
-    await user.click(screen.getByRole('button', { name: 'Cost model' }))
-
-    // Default quick calculator auto-fills default group ratio (1), typing 0.8 fills default cost ratio to 80%.
-    const defaultQuickPlatform =
-      await screen.findByLabelText('My ratio / price')
-    expect(defaultQuickPlatform).toHaveValue(1)
-    const defaultQuickUpstream = screen.getByLabelText('Upstream ratio / price')
-    await user.type(defaultQuickUpstream, '0.8')
-    expect(screen.getByLabelText('Reference cost ratio (%)')).toHaveValue(80)
-
-    // Switch OpenAI Relay to By ratio -> My ratio auto-fills 1.2 from group vip.
-    const ratioButtons = screen.getAllByRole('button', { name: 'By ratio' })
-    await user.click(ratioButtons[0])
-    const relayPlatformInput = screen.getByLabelText('OpenAI Relay My ratio')
-    expect(relayPlatformInput).toHaveValue(1.2)
-    await user.type(
-      screen.getByLabelText('OpenAI Relay Upstream ratio'),
-      '0.72'
-    )
-
-    // Switch Flux Per-Image to Unit price -> My unit price auto-fills 0.025 from model price.
-    await user.click(
-      screen.getByRole('switch', { name: 'Advanced rate options' })
-    )
-    const unitPriceButtons = screen.getAllByRole('button', {
-      name: 'Unit price ratio',
-    })
-    await user.click(unitPriceButtons[1])
-    const imagePlatformInput = screen.getByLabelText(
-      'Flux Per-Image My unit price'
-    )
-    expect(imagePlatformInput).toHaveValue(0.025)
-    await user.type(
-      screen.getByLabelText('Flux Per-Image Upstream unit price'),
-      '0.02'
-    )
-
-    // Toggle persistent Exclude admin accounts by default off.
-    await user.click(
-      screen.getByRole('switch', { name: 'Exclude admin accounts by default' })
-    )
-
-    await user.click(screen.getByRole('button', { name: 'Save settings' }))
-
-    await waitFor(() => {
-      expect(putSpy).toHaveBeenCalledWith(
-        '/api/option/profit_analytics',
-        expect.objectContaining({
-          exclude_admin_users: false,
-          default_cost_ratio: 0.8,
-          channel_costs: {
-            '7': expect.objectContaining({
-              cost_ratio: 0.6,
-              pricing_mode: 'ratio',
-              upstream_value: 0.72,
-              platform_value: 1.2,
-            }),
-            '8': expect.objectContaining({
-              cost_ratio: 0.8,
-              pricing_mode: 'unit_price',
-              upstream_value: 0.02,
-              platform_value: 0.025,
-            }),
-          },
+          payment_fee_rate: 0.025,
+          operating_only: true,
         })
       )
     })
@@ -1100,7 +799,7 @@ describe('ProfitAnalytics page', () => {
     renderWithQuery(<ProfitAnalytics />)
     expect(await screen.findByText('Profit Analysis')).toBeInTheDocument()
     expect(
-      screen.queryByRole('button', { name: 'Cost model' })
+      screen.queryByRole('button', { name: 'Operating costs & fees' })
     ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Review & clean up' })
@@ -1371,38 +1070,6 @@ describe('ProfitAnalytics page', () => {
   })
 })
 
-describe('profit cost quick calculator utilities', () => {
-  it('computes ratio spread, cent/milli markups, and loss margins cleanly', () => {
-    expect(computeQuickCostMetrics('0.5', '0.6')).toEqual({
-      costRatio: 0.833333,
-      costRatioPercent: 83.33,
-      grossMarginPercent: 16.67,
-      spread: 0.1,
-    })
-    expect(computeQuickCostMetrics('0.02', '0.025')).toEqual({
-      costRatio: 0.8,
-      costRatioPercent: 80,
-      grossMarginPercent: 20,
-      spread: 0.005,
-    })
-    expect(computeQuickCostMetrics('0.02', '0.023')).toEqual({
-      costRatio: 0.869565,
-      costRatioPercent: 86.96,
-      grossMarginPercent: 13.04,
-      spread: 0.003,
-    })
-    expect(computeQuickCostMetrics('1.2', '1')).toEqual({
-      costRatio: 1.2,
-      costRatioPercent: 120,
-      grossMarginPercent: -20,
-      spread: -0.2,
-    })
-    expect(computeQuickCostMetrics('0.5', '0')).toBeNull()
-    expect(formatEditableDecimal(0.0005)).toBe('0.0005')
-    expect(formatSignedDecimal(0.005)).toBe('+0.005')
-    expect(formatSignedDecimal(-0.002)).toBe('-0.002')
-  })
-})
 describe('MediaTraffic page', () => {
   it('renders media traffic summary, browses uploaded objects, and resets user traffic for root', async () => {
     const user = userEvent.setup()
@@ -1824,16 +1491,17 @@ describe('MediaTraffic page', () => {
     expect(screen.getByText('Auto from channel')).toBeInTheDocument()
     expect(screen.getByText('0.6 / 1.5')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Cost model' }))
-    expect(
-      await screen.findByText(/Channel upstream ratio 0\.6/)
-    ).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Operating costs & fees' })
+    )
+    expect(screen.queryByText('Channel cost rules')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
     await waitFor(() => expect(putSpy).toHaveBeenCalled())
     const savedPayload = putSpy.mock.calls[0][1] as {
       channel_costs: Record<string, unknown>
     }
-    expect(savedPayload.channel_costs).toEqual({})
+    expect(savedPayload).not.toHaveProperty('channel_costs')
+    expect(savedPayload).not.toHaveProperty('route_costs')
   })
 })

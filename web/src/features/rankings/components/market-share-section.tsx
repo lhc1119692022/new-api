@@ -21,7 +21,7 @@ import { PieChart } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { getChartSeriesColor } from '@/lib/colors'
+import { getChartSeriesColor, MINT_GREEN } from '@/lib/colors'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
@@ -40,7 +40,7 @@ const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
  * legend dots. Falls back to a neutral palette for unknown vendors so that
  * future additions still render. */
 const VENDOR_COLOURS: Record<string, string> = {
-  OpenAI: '#00B578',
+  OpenAI: MINT_GREEN,
   Anthropic: '#FA5428',
   Google: '#267BFF',
   DeepSeek: '#06B6D4',
@@ -61,11 +61,15 @@ const VENDOR_COLOURS: Record<string, string> = {
 
 function buildVendorColourMap(names: string[]): Record<string, string> {
   const result: Record<string, string> = {}
+  const reserved = new Set(names.map((name) => VENDOR_COLOURS[name]))
   let fallbackIdx = 0
   for (const name of names) {
     if (VENDOR_COLOURS[name]) {
       result[name] = VENDOR_COLOURS[name]
     } else {
+      while (reserved.has(getChartSeriesColor(fallbackIdx))) {
+        fallbackIdx += 1
+      }
       result[name] = getChartSeriesColor(fallbackIdx)
       fallbackIdx += 1
     }

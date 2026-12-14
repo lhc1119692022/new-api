@@ -8,19 +8,20 @@ import { toIntlLocale } from '@/i18n/languages'
 import { CHART_COLORS } from '@/lib/colors'
 import { formatNumber } from '@/lib/format'
 
-import { formatTrendAxisLabel } from '../lib/format'
+import { formatMoney, formatTrendAxisLabel } from '../lib/format'
 import type { ProfitBucketUnit, ProfitDailyTrendPoint } from '../types'
 
 let themeManagerPromise: Promise<
   (typeof import('@visactor/vchart'))['ThemeManager']
 > | null = null
 
-export type ProfitChartBasis = 'flow' | 'cash' | 'billed'
+export type ProfitChartBasis = 'flow' | 'billed'
 
 interface ProfitTrendChartProps {
   data: ProfitDailyTrendPoint[]
   symbol: string
   basis: ProfitChartBasis
+  pending: boolean
   bucketUnit?: ProfitBucketUnit
   rangeKey?: string
 }
@@ -56,81 +57,68 @@ export function ProfitTrendChart(props: ProfitTrendChartProps) {
         (point) =>
           point.cash_revenue > 0 ||
           point.billed_local > 0 ||
-          point.total_cost > 0
+          point.upstream_cost > 0 ||
+          point.requests > 0
       ),
     [props.data]
   )
 
   const spec = useMemo(() => {
     const bucketUnit = props.bucketUnit ?? 'day'
-    let firstBarLabel = t('Cash revenue')
-    let secondBarLabel = t('Estimated total cost')
-    let lineLabel = t('Net cash profit')
-    const [cashColor, billedColor, costColor] = CHART_COLORS
-    let colors = [cashColor, costColor, billedColor]
-
-    if (props.basis === 'flow') {
-      firstBarLabel = t('Cash revenue')
-      secondBarLabel = t('Billed consumption')
-      lineLabel = t('Upstream variable cost')
-      colors = [cashColor, billedColor, costColor]
-    } else if (props.basis === 'billed') {
-      firstBarLabel = t('Billed consumption')
-      secondBarLabel = t('Upstream variable cost')
-      lineLabel = t('Billed gross profit')
-      colors = [billedColor, costColor, cashColor]
-    }
-
-    const barValues = props.data.flatMap((point) => {
-      const axisLabel = formatTrendAxisLabel(
-        point.date,
-        bucketUnit,
-        props.rangeKey
+    const [cashColor, costColor, profitColor, , billedColor] = CHART_COLORS
+    const billed = props.basis === 'billed'
+    const spendingLabel = props.pending
+      ? t('Priced spending')
+      : t('Site consumption')
+    const firstBarLabel = billed ? spendingLabel : t('Cash receipts')
+    const secondBarLabel = billed
+      ? t('Estimated upstream cost')
+      : t('Site consumption')
+    const lineLabel = billed ? t('Gross profit') : t('Payment fees')
+    const colors = billed
+      ? [billedColor, costColor, profitColor]
+      : [cashColor, billedColor, costColor]
+    const barValues = []
+    const lineValues = []
+    for (const point of props.data) {
+      const date = formatTrendAxisLabel(point.date, bucketUnit, props.rangeKey)
+      const bucket = { date, fullDate: point.date }
+      const missing =
+        billed &&
+        !!point.pending_requests &&
+        point.pending_requests >= point.requests
+      const spending = Math.max(
+        0,
+        point.billed_local - (point.pending_billed ?? 0)
       )
-      let firstVal = point.cash_revenue
-      let secondVal = point.total_cost
-      if (props.basis === 'flow') {
-        firstVal = point.cash_revenue
-        secondVal = point.billed_local
-      } else if (props.basis === 'billed') {
-        firstVal = point.billed_local
-        secondVal = point.upstream_cost
-      }
-      return [
-        {
-          date: axisLabel,
-          fullDate: point.date,
-          series: firstBarLabel,
-          value: firstVal,
-        },
-        {
-          date: axisLabel,
-          fullDate: point.date,
-          series: secondBarLabel,
-          value: secondVal,
-        },
-      ]
-    })
-
-    const lineValues = props.data.map((point) => {
-      const axisLabel = formatTrendAxisLabel(
-        point.date,
-        bucketUnit,
-        props.rangeKey
+      const first = billed ? spending : point.cash_revenue
+      const second = billed ? point.upstream_cost : point.billed_local
+      const line = billed ? point.billed_gross_profit : point.payment_fee
+      barValues.push(
+        { ...bucket, series: firstBarLabel, value: missing ? null : first },
+        { ...bucket, series: secondBarLabel, value: missing ? null : second }
       )
-      let lineVal = point.cash_net_profit
-      if (props.basis === 'flow') {
-        lineVal = point.upstream_cost
-      } else if (props.basis === 'billed') {
-        lineVal = point.billed_gross_profit
-      }
-      return {
-        date: axisLabel,
-        fullDate: point.date,
+      lineValues.push({
+        ...bucket,
         series: lineLabel,
-        value: lineVal,
-      }
-    })
+        value: missing ? null : line,
+      })
+    }
+    const tooltip = {
+      title: {
+        value: (datum?: Record<string, unknown>) =>
+          String(datum?.fullDate ?? datum?.date ?? ''),
+      },
+      content: [
+        {
+          key: (datum?: Record<string, unknown>) => String(datum?.series ?? ''),
+          value: (datum?: Record<string, unknown>) =>
+            datum?.value == null
+              ? t('Price pending')
+              : formatMoney(Number(datum.value), props.symbol, locale),
+        },
+      ],
+    }
 
     return {
       type: 'common',
@@ -186,7 +174,7 @@ export function ProfitTrendChart(props: ProfitTrendChartProps) {
           type: 'linear',
           label: {
             formatMethod: (val: string | number) =>
-              `${props.symbol}${formatNumber(Number(val), locale)}`,
+              `${Number(val) < 0 ? '-' : ''}${props.symbol}${formatNumber(Math.abs(Number(val)), locale)}`,
           },
         },
       ],
@@ -195,48 +183,14 @@ export function ProfitTrendChart(props: ProfitTrendChartProps) {
         orient: 'top',
         position: 'start',
       },
-      tooltip: {
-        mark: {
-          title: {
-            value: (datum?: Record<string, unknown>) =>
-              String(datum?.fullDate ?? datum?.date ?? ''),
-          },
-          content: [
-            {
-              key: (datum?: Record<string, unknown>) =>
-                String(datum?.series ?? ''),
-              value: (datum?: Record<string, unknown>) =>
-                `${props.symbol}${new Intl.NumberFormat(locale, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                }).format(Number(datum?.value ?? 0))}`,
-            },
-          ],
-        },
-        dimension: {
-          title: {
-            value: (datum?: Record<string, unknown>) =>
-              String(datum?.fullDate ?? datum?.date ?? ''),
-          },
-          content: [
-            {
-              key: (datum?: Record<string, unknown>) =>
-                String(datum?.series ?? ''),
-              value: (datum?: Record<string, unknown>) =>
-                `${props.symbol}${new Intl.NumberFormat(locale, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                }).format(Number(datum?.value ?? 0))}`,
-            },
-          ],
-        },
-      },
+      tooltip: { mark: tooltip, dimension: tooltip },
     }
   }, [
     locale,
     props.basis,
     props.bucketUnit,
     props.data,
+    props.pending,
     props.rangeKey,
     props.symbol,
     t,
@@ -245,23 +199,18 @@ export function ProfitTrendChart(props: ProfitTrendChartProps) {
   if (!hasActivity) {
     return (
       <EmptyState
-        className='min-h-[260px]'
+        className='min-h-36'
         title={t('No revenue or consumption data in this period')}
-        description={t(
-          'Try switching to a wider date range or adjust your cost model settings.'
-        )}
       />
     )
   }
 
   if (!themeReady) {
-    return (
-      <div className='bg-muted/40 h-[300px] w-full animate-pulse rounded-md' />
-    )
+    return <div className='bg-muted/40 h-56 w-full animate-pulse rounded-md' />
   }
 
   return (
-    <div className='h-[300px] w-full'>
+    <div className='h-56 w-full'>
       <VChart
         key={`${resolvedTheme}-${props.basis}-${props.bucketUnit ?? 'day'}`}
         spec={spec as never}

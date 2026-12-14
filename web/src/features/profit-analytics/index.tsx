@@ -28,6 +28,7 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { useDebounce } from '@/hooks/use-debounce'
 import { toIntlLocale } from '@/i18n/languages'
@@ -45,7 +46,7 @@ import {
 import { ProfitCashConsumptionOverview } from './components/profit-cash-consumption-overview'
 import { ProfitCostSettingsDialog } from './components/profit-cost-settings-dialog'
 import { ProfitDeletedUserCleanupDialog } from './components/profit-deleted-user-cleanup-dialog'
-import { ProfitHeroCards } from './components/profit-hero-cards'
+import { ProfitSiteOverview } from './components/profit-site-overview'
 import {
   ProfitTrendChart,
   type ProfitChartBasis,
@@ -78,14 +79,16 @@ export function ProfitAnalytics({
     boolean | null
   >(null)
   const [chartBasis, setChartBasis] = useState<ProfitChartBasis>('billed')
-  const [activeTab, setActiveTab] = useState<ProfitBreakdownTab>('users')
+  const [activeTab, setActiveTab] = useState<ProfitBreakdownTab>(
+    initialUserId ? 'users' : 'channels'
+  )
+  const [pendingOnly, setPendingOnly] = useState(false)
   const [keyword, setKeyword] = useState(
     initialUserId ? `#${initialUserId}` : ''
   )
   const [selectedUserId, setSelectedUserId] = useState(initialUserId)
   const breakdownRef = useRef<HTMLDivElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [focusChannelId, setFocusChannelId] = useState<number | null>(null)
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const [cleanupUserId, setCleanupUserId] = useState<number | null>(null)
 
@@ -130,7 +133,6 @@ export function ProfitAnalytics({
     onSuccess: () => {
       toast.success(t('Profit cost settings saved'))
       setSettingsOpen(false)
-      setFocusChannelId(null)
       setExcludeAdminsOverride(null)
       void queryClient.invalidateQueries({ queryKey: ['profit-analytics'] })
     },
@@ -166,9 +168,15 @@ export function ProfitAnalytics({
     }
   }
 
-  const openChannelCostEditor = (channelId: number | null) => {
-    setFocusChannelId(channelId)
-    setSettingsOpen(true)
+  const showBreakdown = (
+    tab: ProfitBreakdownTab,
+    search = '',
+    onlyPending = false
+  ) => {
+    setActiveTab(tab)
+    setPendingOnly(onlyPending)
+    setKeyword(search)
+    breakdownRef.current?.scrollIntoView?.({ block: 'start' })
   }
 
   const openDeletedUserCleanup = (userId: number | null) => {
@@ -176,23 +184,11 @@ export function ProfitAnalytics({
     setCleanupOpen(true)
   }
 
-  let trendTitle = t('Daily cash, consumption & profit trend')
-  if (bucketUnit === 'hour') {
-    trendTitle = t('Hourly cash, consumption & profit trend')
-  }
-
-  let trendDescription = t(
-    'Cash basis: external paid orders minus total estimated costs'
-  )
-  if (chartBasis === 'flow') {
-    trendDescription = t(
-      'Compare external cash inflow against API billed consumption and upstream variable cost'
-    )
-  } else if (chartBasis === 'billed') {
-    trendDescription = t(
-      'Billed basis: API consumption billed minus upstream variable cost'
-    )
-  }
+  const pending = Boolean(summary?.pending_requests)
+  const allPending =
+    pending &&
+    (summary?.pending_requests ?? 0) >= (summary?.total_requests ?? 0)
+  const trendBasis = allPending ? 'flow' : chartBasis
 
   return (
     <SectionPageLayout>
@@ -216,7 +212,10 @@ export function ProfitAnalytics({
             <Switch
               id='profit-exclude-admins'
               checked={effectiveExcludeAdmins}
-              onCheckedChange={(checked) => setExcludeAdminsOverride(checked)}
+              onCheckedChange={(checked) => {
+                setPendingOnly(false)
+                setExcludeAdminsOverride(checked)
+              }}
             />
             <Label
               htmlFor='profit-exclude-admins'
@@ -228,7 +227,7 @@ export function ProfitAnalytics({
           <div
             role='group'
             aria-label={t('Time range')}
-            className='console-subtabs max-w-full flex-wrap'
+            className='console-subtabs max-w-full flex-wrap max-sm:order-first max-sm:w-full max-sm:justify-between'
           >
             {RANGE_OPTIONS.map((option) => (
               <Button
@@ -238,10 +237,13 @@ export function ProfitAnalytics({
                 variant='ghost'
                 aria-pressed={range === option.value}
                 className={cn(
-                  'console-subtab-btn',
+                  'console-subtab-btn max-sm:px-1.5!',
                   range === option.value && 'is-active'
                 )}
-                onClick={() => setRange(option.value)}
+                onClick={() => {
+                  setPendingOnly(false)
+                  setRange(option.value)
+                }}
               >
                 {t(option.labelKey)}
               </Button>
@@ -267,10 +269,11 @@ export function ProfitAnalytics({
             <Button
               type='button'
               size='sm'
-              onClick={() => openChannelCostEditor(null)}
+              onClick={() => setSettingsOpen(true)}
+              disabled={!report}
             >
               <Settings2 className='mr-1.5 h-3.5 w-3.5' />
-              {t('Cost model')}
+              {t('Operating costs & fees')}
             </Button>
           )}
         </div>
@@ -284,6 +287,114 @@ export function ProfitAnalytics({
           />
         ) : (
           <div className='space-y-5'>
+            {report ? (
+              <ProfitSiteOverview
+                report={report}
+                isRoot={isRoot}
+                onReviewChannels={() => showBreakdown('channels', '', true)}
+              />
+            ) : (
+              <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
+                <Skeleton className='h-40' />
+                <Skeleton className='h-40' />
+                <Skeleton className='h-40' />
+                <Skeleton className='h-40' />
+              </div>
+            )}
+            {report && (
+              <Card>
+                <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-2'>
+                  <div>
+                    <CardTitle>
+                      {bucketUnit === 'hour'
+                        ? t('Hourly trend')
+                        : t('Daily trend')}
+                    </CardTitle>
+                    {pending && trendBasis === 'billed' && (
+                      <CardDescription>
+                        {t(
+                          'Only requests with known purchase prices are included.'
+                        )}
+                      </CardDescription>
+                    )}
+                  </div>
+                  <div
+                    className='console-subtabs max-w-full flex-wrap'
+                    role='group'
+                    aria-label={t('Chart view')}
+                  >
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='ghost'
+                      className={cn(
+                        'console-subtab-btn',
+                        trendBasis === 'billed' && 'is-active'
+                      )}
+                      aria-pressed={trendBasis === 'billed'}
+                      disabled={allPending}
+                      onClick={() => setChartBasis('billed')}
+                    >
+                      {t('Gross profit')}
+                    </Button>
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='ghost'
+                      className={cn(
+                        'console-subtab-btn',
+                        trendBasis === 'flow' && 'is-active'
+                      )}
+                      aria-pressed={trendBasis === 'flow'}
+                      onClick={() => setChartBasis('flow')}
+                    >
+                      {t('Cash vs consumption')}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <ProfitTrendChart
+                    data={report.daily_trend ?? []}
+                    symbol={symbol}
+                    basis={trendBasis}
+                    bucketUnit={bucketUnit}
+                    rangeKey={summary?.range_key ?? range}
+                    pending={pending}
+                  />
+                </CardContent>
+              </Card>
+            )}
+            {report && (
+              <Collapsible>
+                <CollapsibleTrigger
+                  render={
+                    <Button
+                      variant='outline'
+                      className='group w-full justify-between'
+                    />
+                  }
+                >
+                  {t('Cash flow & prepaid ledger')}
+                  <ChevronDown
+                    className='size-4 group-aria-expanded:rotate-180'
+                    aria-hidden='true'
+                  />
+                </CollapsibleTrigger>
+                <CollapsibleContent className='pt-3'>
+                  <ProfitCashConsumptionOverview
+                    summary={report.summary}
+                    liability={report.liability}
+                    channelFinance={report.channel_finance}
+                    channels={report.channels}
+                    currency={report.currency}
+                    onInspectChannel={(channelName) =>
+                      showBreakdown('channels', channelName)
+                    }
+                    onInspectUsers={() => showBreakdown('users')}
+                  />
+                </CollapsibleContent>
+              </Collapsible>
+            )}
             {isRoot && hasOrphanedDeletedUsers && orphanedDeletedUsers && (
               <Alert className='border-amber-500/40 bg-amber-500/5'>
                 <AlertTriangle className='text-amber-600 dark:text-amber-400' />
@@ -338,34 +449,6 @@ export function ProfitAnalytics({
               </Alert>
             )}
 
-            <ProfitHeroCards
-              summary={summary}
-              symbol={symbol}
-              topupPrice={report?.currency.topup_price}
-            />
-            {isRoot &&
-              report?.channels?.some((ch) => ch.pending_routes?.length) && (
-                <Alert>
-                  <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
-                    {t(
-                      '{{count}} channels have missing purchase prices or matching ratios. Confirm the spread for affected models.',
-                      {
-                        count: report.channels.filter(
-                          (ch) => ch.pending_routes?.length
-                        ).length,
-                      }
-                    )}
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      onClick={() => openChannelCostEditor(null)}
-                    >
-                      {t('Supply purchase price')}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              )}
             <div ref={breakdownRef} className='scroll-mt-4'>
               {searchAll && searchQuery.isError ? (
                 <ErrorState
@@ -375,7 +458,12 @@ export function ProfitAnalytics({
               ) : null}
               <ProfitBreakdownTables
                 activeTab={activeTab}
-                onTabChange={setActiveTab}
+                onTabChange={(tab) => {
+                  setActiveTab(tab)
+                  setPendingOnly(false)
+                }}
+                pendingOnly={pendingOnly}
+                onPendingOnlyChange={setPendingOnly}
                 keyword={keyword}
                 onKeywordChange={(value) => {
                   setSelectedUserId(undefined)
@@ -395,100 +483,12 @@ export function ProfitAnalytics({
                 groups={report?.groups ?? []}
                 paymentMethods={report?.payment_methods ?? []}
                 recentOrders={report?.recent_orders ?? []}
-                onEditChannelCost={(channelId) =>
-                  openChannelCostEditor(channelId)
-                }
                 onSelectUser={(user) => setSelectedUserId(user.user_id)}
                 onCleanupDeletedUser={(userId) =>
                   openDeletedUserCleanup(userId)
                 }
               />
             </div>
-            {!summary?.pending_requests && (
-              <Card>
-                <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-2 pb-2'>
-                  <div>
-                    <CardTitle className='text-base'>{trendTitle}</CardTitle>
-                    <CardDescription>{trendDescription}</CardDescription>
-                  </div>
-                  <div className='bg-muted/60 inline-flex items-center rounded-md border p-0.5'>
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant={chartBasis === 'flow' ? 'secondary' : 'ghost'}
-                      className='h-7 px-2.5 text-xs'
-                      onClick={() => setChartBasis('flow')}
-                    >
-                      {t('Cash vs consumption')}
-                    </Button>
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant={chartBasis === 'cash' ? 'secondary' : 'ghost'}
-                      className='h-7 px-2.5 text-xs'
-                      onClick={() => setChartBasis('cash')}
-                    >
-                      {t('Cash basis')}
-                    </Button>
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant={chartBasis === 'billed' ? 'secondary' : 'ghost'}
-                      className='h-7 px-2.5 text-xs'
-                      onClick={() => setChartBasis('billed')}
-                    >
-                      {t('Billed basis')}
-                    </Button>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <ProfitTrendChart
-                    data={report?.daily_trend ?? []}
-                    symbol={symbol}
-                    basis={chartBasis}
-                    bucketUnit={bucketUnit}
-                    rangeKey={summary?.range_key ?? range}
-                  />
-                </CardContent>
-              </Card>
-            )}
-            {report && (
-              <Collapsible>
-                <CollapsibleTrigger
-                  render={
-                    <Button
-                      variant='outline'
-                      className='group w-full justify-between'
-                    />
-                  }
-                >
-                  {t('Cash flow & prepaid ledger')}
-                  <ChevronDown
-                    className='size-4 group-aria-expanded:rotate-180'
-                    aria-hidden='true'
-                  />
-                </CollapsibleTrigger>
-                <CollapsibleContent className='pt-3'>
-                  <ProfitCashConsumptionOverview
-                    summary={report.summary}
-                    liability={report.liability}
-                    channelFinance={report.channel_finance}
-                    channels={report.channels}
-                    currency={report.currency}
-                    onInspectChannel={(channelName) => {
-                      setActiveTab('channels')
-                      setKeyword(channelName)
-                      breakdownRef.current?.scrollIntoView({ block: 'start' })
-                    }}
-                    onInspectUsers={() => {
-                      setActiveTab('users')
-                      setKeyword('')
-                      breakdownRef.current?.scrollIntoView({ block: 'start' })
-                    }}
-                  />
-                </CollapsibleContent>
-              </Collapsible>
-            )}
           </div>
         )}
 
@@ -500,14 +500,7 @@ export function ProfitAnalytics({
               'Today'
           )}
           channels={report?.channels ?? []}
-          onEditCost={
-            isRoot
-              ? (channelId) => {
-                  setSelectedUserId(undefined)
-                  openChannelCostEditor(channelId)
-                }
-              : undefined
-          }
+          canEditCost={isRoot}
           onOpenChange={(open) => {
             if (!open) setSelectedUserId(undefined)
           }}
@@ -518,15 +511,9 @@ export function ProfitAnalytics({
         {isRoot && (
           <ProfitCostSettingsDialog
             open={settingsOpen}
-            onOpenChange={(open) => {
-              setSettingsOpen(open)
-              if (!open) setFocusChannelId(null)
-            }}
+            onOpenChange={setSettingsOpen}
             settings={report?.cost_settings}
-            channels={report?.channels ?? []}
-            pricingRef={report?.pricing_ref}
             symbol={symbol}
-            focusChannelId={focusChannelId}
             isSaving={saveSettingsMutation.isPending}
             onSave={async (payload) => {
               await saveSettingsMutation.mutateAsync(payload)

@@ -86,10 +86,13 @@ export function getBgColorClass(color?: string): string {
   )
 }
 
+// Matches --mint-green in theme.css for charts that require a literal color.
+export const MINT_GREEN = '#00BC7D'
+
 export const CHART_COLORS = [
   '#FF4B12',
   '#8D4BFF',
-  '#009F79',
+  MINT_GREEN,
   '#FF337D',
   '#0789FC',
   '#D939FB',

@@ -72,6 +72,8 @@ type Channel struct {
 	// ResponseMetrics holds windowed outlier-trimmed latency statistics derived
 	// from recent successful channel requests for admin display.
 	ResponseMetrics *ChannelResponseMetrics `json:"response_metrics,omitempty" gorm:"-"`
+	// ProfitCost is loaded only for authorized channel detail requests.
+	ProfitCost *ChannelProfitCost `json:"profit_cost,omitempty" gorm:"-"`
 }
 
 const (
@@ -832,8 +834,18 @@ func BatchInsertChannels(channels []Channel) error {
 			}
 		}
 	}
+	hasCosts := slices.ContainsFunc(channels, func(ch Channel) bool { return ch.ProfitCost != nil })
+	if hasCosts {
+		if err := saveChannelCosts(tx, channels); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
 	if err := tx.Commit().Error; err != nil {
 		return err
+	}
+	if hasCosts {
+		refreshChannelCosts()
 	}
 	CacheAddChannelUsedGroups(channels)
 	BumpSyncTopic(SyncTopicChannels)
@@ -956,15 +968,29 @@ func (channel *Channel) Update() error {
 			}
 		}
 	}
-	var err error
-	err = DB.Model(channel).Omit("key").Updates(channel).Error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(channel).Omit("key").Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(channel).First(channel, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		if err := channel.UpdateAbilities(tx); err != nil {
+			return err
+		}
+		if channel.ProfitCost != nil {
+			return saveChannelCosts(tx, []Channel{*channel})
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
-	return err
+	if channel.ProfitCost != nil {
+		refreshChannelCosts()
+	}
+	BumpSyncTopic(SyncTopicChannels)
+	return nil
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {

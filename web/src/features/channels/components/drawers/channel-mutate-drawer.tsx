@@ -83,6 +83,7 @@ import {
 } from '@/components/ui/form'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { PopoverDescription, PopoverTitle } from '@/components/ui/popover'
 import {
   Select,
@@ -133,7 +134,6 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
-  fetchChannelUpstreamRatios,
   getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
@@ -167,6 +167,7 @@ import {
   type ChannelModelDiscoveryRequest,
 } from '../../hooks/use-channel-model-discovery'
 import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
+import { useChannelPriceDiscovery } from '../../hooks/use-channel-price-discovery'
 import {
   REDIRECT_PANEL_MIN_VIEWPORT,
   useRedirectPanelPlacement,
@@ -178,6 +179,7 @@ import {
   channelsQueryKeys,
   getAdvancedCustomStats,
   MAX_UPSTREAM_GROUP_RATIO,
+  normalizeBaseUrl,
   transformChannelToFormDefaults,
   type ChannelFormValues,
   deduplicateKeys,
@@ -199,6 +201,11 @@ import {
   type ChannelConfigurationSection,
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
+import {
+  changedChannelPrices,
+  channelCostPayload,
+  usesChannelRatio,
+} from '../../lib/channel-cost'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -248,6 +255,7 @@ import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
 } from './channel-configuration'
+import { ChannelCosts } from './channel-costs'
 import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
@@ -264,6 +272,7 @@ type ChannelMutateDrawerProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: Channel | null
+  initialChannelId?: number
 }
 
 type ModelMappingGuardrail = {
@@ -455,6 +464,7 @@ export function ChannelMutateDrawer({
   open,
   onOpenChange,
   currentRow,
+  initialChannelId,
 }: ChannelMutateDrawerProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
@@ -515,7 +525,8 @@ export function ChannelMutateDrawer({
     plugin: PluginIconInput
   } | null>(null)
 
-  const isEditing = Boolean(currentRow)
+  const channelId = currentRow?.id ?? initialChannelId ?? null
+  const isEditing = Boolean(channelId)
   const requestedSide = isEditing ? 'left' : 'right'
   const [drawerSide, setDrawerSide] = useState<'left' | 'right'>(requestedSide)
   // The parent clears currentRow as soon as closing starts. Keep the last
@@ -523,8 +534,9 @@ export function ChannelMutateDrawer({
   if (open && drawerSide !== requestedSide) {
     setDrawerSide(requestedSide)
   }
-  const channelId = currentRow?.id ?? null
   const sensitiveLocked = isEditing && !canEditSensitive
+  const canEditCosts =
+    currentUser?.role === ROLE.SUPER_ADMIN && canEditSensitive
   const [providerTarget, setProviderTarget] =
     useState<ChannelProviderTarget | null>(null)
   const [choosingProvider, setChoosingProvider] = useState(true)
@@ -533,14 +545,6 @@ export function ChannelMutateDrawer({
   const [pendingErrorFocus, setPendingErrorFocus] = useState<string | null>(
     null
   )
-  const [isFetchingUpstreamRatios, setIsFetchingUpstreamRatios] =
-    useState(false)
-  const [upstreamRatioOptions, setUpstreamRatioOptions] = useState<
-    UpstreamGroupRatioOption[]
-  >([])
-  const [upstreamRatioFetchState, setUpstreamRatioFetchState] = useState<
-    'idle' | 'supported' | 'unsupported'
-  >('idle')
   const [mappingDraftRequest, setMappingDraftRequest] =
     useState<ModelMappingDraftRequest | null>(null)
   const mappingDraftTokenRef = useRef(0)
@@ -1148,8 +1152,6 @@ export function ChannelMutateDrawer({
       setChoosingProvider(true)
       setConfigurationSection('connection')
       setPendingErrorFocus(null)
-      setUpstreamRatioOptions([])
-      setUpstreamRatioFetchState('idle')
       resetModelMappingSync()
       return
     }
@@ -1180,8 +1182,6 @@ export function ChannelMutateDrawer({
         setChoosingProvider(false)
         setConfigurationSection('connection')
         setPendingErrorFocus(null)
-        setUpstreamRatioOptions([])
-        setUpstreamRatioFetchState('idle')
       }
       // Store initial values for comparison
       initialModelsRef.current = parseModelsString(
@@ -1192,8 +1192,6 @@ export function ChannelMutateDrawer({
         channelData.data.status_code_mapping || ''
     } else if (!isEditing) {
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
-      setUpstreamRatioOptions([])
-      setUpstreamRatioFetchState('idle')
       resetModelMappingSync()
       initialModelsRef.current = []
       initialModelMappingRef.current = ''
@@ -1680,6 +1678,8 @@ export function ChannelMutateDrawer({
   // Handle successful submission
   const handleSuccess = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+    queryClient.invalidateQueries({ queryKey: ['profit-analytics'] })
+    queryClient.invalidateQueries({ queryKey: ['site-overview'] })
     if (channelId) {
       queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.detail(channelId),
@@ -1771,13 +1771,127 @@ export function ChannelMutateDrawer({
   }, [])
 
   const channelMutation = useChannelMutateForm({
-    currentRow,
+    currentRow: currentRow ?? channelData?.data,
     isEditing,
     isMultiKeyChannel,
     onSuccess: handleSuccess,
   })
 
   const isSubmitting = channelMutation.isPending || form.formState.isSubmitting
+
+  const handleApplyUpstreamRatioOption = useCallback(
+    (option: UpstreamGroupRatioOption) => {
+      form.setValue('upstream_group_ratio', String(option.ratio), {
+        shouldDirty: true,
+        shouldValidate: true,
+      })
+      form.setValue('upstream_group_name', option.group, {
+        shouldDirty: true,
+        shouldValidate: true,
+      })
+      form.clearErrors('upstream_group_ratio')
+    },
+    [form]
+  )
+
+  const applyFetchedGroup = useCallback(
+    (groups: UpstreamGroupRatioOption[]) => {
+      if (form.getValues('upstream_group_ratio')?.trim()) return
+      const selected = form.getValues('group')
+      const matches = groups.filter((item) => selected.includes(item.group))
+      if (groups.length === 1) handleApplyUpstreamRatioOption(groups[0])
+      else if (matches.length === 1) handleApplyUpstreamRatioOption(matches[0])
+    },
+    [form, handleApplyUpstreamRatioOption]
+  )
+  const currentUpstreamGroupName = formValues.upstream_group_name || ''
+  const currentUpstreamRatio = formValues.upstream_group_ratio?.trim()
+    ? Number(formValues.upstream_group_ratio)
+    : undefined
+  const lookupGroup = canEditCosts ? currentUpstreamGroupName : undefined
+  const lookupRatio = canEditCosts ? currentUpstreamRatio : undefined
+  const priceRequest = useMemo(
+    () => ({
+      channel_id: channelId ?? undefined,
+      type: currentType,
+      base_url: normalizeBaseUrl(currentBaseUrl),
+      proxy: currentProxy?.trim() ?? '',
+      ...(canEditCosts
+        ? {
+            include_model_prices: true,
+            models: currentModelsArray,
+            model_mapping: Object.fromEntries(
+              modelMappingGuardrail.entries.map((item) => [
+                item.source,
+                item.target,
+              ])
+            ),
+            upstream_group_name: lookupGroup,
+            upstream_group_ratio: lookupRatio,
+          }
+        : {}),
+    }),
+    [
+      channelId,
+      currentType,
+      currentBaseUrl,
+      currentProxy,
+      canEditCosts,
+      currentModelsArray,
+      modelMappingGuardrail.entries,
+      lookupGroup,
+      lookupRatio,
+    ]
+  )
+  const prices = useChannelPriceDiscovery(
+    open &&
+      !showProviderPicker &&
+      !sensitiveLocked &&
+      !modelMappingGuardrail.invalidJson &&
+      (!isEditing || Boolean(channelData?.data)),
+    priceRequest,
+    applyFetchedGroup
+  )
+  const upstreamRatioOptions = prices.groups
+  const selectedUpstreamGroup = upstreamRatioOptions.find(
+    (option) =>
+      currentUpstreamGroupName === option.group &&
+      currentUpstreamRatio === option.ratio
+  )
+  const priceSource = channelData?.data
+  const priceSettings = parseSettingsRecord(priceSource?.setting ?? '')
+  const savedPrices =
+    priceSource?.type === currentType &&
+    normalizeBaseUrl(priceSource.base_url ?? '') ===
+      normalizeBaseUrl(currentBaseUrl) &&
+    (priceSource.model_mapping ?? '') === (currentModelMapping ?? '') &&
+    (priceSettings.upstream_group_name ?? '') === currentUpstreamGroupName &&
+    (priceSettings.upstream_group_ratio ?? undefined) === currentUpstreamRatio
+      ? priceSource.profit_cost
+      : undefined
+  const fetchedPrices = useMemo(
+    () => changedChannelPrices(savedPrices, prices.data),
+    [savedPrices, prices.data]
+  )
+
+  useEffect(() => {
+    if (
+      !open ||
+      !initialChannelId ||
+      !channelData?.data ||
+      showProviderPicker
+    ) {
+      return
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const ratio = channelFormRef.current?.querySelector<HTMLInputElement>(
+        'input[name="upstream_group_ratio"]'
+      )
+      ratio?.scrollIntoView({ block: 'center' })
+      ratio?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [open, initialChannelId, channelData?.data, showProviderPicker])
 
   // Submit handler
   const onSubmit = useCallback(
@@ -1795,7 +1909,10 @@ export function ChannelMutateDrawer({
         return
       }
 
-      if (!sensitiveLocked && !pluginLogin) {
+      if (
+        !sensitiveLocked &&
+        (!pluginLogin || usesChannelRatio(data.profit_cost?.default_rule))
+      ) {
         const rawUpstreamRatio = data.upstream_group_ratio?.trim() ?? ''
         if (!rawUpstreamRatio) {
           form.setError('upstream_group_ratio', {
@@ -1949,7 +2066,18 @@ export function ChannelMutateDrawer({
       if (loginPlugin) data.key = ''
 
       try {
-        const result = await channelMutation.mutateAsync(data)
+        const profitCost = canEditCosts
+          ? channelCostPayload(
+              data.profit_cost,
+              channelData?.data?.profit_cost,
+              fetchedPrices,
+              data.upstream_group_ratio
+            )
+          : undefined
+        const result = await channelMutation.mutateAsync({
+          ...data,
+          profit_cost: profitCost,
+        })
         if (!isEditing && loginPlugin && result.channelId) {
           setLoginRequest({
             channelId: result.channelId,
@@ -1974,6 +2102,8 @@ export function ChannelMutateDrawer({
       confirmMissingModelMappings,
       confirmStatusCodeRisk,
       channelMutation,
+      canEditCosts,
+      fetchedPrices,
       t,
     ]
   )
@@ -3414,86 +3544,6 @@ export function ChannelMutateDrawer({
     </div>
   )
 
-  const currentUpstreamGroupName = form.watch('upstream_group_name') || ''
-  const matchingRatioGroups = formValues.group.filter(
-    (group) =>
-      formValues.upstream_group_ratio?.trim() &&
-      groupsData?.group_ratio?.[group] ===
-        Number(formValues.upstream_group_ratio)
-  )
-
-  const handleApplyUpstreamRatioOption = useCallback(
-    (option: UpstreamGroupRatioOption) => {
-      form.setValue('upstream_group_ratio', String(option.ratio), {
-        shouldDirty: true,
-        shouldValidate: true,
-      })
-      form.setValue('upstream_group_name', option.group, {
-        shouldDirty: true,
-        shouldValidate: true,
-      })
-      form.clearErrors('upstream_group_ratio')
-    },
-    [form]
-  )
-
-  const handleFetchUpstreamRatios = useCallback(async () => {
-    setIsFetchingUpstreamRatios(true)
-    try {
-      const res = await fetchChannelUpstreamRatios({
-        channel_id: isEditing ? currentRow?.id : undefined,
-        type: form.getValues('type'),
-        base_url: form.getValues('base_url')?.trim() || undefined,
-        proxy: form.getValues('proxy')?.trim() || undefined,
-      })
-      if (!res.success) {
-        throw createServerError(res, t('Failed to fetch upstream group ratios'))
-      }
-      const groups = res.data?.groups ?? []
-      if (!res.data?.supported || groups.length === 0) {
-        setUpstreamRatioOptions([])
-        setUpstreamRatioFetchState('unsupported')
-        toast.info(
-          t(
-            'This upstream does not expose group ratios. Enter the upstream billing ratio manually.'
-          )
-        )
-        return
-      }
-      setUpstreamRatioOptions(groups)
-      setUpstreamRatioFetchState('supported')
-      const currentRatioValue = form.getValues('upstream_group_ratio')?.trim()
-      if (!currentRatioValue) {
-        const selectedLocalGroups = form.getValues('group') ?? []
-        const matched =
-          groups.find((item) => selectedLocalGroups.includes(item.group)) ??
-          (groups.length === 1 ? groups[0] : undefined)
-        if (matched) {
-          handleApplyUpstreamRatioOption(matched)
-          toast.success(
-            t('Applied upstream group {{group}} ratio ({{ratio}})', {
-              group: matched.group,
-              ratio: matched.ratio,
-            })
-          )
-          return
-        }
-      }
-      toast.success(
-        t(
-          'Fetched {{count}} upstream group ratios. Click one below to apply.',
-          {
-            count: groups.length,
-          }
-        )
-      )
-    } catch (error) {
-      handleServerError(error, t('Failed to fetch upstream group ratios'))
-    } finally {
-      setIsFetchingUpstreamRatios(false)
-    }
-  }, [currentRow?.id, form, handleApplyUpstreamRatioOption, isEditing, t])
-
   const modelsSection = (
     <div className='scroll-mt-4'>
       <ChannelModelsSection>
@@ -3942,18 +3992,20 @@ export function ChannelMutateDrawer({
                       variant='outline'
                       size='sm'
                       disabled={
-                        sensitiveLocked ||
+                        !prices.canRefresh ||
                         isSubmitting ||
-                        isFetchingUpstreamRatios
+                        prices.status === 'loading'
                       }
-                      onClick={() => void handleFetchUpstreamRatios()}
+                      onClick={prices.refresh}
                     >
-                      {isFetchingUpstreamRatios ? (
+                      {prices.status === 'loading' ? (
                         <Loader2 className='mr-1.5 h-3.5 w-3.5 animate-spin' />
                       ) : (
                         <RefreshCw className='mr-1.5 h-3.5 w-3.5' />
                       )}
-                      {t('Fetch upstream group ratios')}
+                      {canEditCosts
+                        ? t('Fetch upstream prices')
+                        : t('Fetch upstream group ratios')}
                     </Button>
                   </div>
 
@@ -4007,66 +4059,123 @@ export function ChannelMutateDrawer({
                     )}
                   </div>
 
-                  {matchingRatioGroups.length > 0 && (
+                  {prices.status === 'error' && canEditCosts && (
                     <p
                       role='status'
                       className='text-xs text-amber-700 dark:text-amber-400'
                     >
-                      {t(
-                        'Matching ratios in {{groups}}. After saving, confirm the purchase prices for these models in Profit Analytics. Unpriced usage stays pending.',
-                        { groups: matchingRatioGroups.join(', ') }
-                      )}
+                      {Object.keys(savedPrices?.upstream_prices ?? {}).length >
+                      0
+                        ? t('Price lookup failed. Saved prices still apply.')
+                        : t('Price lookup failed')}
                     </p>
                   )}
-
-                  {upstreamRatioFetchState === 'supported' &&
-                    upstreamRatioOptions.length > 0 && (
-                      <div className='bg-muted/30 space-y-2 rounded-md border p-2.5'>
-                        <p className='text-muted-foreground text-xs'>
-                          {t(
+                  {prices.status === 'loading' && canEditCosts && (
+                    <p role='status' className='text-muted-foreground text-xs'>
+                      {t('Checking upstream prices…')}
+                    </p>
+                  )}
+                  {upstreamRatioOptions.length > 0 && (
+                    <div className='bg-muted/30 space-y-2 rounded-md border p-2.5'>
+                      <p className='text-muted-foreground text-xs'>
+                        {t(
+                          'Select the upstream group used by this channel key:'
+                        )}
+                      </p>
+                      {upstreamRatioOptions.length > 6 ? (
+                        <NativeSelect
+                          className='w-full'
+                          aria-label={t(
                             'Select the upstream group used by this channel key:'
                           )}
-                        </p>
-                        <div className='flex flex-wrap gap-1.5'>
-                          {upstreamRatioOptions.map((option) => {
-                            const selected =
-                              currentUpstreamGroupName === option.group &&
-                              Number(field.value) === option.ratio
-                            return (
-                              <Button
-                                key={option.group}
-                                type='button'
-                                size='sm'
-                                variant={selected ? 'default' : 'outline'}
-                                className='h-7 text-xs'
-                                disabled={sensitiveLocked || isSubmitting}
-                                onClick={() =>
-                                  handleApplyUpstreamRatioOption(option)
-                                }
-                              >
-                                <span>{option.group}</span>
-                                <span className='ml-1 opacity-80'>
-                                  · {option.ratio}x
-                                </span>
-                              </Button>
+                          disabled={sensitiveLocked || isSubmitting}
+                          value={selectedUpstreamGroup?.group ?? ''}
+                          onChange={(event) => {
+                            const selected = upstreamRatioOptions.find(
+                              (option) => option.group === event.target.value
                             )
-                          })}
+                            if (selected) {
+                              handleApplyUpstreamRatioOption(selected)
+                            }
+                          }}
+                        >
+                          <NativeSelectOption value='' disabled>
+                            {t('Select a group')}
+                          </NativeSelectOption>
+                          {upstreamRatioOptions.map((option) => (
+                            <NativeSelectOption
+                              key={option.group}
+                              value={option.group}
+                            >
+                              {option.group} · {option.ratio}x
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      ) : (
+                        <div className='flex flex-wrap gap-1.5'>
+                          {upstreamRatioOptions.map((option) => (
+                            <Button
+                              key={option.group}
+                              type='button'
+                              size='sm'
+                              variant={
+                                option === selectedUpstreamGroup
+                                  ? 'default'
+                                  : 'outline'
+                              }
+                              className='h-7 text-xs'
+                              disabled={sensitiveLocked || isSubmitting}
+                              onClick={() =>
+                                handleApplyUpstreamRatioOption(option)
+                              }
+                            >
+                              <span>{option.group}</span>
+                              <span className='ml-1 opacity-80'>
+                                · {option.ratio}x
+                              </span>
+                            </Button>
+                          ))}
                         </div>
-                      </div>
-                    )}
-
-                  {upstreamRatioFetchState === 'unsupported' && (
-                    <p className='text-muted-foreground text-xs'>
-                      {t(
-                        'Upstream did not return public group ratios (common for official APIs or private relays). Enter the actual upstream billing ratio manually (e.g. 1 for official direct pricing, or your discounted relay ratio).'
                       )}
-                    </p>
+                    </div>
                   )}
+
+                  {prices.status === 'success' &&
+                    upstreamRatioOptions.length === 0 &&
+                    !field.value && (
+                      <p className='text-muted-foreground text-xs'>
+                        {t(
+                          'Upstream did not return public group ratios (common for official APIs or private relays). Enter the actual upstream billing ratio manually (e.g. 1 for official direct pricing, or your discounted relay ratio).'
+                        )}
+                      </p>
+                    )}
 
                   <FormMessage />
                 </FormItem>
               )}
             />
+            {canEditCosts && (
+              <FormField
+                control={form.control}
+                name='profit_cost'
+                render={({ field, fieldState }) => (
+                  <ChannelCosts
+                    key={channelId ?? 'new'}
+                    channelId={channelId}
+                    saved={channelData?.data?.profit_cost}
+                    draft={field.value}
+                    prices={fetchedPrices ?? savedPrices}
+                    groups={formValues.group}
+                    sellingRatios={groupsData?.group_ratio}
+                    channelRatio={currentUpstreamRatio}
+                    models={currentModelsArray}
+                    showErrors={fieldState.invalid}
+                    disabled={isSubmitting}
+                    onChange={field.onChange}
+                  />
+                )}
+              />
+            )}
           </div>
         </div>
       </ChannelModelsSection>

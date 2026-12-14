@@ -5,10 +5,13 @@ export type ProfitChannelPricingMode =
   | 'unit_price'
   | 'per_request'
   | 'per_output'
+  | 'per_second'
   | 'free'
 export type ProfitChannelCostSource =
   | 'override'
   | 'channel'
+  | 'upstream'
+  | 'mixed'
   | 'default'
   | 'pending'
 export type ProfitRangeKey = 'today' | '24h' | '7d' | '14d' | '30d' | '90d'
@@ -157,6 +160,7 @@ export interface ProfitChannelBreakdown extends ProfitCoverage {
   pending_routes?: ProfitRoute[]
   has_exceptions?: boolean
   cost_units?: number
+  cost_seconds?: number
   fallback_units?: number
   channel_id: number
   channel_name: string
@@ -233,6 +237,7 @@ export interface ProfitUserChannelItem extends ProfitUserAttribution {
   upstream_value?: number
   platform_value?: number
   cost_units?: number
+  cost_seconds?: number
   fallback_units?: number
   channel_id: number
   channel_name: string

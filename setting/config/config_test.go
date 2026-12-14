@@ -10,6 +10,27 @@ type testConfigWithMap struct {
 	Name  string            `json:"name"`
 }
 
+func TestUpdateConfigFromMap_ReplacingCostRulesClearsOmittedFields(t *testing.T) {
+	var cfg struct {
+		Rules []struct {
+			Model string   `json:"model_name"`
+			Mode  string   `json:"pricing_mode,omitempty"`
+			Price *float64 `json:"upstream_value,omitempty"`
+		} `json:"route_costs"`
+	}
+	for _, raw := range []string{
+		`[{"model_name":"a","pricing_mode":"per_request","upstream_value":0.08},{"model_name":"b"}]`,
+		`[{"model_name":"b","cost_ratio":1}]`,
+	} {
+		if err := UpdateConfigFromMap(&cfg, map[string]string{"route_costs": raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(cfg.Rules) != 1 || cfg.Rules[0].Model != "b" || cfg.Rules[0].Price != nil || cfg.Rules[0].Mode != "" {
+		t.Fatalf("replacement inherited removed pricing fields: %+v", cfg.Rules)
+	}
+}
+
 func TestUpdateConfigFromMap_MapReplacement(t *testing.T) {
 	cfg := &testConfigWithMap{
 		Modes: map[string]string{

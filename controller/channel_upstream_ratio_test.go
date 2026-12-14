@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +87,7 @@ func TestFetchChannelUpstreamRatios(t *testing.T) {
 	})
 
 	t.Run("returns supported=false cleanly for non-pricing upstream", func(t *testing.T) {
+		fetchSetting.EnableSSRFProtection = false
 		plainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 		}))
@@ -113,6 +116,338 @@ func TestFetchChannelUpstreamRatios(t *testing.T) {
 	})
 }
 
+func TestFetchChannelUpstreamPrices(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fetch := system_setting.GetFetchSetting()
+	previous, quota := *fetch, common.QuotaPerUnit
+	t.Cleanup(func() { *fetch, common.QuotaPerUnit = previous, quota })
+	fetch.EnableSSRFProtection = false
+	common.QuotaPerUnit = 250000
+	pricing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Cookie"))
+		assert.Empty(t, r.URL.RawQuery)
+		assert.Equal(t, "/gateway/api/pricing", r.URL.Path)
+		_, _ = w.Write([]byte(`{
+			"success":true,
+			"group_ratio":{"default":1,"plus":0.4,"bad":null},
+			"data":[
+				{"model_name":"chat","quota_type":0,"model_ratio":1.5,"completion_ratio":3,"cache_ratio":0,"create_cache_ratio":1.25,"model_price":0},
+				{"model_name":"flat","quota_type":1,"model_price":0.15,"model_ratio":0},
+				{"model_name":"group","enable_groups":["default","plus"],"quota_type":1,"model_price":1,"group_billing_exprs":{"plus":"tier(\"request\",fixed(0.09))"}},
+				{"model_name":"output","billing_mode":"tiered_expr","billing_expr":"tier(\"image\", fixed(0.23)) * image_count"},
+				{"model_name":"tokens","billing_mode":"tiered_expr","billing_expr":"v1:tier(\"base\", p*2+c*8+cr*0.2+cc*2.5)"},
+				{"model_name":"context","billing_mode":"tiered_expr","billing_expr":"len <= 272000 ? tier(\"0_272k\", p * 8 + cr * 0.4 + cc * 10 + cc12h * 20 + c * 40) : tier(\"272k_plus\", p * 16 + cr * 0.8 + cc * 20 + cc12h * 40 + c * 60)"},
+				{"model_name":"media","billing_mode":"tiered_expr","billing_expr":"tier(\"4 汇率\", p * 20 + img * 32 + cr * 5 + img_o * 120 + img_cr * 8)"},
+				{"model_name":"claude","billing_mode":"tiered_expr","billing_expr":"tier(\"base\",p*3+c*15+cc*3.75+cc1h*6)"},
+				{"model_name":"legacy","model_ratio":1.5,"image_ratio":2},
+				{"model_name":"zero","quota_type":1,"model_price":0},
+				{"model_name":"hidden","quota_type":1,"model_price":2,"enable_groups":["default"]},
+				{"model_name":"bad","quota_type":1,"model_price":-1},
+				{"model_name":"malformed","quota_type":1,"model_price":"not-a-number"},
+				{"model_name":"unknown","quota_type":1,"model_price":null},
+				{"model_name":"stale","billing_mode":"tiered_expr","billing_expr":"len > 100 ? tier(\"long\",p*5) : tier(\"short\",p*2)","quota_type":1,"model_price":0},
+				{"model_name":"unused","quota_type":1,"model_price":4}
+			]
+		}`))
+	}))
+	defer pricing.Close()
+	url := pricing.URL + "/gateway/v1?private=ignored"
+	mapping := `{"local":"alias","alias":"chat","cycle":"a","a":"cycle"}`
+	settings := `{"upstream_group_name":"plus","upstream_group_ratio":0.4}`
+	channel := &model.Channel{
+		BaseURL: &url, Models: "local,flat,group,output,tokens,context,media,claude,legacy,zero,hidden,bad,malformed,unknown,stale,missing,cycle",
+		Setting: &settings, ModelMapping: &mapping, Key: "unused",
+	}
+	req := fetchChannelUpstreamRatiosRequest{IncludeModelPrices: true}
+	source, err := req.resolveSource(channel)
+	require.NoError(t, err)
+	catalog, err := source.fetch(t.Context(), true)
+	require.NoError(t, err)
+	list := catalog.discoverChannelPrices(req)
+	prices, unsupported := list.UpstreamPrices, list.UnsupportedModels
+	require.Len(t, prices, 10)
+	assert.Equal(t, "chat", prices["local"].UpstreamModel)
+	assert.Equal(t, "ratio", prices["local"].PricingMode)
+	assert.Equal(t, 1.5, prices["local"].UpstreamValue)
+	require.NotNil(t, prices["local"].CacheRatio)
+	assert.Zero(t, *prices["local"].CacheRatio)
+	assert.Equal(t, "per_request", prices["flat"].PricingMode)
+	assert.Equal(t, 0.15, prices["flat"].UpstreamValue)
+	assert.Equal(t, 0.09, prices["group"].UpstreamValue)
+	assert.Equal(t, "per_output", prices["output"].PricingMode)
+	assert.Equal(t, 0.23, prices["output"].UpstreamValue)
+	assert.Equal(t, 1.0, prices["tokens"].UpstreamValue)
+	require.NotNil(t, prices["tokens"].CompletionRatio)
+	require.NotNil(t, prices["tokens"].CacheRatio)
+	require.NotNil(t, prices["tokens"].CacheCreationRatio)
+	assert.Equal(t, 4.0, *prices["tokens"].CompletionRatio)
+	assert.Equal(t, 0.1, *prices["tokens"].CacheRatio)
+	assert.Equal(t, 1.25, *prices["tokens"].CacheCreationRatio)
+	short := prices["context"]
+	assert.Equal(t, 272000, short.AboveTokens)
+	assert.Equal(t, 4.0, short.UpstreamValue)
+	require.NotNil(t, short.CacheLongRatio)
+	assert.Equal(t, 2.5, *short.CacheLongRatio)
+	long := short.LongContext
+	require.NotNil(t, long)
+	assert.Equal(t, "context", long.UpstreamModel)
+	assert.Equal(t, 8.0, long.UpstreamValue)
+	require.NotNil(t, long.CompletionRatio)
+	assert.Equal(t, 3.75, *long.CompletionRatio)
+	require.NotNil(t, long.CacheRatio)
+	assert.Equal(t, 0.05, *long.CacheRatio)
+	require.NotNil(t, long.CacheLongRatio)
+	assert.Equal(t, 2.5, *long.CacheLongRatio)
+	assert.Nil(t, long.LongContext)
+	media := prices["media"]
+	assert.Equal(t, 10.0, media.UpstreamValue)
+	require.NotNil(t, media.ImageRatio)
+	require.NotNil(t, media.ImageCacheRatio)
+	require.NotNil(t, media.ImageOutputRatio)
+	assert.Equal(t, 1.6, *media.ImageRatio)
+	assert.Equal(t, 0.4, *media.ImageCacheRatio)
+	assert.Equal(t, 6.0, *media.ImageOutputRatio)
+	require.NotNil(t, prices["claude"].CacheHourRatio)
+	assert.Equal(t, 2.0, *prices["claude"].CacheHourRatio)
+	require.NotNil(t, prices["legacy"].ImageRatio)
+	assert.Equal(t, 2.0, *prices["legacy"].ImageRatio)
+	assert.Nil(t, prices["legacy"].CompletionRatio)
+	assert.Nil(t, prices["legacy"].CacheLongRatio)
+	assert.Nil(t, prices["legacy"].ImageOutputRatio)
+	assert.Contains(t, prices, "zero")
+	assert.Equal(t, []string{"bad", "cycle", "malformed", "stale", "unknown"}, unsupported)
+
+	// Previewing a channel draft does not depend on an existing channel or key.
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_upstream_ratios", bytes.NewBufferString(
+		`{"include_model_prices":true,"base_url":"`+url+`","model_mapping":{"alias":"chat"},"models":["alias","group","missing"]}`))
+	FetchChannelUpstreamRatios(ctx)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp struct {
+		Data fetchChannelUpstreamRatiosResponse `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.Data.Supported)
+	assert.Len(t, resp.Data.Groups, 2)
+	assert.Equal(t, pricing.URL+"/gateway/api/pricing", resp.Data.Source)
+	assert.Len(t, resp.Data.ModelPrices, 1)
+	assert.Equal(t, 1.5, resp.Data.ModelPrices["alias"].UpstreamValue)
+	assert.Equal(t, []string{"group"}, resp.Data.UnsupportedModels)
+}
+
+func TestFetchChannelUpstreamPricesGroupOverrides(t *testing.T) {
+	var catalog upstreamPricingCatalog
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"mixed","billing_mode":"tiered_expr","billing_expr":"(tier(\"default\", fixed(0.08))) * image_count",
+		 "billing_group_expr":{"官KEY渠道":"tier(\"standard\", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)","WEB渠道":"(tier(\"default\", fixed(0.01))) * image_count"}},
+		{"model_name":"conflict","quota_type":1,"model_price":0.08,
+		 "billing_group_expr":{"WEB渠道":"tier(\"base\",fixed(1))"},"group_billing_exprs":{"WEB渠道":"tier(\"base\",fixed(2))"}}
+	]`)))
+	req := fetchChannelUpstreamRatiosRequest{Models: []string{"mixed", "conflict"}}
+	list := catalog.discoverChannelPrices(req)
+	assert.Empty(t, list.UpstreamPrices)
+	assert.Equal(t, []string{"conflict", "mixed"}, list.UnsupportedModels)
+
+	group := "WEB渠道"
+	req.UpstreamGroupName = &group
+	list = catalog.discoverChannelPrices(req)
+	assert.Equal(t, []string{"conflict"}, list.UnsupportedModels)
+	assert.Equal(t, "per_output", list.UpstreamPrices["mixed"].PricingMode)
+	assert.Equal(t, 0.01, list.UpstreamPrices["mixed"].UpstreamValue)
+
+	group = "官KEY渠道"
+	price := catalog.discoverChannelPrices(req).UpstreamPrices["mixed"]
+	assert.Equal(t, "ratio", price.PricingMode)
+	assert.Equal(t, 2.5, price.UpstreamValue)
+	require.NotNil(t, price.ImageCacheRatio)
+	assert.Equal(t, 0.4, *price.ImageCacheRatio)
+
+	group = "default"
+	assert.Equal(t, 0.08, catalog.discoverChannelPrices(req).UpstreamPrices["mixed"].UpstreamValue)
+}
+
+func TestFetchChannelUpstreamPricesTaskUnitsAndVariants(t *testing.T) {
+	var catalog upstreamPricingCatalog
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"image","billing_mode":"tiered_expr","billing_expr":"tier(\"image\", fixed(1)) * image_count",
+		 "billing_plugin_variants":[{"plugin_key":"a","billing_mode":"tiered_expr","billing_expr":"tier(\"image\", u(\"image_count\") * 1)"},
+		 {"plugin_key":"b","billing_mode":"tiered_expr","billing_expr":"tier(\"other\", fixed(1.0)) * image_count"}]},
+		{"model_name":"task","supported_endpoint_types":["video-create"],"billing_mode":"tiered_expr","billing_expr":"tier(\"base\", (u(\"seconds\") * 0.26))"},
+		{"model_name":"seconds","quota_type":2,"price_unit":"second","model_price":0.46,"currency":"USD","supported_endpoint_types":["openai-video"]},
+		{"model_name":"legacy","quota_type":0,"model_ratio":37.5,"completion_ratio":2},
+		{"model_name":"fixed","quota_type":1,"model_price":0.04,"model_ratio":37.5,"completion_ratio":1},
+		{"model_name":"expr","billing_mode":"tiered_expr","billing_expr":"tier(\"base\",p*75+c*75)","model_ratio":37.5,"completion_ratio":1}
+	]`)))
+	group := ""
+	list := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{
+		Models: []string{"image", "task", "seconds", "legacy", "fixed", "expr"}, UpstreamGroupName: &group,
+	})
+	assert.Empty(t, list.UnsupportedModels)
+	prices := list.UpstreamPrices
+	assert.Equal(t, "per_output", prices["image"].PricingMode)
+	assert.Equal(t, 1.0, prices["image"].UpstreamValue)
+	assert.Equal(t, "per_second", prices["task"].PricingMode)
+	assert.Equal(t, 0.26, prices["task"].UpstreamValue)
+	assert.Equal(t, "per_second", prices["seconds"].PricingMode)
+	assert.Equal(t, 0.46, prices["seconds"].UpstreamValue)
+	assert.Equal(t, 37.5, prices["legacy"].UpstreamValue)
+	assert.Equal(t, 0.04, prices["fixed"].UpstreamValue)
+	assert.Equal(t, 37.5, prices["expr"].UpstreamValue)
+}
+
+func TestFetchChannelUpstreamPricesRejectsAmbiguousCatalogs(t *testing.T) {
+	for _, raw := range []string{
+		`{"quota_type":0,"model_ratio":37.5,"completion_ratio":1}`,
+		`{"quota_type":1,"model_price":1,"supported_endpoint_types":["video-create"]}`,
+		`{"quota_type":1,"model_price":1,"supported_endpoint_types":["ark-video"]}`,
+		`{"quota_type":1,"model_price":1,"supported_endpoint_types":["openai-video"]}`,
+		`{"quota_type":1,"model_price":1,"price_unit":"minute"}`,
+		`{"quota_type":2,"model_price":0.26}`,
+		`{"quota_type":2,"price_unit":"second","model_price":1,"price_currency":"EUR"}`,
+		`{"quota_type":1,"model_price":1,"currency":"CNY"}`,
+		`{"quota_type":1,"model_price":1,"price":{"currency":"CNY","unit":"request","request":1.4}}`,
+		`{"quota_type":1,"model_price":1,"group_prices":{"视频模型":{"currency":"CNY","unit":"request","request":1.4}}}`,
+		`{"quota_type":1,"model_price":1,"resolution_prices":{"720p":0.1}}`,
+		`{"quota_type":2,"price_unit":"second","model_price":1,"duration_prices":{"5":2}}`,
+		`{"billing_mode":"tiered_expr","billing_expr":"tier(\"a\",fixed(1))","billing_plugin_variants":[{"billing_mode":"tiered_expr","billing_expr":"tier(\"b\",fixed(1))"},{"billing_mode":"tiered_expr","billing_expr":"tier(\"c\",fixed(2))"}]}`,
+		`{"billing_mode":"tiered_expr","billing_expr":"tier(\"a\",fixed(1))","billing_plugin_variants":[{"billing_mode":"tiered_expr","billing_expr":"tier(\"b\",u(\"image_count\") * 1)"}]}`,
+		`{"billing_mode":"tiered_expr","billing_expr":"tier(\"a\",p*2+c*4)","billing_plugin_variants":[{"billing_mode":"tiered_expr","billing_expr":"tier(\"b\",p*2+c*5)"}]}`,
+		`{"quota_type":1,"model_price":1,"billing_plugin_variants":[{"billing_mode":"tiered_expr","billing_expr":""}]}`,
+	} {
+		var item upstreamPricingItem
+		require.NoError(t, common.UnmarshalJsonStr(raw, &item))
+		item.ModelName = "example"
+		_, ok := item.price("")
+		assert.False(t, ok, raw)
+	}
+}
+
+func TestFetchChannelUpstreamPricesRejectsAmbiguousTiers(t *testing.T) {
+	for _, expression := range []string{
+		`len <= 0 ? tier("a",p*1) : tier("b",p*2)`,
+		`len <= 1.5 ? tier("a",p*1) : tier("b",p*2)`,
+		`p <= 100 ? tier("a",p*1) : tier("b",p*2)`,
+		`len <= 100 ? tier("a",p*1) : tier("b",fixed(2))`,
+		`len <= 100 ? tier("a",p*1) : len <= 200 ? tier("b",p*2) : tier("c",p*3)`,
+		`len <= 100 ? tier("a",p*1) : tier("b",p*2+cr*0.2)`,
+		`tier("base", p*1 + img*2 + img*3)`,
+		`tier("base", p*1 + img*2) * (param("quality") == "high" ? 2 : 1)`,
+		`tier("base", u("seconds") * 0.26) * image_count`,
+		`tier("base", u("seconds") * 0.26 + u("image_count") * 1)`,
+		`tier("base", u("seconds") * param("price"))`,
+		`tier("base", u("credits") * 2)`,
+		`tier("base", u("seconds", 1) * 0.26)`,
+	} {
+		item := upstreamPricingItem{ModelName: "example", BillingMode: "tiered_expr", BillingExpr: expression}
+		_, ok := item.price("")
+		assert.False(t, ok, expression)
+	}
+}
+
+func TestFetchChannelUpstreamPricesFallback(t *testing.T) {
+	fetch := system_setting.GetFetchSetting()
+	previous := *fetch
+	t.Cleanup(func() { *fetch = previous })
+	fetch.EnableSSRFProtection = false
+	var redirected atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected.Add(1)
+	}))
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/pricing" {
+			http.Redirect(w, r, other.URL, http.StatusFound)
+			return
+		}
+		assert.Equal(t, "/api/ratio_config", r.URL.Path)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"model_ratio":{"chat":2,"custom":0},"model_price":{"fixed":0.08},"billing_mode":{"custom":"tiered_expr"},"billing_expr":{"custom":"tier(\"base\", p*2+c*4+ai*3)"}}}`))
+	}))
+	defer server.Close()
+	req := fetchChannelUpstreamRatiosRequest{IncludeModelPrices: true}
+	source, err := req.resolveSource(&model.Channel{BaseURL: &server.URL, Models: "chat,custom,fixed"})
+	require.NoError(t, err)
+	catalog, err := source.fetch(t.Context(), true)
+	require.NoError(t, err)
+	list := catalog.discoverChannelPrices(req)
+	prices, unsupported := list.UpstreamPrices, list.UnsupportedModels
+	assert.Zero(t, redirected.Load())
+	assert.Equal(t, 2.0, prices["chat"].UpstreamValue)
+	assert.Nil(t, prices["chat"].CompletionRatio)
+	assert.Equal(t, 0.08, prices["fixed"].UpstreamValue)
+	assert.Equal(t, []string{"custom"}, unsupported)
+
+	fetch.EnableSSRFProtection = true
+	fetch.AllowPrivateIp = false
+	_, err = source.fetch(t.Context(), true)
+	require.ErrorIs(t, err, errUpstreamPricingBlocked)
+}
+
+func TestFetchChannelUpstreamPricesModelPlaza(t *testing.T) {
+	fetch := system_setting.GetFetchSetting()
+	previous := *fetch
+	t.Cleanup(func() { *fetch = previous })
+	fetch.EnableSSRFProtection = false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		if r.URL.Path != "/api/v1/model-plaza" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"groups":[
+			{"name":"other","rate_multiplier":0.12,"models":[
+				{"name":"gpt","pricing":{"billing_mode":"token","input_price":0.000003,"output_price":0.000010}}
+			]},
+			{"name":"pro","rate_multiplier":0.08,"models":[
+				{"name":"gpt","long_context_basis":"whole_request","pricing":{"billing_mode":"token","intervals":[
+					{"min_tokens":0,"max_tokens":272000,"input_price":0.00001,"output_price":0.00005,"cache_read_price":0.000001,"cache_write_price":0},
+					{"min_tokens":272000,"max_tokens":null,"input_price":0.00002,"output_price":0.000075,"cache_read_price":0.000002}
+				]}},
+				{"name":"flat","pricing":{"billing_mode":"per_request","per_request_price":0.12}},
+				{"name":"pic","pricing":{"billing_mode":"image","per_request_price":0.03,"intervals":[{"tier_label":"1K","per_request_price":0.03},{"tier_label":"2K","per_request_price":0.03}]}},
+				{"name":"video","pricing":{"billing_mode":"video","per_request_price":0.05,"intervals":[{"per_request_price":0.05},{"per_request_price":0.2}]}},
+				{"name":"dupe","pricing":{"billing_mode":"token","input_price":0.000003,"output_price":0.000015}},
+				{"name":"bad","pricing":{"billing_mode":"token","input_price":0.000006,"output_price":0.00001,"intervals":[{"min_tokens":0,"max_tokens":100},{"min_tokens":200}]}},
+				{"name":"unavailable","pricing":null}
+			]},
+			{"name":"enterprise","rate_multiplier":0.08,"models":[
+				{"name":"dupe","pricing":{"billing_mode":"token","input_price":0.000005,"output_price":0.000015}}
+			]}
+		]}}`))
+	}))
+	defer server.Close()
+	req := fetchChannelUpstreamRatiosRequest{IncludeModelPrices: true}
+	source, err := req.resolveSource(&model.Channel{
+		BaseURL: &server.URL, Models: "local,flat,pic,video,dupe,bad,unavailable,missing",
+		Setting: common.GetPointer(`{"upstream_group_ratio":0.08}`), ModelMapping: common.GetPointer(`{"local":"gpt"}`),
+	})
+	require.NoError(t, err)
+	catalog, err := source.fetch(t.Context(), true)
+	require.NoError(t, err)
+	require.Len(t, catalog.groups, 3)
+	list := catalog.discoverChannelPrices(req)
+	require.Len(t, list.UpstreamPrices, 3)
+	assert.Equal(t, []string{"bad", "dupe", "unavailable", "video"}, list.UnsupportedModels)
+	assert.Equal(t, "per_output", list.UpstreamPrices["pic"].PricingMode)
+	assert.Equal(t, 0.12, list.UpstreamPrices["flat"].UpstreamValue)
+	base := list.UpstreamPrices["local"]
+	assert.Equal(t, "gpt", base.UpstreamModel)
+	assert.InDelta(t, 5, base.UpstreamValue, 1e-9)
+	assert.Equal(t, 272000, base.AboveTokens)
+	require.NotNil(t, base.CacheCreationRatio)
+	assert.Zero(t, *base.CacheCreationRatio)
+	require.NotNil(t, base.CacheRatio)
+	assert.InDelta(t, 0.1, *base.CacheRatio, 1e-9)
+	require.NotNil(t, base.LongContext)
+	assert.InDelta(t, 10, base.LongContext.UpstreamValue, 1e-9)
+	assert.InDelta(t, 3.75, *base.LongContext.CompletionRatio, 1e-9)
+	req.UpstreamGroupName = common.GetPointer("pro")
+	assert.Equal(t, 1.5, catalog.discoverChannelPrices(req).UpstreamPrices["dupe"].UpstreamValue)
+	req.UpstreamGroupName = common.GetPointer("other")
+	assert.Equal(t, 1.5, catalog.discoverChannelPrices(req).UpstreamPrices["local"].UpstreamValue)
+}
+
 func TestChannelUpstreamRatioValidation(t *testing.T) {
 	validZero := `{"upstream_group_ratio":0,"upstream_group_name":"free"}`
 	require.NoError(t, (&model.Channel{Setting: &validZero}).ValidateSettings())
@@ -125,6 +460,112 @@ func TestChannelUpstreamRatioValidation(t *testing.T) {
 
 	invalidTooBig := `{"upstream_group_ratio":10001}`
 	require.Error(t, (&model.Channel{Setting: &invalidTooBig}).ValidateSettings())
+}
+
+func TestProfitSyncPricesDatabaseMatrix(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			fetch := system_setting.GetFetchSetting()
+			original := *fetch
+			before, err := operation_setting.GetProfitAnalyticsSettingSnapshot().ToOptionMap()
+			require.NoError(t, err)
+			groups, err := common.Marshal(ratio_setting.GetGroupRatioCopy())
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				*fetch = original
+				require.NoError(t, model.UpdateOptionsBulk(before))
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(string(groups)))
+			})
+			fetch.EnableSSRFProtection = false
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"pro":1}`))
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, "/api/pricing", r.URL.Path)
+				assert.Empty(t, r.Header.Get("Authorization"))
+				_, _ = w.Write([]byte(`{"success":true,"data":[
+					{"model_name":"chat","quota_type":0,"model_ratio":0.8,"completion_ratio":4},
+					{"model_name":"request","quota_type":1,"model_price":0.10,"group_billing_exprs":{"supplier":"tier(\"special\",fixed(0.05))"}},
+					{"model_name":"dynamic","billing_mode":"tiered_expr","billing_expr":"tier(\"base\",p*4+c*12+ai*2)"}
+				]}`))
+			}))
+			defer server.Close()
+			url := server.URL + "/v1/"
+			invalid := "bad-url"
+			defaultSettings := `{"upstream_group_ratio":1}`
+			supplierSettings := `{"upstream_group_name":"supplier","upstream_group_ratio":1}`
+			mapping := `{"alias":"request"}`
+			enabled := common.ChannelStatusEnabled
+			channels := []model.Channel{
+				{Id: 1, Name: "First", Status: enabled, BaseURL: &url, Key: "provider-secret", Group: "default,pro", Models: "chat,held,gap,dynamic", Setting: &defaultSettings},
+				{Id: 2, Name: "Second", Status: enabled, BaseURL: &server.URL, Group: "pro", Models: "alias", ModelMapping: &mapping, Setting: &supplierSettings},
+				{Id: 3, Name: "Official", Status: enabled, Type: 41, Models: "native", Setting: &defaultSettings},
+				{Id: 4, Name: "Disabled", Status: common.ChannelStatusManuallyDisabled, BaseURL: &url, Models: "chat"},
+				{Id: 5, Name: "Broken", Status: enabled, BaseURL: &invalid, Models: "unknown", Setting: &defaultSettings},
+			}
+			require.NoError(t, db.Create(&channels).Error)
+			free := operation_setting.ProfitChannelCostConfig{PricingMode: "free"}
+			cfg := operation_setting.ProfitAnalyticsSetting{
+				ChannelCosts: map[string]operation_setting.ProfitChannelCostConfig{"3": free},
+				RouteCosts: []operation_setting.ProfitRouteCost{
+					{ChannelID: 1, ModelName: "held", ProfitChannelCostConfig: free},
+					{ChannelID: 1, ModelName: "gap", UseGroup: "pro", ProfitChannelCostConfig: free},
+				},
+			}
+			options, err := cfg.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(options))
+			const path = "/api/option/profit_analytics/sync_prices"
+			var resp struct {
+				Success bool                  `json:"success"`
+				Data    profitPriceSyncReport `json:"data"`
+			}
+			rec := modelManagementRequest(t, SyncProfitPrices, http.MethodPost, path, gin.H{}, &resp)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.True(t, resp.Success, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "provider-secret")
+			assert.NotContains(t, rec.Body.String(), server.URL)
+			assert.Equal(t, int32(1), calls.Load())
+			require.Len(t, resp.Data.Channels, 4)
+			assert.Equal(t, 2, resp.Data.SyncedChannels)
+			assert.Equal(t, 2, resp.Data.SyncedModels)
+			assert.Equal(t, 1, resp.Data.FailedChannels)
+			assert.Equal(t, "partial", resp.Data.Channels[0].Status)
+			assert.ElementsMatch(t, []string{"gap", "dynamic"}, resp.Data.Channels[0].Missing)
+			assert.Equal(t, "synced", resp.Data.Channels[1].Status)
+			assert.Equal(t, "unsupported", resp.Data.Channels[2].Status)
+			assert.Empty(t, resp.Data.Channels[2].Missing)
+			assert.Equal(t, "failed", resp.Data.Channels[3].Status)
+			require.NoError(t, channels[0].LoadProfitCost())
+			assert.Len(t, channels[0].ProfitCost.Overrides, 2)
+			assert.Equal(t, []string{"dynamic"}, channels[0].ProfitCost.UnsupportedModels)
+			require.NoError(t, channels[1].LoadProfitCost())
+			assert.Equal(t, 0.05, channels[1].ProfitCost.UpstreamPrices["alias"].UpstreamValue)
+
+			rec = modelManagementRequest(t, SyncProfitPrices, http.MethodPost, path, gin.H{"channel_ids": []int{2, 4}}, &resp)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Len(t, resp.Data.Channels, 1)
+			assert.Equal(t, 2, resp.Data.Channels[0].ChannelID)
+			for _, selection := range []gin.H{{"channel_ids": []int{}}, {"channel_ids": nil}, {"ids": []int{1}}} {
+				rec = modelManagementRequest(t, SyncProfitPrices, http.MethodPost, path, selection, nil)
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+			}
+			assert.Equal(t, int32(2), calls.Load())
+
+			var preview struct {
+				Data fetchChannelUpstreamRatiosResponse `json:"data"`
+			}
+			rec = modelManagementRequest(t, FetchChannelUpstreamRatios, http.MethodPost, "/api/channel/fetch_upstream_ratios", gin.H{"channel_id": 2, "include_model_prices": true}, &preview)
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, 0.05, preview.Data.ModelPrices["alias"].UpstreamValue)
+		})
+	}
 }
 
 func TestProfitAnalyticsAndSiteOverviewAutoChannelUpstreamRatio(t *testing.T) {

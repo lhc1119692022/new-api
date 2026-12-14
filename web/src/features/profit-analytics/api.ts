@@ -44,7 +44,13 @@ export async function updateProfitAnalyticsSettings(
 ) {
   const res = await api.put<ApiEnvelope<ProfitAnalyticsSetting>>(
     '/api/option/profit_analytics',
-    payload
+    {
+      operating_only: true,
+      exclude_admin_users: payload.exclude_admin_users,
+      payment_fee_rate: payload.payment_fee_rate,
+      payment_fee_rates: payload.payment_fee_rates,
+      extra_fixed_costs: payload.extra_fixed_costs,
+    }
   )
   return requireServerSuccess(res.data).data
 }

@@ -30,8 +30,12 @@ import { TagBatchEditDialog } from './dialogs/tag-batch-edit-dialog'
 import { UpstreamUpdateDialog } from './dialogs/upstream-update-dialog'
 import { ChannelMutateDrawer } from './drawers/channel-mutate-drawer'
 
-export function ChannelsDialogs() {
+export function ChannelsDialogs(props: {
+  initialChannelId?: number
+  onCloseLinkedChannel?: () => void
+}) {
   const { open, setOpen, currentRow, upstream } = useChannels()
+  const linkedChannelId = open ? undefined : props.initialChannelId
 
   return (
     <>
@@ -52,8 +56,17 @@ export function ChannelsDialogs() {
         )}
       {/* Channel Create/Update Drawer */}
       <ChannelMutateDrawer
-        open={open === 'create-channel' || open === 'update-channel'}
-        onOpenChange={(v) => !v && setOpen(null)}
+        open={
+          open === 'create-channel' ||
+          open === 'update-channel' ||
+          Boolean(linkedChannelId)
+        }
+        initialChannelId={linkedChannelId}
+        onOpenChange={(v) => {
+          if (v) return
+          if (linkedChannelId) props.onCloseLinkedChannel?.()
+          setOpen(null)
+        }}
         currentRow={open === 'update-channel' ? currentRow : null}
       />
 

@@ -121,9 +121,11 @@ func GetProfitAnalyticsSettings(c *gin.Context) {
 }
 
 func UpdateProfitAnalyticsSettings(c *gin.Context) {
-	req := operation_setting.ProfitAnalyticsSetting{
-		ExcludeAdminUsers: operation_setting.GetProfitAnalyticsSettingSnapshot().ExcludeAdminUsers,
+	var req struct {
+		operation_setting.ProfitAnalyticsSetting
+		OperatingOnly bool `json:"operating_only"`
 	}
+	req.ExcludeAdminUsers = operation_setting.GetProfitAnalyticsSettingSnapshot().ExcludeAdminUsers
 	if err := common.DecodeJsonBody(c.Request.Body, &req); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
@@ -138,10 +140,17 @@ func UpdateProfitAnalyticsSettings(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to save configuration"))
 		return
 	}
+	if req.OperatingOnly {
+		// Never replace the latest channel settings with a stale analytics tab.
+		delete(optionMap, "profit_analytics_setting.channel_costs")
+		delete(optionMap, "profit_analytics_setting.route_costs")
+		delete(optionMap, "profit_analytics_setting.default_cost_ratio")
+	}
 	if err := model.UpdateOptionsBulk(optionMap); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	normalized = operation_setting.GetProfitAnalyticsSettingSnapshot()
 	recordManageAudit(c, "option.profit_analytics_update", map[string]any{
 		"exclude_admin_users": normalized.ExcludeAdminUsers,
 		"default_cost_ratio":  normalized.DefaultCostRatio,
@@ -149,7 +158,7 @@ func UpdateProfitAnalyticsSettings(c *gin.Context) {
 		"channel_overrides":   len(normalized.ChannelCosts),
 		"extra_fixed_costs":   len(normalized.ExtraFixedCosts),
 	})
-	common.ApiSuccess(c, operation_setting.GetProfitAnalyticsSettingSnapshot())
+	common.ApiSuccess(c, normalized)
 }
 
 func GetProfitDeletedUserRecords(c *gin.Context) {

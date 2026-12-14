@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import type { FlowQuotaDataItem } from '@/features/dashboard/types'
 
 import {
+  UPSTREAM_FLOW_DARK_PALETTE,
+  UPSTREAM_FLOW_LIGHT_PALETTE,
   UPSTREAM_FLOW_SEMANTIC_COLORS,
   buildUpstreamFlowData,
   buildUpstreamFlowSankeySpec,
@@ -13,6 +15,11 @@ import {
   upstreamFlowSelectionFromDatum,
 } from '../lib/upstream-flow'
 import type { UpstreamBalanceOverview } from '../types'
+
+it('uses the gateway green first in both upstream flow palettes', () => {
+  expect(UPSTREAM_FLOW_LIGHT_PALETTE[0]).toBe('#00BC7D')
+  expect(UPSTREAM_FLOW_DARK_PALETTE[0]).toBe('#00BC7D')
+})
 
 function buildOverviewFixture(): UpstreamBalanceOverview {
   return {

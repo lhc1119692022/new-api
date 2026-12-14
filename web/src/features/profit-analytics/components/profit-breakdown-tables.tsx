@@ -21,15 +21,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { formatEditableDecimal } from '../lib/cost-calc'
 import {
-  deltaBadgeClass,
   formatDateTime,
-  formatDeltaPercent,
   formatMargin,
   formatMoney,
-  formatOneDecimal,
-  formatPercent,
   marginToneClass,
 } from '../lib/format'
 import type {
@@ -40,6 +35,7 @@ import type {
   ProfitRecentOrderItem,
   ProfitUserBreakdown,
 } from '../types'
+import { ProfitChannelTable } from './profit-channel-table'
 
 export type ProfitBreakdownTab =
   | 'channels'
@@ -65,7 +61,8 @@ interface ProfitBreakdownTablesProps {
   groups: ProfitGroupBreakdown[]
   paymentMethods: ProfitPaymentMethodBreakdown[]
   recentOrders: ProfitRecentOrderItem[]
-  onEditChannelCost: (channelId: number) => void
+  pendingOnly: boolean
+  onPendingOnlyChange: (pending: boolean) => void
   onSelectUser: (user: ProfitUserBreakdown) => void
   onCleanupDeletedUser: (userId: number) => void
 }
@@ -77,16 +74,38 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
 
   const needle = props.keyword.trim().toLowerCase()
 
+  const pendingChannels = useMemo(
+    () =>
+      props.channels.filter(
+        (item) =>
+          item.pending_requests ||
+          item.cost_source === 'pending' ||
+          item.pending_routes?.length
+      ),
+    [props.channels]
+  )
   const filteredChannels = useMemo(() => {
-    if (!needle) return props.channels
-    return props.channels.filter(
-      (item) =>
+    const channels = props.pendingOnly ? pendingChannels : props.channels
+    const results = channels.filter((item) => {
+      if (!needle) return true
+      if (needle.startsWith('#')) return `#${item.channel_id}` === needle
+      return (
         item.channel_name.toLowerCase().includes(needle) ||
         String(item.channel_id).includes(needle) ||
-        item.group.toLowerCase().includes(needle) ||
-        item.tag.toLowerCase().includes(needle)
-    )
-  }, [needle, props.channels])
+        item.group?.toLowerCase().includes(needle) ||
+        item.tag?.toLowerCase().includes(needle) ||
+        item.pending_routes?.some((route) =>
+          route.model_name.toLowerCase().includes(needle)
+        )
+      )
+    })
+    if (props.pendingOnly) {
+      return results.sort(
+        (a, b) => (b.pending_billed ?? 0) - (a.pending_billed ?? 0)
+      )
+    }
+    return results.sort((a, b) => b.billed_local - a.billed_local)
+  }, [needle, props.channels, props.pendingOnly, pendingChannels])
 
   const filteredUsers = useMemo(() => {
     const list = needle
@@ -175,12 +194,9 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
 
   return (
     <Card>
-      <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-3 pb-3'>
-        <Tabs value={props.activeTab} onValueChange={handleTabChange}>
-          <TabsList className='flex-wrap group-data-horizontal/tabs:h-auto [&_[data-slot=tabs-trigger]]:h-7'>
-            <TabsTrigger value='users'>
-              {t('By user')} ({props.userCount})
-            </TabsTrigger>
+      <Tabs value={props.activeTab} onValueChange={handleTabChange}>
+        <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-3 pb-3'>
+          <TabsList className='max-w-full flex-wrap group-data-horizontal/tabs:h-auto [&_[data-slot=tabs-trigger]]:h-7'>
             <TabsTrigger value='channels'>
               {t('By channel')} ({props.channels.length})
             </TabsTrigger>
@@ -190,349 +206,53 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
             <TabsTrigger value='groups'>
               {t('By group')} ({props.groups.length})
             </TabsTrigger>
+            <TabsTrigger value='users'>
+              {t('By user')} ({props.userCount})
+            </TabsTrigger>
             <TabsTrigger value='orders'>
               {t('Payments & orders')} ({props.recentOrders.length})
             </TabsTrigger>
           </TabsList>
-        </Tabs>
-        <div className='relative w-full sm:w-64'>
-          <Search
-            className='text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 h-4 w-4'
-            aria-hidden='true'
-          />
-          <Input
-            value={props.keyword}
-            onChange={(event) => props.onKeywordChange(event.target.value)}
-            aria-label={t('Search')}
-            placeholder={
-              props.activeTab === 'users'
-                ? t('Username, name, group or #ID')
-                : t('Filter channel, user, model, trade no...')
-            }
-            className='h-9 pl-8'
-          />
-        </div>
-      </CardHeader>
-      <CardContent>
-        <Tabs value={props.activeTab} onValueChange={handleTabChange}>
-          <TabsContent value='channels' className='mt-0'>
-            {filteredChannels.length === 0 ? (
-              <EmptyState
-                className='min-h-[200px]'
-                title={t('No channel profitability data')}
+          <div className='flex w-full flex-wrap items-center gap-2 sm:w-auto'>
+            {props.activeTab === 'channels' &&
+              (pendingChannels.length > 0 || props.pendingOnly) && (
+                <Button
+                  type='button'
+                  variant={props.pendingOnly ? 'secondary' : 'outline'}
+                  size='sm'
+                  aria-pressed={props.pendingOnly}
+                  onClick={() => props.onPendingOnlyChange(!props.pendingOnly)}
+                >
+                  {t('Price pending')} ({pendingChannels.length})
+                </Button>
+              )}
+            <div className='relative min-w-36 flex-1 sm:w-64 sm:flex-none'>
+              <Search
+                className='text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 h-4 w-4'
+                aria-hidden='true'
               />
-            ) : (
-              <div className='overflow-x-auto'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('Channel')}</TableHead>
-                      <TableHead className='text-right'>
-                        {t('Current balance')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Estimated upstream cost')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('User spending')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Cost ratio')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Fixed amortized')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Net profit')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Net margin')}
-                      </TableHead>
-                      {props.isRoot && (
-                        <TableHead className='text-right'>
-                          {t('Actions')}
-                        </TableHead>
-                      )}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredChannels.map((item) => {
-                      let ruleLabel = item.has_exceptions
-                        ? t('Model and group exceptions')
-                        : ''
-                      if (
-                        item.pending_requests ||
-                        (!item.requests && item.pending_routes?.length)
-                      ) {
-                        ruleLabel = t('Price pending')
-                      }
-                      const hasBalance =
-                        (item.balance_updated_time ?? 0) > 0 || item.balance > 0
-                      const costDeltaText = formatDeltaPercent(
-                        item.variable_cost_change_pct,
-                        locale
-                      )
-                      const lowRunway =
-                        item.estimated_runway_days != null &&
-                        item.estimated_runway_days <= 7
-                      return (
-                        <TableRow key={item.channel_id}>
-                          <TableCell>
-                            <div className='flex flex-wrap items-center gap-1.5 font-medium'>
-                              <span>{item.channel_name}</span>
-                              {item.channel_deleted && (
-                                <Badge
-                                  variant='outline'
-                                  className='text-muted-foreground text-[11px] font-normal'
-                                >
-                                  {t('Deleted channel')}
-                                </Badge>
-                              )}
-                            </div>
-                            <div className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs'>
-                              {item.channel_name !== `#${item.channel_id}` && (
-                                <span>#{item.channel_id}</span>
-                              )}
-                              {item.group && <span>· {item.group}</span>}
-                              {(item.active_users ?? 0) > 0 && (
-                                <span>
-                                  ·{' '}
-                                  {t('{{count}} users', {
-                                    count: item.active_users ?? 0,
-                                  })}
-                                </span>
-                              )}
-                              {item.note && <span>· {item.note}</span>}
-                            </div>
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            {hasBalance ? (
-                              <div>
-                                <div className='font-medium'>
-                                  {formatMoney(item.balance, '$', locale)}
-                                </div>
-                                <div className='mt-0.5 flex items-center justify-end gap-1 text-xs'>
-                                  {item.estimated_runway_days != null ? (
-                                    <Badge
-                                      variant='outline'
-                                      className={cn(
-                                        'px-1 py-0 text-[10px] font-normal',
-                                        lowRunway
-                                          ? 'border-amber-500/40 text-amber-700 dark:text-amber-400'
-                                          : 'text-muted-foreground'
-                                      )}
-                                    >
-                                      ~
-                                      {formatOneDecimal(
-                                        item.estimated_runway_days,
-                                        locale
-                                      )}
-                                      d
-                                    </Badge>
-                                  ) : (
-                                    <span className='text-muted-foreground'>
-                                      {formatMoney(
-                                        item.balance_local ?? 0,
-                                        props.symbol,
-                                        locale
-                                      )}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            ) : (
-                              <span className='text-muted-foreground text-xs'>
-                                {t('Untracked')}
-                              </span>
-                            )}
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            <div className='font-medium'>
-                              {item.pending_requests
-                                ? t('Price pending')
-                                : formatMoney(
-                                    item.variable_cost,
-                                    props.symbol,
-                                    locale
-                                  )}
-                            </div>
-                            <div className='mt-0.5 flex items-center justify-end gap-1 text-xs'>
-                              {!item.pending_requests && costDeltaText && (
-                                <span
-                                  className={cn(
-                                    'rounded px-1 py-0.5 text-[10px] font-medium',
-                                    deltaBadgeClass(
-                                      item.variable_cost_change_pct,
-                                      true
-                                    )
-                                  )}
-                                >
-                                  {costDeltaText}
-                                </span>
-                              )}
-                              {!item.pending_requests &&
-                                (item.variable_cost_usd ?? 0) > 0 && (
-                                  <span className='text-muted-foreground'>
-                                    {formatMoney(
-                                      item.variable_cost_usd ?? 0,
-                                      '$',
-                                      locale
-                                    )}
-                                  </span>
-                                )}
-                            </div>
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            <div>
-                              {formatMoney(
-                                item.billed_local,
-                                props.symbol,
-                                locale
-                              )}
-                            </div>
-                            <div className='text-muted-foreground text-xs'>
-                              {formatNumber(item.requests, locale)}{' '}
-                              {t('Requests')}
-                            </div>
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            {ruleLabel || (
-                              <>
-                                <Badge
-                                  variant={
-                                    item.custom_cost_ratio ||
-                                    item.cost_source === 'channel'
-                                      ? 'secondary'
-                                      : 'outline'
-                                  }
-                                >
-                                  {formatPercent(item.cost_ratio * 100, locale)}
-                                  %
-                                </Badge>
-                                {item.pricing_mode === 'free' && (
-                                  <div className='text-muted-foreground text-xs'>
-                                    {t('No upstream cost')}
-                                  </div>
-                                )}
-                                {(item.pricing_mode === 'per_request' ||
-                                  item.pricing_mode === 'per_output') && (
-                                  <div
-                                    data-table-text='secondary'
-                                    className='text-muted-foreground'
-                                  >
-                                    {item.pricing_mode === 'per_request'
-                                      ? t('Per request')
-                                      : t('Per output')}{' '}
-                                    ·{' '}
-                                    {formatNumber(
-                                      item.cost_units ?? item.requests,
-                                      locale
-                                    )}{' '}
-                                    × {props.symbol}
-                                    {formatEditableDecimal(item.upstream_value)}
-                                    {!!item.fallback_units && (
-                                      <div>
-                                        {t(
-                                          '{{count}} requests estimated at one output each',
-                                          { count: item.fallback_units }
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                                {(item.pricing_mode === 'ratio' ||
-                                  item.pricing_mode === 'unit_price') &&
-                                  item.upstream_value != null &&
-                                  item.platform_value != null && (
-                                    <div className='text-muted-foreground mt-0.5 text-xs'>
-                                      {formatEditableDecimal(
-                                        item.upstream_value
-                                      )}{' '}
-                                      /{' '}
-                                      {formatEditableDecimal(
-                                        item.platform_value
-                                      )}
-                                    </div>
-                                  )}
-                                {item.cost_source === 'channel' && (
-                                  <div className='text-muted-foreground mt-0.5 text-[11px]'>
-                                    {t('Auto from channel')}
-                                  </div>
-                                )}
-                              </>
-                            )}
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            <div>
-                              {formatMoney(
-                                item.amortized_fixed_cost,
-                                props.symbol,
-                                locale
-                              )}
-                            </div>
-                            {item.monthly_fixed_cost > 0 && (
-                              <div className='text-muted-foreground text-xs'>
-                                {formatMoney(
-                                  item.monthly_fixed_cost,
-                                  props.symbol,
-                                  locale
-                                )}
-                                /{t('mo')}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              'text-right font-medium tabular-nums',
-                              marginToneClass(item.net_profit)
-                            )}
-                          >
-                            {item.pending_requests
-                              ? t('Price pending')
-                              : formatMoney(
-                                  item.net_profit,
-                                  props.symbol,
-                                  locale,
-                                  true
-                                )}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              'text-right tabular-nums',
-                              marginToneClass(item.margin_rate)
-                            )}
-                          >
-                            {item.pending_requests
-                              ? '—'
-                              : formatMargin(
-                                  item.billed_local,
-                                  item.margin_rate,
-                                  locale
-                                )}
-                          </TableCell>
-                          {props.isRoot && (
-                            <TableCell className='text-right'>
-                              {item.channel_id > 0 && (
-                                <Button
-                                  type='button'
-                                  variant='ghost'
-                                  size='sm'
-                                  onClick={() =>
-                                    props.onEditChannelCost(item.channel_id)
-                                  }
-                                >
-                                  {t('Edit cost')}
-                                </Button>
-                              )}
-                            </TableCell>
-                          )}
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
+              <Input
+                value={props.keyword}
+                onChange={(event) => props.onKeywordChange(event.target.value)}
+                aria-label={t('Search')}
+                placeholder={
+                  props.activeTab === 'users'
+                    ? t('Username, name, group or #ID')
+                    : t('Filter channel, user, model, trade no...')
+                }
+                className='h-9 pl-8'
+              />
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <TabsContent value='channels' className='mt-0'>
+            <ProfitChannelTable
+              channels={filteredChannels}
+              symbol={props.symbol}
+              isRoot={props.isRoot}
+              pendingOnly={props.pendingOnly}
+            />
           </TabsContent>
 
           <TabsContent value='users' className='mt-0 space-y-3'>
@@ -1064,8 +784,8 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
               </div>
             )}
           </TabsContent>
-        </Tabs>
-      </CardContent>
+        </CardContent>
+      </Tabs>
     </Card>
   )
 }

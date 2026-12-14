@@ -31,57 +31,6 @@ type PersonalUsageRow struct {
 	CacheCreation int64    `json:"cache_creation_tokens"`
 }
 
-type usageDetail struct {
-	Claude        bool              `json:"claude"`
-	Semantic      string            `json:"usage_semantic"`
-	TotalInput    int               `json:"input_tokens_total"`
-	Read          int               `json:"cache_tokens"`
-	Write         int               `json:"cache_write_tokens"`
-	Creation      int               `json:"cache_creation_tokens"`
-	ShortCreation int               `json:"cache_creation_tokens_5m"`
-	HourCreation  int               `json:"cache_creation_tokens_1h"`
-	LongCreation  int               `json:"cache_creation_tokens_12h"`
-	ImageInput    int               `json:"image_output"` // historical name for prompt image tokens
-	CachedImage   *int              `json:"image_cache_tokens"`
-	TaskID        string            `json:"task_id"`
-	Actual        *int              `json:"actual_quota"`
-	Surcharges    common.RawMessage `json:"tool_surcharges"`
-	AudioInput    int               `json:"audio_input_token_count"`
-}
-
-func (d usageDetail) tokens(log *model.Log) (*dto.Usage, int) {
-	read := max(0, d.Read)
-	writes := max(0, d.Write, d.Creation, d.ShortCreation+d.HourCreation+d.LongCreation)
-	usage := &dto.Usage{
-		PromptTokens:     max(0, log.PromptTokens),
-		CompletionTokens: max(0, log.CompletionTokens),
-		PromptTokensDetails: dto.InputTokenDetails{
-			CachedTokens:     read,
-			CacheWriteTokens: writes,
-			ImageTokens:      max(0, d.ImageInput),
-		},
-	}
-	if d.CachedImage != nil {
-		usage.PromptTokensDetails.CachedTokensDetails = &dto.CachedTokenDetails{ImageTokens: d.CachedImage}
-	}
-	input := max(usage.PromptTokens, read)
-	if d.Claude || d.Semantic == "anthropic" {
-		usage.UsageSemantic = "anthropic"
-		usage.ClaudeCacheCreation5mTokens = max(0, d.ShortCreation)
-		usage.ClaudeCacheCreation1hTokens = max(0, d.HourCreation)
-		input = usage.PromptTokens + read + writes
-	} else if d.LongCreation > 0 {
-		usage.PromptTokensDetails.CacheWriteTokensDetails = &dto.CacheWriteTokenDetails{TTL12hTokens: d.LongCreation}
-	}
-	if d.TotalInput > 0 {
-		input = d.TotalInput
-	}
-	if usage.UsageSemantic != "anthropic" {
-		usage.PromptTokens = input
-	}
-	return usage, input
-}
-
 // Reprice each request before grouping: a context threshold applies to one
 // request, and input/output/cache prices need not scale together.
 func referenceUSD(row *PersonalUsageRow, ref *console_setting.OfficialModelPrice, usage *dto.Usage, input int, request billingexpr.RequestInput) (float64, bool) {
@@ -180,7 +129,7 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 			row.Quota -= log.Quota
 			continue
 		}
-		var detail usageDetail
+		var detail model.LogUsageDetail
 		valid := log.Other == "" || common.UnmarshalJsonStr(log.Other, &detail) == nil
 		row.Quota += log.Quota
 		// Task settlement deltas adjust the existing charge only.
@@ -188,7 +137,7 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 			continue
 		}
 		row.Count++
-		usage, input := detail.tokens(&log)
+		usage, input := detail.Tokens(&log)
 		*row.Input += input
 		*row.Output += usage.CompletionTokens
 		row.TokenUsed += input + usage.CompletionTokens

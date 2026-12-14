@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import { Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -33,13 +33,17 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getChannelOps } from './api'
+import { ChannelPriceSync } from './components/channel-price-sync'
 import { ChannelsDialogs } from './components/channels-dialogs'
 import { ChannelsPrimaryButtons } from './components/channels-primary-buttons'
 import { ChannelsProvider } from './components/channels-provider'
 import { ChannelsTable } from './components/channels-table'
 
-export function Channels() {
+const route = getRouteApi('/_authenticated/channels/')
+
+export function Channels(props: { initialChannelId?: number }) {
   const { t } = useTranslation()
+  const navigate = route.useNavigate()
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
@@ -95,6 +99,7 @@ export function Channels() {
           </span>
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
+          {isRoot && <ChannelPriceSync />}
           <ChannelsPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
@@ -102,7 +107,15 @@ export function Channels() {
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
-      <ChannelsDialogs />
+      <ChannelsDialogs
+        initialChannelId={isRoot ? props.initialChannelId : undefined}
+        onCloseLinkedChannel={() =>
+          void navigate({
+            search: (previous) => ({ ...previous, channel_id: undefined }),
+            replace: true,
+          })
+        }
+      />
     </ChannelsProvider>
   )
 }

@@ -26,6 +26,7 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -70,6 +71,10 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
     mutationFn: async (
       data: ChannelFormValues
     ): Promise<{ messageKey: string; channelId?: number }> => {
+      const profitCost =
+        canEditSensitive && currentUser?.role === ROLE.SUPER_ADMIN
+          ? data.profit_cost
+          : undefined
       if (props.isEditing && props.currentRow) {
         const payload = transformFormDataToUpdatePayload(
           data,
@@ -96,6 +101,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
 
         const response = await updateChannel(props.currentRow.id, {
           ...payloadWithKeyMode,
+          ...(profitCost ? { profit_cost: profitCost } : {}),
           ...(canEditSensitive && props.isMultiKeyChannel
             ? { multi_key_mode: data.multi_key_type }
             : {}),
@@ -107,6 +113,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
       }
 
       const payload = transformFormDataToCreatePayload(data)
+      if (profitCost) payload.channel.profit_cost = profitCost
       const response = await createChannel(payload)
       if (!response.success) {
         throw createServerError(response, t(ERROR_MESSAGES.CREATE_FAILED))

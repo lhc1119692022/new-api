@@ -38,56 +38,12 @@ export function formatAxisMoney(
   }).format(absVal)}`
 }
 
-export function formatOverviewMoneyDelta(
-  value: number | null | undefined,
-  symbol: string,
-  locale: string | undefined
-): string | null {
-  if (value == null || !Number.isFinite(value) || Math.abs(value) < 0.005) {
-    return null
-  }
-  return formatOverviewMoney(value, symbol, locale, true)
-}
-
-export function formatSignedCompactNumber(
-  value: number | null | undefined,
-  locale: string | undefined
-): string | null {
-  if (value == null || !Number.isFinite(value) || value === 0) return null
-  const formatted = formatCompactNumber(Math.abs(value), locale)
-  return value > 0 ? `+${formatted}` : `-${formatted}`
-}
-
-export function formatSignedIntDelta(
-  value: number | null | undefined,
-  locale: string | undefined
-): string | null {
-  if (value == null || !Number.isFinite(value) || value === 0) return null
-  const formatted = formatNumber(Math.abs(value), locale)
-  return value > 0 ? `+${formatted}` : `-${formatted}`
-}
-
-export function formatRateDeltaPercent(
-  value: number | null | undefined,
-  locale: string | undefined
-): string | null {
-  if (value == null || !Number.isFinite(value) || Math.abs(value) < 0.005) {
-    return null
-  }
-  const formatted = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 2,
-  }).format(Math.abs(value))
-  return value > 0 ? `+${formatted}%` : `-${formatted}%`
-}
-
-export function formatSignedInt(
+export function formatSignedNumber(
   value: number,
   locale: string | undefined
 ): string {
-  const formatted = new Intl.NumberFormat(locale).format(Math.abs(value))
-  if (value > 0) return `+${formatted}`
-  if (value < 0) return `-${formatted}`
-  return '0'
+  const formatted = formatNumber(value, locale)
+  return value > 0 ? `+${formatted}` : formatted
 }
 
 export function formatOneDecimal(

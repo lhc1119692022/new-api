@@ -31,7 +31,7 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
-import type { Channel } from '../types'
+import type { Channel, ChannelProfitCost } from '../types'
 import {
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   advancedCustomConfigUsesRelativeUpstreamPath,
@@ -40,6 +40,7 @@ import {
   stringifyAdvancedCustomConfig,
   validateAdvancedCustomConfig,
 } from './advanced-custom'
+import { usesChannelRatio, validChannelCostRule } from './channel-cost'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
@@ -295,6 +296,17 @@ export const channelFormSchema = z
         ERROR_MESSAGES.INVALID_UPSTREAM_GROUP_RATIO
       ),
     upstream_group_name: z.string().max(64).optional(),
+    profit_cost: z
+      .custom<ChannelProfitCost>()
+      .optional()
+      .refine(
+        (cost) =>
+          !cost ||
+          ((usesChannelRatio(cost.default_rule) ||
+            validChannelCostRule(cost.default_rule)) &&
+            cost.overrides.every(validChannelCostRule)),
+        'Complete the highlighted purchase price.'
+      ),
     // Type-specific settings (stored in settings JSON)
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
@@ -976,7 +988,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   return JSON.stringify(settingsObj)
 }
 
-function normalizeBaseUrl(value: string | undefined): string {
+export function normalizeBaseUrl(value: string | undefined): string {
   return String(value || '')
     .trim()
     .replace(/\/+$/, '')

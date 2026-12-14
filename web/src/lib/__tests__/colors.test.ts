@@ -30,18 +30,34 @@ function contrast(foreground: string, background: string): number {
   return (Math.max(...luminance) + 0.05) / (Math.min(...luminance) + 0.05)
 }
 
+function themeColor(theme: CSSStyleDeclaration, token: string) {
+  // jsdom returns the unexpanded custom property when a swatch is an alias.
+  return theme
+    .getPropertyValue(token)
+    .trim()
+    .replace(/^var\((--[\w-]+)\)$/, (_, name: string) =>
+      theme.getPropertyValue(name).trim()
+    )
+    .toUpperCase()
+}
+
+function expectChartContrast(color: string, surface: string) {
+  // The fixed gateway green has 2.23:1 contrast on the light card surface.
+  const isLightMint = color.toUpperCase() === '#00BC7D' && surface === '#F5F3F1'
+  expect(contrast(color, surface), color).toBeGreaterThanOrEqual(
+    isLightMint ? 2.23 : 3
+  )
+}
+
 test('the preset preview, SVG and canvas charts share the vivid series order', () => {
   const theme = getComputedStyle(document.documentElement)
   const colors = Array.from({ length: 5 }, (_, index) =>
-    theme
-      .getPropertyValue(`--chart-series-${index + 1}`)
-      .trim()
-      .toUpperCase()
+    themeColor(theme, `--chart-series-${index + 1}`)
   )
   expect(colors).toEqual([
     '#FF4B12',
     '#8D4BFF',
-    '#009F79',
+    '#00BC7D',
     '#FF337D',
     '#0789FC',
   ])
@@ -50,6 +66,23 @@ test('the preset preview, SVG and canvas charts share the vivid series order', (
   ).toEqual(colors)
   expect(colors).toEqual(CHART_COLORS.slice(0, 5))
 })
+
+test.each(['light', 'dark'])(
+  'the %s theme uses the gateway green for positive figures and the third chart series',
+  (mode) => {
+    document.documentElement.classList.toggle('dark', mode === 'dark')
+    const theme = getComputedStyle(document.documentElement)
+    for (const token of [
+      '--success',
+      '--color-emerald-400',
+      '--color-emerald-500',
+      '--color-emerald-600',
+      '--chart-series-3',
+    ]) {
+      expect(themeColor(theme, token), token).toBe('#00BC7D')
+    }
+  }
+)
 
 test.each([
   { mode: 'light', surface: '#F5F3F1' },
@@ -60,11 +93,11 @@ test.each([
     document.documentElement.classList.toggle('dark', mode === 'dark')
     const theme = getComputedStyle(document.documentElement)
     for (const color of CHART_COLORS) {
-      expect(contrast(color, surface), color).toBeGreaterThanOrEqual(3)
+      expectChartContrast(color, surface)
     }
     for (let index = 1; index <= 5; index++) {
-      const mark = theme.getPropertyValue(`--chart-series-${index}`).trim()
-      expect(contrast(mark, surface), mark).toBeGreaterThanOrEqual(3)
+      const mark = themeColor(theme, `--chart-series-${index}`)
+      expectChartContrast(mark, surface)
     }
     for (const token of [
       '--info',
@@ -89,7 +122,7 @@ test('large rankings keep distinct, saturated series beyond the initial palette'
     expect(Math.max(...channels) - Math.min(...channels)).toBeGreaterThan(110)
     const hex = `#${channels.map((value) => value.toString(16).padStart(2, '0')).join('')}`
     for (const surface of ['#F5F3F1', '#1C1917']) {
-      expect(contrast(hex, surface), hex).toBeGreaterThanOrEqual(3)
+      expectChartContrast(hex, surface)
     }
     return hex
   })

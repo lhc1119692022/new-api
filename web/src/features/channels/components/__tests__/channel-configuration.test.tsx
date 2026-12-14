@@ -456,9 +456,14 @@ test('selecting a plugin opens a prefilled channel and creates its explicit bind
     target: { value: '1' },
   })
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
-  await waitFor(() => expect(post).toHaveBeenCalled())
-  const [url, payload] = post.mock.calls[0]
-  expect(url).toBe('/api/channel')
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel',
+      expect.anything(),
+      expect.anything()
+    )
+  )
+  const payload = post.mock.calls.find(([path]) => path === '/api/channel')?.[1]
   expect(payload).toMatchObject({
     mode: 'single',
     channel: {
@@ -706,7 +711,11 @@ test('creating a migrated provider uses its plugin binding instead of the legacy
       expect.anything()
     )
   )
-  const payload = post.mock.calls[0]?.[1] as { channel: { setting: string } }
+  const payload = post.mock.calls.find(
+    ([path]) => path === '/api/channel'
+  )?.[1] as {
+    channel: { setting: string }
+  }
   expect(JSON.parse(payload.channel.setting)).toMatchObject({
     task_plugin_key: 'sora',
   })
@@ -830,7 +839,9 @@ test.each(['create', 'edit'])(
           expect.anything()
         )
       )
-      const payload = post.mock.calls[0]?.[1] as {
+      const payload = post.mock.calls.find(
+        ([url]) => url === '/api/channel'
+      )?.[1] as {
         channel: { setting: string }
       }
       expect(JSON.parse(payload.channel.setting)).not.toHaveProperty(
@@ -1025,7 +1036,9 @@ test('loading a replacement plugin preserves an already selected legacy creation
       expect.anything()
     )
   )
-  const payload = post.mock.calls[0]?.[1] as { channel: { setting: string } }
+  const payload = post.mock.calls.find(
+    ([url]) => url === '/api/channel'
+  )?.[1] as { channel: { setting: string } }
   expect(JSON.parse(payload.channel.setting)).not.toHaveProperty(
     'task_plugin_key'
   )
@@ -1108,7 +1121,9 @@ test('a failed creation keeps its draft and prevents duplicate submission while 
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   expect(screen.getByRole('button', { name: 'Create Channel' })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
-  expect(post).toHaveBeenCalledTimes(1)
+  expect(
+    post.mock.calls.filter(([path]) => path === '/api/channel')
+  ).toHaveLength(1)
   await act(async () => {
     reply.resolve({
       data: { success: false, message: 'Upstream configuration rejected' },
@@ -1159,7 +1174,11 @@ test('model discovery discards a response for old credentials and retains manual
   expect(
     screen.getByRole('button', { name: 'current-upstream-model' })
   ).toBeVisible()
-  expect(screen.getByText('custom-model')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models' })).getByText(
+      'custom-model'
+    )
+  ).toBeVisible()
 })
 
 test('model discovery reports failures inline and allows an empty result to fall back to manual models', async () => {
@@ -1490,7 +1509,11 @@ test('editing legacy channels retains the full provider list and saves the origi
   const legacy = screen.getByRole('option', { name: 'Sora Built-in #55' })
   expect(legacy).toHaveAttribute('aria-current', 'true')
   await user.click(legacy)
-  expect(screen.getByText('custom-model')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models' })).getByText(
+      'custom-model'
+    )
+  ).toBeVisible()
   expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
   fireEvent.change(screen.getByLabelText('Name *'), {
     target: { value: 'Renamed legacy channel' },
@@ -1511,6 +1534,66 @@ test('editing legacy channels retains the full provider list and saves the origi
   expect(JSON.parse(payload.setting)).not.toHaveProperty('task_plugin_key')
 })
 
+test('a task plugin with an HTTPS base URL previews per-second prices and allows a manual refresh', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 61,
+    setting: '{"task_plugin_key":"video-a","upstream_group_ratio":0.5}',
+  }
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        supported: false,
+        groups: [],
+        model_prices: {
+          'custom-model': {
+            upstream_model: 'custom-model',
+            pricing_mode: 'per_second',
+            upstream_value: 0.12,
+          },
+        },
+      },
+    },
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  expect(
+    await screen.findByText(/0\.12.*0\.06.*Per second/, {}, { timeout: 3000 })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.click(
+    screen.getByRole('button', { name: 'Fetch upstream prices' })
+  )
+  expect(post).toHaveBeenCalledTimes(2)
+  for (const [path, body] of post.mock.calls) {
+    expect(path).toBe('/api/channel/fetch_upstream_ratios')
+    expect(body).toMatchObject({
+      type: 61,
+      base_url: 'https://saved.example',
+      include_model_prices: true,
+      models: ['custom-model'],
+    })
+    expect(body).not.toHaveProperty('key')
+  }
+})
+
+test('a non-HTTP plugin address cannot initiate a price lookup', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 61,
+    base_url: 'plugin://video-a',
+    setting: '{"task_plugin_key":"video-a","upstream_group_ratio":0.5}',
+  }
+  const post = vi.spyOn(api, 'post')
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  expect(await screen.findByDisplayValue('plugin://video-a')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Fetch upstream prices' })
+  ).toBeDisabled()
+  expect(post).not.toHaveBeenCalled()
+})
+
 test('opening and reselecting an existing plugin preserves its saved configuration', async () => {
   editingChannel = {
     ...editingChannel,
@@ -1522,25 +1605,39 @@ test('opening and reselecting an existing plugin preserves its saved configurati
   render(<ConfigurationHarness currentRow={editingChannel} />)
   expect(await screen.findByDisplayValue('Existing channel')).toBeVisible()
   expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
-  expect(screen.getByText('custom-model')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models' })).getByText(
+      'custom-model'
+    )
+  ).toBeVisible()
   expect(screen.queryByLabelText('Task plugin *')).not.toBeInTheDocument()
   const providerControl = screen.getByRole('button', {
     name: 'Change provider',
   })
   await user.click(await within(providerControl).findByText('Video A'))
   await user.click(await screen.findByRole('option', { name: /Video A/ }))
-  expect(screen.getByText('custom-model')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models' })).getByText(
+      'custom-model'
+    )
+  ).toBeVisible()
   expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(
     screen.getByRole('button', { name: 'Back to configuration' })
   )
-  expect(screen.getByText('custom-model')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models' })).getByText(
+      'custom-model'
+    )
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /^Video B Plugin/ }))
   expect(screen.getByDisplayValue('Existing channel')).toBeVisible()
   expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
-  expect(screen.getByText('video-b-1')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Models' })).getByText('video-b-1')
+  ).toBeVisible()
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
   expect(screen.getByLabelText('Priority')).toHaveValue(7)
 })
@@ -1967,7 +2064,12 @@ test('an invalid edit switches categories and replaces configured styling with t
 
 test('ordinary edits discover models with saved settings and keep removed draft models available for reselection', async () => {
   const user = userEvent.setup()
-  const post = vi.spyOn(api, 'post')
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { supported: false, groups: [], model_prices: {} },
+    },
+  })
   const put = vi.spyOn(api, 'put')
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -2008,7 +2110,10 @@ test('ordinary edits discover models with saved settings and keep removed draft 
   expect(screen.getByRole('button', { name: 'manual-draft' })).toBeVisible()
   expect(screen.getByRole('checkbox', { name: 'manual-draft' })).toBeChecked()
   expect(screen.getAllByRole('dialog')).toHaveLength(1)
-  expect(post).not.toHaveBeenCalled()
+  for (const [path, body] of post.mock.calls) {
+    expect(path).toBe('/api/channel/fetch_upstream_ratios')
+    expect(body).not.toHaveProperty('key')
+  }
   expect(put).not.toHaveBeenCalled()
 })
 
@@ -2040,7 +2145,12 @@ test('model configuration replaces the selected-count badge at the right of the 
 
 test('model configuration uses only the current form models and persists changes only when the channel is saved', async () => {
   editingChannel.models = 'gpt-one,manual-model,alias'
-  const post = vi.spyOn(api, 'post')
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { supported: false, groups: [], model_prices: {} },
+    },
+  })
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
@@ -2087,7 +2197,10 @@ test('model configuration uses only the current form models and persists changes
   ).not.toBeInTheDocument()
   await waitFor(() => expect(trigger).toHaveFocus())
   expect(api.get).not.toHaveBeenCalled()
-  expect(post).not.toHaveBeenCalled()
+  // Price previews are read-only; applying the selection must not mutate channels.
+  for (const [path] of post.mock.calls) {
+    expect(path).toBe('/api/channel/fetch_upstream_ratios')
+  }
   expect(put).not.toHaveBeenCalled()
   await user.click(trigger)
   const reopened = within(
@@ -2315,6 +2428,7 @@ test('an operator without sensitive write permission can discover saved models a
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
   expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, priority: 8 })
+  expect(put.mock.calls[0]?.[1]).not.toHaveProperty('profit_cost')
   expect(put.mock.calls[0]?.[1]).not.toHaveProperty('setting')
   expect(put.mock.calls[0]?.[1]).not.toHaveProperty('key')
 })
@@ -3316,6 +3430,9 @@ const redirectStart = {
 test('a login plugin saves without a key, then logs in on the new channel', async () => {
   pluginOptions = [...plugins, loginPlugin]
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel/fetch_upstream_ratios') {
+      return { data: { success: true, data: { supported: false, groups: [] } } }
+    }
     if (url === '/api/channel') {
       return { data: { success: true, message: '', data: { ids: [77] } } }
     }
@@ -3361,26 +3478,25 @@ test('a login plugin saves without a key, then logs in on the new channel', asyn
   const dialog = await screen.findByRole('dialog', {
     name: 'Log in to Account Plugin',
   })
-  expect(post).toHaveBeenNthCalledWith(
-    1,
-    '/api/channel',
-    expect.objectContaining({
-      mode: 'single',
-      channel: expect.objectContaining({ type: 61, key: null }),
-    }),
-    expect.anything()
-  )
-  const payload = post.mock.calls[0]?.[1] as { channel: { setting: string } }
-  expect(JSON.parse(payload.channel.setting).task_plugin_key).toBe('acct')
   expect(
     await within(dialog).findByRole('link', { name: 'Open sign-in page' })
   ).toBeVisible()
-  expect(post).toHaveBeenNthCalledWith(
-    2,
-    '/api/channel/77/plugin_login',
-    { key_index: null },
-    expect.anything()
+  const mutations = post.mock.calls.filter(
+    ([path]) => path !== '/api/channel/fetch_upstream_ratios'
   )
+  expect(mutations).toEqual([
+    [
+      '/api/channel',
+      expect.objectContaining({
+        mode: 'single',
+        channel: expect.objectContaining({ type: 61, key: null }),
+      }),
+      expect.anything(),
+    ],
+    ['/api/channel/77/plugin_login', { key_index: null }, expect.anything()],
+  ])
+  const payload = mutations[0]?.[1] as { channel: { setting: string } }
+  expect(JSON.parse(payload.channel.setting).task_plugin_key).toBe('acct')
   expect(
     screen.queryByRole('button', { name: 'Save and log in' })
   ).not.toBeInTheDocument()
@@ -3608,7 +3724,9 @@ test('a login plugin picked while editing waits for the save before logging in',
   expect(
     screen.queryByRole('button', { name: 'Log in' })
   ).not.toBeInTheDocument()
-  expect(post).not.toHaveBeenCalled()
+  for (const [path] of post.mock.calls) {
+    expect(path).toBe('/api/channel/fetch_upstream_ratios')
+  }
 })
 
 test('a task-only plugin that exports login logs in instead of taking a key', async () => {

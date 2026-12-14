@@ -266,6 +266,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.POST("/media_relay/usage/:user_id/reset", controller.ResetAdminUserMediaDailyTraffic)
 			optionRoute.GET("/profit_analytics", controller.GetProfitAnalyticsSettings)
 			optionRoute.PUT("/profit_analytics", controller.UpdateProfitAnalyticsSettings)
+			optionRoute.POST("/profit_analytics/sync_prices", controller.SyncProfitPrices)
 			optionRoute.GET("/upstream_balance", controller.GetUpstreamBalanceSettings)
 			optionRoute.PUT("/upstream_balance", controller.UpdateUpstreamBalanceSettings)
 			optionRoute.POST("/upstream_balance/test_email", controller.TestUpstreamBalanceAlertEmail)

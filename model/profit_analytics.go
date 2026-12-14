@@ -21,6 +21,8 @@ const (
 	ProfitCostSourceOverride = "override"
 	ProfitCostSourceChannel  = "channel"
 	ProfitCostSourcePending  = "pending"
+	ProfitCostSourceUpstream = "upstream"
+	ProfitCostSourceMixed    = "mixed"
 )
 
 type channelUpstreamRatioInfo struct {
@@ -211,6 +213,7 @@ type ProfitChannelBreakdown struct {
 	HasExceptions bool          `json:"has_exceptions,omitempty"`
 	ProfitCoverage
 	CostUnits               int64    `json:"cost_units"`
+	CostSeconds             float64  `json:"cost_seconds,omitempty"`
 	FallbackUnits           int64    `json:"fallback_units"`
 	ChannelId               int      `json:"channel_id"`
 	ChannelName             string   `json:"channel_name"`
@@ -280,6 +283,7 @@ type ProfitUserChannelItem struct {
 	PlatformValue *float64 `json:"platform_value,omitempty"`
 	ProfitCoverage
 	CostUnits     int64   `json:"cost_units"`
+	CostSeconds   float64 `json:"cost_seconds,omitempty"`
 	FallbackUnits int64   `json:"fallback_units"`
 	ChannelId     int     `json:"channel_id"`
 	ChannelName   string  `json:"channel_name"`
@@ -986,30 +990,19 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 	}
 
 	// 3. Load channel metadata for cost & display mapping.
-	type channelRow struct {
-		Id                 int
-		Name               string
-		Type               int
-		Group              string
-		Models             string
-		Tag                *string
-		Status             int
-		Balance            float64
-		BalanceUpdatedTime int64
-		UsedQuota          int64
-		Setting            *string
-	}
-	var channelRows []channelRow
+	var channelRows []Channel
 	if err := DB.Model(&Channel{}).
-		Select("id", "name", "type", "group", "models", "tag", "status", "balance", "balance_updated_time", "used_quota", "setting").
+		Select("id", "name", "type", "group", "models", "tag", "status", "balance", "balance_updated_time", "used_quota", "setting", "base_url", "model_mapping").
 		Find(&channelRows).Error; err != nil {
 		return nil, err
 	}
-	channelMeta := make(map[int]channelRow, len(channelRows))
-	channelUpstreamMap := make(map[int]channelUpstreamRatioInfo, len(channelRows))
+	channelMeta := make(map[int]Channel, len(channelRows))
+	book, err := loadProfitPriceBook(costCfg, channelRows, pricingRef, currency.USDToCurrencyRate)
+	if err != nil {
+		return nil, err
+	}
 	for _, row := range channelRows {
 		channelMeta[row.Id] = row
-		channelUpstreamMap[row.Id] = parseChannelUpstreamRatio(row.Setting, row.Group)
 	}
 
 	// 3b. Previous period cash & channel consumption for period-over-period comparisons.
@@ -1095,7 +1088,6 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 	if err != nil {
 		return nil, err
 	}
-	book := newProfitPriceBook(costCfg, channelUpstreamMap, pricingRef)
 	prevQuantities, err := profitQuantities(book, prevQuotaRows, prevStartBucket, prevEndBucket)
 	if err != nil {
 		return nil, err
@@ -1107,8 +1099,8 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 	for _, row := range prevQuotaRows {
 		_, rowLocal := quotaToUSDAndLocal(row.Quota, currency)
 		rowVarCost, pending := row.upstreamCost(book, rowLocal, prevQuantities)
-		if pending {
-			prevPendingBilled += rowLocal
+		if pending.PendingRequests > 0 {
+			prevPendingBilled += pending.PendingBilled
 			prevPendingChannels[row.ChannelID] = true
 		}
 		prevBilledLocal += rowLocal
@@ -1176,7 +1168,7 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 		}
 		custom := source == ProfitCostSourceOverride
 		chCfg := costCfg.ChannelCosts[strconv.Itoa(channelID)]
-		upstreamInfo := channelUpstreamMap[channelID]
+		upstreamInfo := book.upstream[channelID]
 		entry := &ProfitChannelBreakdown{
 			ChannelId:            channelID,
 			ChannelName:          fmt.Sprintf("#%d", channelID),
@@ -1242,14 +1234,25 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 			point.BilledUSD += billedUSD
 			point.BilledLocal += billedLocal
 			point.UpstreamCost += varCost
-			if pending {
-				point.addPending(billedLocal, row.Count)
-			}
+			point.addPending(pending)
 			point.Requests += row.Count
 			point.Tokens += row.TokenUsed
 		}
 
 		chEntry := ensureChannelEntry(row.ChannelID)
+		rule, source := book.resolve(route)
+		if chEntry.Requests == 0 {
+			chEntry.CostSource = source
+			chEntry.PricingMode = rule.PricingMode
+			chEntry.UpstreamValue = rule.UpstreamValue
+			chEntry.PlatformValue = rule.PlatformValue
+		} else if chEntry.CostSource != source || (source == ProfitCostSourceOverride &&
+			(chEntry.PricingMode != rule.PricingMode || !sameCostValue(chEntry.UpstreamValue, rule.UpstreamValue) || !sameCostValue(chEntry.PlatformValue, rule.PlatformValue))) {
+			chEntry.CostSource = ProfitCostSourceMixed
+			chEntry.PricingMode = ""
+			chEntry.UpstreamValue = nil
+			chEntry.PlatformValue = nil
+		}
 		chEntry.Requests += row.Count
 		chEntry.Tokens += row.TokenUsed
 		chEntry.BilledQuota += row.Quota
@@ -1258,6 +1261,7 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 		chEntry.VariableCost += varCost
 		chEntry.VariableCostUSD += varCost / currency.USDToCurrencyRate
 		chEntry.CostUnits += quantity.units
+		chEntry.CostSeconds += quantity.seconds
 		chEntry.FallbackUnits += quantity.fallback
 
 		modelName := strings.TrimSpace(row.ModelName)
@@ -1308,11 +1312,11 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 		gEntry.BilledUSD += billedUSD
 		gEntry.BilledLocal += billedLocal
 		gEntry.EstimatedCost += varCost
-		if pending {
-			summary.addPending(billedLocal, row.Count)
-			chEntry.addPending(billedLocal, row.Count)
-			mEntry.addPending(billedLocal, row.Count)
-			gEntry.addPending(billedLocal, row.Count)
+		if pending.PendingRequests > 0 {
+			summary.addPending(pending)
+			chEntry.addPending(pending)
+			mEntry.addPending(pending)
+			gEntry.addPending(pending)
 			recordPending(chEntry, route)
 		}
 
@@ -1346,7 +1350,6 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 			} else if meta, exists := channelMeta[row.ChannelID]; exists && strings.TrimSpace(meta.Name) != "" {
 				chName = meta.Name
 			}
-			rule, source := book.resolve(route)
 			chItem = &ProfitUserChannelItem{
 				RouteModel: route.ModelName, UseGroup: route.UseGroup, PricingMode: rule.PricingMode,
 				UpstreamValue: rule.UpstreamValue, PlatformValue: rule.PlatformValue, CostSource: source,
@@ -1360,6 +1363,7 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 		chItem.EstimatedCost += varCost
 
 		chItem.CostUnits += quantity.units
+		chItem.CostSeconds += quantity.seconds
 		chItem.FallbackUnits += quantity.fallback
 		if userModelMap[row.UserID] == nil {
 			userModelMap[row.UserID] = make(map[string]*ProfitUserModelItem)
@@ -1372,11 +1376,9 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 		mItem.Requests += row.Count
 		mItem.BilledLocal += billedLocal
 		mItem.EstimatedCost += varCost
-		if pending {
-			uEntry.addPending(billedLocal, row.Count)
-			chItem.addPending(billedLocal, row.Count)
-			mItem.addPending(billedLocal, row.Count)
-		}
+		uEntry.addPending(pending)
+		chItem.addPending(pending)
+		mItem.addPending(pending)
 	}
 
 	// Include channels with configured fixed cost or custom cost even if they had zero traffic in range.
@@ -1483,10 +1485,8 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 			suggestedRatio = defaultGroupRatio
 		}
 		entry.SuggestedGroupRatio = roundRatio6(suggestedRatio)
-		if entry.PendingRequests > 0 {
+		if entry.PendingRequests > 0 && entry.PendingRequests == entry.Requests {
 			entry.CostSource = ProfitCostSourcePending
-		} else if entry.HasExceptions && entry.Requests > 0 {
-			entry.CostSource = ProfitCostSourceOverride
 		}
 		if entry.CostSource == ProfitCostSourceChannel && entry.ChannelUpstreamRatio != nil {
 			upstreamVal := *entry.ChannelUpstreamRatio
@@ -1922,7 +1922,7 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 				for _, item := range chMap {
 					// A channel can serve several groups at different cost ratios.
 					if item.BilledLocal > item.PendingBilled {
-						item.CostRatio = roundRatio6(item.EstimatedCost / item.BilledLocal)
+						item.CostRatio = roundRatio6(item.EstimatedCost / (item.BilledLocal - item.PendingBilled))
 					}
 					item.GrossProfit, item.MarginRate = userProfitMetrics(item.BilledLocal-item.PendingBilled, item.EstimatedCost)
 					item.BilledLocal = roundRatio6(item.BilledLocal)

@@ -1,10 +1,10 @@
+import { Link } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import {
   Sheet,
   SheetContent,
@@ -22,13 +22,11 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
-import { formatEditableDecimal } from '../lib/cost-calc'
 import {
   formatDateTime,
   formatMoney,
-  formatMargin,
   formatPercent,
-  marginToneClass,
+  formatUnitPrice,
 } from '../lib/format'
 import type {
   ProfitChannelBreakdown,
@@ -38,12 +36,13 @@ import type {
   ProfitUserChannelItem,
 } from '../types'
 import { ProfitHeroCards } from './profit-hero-cards'
+import { ProfitUsageCells } from './profit-usage-cells'
 
 interface ProfitUserDetailSheetProps {
   period: string
   topupPrice?: number
   channels: ProfitChannelBreakdown[]
-  onEditCost?: (channelId: number) => void
+  canEditCost?: boolean
   user: ProfitUserBreakdown | null
   onOpenChange: (open: boolean) => void
   symbol: string
@@ -57,7 +56,7 @@ function ProfitAttributionTable(props: {
   items: Attribution[]
   symbol: string
   channels?: ProfitChannelBreakdown[]
-  onEditCost?: (channelId: number) => void
+  canEditCost?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -65,27 +64,28 @@ function ProfitAttributionTable(props: {
     () => new Map(props.channels?.map((ch) => [ch.channel_id, ch])),
     [props.channels]
   )
-  const money = (amount: number, signed = false) =>
-    formatMoney(amount, props.symbol, locale, signed)
   const sourceLabel = (item: ProfitUserChannelItem) => {
-    if (item.pending_requests) return t('Supply purchase price')
     const channel = item.cost_source ? item : channels.get(item.channel_id)
+    if (channel?.cost_source === 'mixed') return t('Mixed pricing')
+    if (
+      item.cost_source === 'pending' ||
+      (item.pending_requests && item.pending_requests >= item.requests)
+    ) {
+      return props.canEditCost ? t('Supply purchase price') : t('Price pending')
+    }
+    if (channel?.cost_source === 'upstream') return t('Upstream price')
     if (channel?.pricing_mode === 'exchange_rate') {
       return `${t('Exchange rate')} · ${channel.upstream_value} / ${channel.platform_value}`
     }
     if (channel?.pricing_mode === 'free') return t('No upstream cost')
-    if (
-      channel?.pricing_mode === 'per_request' ||
-      channel?.pricing_mode === 'per_output'
-    ) {
-      const unit =
-        channel.pricing_mode === 'per_request'
-          ? t('Per request')
-          : t('Per output')
-      return `${unit} · ${formatNumber(item.cost_units ?? item.requests, locale)} × ${props.symbol}${formatEditableDecimal(channel.upstream_value)}`
-    }
-    const ratio = item.cost_ratio ?? item.estimated_cost / item.billed_local
-    if (!Number.isFinite(ratio) || !item.billed_local) return '—'
+    const unitPrice = formatUnitPrice(item, channel, props.symbol, locale, t)
+    if (unitPrice) return unitPrice
+    const covered = item.billed_local - (item.pending_billed ?? 0)
+    if (covered <= 0) return '—'
+    const ratio = item.pending_requests
+      ? item.estimated_cost / covered
+      : (item.cost_ratio ?? item.estimated_cost / covered)
+    if (!Number.isFinite(ratio)) return '—'
     const pct = `${formatPercent(ratio * 100, locale)}%`
     if (
       channel?.cost_source === 'override' ||
@@ -125,11 +125,6 @@ function ProfitAttributionTable(props: {
             const channel = 'channel_id' in item ? item : undefined
             const name =
               'model_name' in item ? item.model_name : item.channel_name
-            const profit =
-              item.gross_profit ?? item.billed_local - item.estimated_cost
-            const margin =
-              item.margin_rate ??
-              (item.billed_local > 0 ? (profit / item.billed_local) * 100 : 0)
             return (
               <TableRow
                 key={
@@ -158,38 +153,20 @@ function ProfitAttributionTable(props: {
                     {formatNumber(item.requests, locale)} {t('Requests')}
                   </div>
                 </TableCell>
-                <TableCell className='text-right'>
-                  {money(item.billed_local)}
-                </TableCell>
-                <TableCell className='text-right'>
-                  {item.pending_requests
-                    ? t('Price pending')
-                    : money(item.estimated_cost)}
-                </TableCell>
-                <TableCell className='text-right'>
-                  <span className={marginToneClass(profit)}>
-                    {item.pending_requests ? '—' : money(profit, true)}
-                  </span>
-                </TableCell>
-                <TableCell className='text-right'>
-                  <span className={marginToneClass(profit)}>
-                    {item.pending_requests
-                      ? '—'
-                      : formatMargin(item.billed_local, margin, locale)}
-                  </span>
-                </TableCell>
+                <ProfitUsageCells item={item} symbol={props.symbol} />
                 {channel && (
                   <TableCell className='text-right'>
-                    {props.onEditCost && channel.channel_id > 0 ? (
-                      <Button
-                        type='button'
-                        className='h-auto p-0'
-                        variant='link'
+                    {props.canEditCost &&
+                    channel.channel_id > 0 &&
+                    !channels.get(channel.channel_id)?.channel_deleted ? (
+                      <Link
+                        className='text-primary font-medium hover:underline'
                         title={t('Edit cost')}
-                        onClick={() => props.onEditCost?.(channel.channel_id)}
+                        to='/channels'
+                        search={{ channel_id: channel.channel_id }}
                       >
                         {sourceLabel(channel)}
-                      </Button>
+                      </Link>
                     ) : (
                       sourceLabel(channel)
                     )}
@@ -278,7 +255,7 @@ export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
                     items={user.top_channels}
                     symbol={props.symbol}
                     channels={props.channels}
-                    onEditCost={props.onEditCost}
+                    canEditCost={props.canEditCost}
                   />
                   <p className='text-muted-foreground text-xs leading-relaxed'>
                     {t(
@@ -288,6 +265,7 @@ export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
                   {user.top_channels.some(
                     (item) =>
                       !item.pending_requests &&
+                      item.cost_source !== 'pending' &&
                       item.billed_local > 0 &&
                       (item.cost_ratio ??
                         item.estimated_cost / item.billed_local) >= 1

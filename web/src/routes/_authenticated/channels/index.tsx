@@ -24,6 +24,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 const channelsSearchSchema = z.object({
+  channel_id: z.number().int().positive().optional().catch(undefined),
   page: z.number().optional().catch(1),
   pageSize: z.number().optional().catch(undefined),
   filter: z.string().optional().catch(''),
@@ -44,5 +45,10 @@ export const Route = createFileRoute('/_authenticated/channels/')({
     }
   },
   validateSearch: channelsSearchSchema,
-  component: Channels,
+  component: ChannelsPage,
 })
+
+function ChannelsPage() {
+  const { channel_id } = Route.useSearch()
+  return <Channels initialChannelId={channel_id} />
+}

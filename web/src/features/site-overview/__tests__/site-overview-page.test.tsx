@@ -1,9 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
+import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import zhCN from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -44,8 +47,8 @@ vi.mock('@tanstack/react-router', () => ({
 
 const MOCK_REPORT: SiteOverviewResponse = {
   meta: {
-    range: '7d',
-    bucket_unit: 'day',
+    range: '24h',
+    bucket_unit: 'hour',
     start_time: 1700000000,
     end_time: 1700604800,
     prev_start_time: 1699395200,
@@ -382,31 +385,33 @@ describe('SiteOverview page', () => {
     expect(await screen.findByText('Site Overview')).toBeVisible()
     expect(await screen.findByText('98.80%')).toBeVisible()
     expect(screen.getByText('¥1,250.00')).toBeVisible()
-    const revenueDelta = screen.getByText('+¥250.00')
-    const requestsDelta = screen.getByText('+2.5K')
-    const rateDelta = screen.getByText('-0.3%')
-    const activeUsersDelta = screen.getByText('+18')
-    expect(revenueDelta).toBeVisible()
-    expect(requestsDelta).toBeVisible()
-    expect(rateDelta).toBeVisible()
-    expect(activeUsersDelta).toBeVisible()
-    for (const el of [
-      revenueDelta,
-      requestsDelta,
-      rateDelta,
-      activeUsersDelta,
-    ]) {
-      expect(el).toHaveClass('font-mono', 'text-base', 'sm:text-2xl')
-      expect(el).not.toHaveClass('rounded-md', 'px-1.5', 'py-0.5', 'text-xs')
+    expect(screen.getByText('Total Tokens')).toBeVisible()
+    expect(screen.getByText('8.4M')).toHaveClass('sm:text-2xl')
+    expect(screen.getByText('Billed ¥700.00 · 12,450 requests')).toHaveClass(
+      'sm:text-xs'
+    )
+    expect(screen.getByText('Total users')).toBeVisible()
+    expect(screen.getByText('420')).toHaveClass('sm:text-2xl')
+    for (const value of ['+¥250.00', '+1.4M', '-0.3%', '+28']) {
+      const change = screen.getByText(value)
+      expect(change).toHaveClass(
+        'font-mono',
+        'font-semibold',
+        'text-base',
+        'sm:text-2xl'
+      )
+      expect(change).not.toHaveClass('text-xs')
+      expect(change).toHaveClass(
+        value.startsWith('+') ? 'text-emerald-500' : 'text-amber-600'
+      )
     }
-    expect(revenueDelta).toHaveClass('text-emerald-600')
-    expect(requestsDelta).toHaveClass('text-emerald-600')
-    expect(rateDelta).toHaveClass('text-amber-600')
-    expect(activeUsersDelta).toHaveClass('text-emerald-600')
-    expect(screen.queryByText('+25%')).not.toBeInTheDocument()
-    expect(screen.queryByText('+24.5%')).not.toBeInTheDocument()
-    expect(screen.queryByText('+15.3%')).not.toBeInTheDocument()
-    expect(screen.queryByText('-0.3 pp')).not.toBeInTheDocument()
+    expect(screen.getByText('136 active · Net change +25')).toHaveClass(
+      'sm:text-xs'
+    )
+    expect(screen.queryByText('Prev ¥1,000.00')).not.toBeInTheDocument()
+    expect(screen.queryByText('+2.5K')).not.toBeInTheDocument()
+    expect(screen.queryByText('-0.3pp')).not.toBeInTheDocument()
+    expect(screen.queryByText('+18')).not.toBeInTheDocument()
     expect(screen.queryByText('Estimated Profit')).not.toBeInTheDocument()
     expect(screen.queryByText('Revenue & Profit')).not.toBeInTheDocument()
     expect(
@@ -515,53 +520,159 @@ describe('SiteOverview page', () => {
     expect(getSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('shows numeric deltas even when previous baseline is zero and omits unchanged deltas', async () => {
-    const edgeReport: SiteOverviewResponse = {
+  it('explains a zero revenue baseline on hover and the availability difference in percentage points by keyboard', async () => {
+    const user = userEvent.setup()
+    const report: SiteOverviewResponse = {
       ...MOCK_REPORT,
       finance: {
         ...MOCK_REPORT.finance,
-        cash_revenue: 5,
+        cash_revenue: 10,
         prev_cash_revenue: 0,
         cash_revenue_change_pct: null,
       },
-      usage: {
-        ...MOCK_REPORT.usage,
-        total_requests: 96,
-        prev_requests: 760,
-        requests_change_pct: -87.4,
-      },
       performance: {
         ...MOCK_REPORT.performance,
-        success_rate: 97.42,
-        success_rate_delta: -1.99,
-        has_data: true,
-      },
-      users: {
-        ...MOCK_REPORT.users,
-        active_users: 2,
-        prev_active_users: 2,
-        active_users_change_pct: 0,
+        success_rate: 93,
+        prev_success_rate: 62,
+        success_rate_delta: 31,
       },
     }
 
     vi.spyOn(api, 'get').mockResolvedValue({
-      data: {
-        success: true,
-        message: '',
-        data: edgeReport,
-      },
+      data: { success: true, data: report },
     })
 
     renderWithQuery(<SiteOverview />)
 
-    expect(await screen.findByText('¥5.00')).toBeVisible()
-    const revenueDelta = screen.getByText('+¥5.00')
-    const requestsDelta = screen.getByText('-664')
-    const rateDelta = screen.getByText('-1.99%')
-    expect(revenueDelta).toHaveClass('text-emerald-600')
-    expect(requestsDelta).toHaveClass('text-amber-600')
-    expect(rateDelta).toHaveClass('text-amber-600')
-    expect(screen.queryByText('-87.4%')).not.toBeInTheDocument()
-    expect(screen.queryByText('0%')).not.toBeInTheDocument()
+    expect(await screen.findByText('¥10.00')).toBeVisible()
+    const revenue = screen.getByRole('button', { name: /\+¥10\.00/ })
+    expect(revenue).toHaveTextContent('+¥10.00')
+    await user.hover(revenue)
+    expect(await screen.findByText('Prev ¥0.00')).toBeVisible()
+    await user.unhover(revenue)
+    expect(screen.getByText('93.00%')).toHaveClass('text-emerald-500')
+    const rate = screen.getByRole('button', { name: /\+31%/ })
+    expect(rate).toHaveTextContent('+31%')
+    expect(rate).toHaveClass('text-emerald-500')
+    rate.focus()
+    await user.keyboard('{Enter}')
+    expect(rate).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByText(/Prev 62\.00%/)).toHaveTextContent(
+      '+31 percentage points'
+    )
+    await user.keyboard('{Escape}')
+    expect(rate).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('+31pp')).not.toBeInTheDocument()
   })
+
+  it('updates registrations and activity for the selected range independently of the current user total', async () => {
+    const user = userEvent.setup()
+    const week: SiteOverviewResponse = {
+      ...MOCK_REPORT,
+      meta: { ...MOCK_REPORT.meta, range: '7d', bucket_unit: 'day' },
+      users: {
+        ...MOCK_REPORT.users,
+        new_users: 40,
+        deleted_users: 42,
+        net_user_change: -2,
+        active_users: 212,
+      },
+    }
+    vi.spyOn(api, 'get')
+      .mockResolvedValueOnce({ data: { success: true, data: MOCK_REPORT } })
+      .mockResolvedValueOnce({ data: { success: true, data: week } })
+
+    renderWithQuery(<SiteOverview />)
+    expect(await screen.findByText('+28')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '7d' }))
+    const added = await screen.findByRole('button', { name: /New in period/ })
+    expect(added).toHaveTextContent('+40')
+    expect(screen.getByText('420')).toBeVisible()
+    expect(screen.getByText('212 active · Net change -2')).toBeVisible()
+    await user.click(added)
+    expect(await screen.findByText('New in period')).toBeVisible()
+  })
+
+  it('keeps English token units when switching languages and localizes the supporting figures', async () => {
+    const locale = createInstance()
+    await locale.init({ lng: 'en', resources: { zhCN }, fallbackLng: false })
+    const report = {
+      ...MOCK_REPORT,
+      usage: {
+        ...MOCK_REPORT.usage,
+        total_tokens: 1_200_000_000,
+        prev_tokens: 1_200_012_500,
+      },
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: report },
+    })
+    renderWithQuery(
+      <I18nextProvider i18n={locale}>
+        <SiteOverview />
+      </I18nextProvider>
+    )
+    await screen.findByText('gpt-4o')
+    for (const language of [
+      'en',
+      'zhCN',
+      'zhTW',
+      'fr',
+      'ru',
+      'ja',
+      'vi',
+      'bad_locale!',
+    ]) {
+      await act(async () => {
+        await locale.changeLanguage(language)
+      })
+      expect(screen.getByText('1.2B')).toBeVisible()
+      expect(screen.getByText('-12.5K')).toHaveClass('text-amber-600')
+      expect(screen.getByText('5.2M')).toBeVisible()
+      if (language === 'zhCN') {
+        expect(screen.getByText('-12.5K')).toHaveAccessibleName(
+          /上期 1,200,012,500/
+        )
+        expect(screen.getByText('计费消耗 ¥700.00 · 请求 12,450')).toBeVisible()
+        expect(screen.getByText('+28')).toHaveAccessibleName(/周期内新增/)
+        expect(screen.getByText('活跃用户 136 · 净变动 +25')).toBeVisible()
+      }
+    }
+  })
+
+  it.each([
+    { has_data: true, prev_success_rate: null },
+    { has_data: false, prev_success_rate: 92 },
+  ])(
+    'omits availability comparisons without samples on both sides ($has_data, $prev_success_rate)',
+    async (performance) => {
+      const report = {
+        ...MOCK_REPORT,
+        finance: { ...MOCK_REPORT.finance, prev_cash_revenue: 1250 },
+        performance: {
+          ...MOCK_REPORT.performance,
+          ...performance,
+          success_rate_delta: null,
+        },
+        usage: { ...MOCK_REPORT.usage, total_tokens: 0, prev_tokens: 0 },
+        users: { ...MOCK_REPORT.users, new_users: 0, net_user_change: -3 },
+        trend: [],
+      }
+      vi.spyOn(api, 'get').mockResolvedValue({
+        data: { success: true, data: report },
+      })
+
+      renderWithQuery(<SiteOverview />)
+      await screen.findByText('gpt-4o')
+      expect(screen.queryByText(/^[+-][\d.]+%$/)).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: /Prev / })
+      ).not.toBeInTheDocument()
+      if (!performance.has_data) {
+        expect(screen.getByText('No samples in this period')).toBeVisible()
+      }
+      expect(screen.getByText('+0')).toHaveAccessibleName(/New in period/)
+      expect(screen.getByText('0')).toHaveClass('sm:text-2xl')
+    }
+  )
 })

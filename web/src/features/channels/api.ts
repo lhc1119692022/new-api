@@ -50,6 +50,7 @@ import type {
   SearchChannelsParams,
   SearchChannelsResponse,
   TagOperationParams,
+  UpstreamModelPrice,
 } from './types'
 
 const channelActionConfig = (
@@ -755,6 +756,8 @@ export interface FetchChannelUpstreamRatiosResponse {
     supported: boolean
     source?: string
     groups: UpstreamGroupRatioOption[]
+    model_prices?: Record<string, UpstreamModelPrice>
+    unsupported_models?: string[]
   }
 }
 
@@ -763,6 +766,11 @@ export async function fetchChannelUpstreamRatios(data: {
   type: number
   base_url?: string
   proxy?: string
+  include_model_prices?: boolean
+  models?: string[]
+  model_mapping?: Record<string, string>
+  upstream_group_name?: string
+  upstream_group_ratio?: number
 }): Promise<FetchChannelUpstreamRatiosResponse> {
   const res = await api.post(
     '/api/channel/fetch_upstream_ratios',

@@ -18,7 +18,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
+import { formatUsageCount } from '@/features/dashboard/components/overview/use-overview-report'
 import { StatCard } from '@/features/dashboard/components/ui/stat-card'
 import {
   formatLatency,
@@ -26,21 +32,14 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber } from '@/lib/format'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { getSiteOverview } from './api'
 import { SiteOverviewCharts } from './components/site-overview-charts'
 import { SiteOverviewHealthRow } from './components/site-overview-health-row'
 import { SiteOverviewTables } from './components/site-overview-tables'
-import {
-  formatOverviewMoney,
-  formatOverviewMoneyDelta,
-  formatRateDeltaPercent,
-  formatSignedCompactNumber,
-  formatSignedInt,
-  formatSignedIntDelta,
-} from './lib/format'
+import { formatOverviewMoney, formatSignedNumber } from './lib/format'
 import type { SiteOverviewRange } from './types'
 
 const RANGE_OPTIONS: { value: SiteOverviewRange; labelKey: string }[] = [
@@ -50,21 +49,35 @@ const RANGE_OPTIONS: { value: SiteOverviewRange; labelKey: string }[] = [
   { value: '90d', labelKey: '90d' },
 ]
 
-const INLINE_DELTA_VALUE_CLASS =
-  'font-mono text-base font-semibold tracking-tight tabular-nums sm:text-2xl'
-
-function inlineDeltaTextClass(
-  delta: number | null | undefined,
-  invert = false
-): string {
-  if (delta == null || !Number.isFinite(delta) || delta === 0) {
-    return 'text-muted-foreground'
-  }
-  const favorable = invert ? delta < 0 : delta > 0
-  if (favorable) {
-    return 'text-emerald-600 dark:text-emerald-400'
-  }
-  return 'text-amber-600 dark:text-amber-400'
+function OverviewChange(props: {
+  delta: number
+  value: string
+  detail: string
+}) {
+  const label = `${props.value} · ${props.detail}`
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        aria-label={label}
+        className={cn(
+          'focus-visible:ring-ring max-w-full cursor-help font-mono text-base font-semibold tracking-tight wrap-anywhere tabular-nums focus-visible:ring-2 sm:text-2xl',
+          props.delta > 0 && 'text-emerald-500',
+          props.delta < 0 && 'text-amber-600 dark:text-amber-400',
+          props.delta === 0 && 'text-muted-foreground'
+        )}
+      >
+        {props.value}
+      </PopoverTrigger>
+      <PopoverContent
+        side='top'
+        aria-label={label}
+        className='w-auto max-w-xs tabular-nums'
+      >
+        {props.detail}
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 export function SiteOverview() {
@@ -100,40 +113,35 @@ export function SiteOverview() {
   const effectiveExcludeAdmins =
     excludeAdminsOverride ?? meta?.exclude_admin_users ?? true
 
-  const requestsSparkline = useMemo(
-    () => (report?.trend ?? []).map((item) => item.requests),
+  const tokensSparkline = useMemo(
+    () => (report?.trend ?? []).map((item) => item.tokens),
     [report?.trend]
   )
   const revenueSparkline = useMemo(
     () => (report?.trend ?? []).map((item) => item.cash_revenue),
     [report?.trend]
   )
-  const latencySparkline = useMemo(
-    () => (report?.trend ?? []).map((item) => item.avg_latency_ms),
+  const successRateSparkline = useMemo(
+    () =>
+      (report?.trend ?? [])
+        .filter((item) => item.perf_requests > 0)
+        .map((item) => item.success_rate),
     [report?.trend]
   )
-  const activeUsersSparkline = useMemo(
-    () => (report?.trend ?? []).map((item) => item.active_users),
+  const totalUsersSparkline = useMemo(
+    () => (report?.trend ?? []).map((item) => item.cumulative_users),
     [report?.trend]
   )
 
   const revenueDelta = finance
     ? finance.cash_revenue - finance.prev_cash_revenue
-    : null
-  const reqDelta = usage ? usage.total_requests - usage.prev_requests : null
-  const rateDelta = perf?.has_data ? (perf.success_rate_delta ?? null) : null
-  const activeDelta = users
-    ? users.active_users - users.prev_active_users
-    : null
-
-  const revenueDeltaText = formatOverviewMoneyDelta(
-    revenueDelta,
-    symbol,
-    locale
-  )
-  const reqDeltaText = formatSignedCompactNumber(reqDelta, locale)
-  const rateDeltaText = formatRateDeltaPercent(rateDelta, locale)
-  const activeDeltaText = formatSignedIntDelta(activeDelta, locale)
+    : 0
+  const tokenDelta = usage ? usage.total_tokens - usage.prev_tokens : 0
+  const rateDelta =
+    perf?.has_data && perf.prev_success_rate != null
+      ? perf.success_rate - perf.prev_success_rate
+      : 0
+  const rateDeltaText = formatSignedNumber(rateDelta, locale)
 
   const adminBadgeText = meta?.exclude_admin_users
     ? t('Admins excluded ({{count}})', { count: meta.excluded_admin_count })
@@ -153,11 +161,11 @@ export function SiteOverview() {
     : t('Completed wallet top-ups and direct subscriptions')
 
   const usageDescription = usage
-    ? t('Billed {{billed}} · {{tokens}} tokens', {
+    ? t('Billed {{billed}} · {{requests}} requests', {
         billed: formatOverviewMoney(usage.billed_local, symbol, locale),
-        tokens: formatCompactNumber(usage.total_tokens, locale),
+        requests: formatNumber(usage.total_requests, locale),
       })
-    : t('Site-wide gateway requests')
+    : ''
 
   const perfDescription = perf?.has_data
     ? t('Avg {{latency}} · {{failed}} failed', {
@@ -167,13 +175,11 @@ export function SiteOverview() {
     : t('No samples in this period')
 
   const usersDescription = users
-    ? t('Total {{total}} ({{net}}) · DAU {{dau}} / MAU {{mau}}', {
-        total: formatNumber(users.total_users, locale),
-        net: formatSignedInt(users.net_user_change, locale),
-        dau: formatNumber(users.dau, locale),
-        mau: formatNumber(users.mau, locale),
+    ? t('{{active}} active · Net change {{net}}', {
+        active: formatNumber(users.active_users, locale),
+        net: formatSignedNumber(users.net_user_change, locale),
       })
-    : t('Users with API usage in period')
+    : ''
 
   return (
     <SectionPageLayout>
@@ -309,7 +315,7 @@ export function SiteOverview() {
               </Alert>
             )}
 
-            <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+            <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 xl:max-[86rem]:[&_.font-mono]:text-xl'>
               <StatCard
                 title={t('Cash Revenue')}
                 value={
@@ -318,15 +324,25 @@ export function SiteOverview() {
                     : '—'
                 }
                 valueAddon={
-                  revenueDeltaText && (
-                    <span
-                      className={cn(
-                        INLINE_DELTA_VALUE_CLASS,
-                        inlineDeltaTextClass(revenueDelta)
+                  finance &&
+                  Number.isFinite(revenueDelta) &&
+                  Math.abs(revenueDelta) >= 0.005 && (
+                    <OverviewChange
+                      delta={revenueDelta}
+                      value={formatOverviewMoney(
+                        revenueDelta,
+                        symbol,
+                        locale,
+                        true
                       )}
-                    >
-                      {revenueDeltaText}
-                    </span>
+                      detail={t('Prev {{amount}}', {
+                        amount: formatOverviewMoney(
+                          finance.prev_cash_revenue,
+                          symbol,
+                          locale
+                        ),
+                      })}
+                    />
                   )
                 }
                 description={revenueDescription}
@@ -348,28 +364,25 @@ export function SiteOverview() {
                 }
               />
               <StatCard
-                title={t('Requests & Consumption')}
-                value={
-                  usage
-                    ? formatCompactNumber(usage.total_requests, locale)
-                    : '—'
-                }
+                title={t('Total Tokens')}
+                value={usage ? formatUsageCount(usage.total_tokens) : '—'}
                 valueAddon={
-                  reqDeltaText && (
-                    <span
-                      className={cn(
-                        INLINE_DELTA_VALUE_CLASS,
-                        inlineDeltaTextClass(reqDelta)
-                      )}
-                    >
-                      {reqDeltaText}
-                    </span>
+                  usage &&
+                  Number.isFinite(tokenDelta) &&
+                  tokenDelta !== 0 && (
+                    <OverviewChange
+                      delta={tokenDelta}
+                      value={`${tokenDelta > 0 ? '+' : ''}${formatUsageCount(tokenDelta)}`}
+                      detail={t('Prev {{amount}}', {
+                        amount: formatNumber(usage.prev_tokens, locale),
+                      })}
+                    />
                   )
                 }
                 description={usageDescription}
                 icon={Activity}
                 tone='accent-3'
-                sparkline={requestsSparkline}
+                sparkline={tokensSparkline}
                 sparklineVariant='bars'
                 loading={overviewQuery.isLoading}
               />
@@ -384,43 +397,42 @@ export function SiteOverview() {
                     : undefined
                 }
                 valueAddon={
-                  rateDeltaText && (
-                    <span
-                      className={cn(
-                        INLINE_DELTA_VALUE_CLASS,
-                        inlineDeltaTextClass(rateDelta)
-                      )}
-                    >
-                      {rateDeltaText}
-                    </span>
+                  perf?.has_data &&
+                  perf.prev_success_rate != null &&
+                  Number.isFinite(rateDelta) &&
+                  Math.abs(rateDelta) >= 0.005 && (
+                    <OverviewChange
+                      delta={rateDelta}
+                      value={`${rateDeltaText}%`}
+                      detail={`${t('Prev {{amount}}', {
+                        amount: formatUptimePct(perf.prev_success_rate),
+                      })} · ${t('{{delta}} percentage points', { delta: rateDeltaText })}`}
+                    />
                   )
                 }
                 description={perfDescription}
                 icon={Gauge}
                 tone='accent-2'
-                sparkline={latencySparkline}
+                sparkline={perf?.has_data ? successRateSparkline : undefined}
                 sparklineVariant='line'
                 loading={overviewQuery.isLoading}
               />
               <StatCard
-                title={t('Active Users')}
-                value={users ? formatNumber(users.active_users, locale) : '—'}
+                title={t('Total users')}
+                value={users ? formatNumber(users.total_users, locale) : '—'}
                 valueAddon={
-                  activeDeltaText && (
-                    <span
-                      className={cn(
-                        INLINE_DELTA_VALUE_CLASS,
-                        inlineDeltaTextClass(activeDelta)
-                      )}
-                    >
-                      {activeDeltaText}
-                    </span>
+                  users && (
+                    <OverviewChange
+                      delta={users.new_users}
+                      value={`+${formatNumber(users.new_users, locale)}`}
+                      detail={t('New in period')}
+                    />
                   )
                 }
                 description={usersDescription}
                 icon={Users}
                 tone='accent-3'
-                sparkline={activeUsersSparkline}
+                sparkline={totalUsersSparkline}
                 sparklineVariant='line'
                 loading={overviewQuery.isLoading}
                 action={

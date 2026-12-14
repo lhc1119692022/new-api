@@ -1,5 +1,7 @@
 /// <reference types="vitest/jsdom" />
 
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -10,8 +12,10 @@ import {
 } from '@tanstack/react-router'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { expect, test, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PublicHeader } from '../public-header'
@@ -68,7 +72,7 @@ async function renderHeader(
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
-  await screen.findByRole('button', { name: /Open menu|打开导航菜单/ })
+  await screen.findByRole('button', { name: i18next.t('Open menu') })
   return router
 }
 
@@ -141,6 +145,70 @@ test('publishing a studio destination enables only that item and rejects unsafe 
   expect(
     menu.getByRole('button', { name: /Workbench.*Under construction/ })
   ).toBeDisabled()
+})
+
+test('when both tools are available, AI Studio lists Workbench before Canvas', async () => {
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '/workbench/' })
+  await user.click(screen.getByRole('button', { name: 'AI Studio' }))
+  const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
+  const links = menu.getAllByRole('link')
+  expect(links).toHaveLength(4)
+  expect(links[0]).toHaveAccessibleName(/^AI Creation Center/)
+  expect(links[1]).toHaveAccessibleName(/^Workbench/)
+  expect(links[2]).toHaveAccessibleName(/^Canvas/)
+  expect(links[3]).toHaveAccessibleName(/^All creative models/)
+})
+
+test('Chinese AI Studio descriptions distinguish the four creation paths in 8–15 characters', async ({
+  onTestFinished,
+}) => {
+  const language = i18next.language
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation)
+  onTestFinished(async () => {
+    await i18next.changeLanguage(language)
+    i18next.removeResourceBundle('zhCN', 'translation')
+  })
+  await i18next.changeLanguage('zhCN')
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '/workbench/' })
+  await user.click(screen.getByRole('button', { name: 'AI创作' }))
+  const menu = within(screen.getByRole('group', { name: 'AI创作菜单' }))
+  const links = menu.getAllByRole('link')
+  const descriptions = [
+    /场景.*预设/,
+    /对话.*电商.*短漫剧/,
+    /素材.*模型.*流程/,
+    /模型.*从零/,
+  ]
+  descriptions.forEach((pattern, index) => {
+    const text = within(links[index]).getByText(pattern).textContent
+    expect(text).toMatch(/^.{8,15}$/u)
+  })
+})
+
+test('AI Studio centers icons beside single-line descriptions for available and disabled items', async ({
+  onTestFinished,
+}) => {
+  const stylesheet = document.createElement('style')
+  stylesheet.textContent = readFileSync(
+    'src/styles/elevenlabs-spec.css',
+    'utf8'
+  )
+  document.head.appendChild(stylesheet)
+  onTestFinished(() => stylesheet.remove())
+
+  const user = userEvent.setup()
+  await renderHeader({})
+  await user.click(screen.getByRole('button', { name: 'AI Studio' }))
+  const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
+  const items = [...menu.getAllByRole('link'), ...menu.getAllByRole('button')]
+  for (const item of items) {
+    expect(item).toHaveStyle({ display: 'flex', 'align-items': 'center' })
+    expect(item.querySelector('.dropdown-desc')).toHaveStyle({
+      'white-space': 'nowrap',
+    })
+  }
 })
 
 test('a same-origin standalone canvas subpath opens directly without routing through new-api SPA auth', async () => {

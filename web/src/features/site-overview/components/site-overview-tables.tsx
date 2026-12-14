@@ -24,6 +24,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { formatUsageCount } from '@/features/dashboard/components/overview/use-overview-report'
 import {
   formatCacheHitRate,
   formatLatency,
@@ -33,7 +34,7 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber } from '@/lib/format'
+import { formatNumber } from '@/lib/format'
 
 import {
   formatOneDecimal,
@@ -217,7 +218,7 @@ export function SiteOverviewTables(props: SiteOverviewTablesProps) {
                           {formatOneDecimal(item.share_pct, locale)}%
                         </TableCell>
                         <TableCell className='text-right tabular-nums'>
-                          {formatCompactNumber(item.tokens, locale)}
+                          {formatUsageCount(item.tokens)}
                         </TableCell>
                         <TableCell className='text-right'>
                           <SuccessRateCell rate={item.success_rate} />
@@ -379,7 +380,7 @@ export function SiteOverviewTables(props: SiteOverviewTablesProps) {
                           )}
                         </TableCell>
                         <TableCell className='text-right tabular-nums'>
-                          {formatCompactNumber(item.tokens, locale)}
+                          {formatUsageCount(item.tokens)}
                         </TableCell>
                         <TableCell className='text-right'>
                           <SuccessRateCell rate={item.success_rate} />
@@ -484,7 +485,7 @@ export function SiteOverviewTables(props: SiteOverviewTablesProps) {
                           )}
                         </TableCell>
                         <TableCell className='text-right tabular-nums'>
-                          {formatCompactNumber(item.tokens, locale)}
+                          {formatUsageCount(item.tokens)}
                         </TableCell>
                         <TableCell className='text-right tabular-nums'>
                           {formatOverviewMoney(

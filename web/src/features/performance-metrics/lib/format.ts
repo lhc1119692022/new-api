@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { MINT_GREEN } from '@/lib/colors'
+
 export function formatThroughput(tps: number): string {
   if (!Number.isFinite(tps) || tps <= 0) return '—'
   if (tps >= 1_000) return `${(tps / 1_000).toFixed(1)}K t/s`
@@ -102,8 +104,8 @@ export function shouldAllowCriticalSuccessRate(
 }
 
 const SUCCESS_RATE_TEXT_CLASS: Record<SuccessRateLevel, string> = {
-  excellent: 'text-emerald-600 dark:text-emerald-400',
-  good: 'text-emerald-500 dark:text-emerald-300',
+  excellent: 'text-emerald-500',
+  good: 'text-emerald-500',
   warning: 'text-amber-600 dark:text-amber-400',
   critical: 'text-red-600 dark:text-red-400',
   unknown: 'text-muted-foreground',
@@ -119,8 +121,8 @@ const SUCCESS_RATE_DOT_CLASS: Record<SuccessRateLevel, string> = {
 
 // Hex colors for non-CSS contexts (e.g. chart libraries that need raw values).
 const SUCCESS_RATE_HEX_COLOR: Record<SuccessRateLevel, string> = {
-  excellent: '#10b981', // emerald-500 (full green)
-  good: '#6ee7b7', // emerald-300 (light green)
+  excellent: MINT_GREEN,
+  good: MINT_GREEN,
   warning: '#f59e0b', // amber-500
   critical: '#ef4444', // red-500
   unknown: '#9ca3af', // gray-400

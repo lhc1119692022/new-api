@@ -598,7 +598,7 @@
 }
 
 .key-status-tag.is-enabled .key-status-dot {
-  background: #10b981;
+  background: var(--mint-green);
 }
 
 :is(.dark, html[data-theme='dark']) .key-status-tag.is-enabled {

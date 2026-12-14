@@ -1,5 +1,6 @@
 import { formatChannelRatio } from '@/features/channels/lib/channel-ratio'
 import type { FlowQuotaDataItem } from '@/features/dashboard/types'
+import { MINT_GREEN } from '@/lib/colors'
 import { formatNumber } from '@/lib/format'
 
 import type {
@@ -308,7 +309,7 @@ const DEFAULT_LABEL_COLOR = '#475569'
 // High-luminance cool/fresh screen palettes strictly partitioned away from
 // warm traffic-light warning amber and danger crimson so alerts pop immediately.
 export const UPSTREAM_FLOW_LIGHT_PALETTE = [
-  '#00CFA1', // luminous emerald mint
+  MINT_GREEN,
   '#2490FF', // electric azure
   '#8B5CF6', // luminous neon violet
   '#00BCEB', // glacier cyan
@@ -319,7 +320,7 @@ export const UPSTREAM_FLOW_LIGHT_PALETTE = [
 ] as const
 
 export const UPSTREAM_FLOW_DARK_PALETTE = [
-  '#2CE8BE',
+  MINT_GREEN,
   '#57B2FF',
   '#A78BFA',
   '#36DCFF',

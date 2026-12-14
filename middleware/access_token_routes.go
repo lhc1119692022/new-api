@@ -185,6 +185,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/media_relay/usage/:user_id/reset":          accessTokenScopeRule("option:write"),
 	"GET /api/option/profit_analytics":                           accessTokenScopeRule("option:read"),
 	"PUT /api/option/profit_analytics":                           accessTokenScopeRule("option:write"),
+	"POST /api/option/profit_analytics/sync_prices":              accessTokenScopeRule("option:write"),
 	"GET /api/option/upstream_balance":                           accessTokenScopeRule("option:read"),
 	"PUT /api/option/upstream_balance":                           accessTokenScopeRule("option:write"),
 	"POST /api/option/upstream_balance/test_email":               accessTokenScopeRule("option:write"),

@@ -129,8 +129,13 @@ For commercial licensing, please contact support@quantumnous.com
   --accent-foreground: oklch(0.145 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.985 0 0);
-  --success: oklch(0.596 0.145 163.225);
-  --success-foreground: oklch(0.985 0 0);
+  /* Share the gateway accent across existing light and dark emerald utilities. */
+  --mint-green: #00bc7d;
+  --color-emerald-400: var(--mint-green);
+  --color-emerald-500: var(--mint-green);
+  --color-emerald-600: var(--mint-green);
+  --success: var(--mint-green);
+  --success-foreground: oklch(0.145 0 0);
   --warning: oklch(0.681 0.162 75.834);
   --warning-foreground: oklch(0.145 0 0);
   --info: #386471;
@@ -147,7 +152,7 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-5: #7d604a;
   --chart-series-1: #ff4b12;
   --chart-series-2: #8d4bff;
-  --chart-series-3: #009f79;
+  --chart-series-3: var(--mint-green);
   --chart-series-4: #ff337d;
   --chart-series-5: #0789fc;
   --sidebar: color-mix(in oklch, var(--foreground) 0.5%, var(--background));
@@ -211,8 +216,6 @@ For commercial licensing, please contact support@quantumnous.com
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.985 0 0);
-  --success: oklch(0.696 0.17 162.48);
-  --success-foreground: oklch(0.145 0 0);
   --warning: oklch(0.769 0.188 70.08);
   --warning-foreground: oklch(0.145 0 0);
   --info: #8fbebf;
