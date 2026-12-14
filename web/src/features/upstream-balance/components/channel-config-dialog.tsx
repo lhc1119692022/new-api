@@ -23,6 +23,7 @@ interface ChannelConfigDialogProps {
   channel: UpstreamBalanceChannelView | null
   siteName: string
   siteKey?: string
+  officialProvider?: string
   onConfigureSiteBalance?: () => void
   isSaving: boolean
   onSave: (
@@ -45,14 +46,20 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
   useEffect(() => {
     if (!props.open || !props.channel) return
     const cfg = props.channel.config
-    setProviderOverride(cfg.provider_override || '')
+    const override = cfg.provider_override || ''
+    setProviderOverride(
+      props.officialProvider &&
+        (override === 'new_api' || override === 'sub2api')
+        ? ''
+        : override
+    )
     setManualBalanceCNY(formatEditableNumber(cfg.manual_balance_cny))
     setReferenceTotalCNY(formatEditableNumber(cfg.reference_total_cny))
     setAlertEnabled(cfg.alert_enabled ?? true)
     setMinBalanceCNY(formatEditableNumber(cfg.min_balance_cny))
     setMinPercent(formatEditableNumber(cfg.min_percent))
     setNote(cfg.note || '')
-  }, [props.open, props.channel])
+  }, [props.open, props.channel, props.officialProvider])
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -115,7 +122,9 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
               <span className='text-muted-foreground'>
                 {t('Upstream source')}:{' '}
               </span>
-              <span className='font-mono font-medium'>{props.siteKey}</span>
+              <span className='font-mono font-medium'>
+                {props.officialProvider || props.siteKey}
+              </span>
             </div>
             <Button
               type='button'
@@ -134,17 +143,26 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
             <NativeSelect
               id='ub-ch-provider'
               value={providerOverride}
-              onChange={(event) =>
-                setProviderOverride(
-                  event.target.value as UpstreamChannelProviderOverride
-                )
-              }
+              onChange={(event) => {
+                const next = event.target
+                  .value as UpstreamChannelProviderOverride
+                setProviderOverride(next)
+                if (next !== 'manual') setManualBalanceCNY('')
+              }}
             >
               <NativeSelectOption value=''>
                 {t('Inherit from site')}
               </NativeSelectOption>
-              <NativeSelectOption value='new_api'>New API</NativeSelectOption>
-              <NativeSelectOption value='sub2api'>Sub2API</NativeSelectOption>
+              {!props.officialProvider ? (
+                <>
+                  <NativeSelectOption value='new_api'>
+                    New API
+                  </NativeSelectOption>
+                  <NativeSelectOption value='sub2api'>
+                    Sub2API
+                  </NativeSelectOption>
+                </>
+              ) : null}
               <NativeSelectOption value='manual'>
                 {t('Manual balance')}
               </NativeSelectOption>
@@ -196,7 +214,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
               step='any'
               required={providerOverride === 'manual'}
               placeholder={
-                providerOverride === 'manual'
+                providerOverride === 'manual' || props.officialProvider
                   ? t('e.g. 100.00')
                   : t('Leave blank to follow site or auto query')
               }

@@ -269,7 +269,9 @@ function SiteChannelItem(props: SiteChannelItemProps) {
         </div>
       ) : null}
 
-      {!chSnap.has_independent_limit && chSnap.follows_site_balance ? (
+      {!chSnap.has_independent_limit &&
+      chSnap.follows_site_balance &&
+      !props.site.official_provider ? (
         <p className='text-muted-foreground text-xs'>
           {t('Unlimited API key — spends directly from site account balance.')}
         </p>
@@ -318,8 +320,10 @@ export function SiteCard(props: SiteCardProps) {
   const { t } = useTranslation()
   const site = props.site
   const snap = site.snapshot
+  const isOfficial = Boolean(site.official_provider)
   const [expanded, setExpanded] = useState(
-    () => site.limited_channel_count > 0 || site.low_channel_count > 0
+    () =>
+      isOfficial || site.limited_channel_count > 0 || site.low_channel_count > 0
   )
 
   const isThisSiteRefreshing =
@@ -364,11 +368,12 @@ export function SiteCard(props: SiteCardProps) {
     alertRuleText = alertRuleParts.join(' / ')
   }
 
-  let subtitleText = site.site_key
+  const sourceLabel = isOfficial ? t('Official channels') : site.site_key
+  let subtitleText = sourceLabel
   if (isMergedOrigin) {
     subtitleText = constituentSites.map((item) => item.site_key).join(' · ')
   } else if (site.config.note) {
-    subtitleText = `${site.site_key} · ${site.config.note}`
+    subtitleText = `${sourceLabel} · ${site.config.note}`
   }
 
   const renderBalancePanel = () => {
@@ -389,26 +394,30 @@ export function SiteCard(props: SiteCardProps) {
           <div className='border-border/60 flex h-[52px] flex-wrap items-center gap-1.5 border-t pt-2'>
             {props.isRoot ? (
               <>
-                <Button
-                  type='button'
-                  size='xs'
-                  variant='secondary'
-                  onClick={() =>
-                    props.onQuickSetProvider(site.site_key, 'new_api')
-                  }
-                >
-                  {t('Set as New API')}
-                </Button>
-                <Button
-                  type='button'
-                  size='xs'
-                  variant='secondary'
-                  onClick={() =>
-                    props.onQuickSetProvider(site.site_key, 'sub2api')
-                  }
-                >
-                  {t('Set as Sub2API')}
-                </Button>
+                {!isOfficial ? (
+                  <>
+                    <Button
+                      type='button'
+                      size='xs'
+                      variant='secondary'
+                      onClick={() =>
+                        props.onQuickSetProvider(site.site_key, 'new_api')
+                      }
+                    >
+                      {t('Set as New API')}
+                    </Button>
+                    <Button
+                      type='button'
+                      size='xs'
+                      variant='secondary'
+                      onClick={() =>
+                        props.onQuickSetProvider(site.site_key, 'sub2api')
+                      }
+                    >
+                      {t('Set as Sub2API')}
+                    </Button>
+                  </>
+                ) : null}
                 {props.onManualBalance ? (
                   <Button
                     type='button'
@@ -646,7 +655,9 @@ export function SiteCard(props: SiteCardProps) {
                 className='text-muted-foreground h-4 truncate text-xs leading-4'
                 title={subtitleText}
               >
-                <span className='font-mono'>{site.site_key}</span>
+                <span className={cn(!isOfficial && 'font-mono')}>
+                  {sourceLabel}
+                </span>
                 {isMergedOrigin ? (
                   <span> (+{constituentSites.length - 1})</span>
                 ) : null}

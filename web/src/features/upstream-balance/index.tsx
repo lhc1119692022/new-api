@@ -103,6 +103,7 @@ export function UpstreamBalance() {
   const [editingChannelTarget, setEditingChannelTarget] = useState<{
     siteName: string
     siteKey: string
+    officialProvider?: string
     channel: UpstreamBalanceChannelView
   } | null>(null)
   const [refreshTarget, setRefreshTarget] = useState<{
@@ -295,6 +296,7 @@ export function UpstreamBalance() {
       if (!q) return true
       if (
         site.display_name.toLowerCase().includes(q) ||
+        site.official_provider?.toLowerCase().includes(q) ||
         site.site_key.toLowerCase().includes(q) ||
         site.originDomain.toLowerCase().includes(q) ||
         site.constituentSites.some(
@@ -681,16 +683,6 @@ export function UpstreamBalance() {
                 ) : null}
               </div>
 
-              {data.meta.skipped_channels_count > 0 ? (
-                <Badge variant='outline' className='text-xs font-normal'>
-                  {t(
-                    '{{count}} official channel(s) without custom URL hidden',
-                    {
-                      count: data.meta.skipped_channels_count,
-                    }
-                  )}
-                </Badge>
-              ) : null}
               <div className='relative w-64'>
                 <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2' />
                 <Input
@@ -709,7 +701,7 @@ export function UpstreamBalance() {
               description={
                 data.summary.total_sites === 0
                   ? t(
-                      'Add channels with custom upstream Base URLs in Channel Management to monitor their balances here.'
+                      'Add channels in Channel Management to monitor their balances here.'
                     )
                   : t(
                       'No upstream sites match the current filter or search query.'
@@ -770,6 +762,7 @@ export function UpstreamBalance() {
                     setEditingChannelTarget({
                       siteName: targetSite.display_name,
                       siteKey: channel.snapshot.site_key || targetSite.site_key,
+                      officialProvider: targetSite.official_provider,
                       channel,
                     })
                   }
@@ -883,6 +876,7 @@ export function UpstreamBalance() {
           channel={editingChannelTarget?.channel ?? null}
           siteName={editingChannelTarget?.siteName ?? ''}
           siteKey={editingChannelTarget?.siteKey}
+          officialProvider={editingChannelTarget?.officialProvider}
           onConfigureSiteBalance={
             editingChannelTarget
               ? () => {

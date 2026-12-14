@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -64,7 +70,7 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
       email_configured: true,
       server_address: 'https://router.example.com',
       last_checked_at: 1795669427,
-      skipped_channels_count: 1,
+      skipped_channels_count: 0,
     },
     summary: {
       total_sites: 2,
@@ -231,6 +237,26 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
   }
 }
 
+function buildOfficialOverview() {
+  const fixture = buildOverviewFixture()
+  const site = fixture.sites[1]
+  site.site_key = 'official:41'
+  site.official_provider = 'Google Vertex AI'
+  site.display_name = 'Google Vertex AI'
+  site.effective_provider = 'manual'
+  site.snapshot.site_key = site.site_key
+  site.snapshot.provider_type = 'manual'
+  const channel = site.channels[0]
+  channel.channel_name = 'Vertex AI nano'
+  channel.channel_type = 41
+  channel.channel_type_name = 'VertexAI'
+  channel.base_url = ''
+  channel.effective_provider = 'manual'
+  channel.snapshot.site_key = site.site_key
+  channel.snapshot.provider_type = 'manual'
+  return fixture
+}
+
 beforeEach(() => {
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -245,6 +271,116 @@ afterEach(() => {
 })
 
 describe('UpstreamBalance page', () => {
+  it('shows official channels by name and saves their shared manual budget without remote query options', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOfficialOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const save = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+
+    const search = await screen.findByPlaceholderText(
+      'Search site, URL, or channel...'
+    )
+    await user.type(search, 'nano')
+    expect(
+      screen.getByRole('heading', { name: 'Google Vertex AI' })
+    ).toBeVisible()
+    expect(screen.getByText('Vertex AI nano')).toBeVisible()
+    expect(screen.queryByText('official:41')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Set as (New API|Sub2API)/ })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Refresh' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByLabelText('Upstream type')).toHaveValue('manual')
+    expect(
+      dialog.queryByRole('option', { name: /New API|Sub2API|Auto detect/ })
+    ).not.toBeInTheDocument()
+    await user.type(
+      dialog.getByLabelText('Manual upstream balance (CNY ¥)'),
+      '40'
+    )
+    await user.type(
+      dialog.getByLabelText('Reference budget total (CNY ¥)'),
+      '200'
+    )
+    await user.type(dialog.getByLabelText('Min remaining percentage (%)'), '25')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        '/api/option/upstream_balance',
+        expect.objectContaining({
+          sites: expect.objectContaining({
+            'official:41': expect.objectContaining({
+              provider_type: 'manual',
+              manual_balance_cny: 40,
+              reference_total_cny: 200,
+              min_percent: 25,
+            }),
+            'https://relay-a.example.com':
+              fixture.settings.sites['https://relay-a.example.com'],
+          }),
+        })
+      )
+    )
+  })
+
+  it('lets an official channel override the shared balance with zero and its own alert threshold', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOfficialOverview()
+    fixture.sites[1].channels[0].config.provider_override = 'sub2api'
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const save = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Configure channel Vertex AI nano',
+      })
+    )
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.queryByText('official:41')).not.toBeInTheDocument()
+    expect(dialog.getByLabelText('Query method override')).toHaveValue('')
+    expect(
+      dialog.queryByRole('option', { name: /New API|Sub2API/ })
+    ).not.toBeInTheDocument()
+    await user.type(
+      dialog.getByLabelText('Manual channel balance (CNY ¥)'),
+      '0'
+    )
+    await user.type(
+      dialog.getByLabelText('Reference budget total (CNY ¥)'),
+      '100'
+    )
+    await user.type(dialog.getByLabelText('Min balance threshold (CNY ¥)'), '5')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        '/api/option/upstream_balance',
+        expect.objectContaining({
+          channels: {
+            '3': expect.objectContaining({
+              provider_override: 'manual',
+              manual_balance_cny: 0,
+              reference_total_cny: 100,
+              min_balance_cny: 5,
+            }),
+          },
+        })
+      )
+    )
+  })
+
   it('wraps status filters within the page width on mobile', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, message: '', data: buildOverviewFixture() },

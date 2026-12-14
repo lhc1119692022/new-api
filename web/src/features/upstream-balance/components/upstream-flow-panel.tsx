@@ -611,7 +611,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           <EmptyState
             title={t('No upstream topology links available')}
             description={t(
-              'Ensure channels have custom upstream Base URLs configured, or disable the enabled-only filter.'
+              'Add channels in Channel Management or turn off the enabled-only filter.'
             )}
             action={
               enabledOnly ? (

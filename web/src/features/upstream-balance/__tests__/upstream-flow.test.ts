@@ -204,6 +204,48 @@ function buildOverviewFixture(): UpstreamBalanceOverview {
 }
 
 describe('upstream-flow pure builders', () => {
+  it('keeps an exhausted manual channel in topology without allocating it shared funds', () => {
+    const overview = buildOverviewFixture()
+    const site = overview.sites[0]
+    site.site_key = 'official:41'
+    site.display_name = 'Google Vertex AI'
+    site.official_provider = site.display_name
+    site.effective_provider = 'manual'
+    site.snapshot.site_key = site.site_key
+    site.snapshot.provider_type = 'manual'
+    const channel = site.channels[0]
+    channel.channel_name = 'Vertex AI nano'
+    channel.snapshot = {
+      channel_id: channel.channel_id,
+      site_key: site.site_key,
+      provider_type: 'manual',
+      status: 'low',
+      has_independent_limit: true,
+      follows_site_balance: false,
+      balance_cny: 0,
+    }
+
+    const topology = buildUpstreamFlowData({
+      overview,
+      mode: 'topology',
+      enabledOnly: true,
+    })
+    expect(topology.nodes.find((node) => node.id === 'channel:1')?.label).toBe(
+      'Vertex AI nano'
+    )
+    const balance = buildUpstreamFlowData({
+      overview,
+      mode: 'balance',
+      enabledOnly: true,
+    })
+    expect(
+      balance.nodes.find((node) => node.id === 'channel:1')
+    ).toBeUndefined()
+    expect(balance.nodes.find((node) => node.id === 'channel:2')?.value).toBe(
+      200
+    )
+  })
+
   it('parses comma-separated groups and models with trimming and deduplication', () => {
     expect(parseChannelGroups(' default , vip, default ')).toEqual([
       'default',

@@ -719,11 +719,11 @@ function computeSiteChannelBalanceWeights(
   let indepTotal = 0
 
   for (const item of channels) {
-    if (
-      item.effectiveBalanceSource === 'independent' &&
-      item.effectiveBalanceCny != null &&
-      item.effectiveBalanceCny > 0
-    ) {
+    if (item.effectiveBalanceStatus === 'ignored') continue
+    if (item.effectiveBalanceSource === 'independent') {
+      if (item.effectiveBalanceCny == null || item.effectiveBalanceCny <= 0) {
+        continue
+      }
       const capped =
         siteBalance > 0
           ? Math.min(item.effectiveBalanceCny, siteBalance)
@@ -743,6 +743,7 @@ function computeSiteChannelBalanceWeights(
   }
 
   if (indepChannels.length === 0) {
+    if (sharedChannels.length === 0) return weights
     const share = siteBalance / sharedChannels.length
     for (const item of sharedChannels) {
       weights.set(item.channel.channel_id, share)

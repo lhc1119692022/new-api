@@ -145,6 +145,7 @@ export interface UpstreamBalanceChannelView {
 
 export interface UpstreamBalanceSiteView {
   site_key: string
+  official_provider?: string
   display_name: string
   effective_provider: string
   inferred_provider: string

@@ -55,7 +55,12 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
     if (!props.open || !props.site) return
     const cfg = props.site.config
     setName(cfg.name || '')
-    setProviderType(props.initialProviderType || cfg.provider_type || 'auto')
+    const provider = props.initialProviderType || cfg.provider_type || 'auto'
+    setProviderType(
+      props.site.official_provider && provider !== 'ignore'
+        ? 'manual'
+        : provider
+    )
     setCnyRate(formatEditableNumber(cfg.cny_rate))
     setManualBalanceCNY(formatEditableNumber(cfg.manual_balance_cny))
     setReferenceTotalCNY(formatEditableNumber(cfg.reference_total_cny))
@@ -107,7 +112,7 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={t('Configure Upstream Site')}
-      description={props.site?.site_key}
+      description={props.site?.official_provider || props.site?.site_key}
       footer={
         <div className='flex items-center justify-end gap-2'>
           <Button
@@ -200,11 +205,19 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
                 setProviderType(event.target.value as UpstreamProviderType)
               }
             >
-              <NativeSelectOption value='auto'>
-                {t('Auto detect')}
-              </NativeSelectOption>
-              <NativeSelectOption value='new_api'>New API</NativeSelectOption>
-              <NativeSelectOption value='sub2api'>Sub2API</NativeSelectOption>
+              {!props.site?.official_provider ? (
+                <>
+                  <NativeSelectOption value='auto'>
+                    {t('Auto detect')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='new_api'>
+                    New API
+                  </NativeSelectOption>
+                  <NativeSelectOption value='sub2api'>
+                    Sub2API
+                  </NativeSelectOption>
+                </>
+              ) : null}
               <NativeSelectOption value='manual'>
                 {t('Manual balance')}
               </NativeSelectOption>
@@ -239,7 +252,9 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
               type='number'
               min={0}
               step='any'
-              required={providerType === 'manual'}
+              required={
+                providerType === 'manual' && !props.site?.official_provider
+              }
               placeholder={
                 providerType === 'manual'
                   ? t('e.g. 200.00')
@@ -255,9 +270,13 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
               }}
             />
             <p className='text-muted-foreground text-xs'>
-              {t(
-                'For upstream sources whose balance cannot be queried automatically. Entered CNY balance joins total balance, alerts, and the Sankey diagram immediately.'
-              )}
+              {props.site?.official_provider
+                ? t(
+                    'Automatic queries are unavailable. Enter a shared balance here, or leave it blank and set balances for individual channels.'
+                  )
+                : t(
+                    'For upstream sources whose balance cannot be queried automatically. Entered CNY balance joins total balance, alerts, and the Sankey diagram immediately.'
+                  )}
             </p>
           </div>
         ) : null}

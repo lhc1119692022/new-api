@@ -280,7 +280,9 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
                       {site.display_name}
                     </span>
                     <span className='text-muted-foreground hidden truncate font-mono sm:inline'>
-                      {site.site_key}
+                      {site.official_provider
+                        ? t('Official channels')
+                        : site.site_key}
                     </span>
                     {site.effective_provider === 'manual' &&
                     site.snapshot.balance_cny != null ? (

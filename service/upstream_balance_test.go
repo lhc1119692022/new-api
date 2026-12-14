@@ -157,13 +157,19 @@ func TestUpstreamBalanceNewAPIAndSub2APIDualLayer(t *testing.T) {
 
 	overview, err := BuildUpstreamBalanceOverview()
 	require.NoError(t, err)
-	assert.Equal(t, 1, overview.Meta.SkippedChannelsCount)
-	require.Len(t, overview.Sites, 2)
+	assert.Zero(t, overview.Meta.SkippedChannelsCount)
+	assert.Equal(t, 4, overview.Summary.TotalChannels)
+	require.Len(t, overview.Sites, 3)
 
 	bySite := map[string]UpstreamBalanceSiteView{}
 	for _, site := range overview.Sites {
 		bySite[site.SiteKey] = site
 	}
+	official := bySite["official:1"]
+	assert.Equal(t, "OpenAI", official.DisplayName)
+	assert.Equal(t, UpstreamBalanceStatusUnconfigured, official.Snapshot.Status)
+	require.Len(t, official.Channels, 1)
+	assert.Equal(t, chOfficial.Id, official.Channels[0].ChannelID)
 
 	// New API site: $100 * ¥2 = ¥200, 20% remaining (>= ¥30 and >= 18% -> OK).
 	newSite := bySite[newAPIServer.URL]
@@ -467,6 +473,99 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
+}
+
+func TestUpstreamBalanceOfficialChannelsShareProviderWithoutRemoteQueries(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+	blank := "  "
+	vertex := &model.Channel{Name: "Vertex AI nano", Type: constant.ChannelTypeVertexAi, Status: common.ChannelStatusEnabled, Group: "default"}
+	second := &model.Channel{Name: "Vertex backup", Type: constant.ChannelTypeVertexAi, BaseURL: &blank, Status: common.ChannelStatusManuallyDisabled, Group: "default"}
+	other := &model.Channel{Name: "No relay endpoint", Type: constant.ChannelTypeNewAPI, Status: common.ChannelStatusEnabled, Group: "default"}
+	for _, channel := range []*model.Channel{vertex, second, other} {
+		require.NoError(t, model.DB.Create(channel).Error)
+	}
+	key := "official:41"
+	id := strconv.Itoa(vertex.Id)
+	// A channel can still have a remote override after its custom URL is cleared.
+	cfg := operation_setting.UpstreamBalanceSetting{
+		AlertCooldownMinutes: 0,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+			key: {ProviderType: operation_setting.UpstreamBalanceProviderNewAPI},
+		},
+		Channels: map[string]operation_setting.UpstreamBalanceChannelConfig{
+			id: {ProviderOverride: operation_setting.UpstreamBalanceProviderSub2API},
+		},
+	}
+	saveTestUpstreamSetting(t, cfg)
+	summary, err := RefreshUpstreamBalances(t.Context(), UpstreamBalanceRefreshOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, summary.RefreshedSites)
+	assert.Zero(t, summary.RefreshedChannels)
+	overview, err := BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, overview.Sites, 2)
+	assert.Equal(t, 3, overview.Summary.TotalChannels)
+	assert.Equal(t, 2, overview.Summary.UnconfiguredSites)
+	site := overview.Sites[0]
+	assert.Equal(t, key, site.SiteKey)
+	assert.Equal(t, "Google Vertex AI", site.DisplayName)
+	assert.Equal(t, operation_setting.UpstreamBalanceProviderManual, site.EffectiveProvider)
+	assert.Nil(t, site.Snapshot.BalanceCNY)
+	assert.Equal(t, 1, site.EnabledChannelCount)
+	require.Len(t, site.Channels, 2)
+	assert.Equal(t, vertex.Id, site.Channels[0].ChannelID)
+	assert.Equal(t, operation_setting.UpstreamBalanceProviderManual, site.Channels[0].EffectiveProvider)
+	assert.Equal(t, UpstreamBalanceStatusUnconfigured, site.Channels[0].Snapshot.Status)
+	assert.Equal(t, second.Id, site.Channels[1].ChannelID)
+
+	cfg.Sites[key] = operation_setting.UpstreamBalanceSiteConfig{
+		Name: "Vertex budget", ProviderType: operation_setting.UpstreamBalanceProviderManual,
+		ManualBalanceCNY: floatPtr(40), ReferenceTotalCNY: floatPtr(200), MinPercent: floatPtr(25),
+	}
+	cfg.Channels[id] = operation_setting.UpstreamBalanceChannelConfig{
+		ManualBalanceCNY: floatPtr(0), ReferenceTotalCNY: floatPtr(100), MinBalanceCNY: floatPtr(5),
+	}
+	saveTestUpstreamSetting(t, cfg)
+	summary, err = RefreshUpstreamBalances(t.Context(), UpstreamBalanceRefreshOptions{SiteKey: key})
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.RefreshedSites)
+	assert.Equal(t, 2, summary.RefreshedChannels)
+	overview, err = BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, overview.Sites, 2)
+	site = overview.Sites[0]
+	assert.Equal(t, "Vertex budget", site.DisplayName)
+	assert.Equal(t, "Google Vertex AI", site.OfficialProvider)
+	assert.Equal(t, 40.0, overview.Summary.TotalBalanceCNY)
+	assert.Equal(t, UpstreamBalanceStatusLow, site.Snapshot.Status)
+	assert.Equal(t, floatPtr(20), site.Snapshot.RemainingPercent)
+	require.Len(t, site.Channels, 2)
+	assert.Equal(t, UpstreamBalanceStatusLow, site.Channels[0].Snapshot.Status)
+	assert.Equal(t, floatPtr(0), site.Channels[0].Snapshot.BalanceCNY)
+	assert.Equal(t, floatPtr(0), site.Channels[0].Snapshot.RemainingPercent)
+	assert.True(t, site.Channels[1].Snapshot.FollowsSiteBalance)
+
+	// A non-alerting refresh must not consume the first notification for either rule.
+	opts := UpstreamBalanceRefreshOptions{SiteKey: key, SendAlerts: true}
+	summary, err = RefreshUpstreamBalances(t.Context(), opts)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"Vertex budget", "Vertex budget / Vertex AI nano"}, summary.TriggeredItems)
+	summary, err = RefreshUpstreamBalances(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, summary.AlertsTriggered)
+
+	cfg.Sites[key] = operation_setting.UpstreamBalanceSiteConfig{ProviderType: operation_setting.UpstreamBalanceProviderIgnore}
+	saveTestUpstreamSetting(t, cfg)
+	overview, err = BuildUpstreamBalanceOverview()
+	require.NoError(t, err)
+	require.Len(t, overview.Sites, 2)
+	ignored := overview.Sites[1]
+	assert.Equal(t, UpstreamBalanceStatusIgnored, ignored.Snapshot.Status)
+	assert.Nil(t, ignored.Snapshot.BalanceCNY)
+	require.Len(t, ignored.Channels, 2)
+	assert.Equal(t, UpstreamBalanceStatusIgnored, ignored.Channels[0].Snapshot.Status)
+	assert.False(t, ignored.Channels[0].Snapshot.HasIndependentLimit)
+	assert.Zero(t, overview.Summary.TotalBalanceCNY)
 }
 
 func TestUpstreamBalanceManualBalanceSite(t *testing.T) {

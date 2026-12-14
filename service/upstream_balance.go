@@ -127,7 +127,7 @@ type UpstreamBalanceMeta struct {
 	EmailConfigured        bool    `json:"email_configured"`
 	ServerAddress          string  `json:"server_address"`
 	LastCheckedAt          int64   `json:"last_checked_at"`
-	SkippedChannelsCount   int     `json:"skipped_channels_count"`
+	SkippedChannelsCount   int     `json:"skipped_channels_count"` // Retained for older clients; all channels are now grouped.
 }
 
 type UpstreamBalanceSummary struct {
@@ -168,6 +168,7 @@ type UpstreamBalanceChannelView struct {
 
 type UpstreamBalanceSiteView struct {
 	SiteKey                string                                      `json:"site_key"`
+	OfficialProvider       string                                      `json:"official_provider,omitempty"`
 	DisplayName            string                                      `json:"display_name"`
 	EffectiveProvider      string                                      `json:"effective_provider"`
 	InferredProvider       string                                      `json:"inferred_provider"`
@@ -223,8 +224,9 @@ type upstreamAlertItem struct {
 }
 
 type siteChannelGroup struct {
-	siteKey  string
-	channels []*model.Channel
+	siteKey          string
+	officialProvider string
+	channels         []*model.Channel
 }
 
 func IsEmailDeliveryConfigured() bool {
@@ -292,40 +294,45 @@ func saveUpstreamBalanceState(state UpstreamBalanceState) error {
 	return model.UpdateOption(operation_setting.UpstreamBalanceStateOptionKey, string(encoded))
 }
 
-func groupChannelsByUpstreamSite(channels []*model.Channel) ([]siteChannelGroup, int) {
-	bySite := make(map[string][]*model.Channel)
-	skipped := 0
+func groupChannelsByUpstreamSite(channels []*model.Channel) []siteChannelGroup {
+	bySite := make(map[string]*siteChannelGroup)
 	for _, channel := range channels {
 		if channel == nil {
 			continue
 		}
-		rawURL := ""
+		siteKey := ""
 		if channel.BaseURL != nil {
-			rawURL = strings.TrimSpace(*channel.BaseURL)
+			siteKey = operation_setting.NormalizeUpstreamSiteKey(*channel.BaseURL)
 		}
-		if rawURL == "" {
-			skipped++
-			continue
+		// The type ID is a stable settings key, not a URL. Never use the relay's
+		// default endpoint as a balance API or merge it with a custom site.
+		officialProvider := ""
+		if siteKey == "" || strings.HasPrefix(siteKey, "official:") {
+			siteKey = "official:" + strconv.Itoa(channel.Type)
+			officialProvider = constant.GetChannelTypeName(channel.Type)
+			if channel.Type == constant.ChannelTypeVertexAi {
+				officialProvider = "Google Vertex AI"
+			}
 		}
-		siteKey := operation_setting.NormalizeUpstreamSiteKey(rawURL)
-		if siteKey == "" {
-			skipped++
-			continue
+		group := bySite[siteKey]
+		if group == nil {
+			group = &siteChannelGroup{siteKey: siteKey, officialProvider: officialProvider}
+			bySite[siteKey] = group
 		}
-		bySite[siteKey] = append(bySite[siteKey], channel)
+		group.channels = append(group.channels, channel)
 	}
 
 	groups := make([]siteChannelGroup, 0, len(bySite))
-	for siteKey, list := range bySite {
-		slices.SortFunc(list, func(a, b *model.Channel) int {
+	for _, group := range bySite {
+		slices.SortFunc(group.channels, func(a, b *model.Channel) int {
 			return cmp.Compare(a.Id, b.Id)
 		})
-		groups = append(groups, siteChannelGroup{siteKey: siteKey, channels: list})
+		groups = append(groups, *group)
 	}
 	slices.SortFunc(groups, func(a, b siteChannelGroup) int {
 		return cmp.Compare(a.siteKey, b.siteKey)
 	})
-	return groups, skipped
+	return groups
 }
 
 func inferSiteProviderType(channels []*model.Channel) string {
@@ -351,8 +358,14 @@ func inferSiteProviderType(channels []*model.Channel) string {
 	return ""
 }
 
-func resolveSiteProvider(siteCfg operation_setting.UpstreamBalanceSiteConfig, channels []*model.Channel) (effective string, inferred string) {
-	inferred = inferSiteProviderType(channels)
+func (group siteChannelGroup) resolveSiteProvider(siteCfg operation_setting.UpstreamBalanceSiteConfig) (effective string, inferred string) {
+	if group.officialProvider != "" {
+		if siteCfg.ProviderType == operation_setting.UpstreamBalanceProviderIgnore {
+			return operation_setting.UpstreamBalanceProviderIgnore, ""
+		}
+		return operation_setting.UpstreamBalanceProviderManual, ""
+	}
+	inferred = inferSiteProviderType(group.channels)
 	switch siteCfg.ProviderType {
 	case operation_setting.UpstreamBalanceProviderNewAPI,
 		operation_setting.UpstreamBalanceProviderSub2API,
@@ -367,7 +380,10 @@ func resolveSiteProvider(siteCfg operation_setting.UpstreamBalanceSiteConfig, ch
 	}
 }
 
-func resolveChannelProvider(channelCfg operation_setting.UpstreamBalanceChannelConfig, siteProvider string, channelType int) string {
+func (group siteChannelGroup) resolveChannelProvider(channelCfg operation_setting.UpstreamBalanceChannelConfig, siteProvider string, channelType int) string {
+	if group.officialProvider != "" && channelCfg.ProviderOverride != operation_setting.UpstreamBalanceProviderIgnore {
+		return siteProvider
+	}
 	switch channelCfg.ProviderOverride {
 	case operation_setting.UpstreamBalanceProviderNewAPI,
 		operation_setting.UpstreamBalanceProviderSub2API,
@@ -391,15 +407,21 @@ func resolveChannelProvider(channelCfg operation_setting.UpstreamBalanceChannelC
 	}
 }
 
-func defaultSiteDisplayName(siteKey string) string {
-	parsed, err := url.Parse(siteKey)
+func (group siteChannelGroup) displayName(name string) string {
+	if name = strings.TrimSpace(name); name != "" {
+		return name
+	}
+	if group.officialProvider != "" {
+		return group.officialProvider
+	}
+	parsed, err := url.Parse(group.siteKey)
 	if err == nil && parsed.Host != "" {
 		if parsed.Path != "" && parsed.Path != "/" {
 			return parsed.Host + parsed.Path
 		}
 		return parsed.Host
 	}
-	return siteKey
+	return group.siteKey
 }
 
 func resolveEffectiveCNYRate(siteCfg operation_setting.UpstreamBalanceSiteConfig, defaultRate float64) (float64, bool) {
@@ -1073,7 +1095,8 @@ func buildManualSiteSnapshot(
 	snap.AlertReasons = reasons
 	if len(reasons) > 0 {
 		snap.Status = UpstreamBalanceStatusLow
-		snap.AlertActive = true
+		// A low reading is not a notification. Only a successful send arms the cooldown.
+		snap.AlertActive = prev.AlertActive && prev.LastAlertAt > 0
 	} else {
 		snap.Status = UpstreamBalanceStatusOK
 	}
@@ -1109,7 +1132,6 @@ func buildManualChannelSnapshot(
 			FollowsSiteBalance: siteSnap.Status != UpstreamBalanceStatusUnconfigured,
 			CheckedAt:          checkedAt,
 			LastSuccessAt:      lastSuccessAt,
-			AlertActive:        prev.AlertActive,
 			LastAlertAt:        prev.LastAlertAt,
 			LastAlertError:     prev.LastAlertError,
 		}
@@ -1158,7 +1180,7 @@ func buildManualChannelSnapshot(
 	snap.AlertReasons = reasons
 	if len(reasons) > 0 {
 		snap.Status = UpstreamBalanceStatusLow
-		snap.AlertActive = true
+		snap.AlertActive = prev.AlertActive && prev.LastAlertAt > 0
 	}
 	return snap
 }
@@ -1174,7 +1196,7 @@ func probeSiteGroup(
 ) (UpstreamBalanceSiteSnapshot, map[string]UpstreamBalanceChannelSnapshot) {
 	siteKey := group.siteKey
 	siteCfg := cfg.Sites[siteKey]
-	siteProvider, _ := resolveSiteProvider(siteCfg, group.channels)
+	siteProvider, _ := group.resolveSiteProvider(siteCfg)
 	cnyRate, _ := resolveEffectiveCNYRate(siteCfg, defaultRate)
 
 	prevSite := prevState.Sites[siteKey]
@@ -1209,7 +1231,7 @@ func probeSiteGroup(
 		for _, channel := range group.channels {
 			idKey := strconv.Itoa(channel.Id)
 			chCfg := cfg.Channels[idKey]
-			chProvider := resolveChannelProvider(chCfg, siteProvider, channel.Type)
+			chProvider := group.resolveChannelProvider(chCfg, siteProvider, channel.Type)
 			if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
 				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
 					ChannelID:    channel.Id,
@@ -1232,7 +1254,7 @@ func probeSiteGroup(
 	hasAnyConfiguredChannel := false
 	for _, channel := range group.channels {
 		chCfg := cfg.Channels[strconv.Itoa(channel.Id)]
-		chProvider := resolveChannelProvider(chCfg, siteProvider, channel.Type)
+		chProvider := group.resolveChannelProvider(chCfg, siteProvider, channel.Type)
 		if chProvider == operation_setting.UpstreamBalanceProviderNewAPI ||
 			chProvider == operation_setting.UpstreamBalanceProviderSub2API ||
 			chProvider == operation_setting.UpstreamBalanceProviderManual {
@@ -1268,7 +1290,7 @@ func probeSiteGroup(
 	if !needsNewAPI {
 		for _, channel := range group.channels {
 			chCfg := cfg.Channels[strconv.Itoa(channel.Id)]
-			if resolveChannelProvider(chCfg, siteProvider, channel.Type) == operation_setting.UpstreamBalanceProviderNewAPI {
+			if group.resolveChannelProvider(chCfg, siteProvider, channel.Type) == operation_setting.UpstreamBalanceProviderNewAPI {
 				needsNewAPI = true
 				break
 			}
@@ -1319,7 +1341,7 @@ func probeSiteGroup(
 		}
 
 		chCfg := cfg.Channels[idKey]
-		chProvider := resolveChannelProvider(chCfg, siteProvider, channel.Type)
+		chProvider := group.resolveChannelProvider(chCfg, siteProvider, channel.Type)
 		prevCh := prevState.Channels[idKey]
 
 		if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
@@ -1782,7 +1804,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
-	groups, _ := groupChannelsByUpstreamSite(channels)
+	groups := groupChannelsByUpstreamSite(channels)
 
 	targetSiteKey := operation_setting.NormalizeUpstreamSiteKey(opts.SiteKey)
 	targetGroups := make([]siteChannelGroup, 0, len(groups))
@@ -1812,6 +1834,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 	now := common.GetTimestamp()
 	type probeOutcome struct {
 		siteKey  string
+		siteName string
 		siteSnap UpstreamBalanceSiteSnapshot
 		channels map[string]UpstreamBalanceChannelSnapshot
 	}
@@ -1827,6 +1850,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 			siteSnap, chSnaps := probeSiteGroup(ctx, group, cfg, defaultRate, now, opts.ChannelID, prevState)
 			outcomes[i] = probeOutcome{
 				siteKey:  group.siteKey,
+				siteName: group.displayName(cfg.Sites[group.siteKey].Name),
 				siteSnap: siteSnap,
 				channels: chSnaps,
 			}
@@ -1879,14 +1903,10 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 				siteSnap.Status = UpstreamBalanceStatusLow
 				siteSnap.AlertReasons = reasons
 				if opts.SendAlerts && shouldSendAlert(siteSnap.AlertActive, siteSnap.LastAlertAt, now, cfg.AlertCooldownMinutes) {
-					displayName := siteCfg.Name
-					if displayName == "" {
-						displayName = defaultSiteDisplayName(siteKey)
-					}
 					triggeredAlerts = append(triggeredAlerts, upstreamAlertItem{
 						Kind:             "site",
 						SiteKey:          siteKey,
-						SiteName:         displayName,
+						SiteName:         outcome.siteName,
 						ProviderType:     siteSnap.ProviderType,
 						BalanceCNY:       siteSnap.BalanceCNY,
 						BalanceUSD:       siteSnap.BalanceUSD,
@@ -1897,7 +1917,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 						Reasons:          reasons,
 					})
 					triggeredSiteKeys = append(triggeredSiteKeys, siteKey)
-					summary.TriggeredItems = append(summary.TriggeredItems, displayName)
+					summary.TriggeredItems = append(summary.TriggeredItems, outcome.siteName)
 				}
 			} else {
 				siteSnap.Status = UpstreamBalanceStatusOK
@@ -1925,10 +1945,6 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 					chSnap.Status = UpstreamBalanceStatusLow
 					chSnap.AlertReasons = reasons
 					if opts.SendAlerts && shouldSendAlert(chSnap.AlertActive, chSnap.LastAlertAt, now, cfg.AlertCooldownMinutes) {
-						siteName := siteCfg.Name
-						if siteName == "" {
-							siteName = defaultSiteDisplayName(siteKey)
-						}
 						chName := fmt.Sprintf("#%d", chSnap.ChannelID)
 						if chModel != nil && strings.TrimSpace(chModel.Name) != "" {
 							chName = chModel.Name
@@ -1936,7 +1952,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 						triggeredAlerts = append(triggeredAlerts, upstreamAlertItem{
 							Kind:             "channel",
 							SiteKey:          siteKey,
-							SiteName:         siteName,
+							SiteName:         outcome.siteName,
 							ChannelID:        chSnap.ChannelID,
 							ChannelName:      chName,
 							ProviderType:     chSnap.ProviderType,
@@ -1949,7 +1965,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 							Reasons:          reasons,
 						})
 						triggeredChannelKeys = append(triggeredChannelKeys, idKey)
-						summary.TriggeredItems = append(summary.TriggeredItems, fmt.Sprintf("%s / %s", siteName, chName))
+						summary.TriggeredItems = append(summary.TriggeredItems, fmt.Sprintf("%s / %s", outcome.siteName, chName))
 					}
 				} else {
 					chSnap.Status = UpstreamBalanceStatusOK
@@ -2031,7 +2047,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
-	groups, skipped := groupChannelsByUpstreamSite(channels)
+	groups := groupChannelsByUpstreamSite(channels)
 
 	upstreamBalanceStateMu.Lock()
 	state := loadUpstreamBalanceState()
@@ -2048,7 +2064,6 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 			EmailConfigured:        IsEmailDeliveryConfigured(),
 			ServerAddress:          serverAddress,
 			LastCheckedAt:          state.LastCheckedAt,
-			SkippedChannelsCount:   skipped,
 		},
 		Sites: make([]UpstreamBalanceSiteView, 0, len(groups)),
 	}
@@ -2061,13 +2076,8 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		siteRedacted.AccessToken = ""
 		siteRedacted.ClearAccessToken = false
 
-		effectiveProvider, inferredProvider := resolveSiteProvider(siteCfg, group.channels)
+		effectiveProvider, inferredProvider := group.resolveSiteProvider(siteCfg)
 		cnyRate, customRate := resolveEffectiveCNYRate(siteCfg, defaultRate)
-
-		displayName := strings.TrimSpace(siteCfg.Name)
-		if displayName == "" {
-			displayName = defaultSiteDisplayName(siteKey)
-		}
 
 		siteAlertEnabled := resolveEffectiveAlertEnabled(siteCfg.AlertEnabled)
 		siteMinCNY := resolveEffectiveThreshold(siteCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
@@ -2080,7 +2090,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				checkedAt = state.LastCheckedAt
 			}
 			siteSnap = buildManualSiteSnapshot(siteKey, siteCfg, cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, siteSnap, checkedAt)
-		} else if !hasSiteSnap {
+		} else if !hasSiteSnap || effectiveProvider == operation_setting.UpstreamBalanceProviderIgnore {
 			status := UpstreamBalanceStatusUnconfigured
 			if effectiveProvider == operation_setting.UpstreamBalanceProviderIgnore {
 				status = UpstreamBalanceStatusIgnored
@@ -2096,10 +2106,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		} else {
 			siteSnap.ProviderType = effectiveProvider
 			siteSnap.CurrencyRate = cnyRate
-			if effectiveProvider == operation_setting.UpstreamBalanceProviderIgnore {
-				siteSnap.Status = UpstreamBalanceStatusIgnored
-				siteSnap.AlertReasons = nil
-			} else if effectiveProvider == "" {
+			if effectiveProvider == "" {
 				siteSnap.Status = UpstreamBalanceStatusUnconfigured
 				siteSnap.AlertReasons = nil
 			} else if siteSnap.BalanceUSD != nil {
@@ -2139,7 +2146,8 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 
 		siteView := UpstreamBalanceSiteView{
 			SiteKey:                siteKey,
-			DisplayName:            displayName,
+			OfficialProvider:       group.officialProvider,
+			DisplayName:            group.displayName(siteCfg.Name),
 			EffectiveProvider:      effectiveProvider,
 			InferredProvider:       inferredProvider,
 			EffectiveCNYRate:       cnyRate,
@@ -2155,19 +2163,22 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		for _, ch := range group.channels {
 			idKey := strconv.Itoa(ch.Id)
 			chCfg := cfg.Channels[idKey]
-			chProvider := resolveChannelProvider(chCfg, effectiveProvider, ch.Type)
+			chProvider := group.resolveChannelProvider(chCfg, effectiveProvider, ch.Type)
 			chAlertEnabled := resolveEffectiveAlertEnabled(chCfg.AlertEnabled)
 			chMinCNY := resolveEffectiveThreshold(chCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
 			chMinPct := resolveEffectiveThreshold(chCfg.MinPercent, cfg.DefaultMinPercent)
 
 			chSnap, hasChSnap := state.Channels[idKey]
+			if hasChSnap && chSnap.SiteKey != siteKey {
+				chSnap, hasChSnap = UpstreamBalanceChannelSnapshot{}, false
+			}
 			if chProvider == operation_setting.UpstreamBalanceProviderManual {
 				chCheckedAt := chSnap.CheckedAt
 				if chCheckedAt == 0 {
 					chCheckedAt = siteSnap.CheckedAt
 				}
 				chSnap = buildManualChannelSnapshot(ch, siteKey, chCfg, siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, chSnap, chCheckedAt)
-			} else if !hasChSnap {
+			} else if !hasChSnap || chProvider == operation_setting.UpstreamBalanceProviderIgnore {
 				status := UpstreamBalanceStatusUnconfigured
 				if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
 					status = UpstreamBalanceStatusIgnored
@@ -2182,10 +2193,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				}
 			} else {
 				chSnap.ProviderType = chProvider
-				if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
-					chSnap.Status = UpstreamBalanceStatusIgnored
-					chSnap.AlertReasons = nil
-				} else if chProvider == "" {
+				if chProvider == "" {
 					chSnap.Status = UpstreamBalanceStatusUnconfigured
 					chSnap.AlertReasons = nil
 				} else if chSnap.HasIndependentLimit && chSnap.BalanceUSD != nil {
