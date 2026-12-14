@@ -264,6 +264,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
+			newAPIError = types.NewErrorWithStatusCode(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			break
+		}
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
@@ -945,6 +949,7 @@ func executeTaskSubmissionWith(
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
 			channel = lockedCh
+			common.SetContextKey(c, constant.ContextKeyUpstreamSiteKey, channel.UpstreamSiteKey())
 			policy.BeginAttempt(channel, relayInfo.UsingGroup)
 			if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
@@ -991,6 +996,10 @@ func executeTaskSubmissionWith(
 		c.Request.Body = io.NopCloser(bodyStorage)
 
 		stage = "submit"
+		if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
+			taskErr = service.TaskErrorWrapperLocal(model.ErrUpstreamBudget, "upstream_budget_unavailable", http.StatusServiceUnavailable)
+			break
+		}
 		attemptStart := time.Now()
 		func() {
 			releaseInFlight := channelrouting.AcquireInFlight(channel.Id)

@@ -224,8 +224,8 @@ func TestProfitAnalyticsAndSiteOverviewAutoChannelUpstreamRatio(t *testing.T) {
 	// chAuto on default (platform 1.5, upstream 0.6 -> 40%): billed $15 -> cost $6
 	// chAuto on vip (platform 1.2, upstream 0.6 -> 50%): billed $12 -> cost $6
 	// chOverride (manual override 25% beats channel 0.9): billed $10 -> cost $2.5
-	// chLegacy (fallback default 50%): billed $10 -> cost $5
-	// Total billed = $47, total upstream variable cost = $19.5
+	// chLegacy has $10 of usage pending a purchase price.
+	// Total billed = $47, known upstream variable cost = $14.5
 	require.NoError(t, model.DB.Create(&model.QuotaData{
 		UserID: 1001, Username: "alice", ModelName: "gpt-4o", CreatedAt: bucket,
 		Count: 1, Quota: 15 * 500_000, TokenUsed: 1000, ChannelID: chAuto.Id, UseGroup: "default",
@@ -246,7 +246,7 @@ func TestProfitAnalyticsAndSiteOverviewAutoChannelUpstreamRatio(t *testing.T) {
 	report, err := model.GetProfitAnalytics(bucket-3600, bucket+3600, model.ProfitAnalyticsOptions{})
 	require.NoError(t, err)
 	assert.InDelta(t, 47.0, report.Summary.BilledLocal, 0.01)
-	assert.InDelta(t, 19.5, report.Summary.UpstreamVariableCost, 0.01)
+	assert.InDelta(t, 14.5, report.Summary.UpstreamVariableCost, 0.01)
 
 	byID := make(map[int]model.ProfitChannelBreakdown, len(report.Channels))
 	for _, item := range report.Channels {
@@ -268,14 +268,17 @@ func TestProfitAnalyticsAndSiteOverviewAutoChannelUpstreamRatio(t *testing.T) {
 	assert.InDelta(t, 2.5, overrideRow.VariableCost, 0.01)
 
 	legacyRow := byID[chLegacy.Id]
-	assert.Equal(t, model.ProfitCostSourceDefault, legacyRow.CostSource)
+	assert.Equal(t, model.ProfitCostSourcePending, legacyRow.CostSource)
 	assert.False(t, legacyRow.CustomCostRatio)
-	assert.InDelta(t, 5.0, legacyRow.VariableCost, 0.01)
+	assert.Zero(t, legacyRow.VariableCost)
+	assert.InDelta(t, 10.0, legacyRow.PendingBilled, 0.01)
+	assert.InDelta(t, 22.5, report.Summary.BilledGrossProfit, 0.01)
+	assert.Equal(t, int64(1), report.Summary.PendingRequests)
 
 	overview, err := model.GetSiteOverviewBase(model.SiteOverviewOptions{
 		Range: "24h",
 		Now:   now.Add(10 * time.Minute),
 	})
 	require.NoError(t, err)
-	assert.InDelta(t, 19.5, overview.Finance.UpstreamVariableCost, 0.01)
+	assert.InDelta(t, 14.5, overview.Finance.UpstreamVariableCost, 0.01)
 }

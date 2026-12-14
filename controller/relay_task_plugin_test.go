@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -162,6 +163,29 @@ func TestPresentTaskSubmissionUsesHostOpenAIVideoCreateReceipt(t *testing.T) {
 
 	assert.JSONEq(t, `{"id":"task_public","object":"video","model":"video-model","status":"queued","progress":0,"created_at":456}`, recorder.Body.String())
 	assert.NotContains(t, recorder.Body.String(), "task_id")
+}
+
+func TestExecuteTaskSubmissionStopsBeforeSendingIfSharedBudgetExhausted(t *testing.T) {
+	setupUpstreamBalanceControllerTest(t)
+	events := []string{}
+	billing := &taskSubmissionTestBilling{events: &events}
+	info := taskSubmissionRelayInfo(billing)
+	site := info.LockedChannel.(*model.Channel).UpstreamSiteKey()
+	amount := 0.5
+	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+	cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{site: {ProviderType: "manual", ManualBalanceCNY: &amount, ManualDebitCNY: &amount}}
+	options, err := cfg.ToOptionMap()
+	require.NoError(t, err)
+	require.NoError(t, model.UpdateOptionsBulk(options))
+	require.NoError(t, model.DebitUpstreamAttempt(site, 2))
+	outcome, taskErr := executeTaskSubmissionWith(taskSubmissionTestContext(), info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+		t.Fatal("exhausted channel contacted the upstream")
+		return nil, nil
+	})
+	require.Nil(t, outcome)
+	require.NotNil(t, taskErr)
+	require.Equal(t, "upstream_budget_unavailable", taskErr.Code)
+	require.Equal(t, 1, billing.refunds)
 }
 
 func TestExecuteTaskSubmissionRefundsWhenInsertFails(t *testing.T) {

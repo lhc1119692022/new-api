@@ -173,7 +173,13 @@ function SiteChannelItem(props: SiteChannelItemProps) {
               {channel.channel_type_name}
             </Badge>
             {channel.group ? <GroupBadge group={channel.group} /> : null}
-            <ChannelStatusTag channelStatus={channel.channel_status} />
+            {channel.budget_stopped ? (
+              <Badge variant='destructive'>
+                {t('Budget exhausted · routing paused')}
+              </Badge>
+            ) : (
+              <ChannelStatusTag channelStatus={channel.channel_status} />
+            )}
             <StatusBadge status={chSnap.status} />
           </div>
         </div>
@@ -498,7 +504,11 @@ export function SiteCard(props: SiteCardProps) {
       <>
         <div className='flex h-[60px] flex-col justify-between'>
           <div className='text-muted-foreground flex h-4 items-center justify-between gap-2 text-xs leading-4'>
-            <span className='shrink-0'>{t('Site Account Balance')}</span>
+            <span className='shrink-0'>
+              {site.config.manual_debit_cny
+                ? t('Remaining routing budget')
+                : t('Site Account Balance')}
+            </span>
             {balanceSourceLabel ? (
               <span className='truncate' title={balanceSourceLabel}>
                 {balanceSourceLabel}
@@ -721,7 +731,23 @@ export function SiteCard(props: SiteCardProps) {
             <Badge variant='secondary' className='shrink-0'>
               {getProviderLabel(site.effective_provider, t)}
             </Badge>
-            <StatusBadge status={snap.status} />
+            {site.config.manual_balance_cny != null &&
+              site.effective_provider === 'manual' &&
+              !site.config.manual_debit_cny && (
+                <Badge
+                  variant='outline'
+                  className='text-amber-700 dark:text-amber-400'
+                >
+                  {t('Monitoring only')}
+                </Badge>
+              )}
+            {site.budget_stopped ? (
+              <Badge variant='destructive'>
+                {t('Budget exhausted · routing paused')}
+              </Badge>
+            ) : (
+              <StatusBadge status={snap.status} />
+            )}
             {isMergedOrigin ? (
               <Badge variant='outline' className='shrink-0'>
                 {t('Merged ({{count}})', { count: constituentSites.length })}

@@ -744,8 +744,11 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 			assert.InDelta(t, 7.0, alice.RedeemedLocal, 0.01)
 			require.Len(t, alice.TopChannels, 1)
 			assert.Equal(t, chRelay.Id, alice.TopChannels[0].ChannelId)
+			assert.InDelta(t, 0.6, alice.TopChannels[0].CostRatio, 0.000001)
+			assert.InDelta(t, 28, alice.TopChannels[0].GrossProfit, 0.000001)
 			require.Len(t, alice.TopModels, 1)
 			assert.Equal(t, "gpt-4o", alice.TopModels[0].ModelName)
+			assert.Equal(t, 40.0, alice.TopModels[0].MarginRate)
 
 			require.Contains(t, userByID, userB.Id)
 			bob := userByID[userB.Id]
@@ -869,6 +872,139 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 			ctx.Request.Header.Set("Content-Type", "application/json")
 			UpdateProfitAnalyticsSettings(ctx)
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+			// A sub-cent charge on a sixth channel must still be visible when
+			// reconciling an individual user's usage with the site summary.
+			for i := range 5 {
+				require.NoError(t, db.Create(&model.QuotaData{
+					UserID: userA.Id, Username: userA.Username, CreatedAt: hourBucket,
+					ModelName: "small-" + strconv.Itoa(i), ChannelID: 1000 + i, UseGroup: "vip",
+					Count: 1, Quota: 100, TokenUsed: 25,
+				}).Error)
+			}
+			rec = httptest.NewRecorder()
+			ctx, _ = gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/data/profit?range=today&user_search=ALICE", nil)
+			GetProfitAnalytics(ctx)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var filtered struct{ Data model.ProfitAnalyticsReport }
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &filtered))
+			require.Len(t, filtered.Data.Users, 1)
+			assert.Equal(t, 2, filtered.Data.UserCount)
+			detail := filtered.Data.Users[0]
+			require.Len(t, detail.TopChannels, 6)
+			require.Len(t, detail.TopModels, 6)
+			assert.InDelta(t, 70.007, detail.BilledLocal, 0.000001)
+			assert.InDelta(t, 0.0014, detail.TopChannels[5].BilledLocal, 0.000001)
+			assert.InDelta(t, 0.0014, detail.TopModels[5].BilledLocal, 0.000001)
+			assert.Greater(t, filtered.Data.Summary.BilledLocal, detail.BilledLocal)
+
+			// The same procurement rule covers every model routed to a channel.
+			require.NoError(t, db.AutoMigrate(&model.Log{}, &model.PerfMetric{}, &model.UserSession{}))
+			byCall, byOutput := 0.08, 0.035
+			cfgPayload.ChannelCosts = map[string]operation_setting.ProfitChannelCostConfig{
+				strconv.Itoa(chRelay.Id): {PricingMode: "per_request", UpstreamValue: &byCall},
+				strconv.Itoa(chPool.Id):  {PricingMode: "free"},
+				strconv.Itoa(chImage.Id): {PricingMode: "per_output", UpstreamValue: &byOutput},
+			}
+			require.NoError(t, cfgPayload.Validate())
+			require.NoError(t, db.Create(&model.QuotaData{
+				UserID: userA.Id, Username: userA.Username, ModelName: "video", CreatedAt: hourBucket,
+				UseGroup: "vip", ChannelID: chRelay.Id, Count: 2, Quota: 50000,
+			}).Error)
+			require.NoError(t, db.Create(&model.Log{
+				UserId: userA.Id, Type: model.LogTypeConsume, CreatedAt: hourBucket,
+				Group: "vip", ChannelId: chRelay.Id, ModelName: "video",
+				Other: `{"is_task":true,"actual_quota":50000,"pre_consumed_quota":40000}`,
+			}).Error)
+			require.NoError(t, db.Create(&model.QuotaData{
+				UserID: userA.Id, Username: userA.Username, ModelName: "batch", CreatedAt: hourBucket,
+				UseGroup: "vip", ChannelID: chImage.Id, Count: 4, Quota: 100000,
+			}).Error)
+			for _, other := range []string{
+				`{"image_count":3,"content_parts":[{"key":"Image count {{count}}","params":{"count":3}}]}`,
+				`{"content_parts":[{"key":"Image count {{count}}","params":{"count":2}}]}`,
+				`{"usage_facts":{"output_count":4}}`,
+				`{}`,
+			} {
+				require.NoError(t, db.Create(&model.Log{
+					UserId: userA.Id, Type: model.LogTypeConsume, CreatedAt: hourBucket,
+					Group: "vip", ChannelId: chImage.Id, ModelName: "batch", Other: other,
+				}).Error)
+			}
+			options, err := cfgPayload.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(options))
+			costReport, err := model.GetProfitAnalytics(hourBucket, nowUnix, model.ProfitAnalyticsOptions{})
+			require.NoError(t, err)
+			for _, ch := range costReport.Channels {
+				chByID[ch.ChannelId] = ch
+			}
+			assert.InDelta(t, 1.68, chByID[chRelay.Id].VariableCost, 0.000001)
+			assert.Equal(t, int64(21), chByID[chRelay.Id].CostUnits)
+			assert.Equal(t, int64(10), chByID[chImage.Id].CostUnits)
+			assert.Equal(t, int64(1), chByID[chImage.Id].FallbackUnits)
+			assert.InDelta(t, 0.35, chByID[chImage.Id].VariableCost, 0.000001)
+			assert.Zero(t, chByID[chPool.Id].VariableCost)
+			assert.Equal(t, 100.0, chByID[chPool.Id].MarginRate)
+			assert.InDelta(t, 2.03, costReport.Summary.UpstreamVariableCost, 0.005)
+			require.NotEmpty(t, costReport.Users)
+			assert.InDelta(t, 2.03, costReport.Users[0].EstimatedCost, 0.005)
+			overview, err := model.GetSiteOverviewBase(model.SiteOverviewOptions{Range: "24h", Now: now})
+			require.NoError(t, err)
+			assert.Equal(t, costReport.Summary.UpstreamVariableCost, overview.Finance.UpstreamVariableCost)
+
+			// The same model can be free across channels, with a rate exception
+			// for one selling group. Equal implicit ratios require confirmation.
+			require.NoError(t, db.Model(chImage).Update("setting", `{"upstream_group_ratio":1}`).Error)
+			for _, group := range []string{"default", "vip"} {
+				require.NoError(t, db.Create(&model.QuotaData{UserID: userA.Id, Username: userA.Username, ModelName: "video", CreatedAt: hourBucket, UseGroup: group, ChannelID: chImage.Id, Count: 1, Quota: 500000}).Error)
+			}
+			delete(cfgPayload.ChannelCosts, strconv.Itoa(chImage.Id))
+			options, err = cfgPayload.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(options))
+			pending, err := model.GetProfitAnalytics(hourBucket, nowUnix, model.ProfitAnalyticsOptions{})
+			require.NoError(t, err)
+			assert.InDelta(t, 7.007, pending.Summary.PendingBilled, 0.000001)
+			for _, channel := range pending.Channels {
+				if channel.ChannelId == chImage.Id {
+					assert.Contains(t, channel.PendingRoutes, model.ProfitRoute{ChannelID: chImage.Id, ModelName: "video", UseGroup: "default"})
+				}
+			}
+			buy, sell := 3.2, 4.0
+			cfgPayload.RouteCosts = []operation_setting.ProfitRouteCost{
+				{ModelName: "video", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: "free"}},
+				{ChannelID: chImage.Id, ModelName: "video", UseGroup: "default", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: "exchange_rate", UpstreamValue: &buy, PlatformValue: &sell}},
+				{ChannelID: chImage.Id, ModelName: "batch", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: "per_output", UpstreamValue: &byOutput}},
+			}
+			require.NoError(t, cfgPayload.Validate())
+			options, err = cfgPayload.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(options))
+			resolved, err := model.GetProfitAnalytics(hourBucket, nowUnix, model.ProfitAnalyticsOptions{})
+			require.NoError(t, err)
+			assert.InDelta(t, 0.007, resolved.Summary.PendingBilled, 0.000001)
+			assert.InDelta(t, 1.6+0.35+5.6, resolved.Summary.UpstreamVariableCost, 0.000001)
+			require.Len(t, resolved.CostSettings.RouteCosts, 3)
+			for _, user := range resolved.Users {
+				if user.UserId != userA.Id {
+					continue
+				}
+				routes := 0
+				for _, item := range user.TopChannels {
+					if item.RouteModel != "video" {
+						continue
+					}
+					routes++
+					if item.UseGroup == "default" {
+						assert.InDelta(t, 20, item.MarginRate, 0.000001)
+					} else {
+						assert.Zero(t, item.EstimatedCost)
+					}
+				}
+				assert.Equal(t, 3, routes)
+			}
 
 			// Seed media traffic & objects for Media Traffic analytics verification.
 			require.NoError(t, db.Create(&model.MediaDailyTraffic{

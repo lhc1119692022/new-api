@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -105,4 +108,75 @@ func TestUpdateUpstreamBalanceSettingsRedactsAndPreservesSecret(t *testing.T) {
 	require.Equal(t, http.StatusOK, wOpt.Code)
 	assert.NotContains(t, wOpt.Body.String(), "super-secret-token")
 	assert.NotContains(t, wOpt.Body.String(), "upstream_balance_setting.")
+}
+
+func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			if dialect.kind == "sqlite" {
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				sqlDB.SetMaxOpenConns(1)
+			}
+			first := model.Channel{Name: "limited", Type: constant.ChannelTypeVertexAi, Status: common.ChannelStatusEnabled, Key: "fake", Group: "default", Models: "m"}
+			second := first
+			second.Name = "shared"
+			require.NoError(t, db.Create(&first).Error)
+			require.NoError(t, db.Create(&second).Error)
+			site := first.UpstreamSiteKey()
+			capCNY, debit, zero := 1.0, 0.25, 0.0
+			cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+			cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{site: {ProviderType: "manual", ManualBalanceCNY: &capCNY, ManualDebitCNY: &debit}}
+			cfg.Channels = map[string]operation_setting.UpstreamBalanceChannelConfig{strconv.Itoa(first.Id): {ProviderOverride: "manual", ManualBalanceCNY: &zero, ManualDebitCNY: &debit}}
+			save := func() {
+				require.NoError(t, cfg.Validate())
+				values, err := cfg.ToOptionMap()
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateOptionsBulk(values))
+			}
+			save()
+			require.ErrorIs(t, model.DebitUpstreamAttempt(site, first.Id), model.ErrUpstreamBudget)
+			// Rejected channel cannot use up the shared site allowance.
+			var workers sync.WaitGroup
+			results := make(chan error, 12)
+			for range cap(results) {
+				workers.Go(func() { results <- model.DebitUpstreamAttempt(site, second.Id) })
+			}
+			workers.Wait()
+			close(results)
+			success := 0
+			for err := range results {
+				if err == nil {
+					success++
+				} else {
+					require.ErrorIs(t, err, model.ErrUpstreamBudget)
+				}
+			}
+			require.Equal(t, 4, success)
+			save()
+			require.ErrorIs(t, model.DebitUpstreamAttempt(site, second.Id), model.ErrUpstreamBudget)
+			ok, _ := model.ChannelSatisfiesFilters(&second, "m", nil)
+			require.False(t, ok)
+			overview, err := service.BuildUpstreamBalanceOverview()
+			require.NoError(t, err)
+			require.Len(t, overview.Sites, 1)
+			require.True(t, overview.Sites[0].BudgetStopped)
+			require.Zero(t, *overview.Sites[0].Snapshot.BalanceCNY)
+			require.Equal(t, 1.0, *overview.Settings.Sites[site].ManualBalanceCNY)
+			require.True(t, overview.Sites[0].Channels[1].BudgetStopped)
+			capCNY = 1.3
+			save()
+			ok, _ = model.ChannelSatisfiesFilters(&second, "m", nil)
+			require.True(t, ok)
+			require.NoError(t, model.DebitUpstreamAttempt(site, second.Id))
+			require.ErrorIs(t, model.DebitUpstreamAttempt(site, second.Id), model.ErrUpstreamBudget)
+			debit = 0
+			require.Error(t, cfg.Validate())
+		})
+	}
 }

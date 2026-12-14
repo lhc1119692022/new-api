@@ -25,13 +25,18 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({
     children,
     to,
+    search,
     ...rest
   }: {
     children?: ReactNode
     to?: string
+    search?: { user_id?: number }
     [key: string]: unknown
   }) => (
-    <a href={to ?? '#'} {...rest}>
+    <a
+      href={search?.user_id ? `${to}?user_id=${search.user_id}` : (to ?? '#')}
+      {...rest}
+    >
       {children}
     </a>
   ),
@@ -453,6 +458,9 @@ describe('SiteOverview page', () => {
     // Switch to Top Users tab and filter by keyword
     await user.click(screen.getByRole('tab', { name: /Top Users/i }))
     expect(await screen.findByText('Alice Chen')).toBeVisible()
+    expect(
+      screen.getByRole('link', { name: "Today's profit" })
+    ).toHaveAttribute('href', '/profit-analytics?user_id=42')
 
     const filterInput = screen.getByPlaceholderText(
       'Filter models, groups, or users...'

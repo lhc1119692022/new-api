@@ -252,6 +252,9 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	requestURL := getMjRequestPath(c.Request.URL.String())
 	baseURL := c.GetString("base_url")
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
+	if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
+		return service.MidjourneyErrorWrapper(constant.MjErrorUnknown, model.ErrUpstreamBudget.Error())
+	}
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, info.UsingGroup)
 	mjResp, _, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
 	accepted := service.RecordMidjourneyPolicyResponse(c, mjResp, err)
@@ -347,6 +350,7 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, i18n.T(c, i18n.MsgRelayTaskChannelDisabled))
 	}
 	c.Set("channel_id", originTask.ChannelId)
+	common.SetContextKey(c, constant.ContextKeyUpstreamSiteKey, channel.UpstreamSiteKey())
 	common.SetContextKey(c, constant.ContextKeyChannelKey, channel.Key)
 	c.Request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", channel.Key))
 
@@ -523,6 +527,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			}
 			c.Set("base_url", channel.GetBaseURL())
 			c.Set("channel_id", originTask.ChannelId)
+			common.SetContextKey(c, constant.ContextKeyUpstreamSiteKey, channel.UpstreamSiteKey())
 			common.SetContextKey(c, constant.ContextKeyChannelKey, channel.Key)
 			c.Request.Header.Set("Authorization", fmt.Sprintf("Bearer %s", channel.Key))
 			logger.LogDebug(c, "Midjourney action uses origin channel: id=%s, base_url=%s", strconv.Itoa(originTask.ChannelId), channel.GetBaseURL())
@@ -575,6 +580,9 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 
+	if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
+		return service.MidjourneyErrorWrapper(constant.MjErrorUnknown, model.ErrUpstreamBudget.Error())
+	}
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, relayInfo.UsingGroup)
 	midjResponseWithStatus, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
 	accepted := service.RecordMidjourneyPolicyResponse(c, midjResponseWithStatus, err)

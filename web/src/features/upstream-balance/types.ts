@@ -38,6 +38,7 @@ export interface UpstreamBalanceSiteConfig {
   provider_type: UpstreamProviderType
   cny_rate?: number | null
   manual_balance_cny?: number | null
+  manual_debit_cny?: number | null
   reference_total_cny?: number | null
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
@@ -52,6 +53,7 @@ export interface UpstreamBalanceSiteConfig {
 export interface UpstreamBalanceChannelConfig {
   provider_override?: UpstreamChannelProviderOverride
   manual_balance_cny?: number | null
+  manual_debit_cny?: number | null
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
   min_percent?: number | null
@@ -135,6 +137,7 @@ export interface UpstreamBalanceChannelView {
   base_url: string
   is_multi_key: boolean
   key_count: number
+  budget_stopped?: boolean
   effective_provider: string
   config: UpstreamBalanceChannelConfig
   effective_alert_enabled: boolean
@@ -147,6 +150,7 @@ export interface UpstreamBalanceSiteView {
   site_key: string
   official_provider?: string
   display_name: string
+  budget_stopped?: boolean
   effective_provider: string
   inferred_provider: string
   effective_cny_rate: number

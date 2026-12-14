@@ -107,6 +107,7 @@ func GetProfitAnalytics(c *gin.Context) {
 		ExcludeAdminUsers: excludeAdmins,
 		RangeKey:          rangeKey,
 		BucketUnit:        bucketUnit,
+		UserSearch:        c.Query("user_search"),
 	})
 	if err != nil {
 		common.ApiError(c, err)

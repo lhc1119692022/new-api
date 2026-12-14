@@ -464,7 +464,8 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, int64(1), data.Finance.SubscriptionBalanceOrders)
 			assert.Equal(t, int64(2), data.Finance.TotalPaidOrders)
 			assert.InDelta(t, data.Finance.CashRevenue-data.Finance.TotalEstimatedCost, data.Finance.CashNetProfit, 0.02)
-			assert.InDelta(t, data.Usage.BilledLocal-data.Finance.UpstreamVariableCost, data.Finance.BilledGrossProfit, 0.02)
+			assert.InDelta(t, data.Usage.BilledLocal, data.Finance.PendingBilled, 0.02)
+			assert.InDelta(t, data.Usage.BilledLocal-data.Finance.PendingBilled-data.Finance.UpstreamVariableCost, data.Finance.BilledGrossProfit, 0.02)
 
 			assert.True(t, data.Performance.HasData)
 			assert.Equal(t, int64(30), data.Performance.TotalRequests)

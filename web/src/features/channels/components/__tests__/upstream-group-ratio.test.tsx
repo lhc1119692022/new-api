@@ -81,7 +81,13 @@ beforeEach(() => {
       return { data: { success: true, data: {} } }
     }
     if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'vip'] } }
+      return {
+        data: {
+          success: true,
+          data: ['default', 'vip'],
+          group_ratio: { default: 1, vip: 1.5 },
+        },
+      }
     }
     if (url === '/api/prefill_group') {
       return { data: { success: true, data: [] } }
@@ -204,6 +210,9 @@ test('guides manual entry when upstream does not expose group ratios', async () 
   ).toBeVisible()
 
   await user.click(screen.getByRole('button', { name: 'Official 1x' }))
+  expect(
+    await screen.findByText(/Matching ratios in default.*Profit Analytics/)
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
 
   await waitFor(() =>

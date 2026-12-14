@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -12,6 +13,7 @@ import { Switch } from '@/components/ui/switch'
 
 import {
   computeQuickCostMetrics,
+  priceLabels,
   formatEditableDecimal,
   formatSignedDecimal,
   roundDecimal,
@@ -20,11 +22,14 @@ import type {
   ProfitAnalyticsSetting,
   ProfitChannelBreakdown,
   ProfitChannelCostConfig,
-  ProfitChannelCostSource,
   ProfitChannelPricingMode,
   ProfitFixedCostItem,
   ProfitPricingReference,
 } from '../types'
+import {
+  ProfitPriceExceptions,
+  type DraftException,
+} from './profit-price-exceptions'
 
 interface ProfitCostSettingsDialogProps {
   open: boolean
@@ -38,18 +43,33 @@ interface ProfitCostSettingsDialogProps {
   onSave: (payload: ProfitAnalyticsSetting) => Promise<void>
 }
 
+type DraftMode = ProfitChannelPricingMode | 'auto'
+
+function savedCostMode(config?: ProfitChannelCostConfig): DraftMode {
+  if (config?.pricing_mode) return config.pricing_mode
+  if (config?.cost_ratio === 0) return 'free'
+  return config?.cost_ratio != null ? 'percent' : 'auto'
+}
+
+function channelGroups(csv: string) {
+  return csv
+    .split(',')
+    .map((group) => group.trim())
+    .filter(Boolean)
+}
+
 interface ChannelDraftRow {
   channelId: number
   channelName: string
   group: string
-  costSource?: ProfitChannelCostSource
   channelUpstreamRatio?: number
   channelUpstreamGroup: string
-  pricingMode: ProfitChannelPricingMode
+  pricingMode: DraftMode
   costRatioText: string
   upstreamValueText: string
   platformValueText: string
   suggestedGroupRatio: number
+  effectiveAutoRatio?: number
   suggestedUnitPrice: number
   suggestedUnitPriceModel: string
   avgBilledPerRequest: number
@@ -80,9 +100,18 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
   const [defaultQuickPlatform, setDefaultQuickPlatform] = useState('')
   const [defaultPaymentFeePct, setDefaultPaymentFeePct] = useState('0')
   const [feeRows, setFeeRows] = useState<FeeRateDraftRow[]>([])
+  const [routeCosts, setRouteCosts] = useState<DraftException[]>([])
   const [channelRows, setChannelRows] = useState<ChannelDraftRow[]>([])
   const [fixedRows, setFixedRows] = useState<FixedCostDraftRow[]>([])
   const [validationError, setValidationError] = useState('')
+  const [channelSearch, setChannelSearch] = useState('')
+  const [groupFilter, setGroupFilter] = useState('')
+  const [batchMode, setBatchMode] = useState<DraftMode>('per_request')
+  const [batchValue, setBatchValue] = useState('')
+  const [includeOverrides, setIncludeOverrides] = useState(false)
+  const [appliedCount, setAppliedCount] = useState(0)
+  const [initialized, setInitialized] = useState(false)
+  const [advanced, setAdvanced] = useState(false)
 
   const defaultGroupRatio =
     props.pricingRef && props.pricingRef.default_group_ratio > 0
@@ -90,7 +119,25 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
       : 1
 
   useEffect(() => {
-    if (!props.open || !props.settings) return
+    if (!props.open) {
+      setInitialized(false)
+      return
+    }
+    if (initialized || !props.settings) return
+    setInitialized(true)
+    setAdvanced(false)
+    setRouteCosts(
+      (props.settings.route_costs ?? []).map((rule, index) => ({
+        ...rule,
+        draftId: `saved-${index}`,
+      }))
+    )
+    setChannelSearch(props.focusChannelId ? `#${props.focusChannelId}` : '')
+    setGroupFilter('')
+    setIncludeOverrides(false)
+    setAppliedCount(0)
+    setBatchValue('')
+    setBatchMode('per_request')
     setValidationError('')
     setExcludeAdminUsers(props.settings.exclude_admin_users ?? true)
     setDefaultCostRatioPct(
@@ -117,11 +164,7 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
       if (ch.channel_id <= 0) continue
       seen.add(ch.channel_id)
       const existing = props.settings.channel_costs?.[String(ch.channel_id)]
-      const savedMode = existing?.pricing_mode
-      const pricingMode: ProfitChannelPricingMode =
-        savedMode === 'ratio' || savedMode === 'unit_price'
-          ? savedMode
-          : 'percent'
+      const pricingMode = savedCostMode(existing)
       const suggestedGroupRatio =
         ch.suggested_group_ratio > 0
           ? ch.suggested_group_ratio
@@ -148,13 +191,18 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
         channelId: ch.channel_id,
         channelName: ch.channel_name,
         group: ch.group,
-        costSource: ch.cost_source,
         channelUpstreamRatio: ch.channel_upstream_ratio,
+        effectiveAutoRatio:
+          ch.cost_source === 'channel' &&
+          !ch.pending_routes?.length &&
+          !ch.has_exceptions
+            ? ch.cost_ratio
+            : undefined,
         channelUpstreamGroup: ch.channel_upstream_group ?? '',
         pricingMode,
         costRatioText:
           existing?.cost_ratio != null
-            ? formatEditableDecimal(existing.cost_ratio * 100, 2)
+            ? formatEditableDecimal(existing.cost_ratio * 100, 4)
             : '',
         upstreamValueText:
           existing?.upstream_value != null
@@ -177,22 +225,17 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
     )) {
       const parsed = Number(idStr)
       if (!Number.isInteger(parsed) || parsed <= 0 || seen.has(parsed)) continue
-      const savedMode = cfg.pricing_mode
-      const pricingMode: ProfitChannelPricingMode =
-        savedMode === 'ratio' || savedMode === 'unit_price'
-          ? savedMode
-          : 'percent'
+      const pricingMode = savedCostMode(cfg)
       rows.push({
         channelId: parsed,
         channelName: `#${parsed}`,
         group: '',
-        costSource: 'override',
         channelUpstreamRatio: undefined,
         channelUpstreamGroup: '',
         pricingMode,
         costRatioText:
           cfg.cost_ratio != null
-            ? formatEditableDecimal(cfg.cost_ratio * 100, 2)
+            ? formatEditableDecimal(cfg.cost_ratio * 100, 4)
             : '',
         upstreamValueText:
           cfg.upstream_value != null
@@ -231,6 +274,7 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
       }))
     )
   }, [
+    initialized,
     defaultGroupRatio,
     props.channels,
     props.focusChannelId,
@@ -252,71 +296,124 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
     }
   }
 
-  const handleChannelModeChange = (
-    channelId: number,
-    nextMode: ProfitChannelPricingMode
-  ) => {
-    setChannelRows((prev) =>
-      prev.map((item) => {
-        if (item.channelId !== channelId) return item
-        if (item.pricingMode === nextMode) return item
-
-        if (nextMode === 'percent') {
-          const metrics = computeQuickCostMetrics(
-            item.upstreamValueText,
-            item.platformValueText
-          )
-          return {
-            ...item,
-            pricingMode: 'percent',
-            costRatioText: metrics
-              ? formatEditableDecimal(metrics.costRatioPercent, 2)
-              : item.costRatioText,
-          }
-        }
-
-        if (nextMode === 'ratio') {
-          const shouldAutoFill =
-            item.pricingMode !== 'ratio' &&
-            (item.platformValueText.trim() === '' ||
-              item.pricingMode === 'unit_price')
-          const nextPlatform = shouldAutoFill
-            ? formatEditableDecimal(item.suggestedGroupRatio)
-            : item.platformValueText
-          const nextUpstream =
-            item.pricingMode === 'unit_price' ? '' : item.upstreamValueText
-          return {
-            ...item,
-            pricingMode: 'ratio',
-            upstreamValueText: nextUpstream,
-            platformValueText: nextPlatform,
-          }
-        }
-
-        const shouldAutoFillUnit =
-          item.pricingMode !== 'unit_price' &&
-          (item.platformValueText.trim() === '' || item.pricingMode === 'ratio')
-        let nextPlatformUnit = item.platformValueText
-        if (shouldAutoFillUnit) {
-          nextPlatformUnit =
-            item.suggestedUnitPrice > 0
-              ? formatEditableDecimal(item.suggestedUnitPrice)
-              : ''
-        }
-        const nextUpstreamUnit =
-          item.pricingMode === 'ratio' ? '' : item.upstreamValueText
-        return {
-          ...item,
-          pricingMode: 'unit_price',
-          upstreamValueText: nextUpstreamUnit,
-          platformValueText: nextPlatformUnit,
-        }
-      })
+  const modes: { value: DraftMode; label: string }[] = [
+    { value: 'auto', label: t('Auto') },
+    { value: 'ratio', label: t('By ratio') },
+    { value: 'per_request', label: t('Per request') },
+    { value: 'per_output', label: t('Per output') },
+    { value: 'free', label: t('No upstream cost') },
+  ]
+  const groups = [
+    ...new Set(channelRows.flatMap((row) => channelGroups(row.group))),
+  ].sort()
+  const search = channelSearch.trim().toLowerCase()
+  const visibleRows = channelRows.filter((row) => {
+    if (groupFilter && !channelGroups(row.group).includes(groupFilter)) {
+      return false
+    }
+    if (search.startsWith('#')) return `#${row.channelId}` === search
+    return (
+      row.channelName.toLowerCase().includes(search) ||
+      String(row.channelId).includes(search)
     )
+  })
+  const overrideCount = visibleRows.filter(
+    (row) => row.pricingMode !== 'auto'
+  ).length
+  const batchTargets = new Set(
+    visibleRows
+      .filter((row) =>
+        batchMode === 'auto'
+          ? includeOverrides && row.pricingMode !== 'auto'
+          : includeOverrides || row.pricingMode === 'auto'
+      )
+      .map((row) => row.channelId)
+  )
+  const batchNeedsValue =
+    batchMode === 'per_request' ||
+    batchMode === 'per_output' ||
+    batchMode === 'ratio'
+  const batchInvalid =
+    batchNeedsValue &&
+    (!batchValue.trim() ||
+      !Number.isFinite(Number(batchValue)) ||
+      Number(batchValue) < 0 ||
+      Number(batchValue) > 1e8 ||
+      (Number(batchValue) > 0 && roundDecimal(Number(batchValue)) === 0))
+
+  const changeMode = (
+    row: ChannelDraftRow,
+    mode: DraftMode,
+    upstream = ''
+  ): ChannelDraftRow => {
+    let platform = ''
+    if (mode === 'ratio') {
+      platform = formatEditableDecimal(row.suggestedGroupRatio)
+    }
+    if (mode === 'unit_price' && row.suggestedUnitPrice > 0) {
+      platform = formatEditableDecimal(row.suggestedUnitPrice)
+    }
+    return {
+      ...row,
+      pricingMode: mode,
+      upstreamValueText: upstream,
+      platformValueText: platform,
+      costRatioText: '',
+    }
+  }
+  const applyToChannels = () => {
+    setChannelRows((rows) =>
+      rows.map((row) =>
+        batchTargets.has(row.channelId)
+          ? changeMode(row, batchMode, batchNeedsValue ? batchValue : '')
+          : row
+      )
+    )
+    setAppliedCount(batchTargets.size)
+    setIncludeOverrides(false)
+    setValidationError('')
   }
 
   const handleSave = async () => {
     setValidationError('')
+    const scopes = new Set<string>()
+    for (const rule of routeCosts) {
+      const key = JSON.stringify([
+        rule.channel_id,
+        rule.model_name.trim(),
+        rule.use_group.trim(),
+      ])
+      if (
+        (!rule.model_name.trim() && !rule.use_group.trim()) ||
+        scopes.has(key)
+      ) {
+        setValidationError(
+          t('Choose a model or group and remove duplicate exceptions.')
+        )
+        return
+      }
+      scopes.add(key)
+      const pair =
+        rule.pricing_mode === 'ratio' ||
+        rule.pricing_mode === 'unit_price' ||
+        rule.pricing_mode === 'exchange_rate'
+      const percent = rule.pricing_mode === 'percent' || !rule.pricing_mode
+      if (
+        (percent &&
+          (rule.cost_ratio == null ||
+            rule.cost_ratio < 0 ||
+            rule.cost_ratio > 10)) ||
+        (!percent &&
+          rule.pricing_mode !== 'free' &&
+          (rule.upstream_value == null || rule.upstream_value < 0)) ||
+        (pair && (rule.platform_value == null || rule.platform_value <= 0))
+      ) {
+        setValidationError(
+          t('Complete the purchase price for every exception.')
+        )
+        return
+      }
+    }
     const defaultCostPct = Number(defaultCostRatioPct)
     if (
       Number.isNaN(defaultCostPct) ||
@@ -363,39 +460,73 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
       let upstreamValue: number | undefined
       let platformValue: number | undefined
 
-      if (row.pricingMode === 'ratio' || row.pricingMode === 'unit_price') {
-        if (upstreamTrimmed !== '') {
-          const upstream = Number(upstreamTrimmed)
-          const platform = Number(platformTrimmed)
-          if (!Number.isFinite(upstream) || upstream < 0) {
-            setValidationError(
-              t('Upstream ratio or unit price must be non-negative')
-            )
-            return
-          }
-          if (
-            platformTrimmed === '' ||
-            !Number.isFinite(platform) ||
-            platform <= 0
-          ) {
-            setValidationError(
-              t('Platform ratio or unit price must be greater than 0')
-            )
-            return
-          }
-          const derived = roundDecimal(upstream / platform, 6)
-          if (derived < 0 || derived > 10) {
-            setValidationError(
-              t('Channel cost ratio must be between 0% and 1000%')
-            )
-            return
-          }
-          costRatio = derived
-          pricingMode = row.pricingMode
-          upstreamValue = roundDecimal(upstream, 6)
-          platformValue = roundDecimal(platform, 6)
+      if (row.pricingMode === 'free') {
+        costRatio = 0
+        pricingMode = 'free'
+      } else if (
+        row.pricingMode === 'per_request' ||
+        row.pricingMode === 'per_output'
+      ) {
+        const price = Number(upstreamTrimmed)
+        if (
+          !upstreamTrimmed ||
+          !Number.isFinite(price) ||
+          price < 0 ||
+          price > 1e8 ||
+          (price > 0 && roundDecimal(price) === 0)
+        ) {
+          setValidationError(
+            `${row.channelName} · ${t('Invalid upstream unit cost')}`
+          )
+          return
         }
-      } else if (ratioTrimmed !== '') {
+        pricingMode = row.pricingMode
+        upstreamValue = roundDecimal(price)
+      } else if (
+        row.pricingMode === 'exchange_rate' ||
+        row.pricingMode === 'ratio' ||
+        row.pricingMode === 'unit_price'
+      ) {
+        if (!upstreamTrimmed) {
+          setValidationError(
+            `${row.channelName} · ${t('Both upstream and platform values are required')}`
+          )
+          return
+        }
+        const upstream = Number(upstreamTrimmed)
+        const platform = Number(platformTrimmed)
+        if (
+          !Number.isFinite(upstream) ||
+          upstream < 0 ||
+          (upstream > 0 && roundDecimal(upstream) === 0)
+        ) {
+          setValidationError(
+            t('Upstream ratio or unit price must be non-negative')
+          )
+          return
+        }
+        if (
+          platformTrimmed === '' ||
+          !Number.isFinite(platform) ||
+          roundDecimal(platform) <= 0
+        ) {
+          setValidationError(
+            t('Platform ratio or unit price must be greater than 0')
+          )
+          return
+        }
+        const derived = roundDecimal(upstream / platform, 6)
+        if (derived < 0 || derived > 10) {
+          setValidationError(
+            t('Channel cost ratio must be between 0% and 1000%')
+          )
+          return
+        }
+        costRatio = derived
+        pricingMode = row.pricingMode
+        upstreamValue = roundDecimal(upstream, 6)
+        platformValue = roundDecimal(platform, 6)
+      } else if (row.pricingMode === 'percent' && ratioTrimmed !== '') {
         const pct = Number(ratioTrimmed)
         if (Number.isNaN(pct) || pct < 0 || pct > 1000) {
           setValidationError(
@@ -403,10 +534,17 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
           )
           return
         }
-        costRatio = Math.round(pct * 100) / 10000
+        costRatio = roundDecimal(pct / 100)
       }
 
-      if (costRatio === undefined && !fixedTrimmed && !noteTrimmed) continue
+      if (
+        costRatio === undefined &&
+        !pricingMode &&
+        !fixedTrimmed &&
+        !noteTrimmed
+      ) {
+        continue
+      }
 
       const fixedVal = fixedTrimmed === '' ? 0 : Number(fixedTrimmed)
       if (Number.isNaN(fixedVal) || fixedVal < 0) {
@@ -452,6 +590,7 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
       payment_fee_rate: Math.round(defaultFeePct * 100) / 10000,
       payment_fee_rates: paymentFeeRates,
       channel_costs: channelCosts,
+      route_costs: routeCosts.map(({ draftId: _draftId, ...rule }) => rule),
       extra_fixed_costs: extraFixedCosts,
     })
   }
@@ -481,7 +620,7 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
             <Button
               type='button'
               onClick={() => void handleSave()}
-              disabled={props.isSaving}
+              disabled={props.isSaving || !initialized}
             >
               {props.isSaving ? t('Saving...') : t('Save settings')}
             </Button>
@@ -489,197 +628,156 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
         </div>
       }
     >
-      <div className='flex items-start justify-between gap-4 rounded-md border p-3'>
-        <div className='space-y-0.5'>
-          <Label
-            htmlFor='profit-exclude-admin-default'
-            className='text-sm font-medium'
-          >
-            {t('Exclude admin accounts by default')}
-          </Label>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Exclude admin and super-admin test consumption, paid orders, redemptions, check-ins, and unspent balances from profit metrics.'
-            )}
-          </p>
-        </div>
-        <Switch
-          id='profit-exclude-admin-default'
-          checked={excludeAdminUsers}
-          onCheckedChange={setExcludeAdminUsers}
-        />
-      </div>
-
-      <div className='grid gap-4 sm:grid-cols-2'>
-        <div className='space-y-1.5'>
-          <Label htmlFor='profit-default-cost-ratio'>
-            {t('Default upstream cost ratio (%)')}
-          </Label>
-          <Input
-            id='profit-default-cost-ratio'
-            type='number'
-            min={0}
-            max={1000}
-            step='any'
-            value={defaultCostRatioPct}
-            onChange={(event) => setDefaultCostRatioPct(event.target.value)}
-          />
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Applied to channels without a custom cost ratio. Example: 50% means 0.50 cost per 1.00 billed.'
-            )}
-          </p>
-        </div>
-        <div className='space-y-1.5'>
-          <Label htmlFor='profit-default-payment-fee'>
-            {t('Default payment gateway fee (%)')}
-          </Label>
-          <Input
-            id='profit-default-payment-fee'
-            type='number'
-            min={0}
-            max={100}
-            step='0.01'
-            value={defaultPaymentFeePct}
-            onChange={(event) => setDefaultPaymentFeePct(event.target.value)}
-          />
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Deducted from external cash revenue. Wallet balance redemptions are excluded.'
-            )}
-          </p>
-        </div>
-      </div>
-
-      <div className='bg-muted/30 space-y-2.5 rounded-md border p-3'>
+      <ProfitPriceExceptions
+        channels={props.channels}
+        visible={new Set(visibleRows.map((row) => row.channelId))}
+        groupRatios={props.pricingRef?.group_ratios}
+        focusChannelId={props.focusChannelId}
+        rules={routeCosts}
+        onChange={setRouteCosts}
+      />
+      <div className='space-y-3'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
-          <div className='flex items-center gap-1.5 text-xs font-medium'>
-            <Calculator className='h-3.5 w-3.5' aria-hidden='true' />
-            <span>
-              {t(
-                'Quick calculator for default cost ratio (ratio / unit price)'
-              )}
-            </span>
-          </div>
-          {defaultQuickMetrics ? (
-            <div className='flex flex-wrap items-center gap-2 text-xs tabular-nums'>
-              <Badge variant='secondary' className='font-normal'>
-                {t('Cost ratio')}:{' '}
-                {formatEditableDecimal(defaultQuickMetrics.costRatioPercent, 2)}
-                %
-              </Badge>
-              <span
-                className={
-                  defaultQuickMetrics.grossMarginPercent >= 0
-                    ? 'font-medium text-emerald-600 dark:text-emerald-400'
-                    : 'text-destructive font-medium'
-                }
-              >
-                {t('Gross margin')}{' '}
-                {formatSignedDecimal(defaultQuickMetrics.grossMarginPercent, 2)}
-                %
-              </span>
-              <span className='text-muted-foreground'>
-                {t('Spread')} {formatSignedDecimal(defaultQuickMetrics.spread)}
-              </span>
-            </div>
-          ) : (
-            <span className='text-muted-foreground text-xs'>
-              {t(
-                'Enter upstream and platform ratio or unit price to fill the default cost ratio automatically.'
-              )}
-            </span>
+          <h4 className='text-sm font-medium'>{t('Channel cost rules')}</h4>
+          <Label className='text-xs'>
+            <Switch checked={advanced} onCheckedChange={setAdvanced} />
+            {t('Advanced rate options')}
+          </Label>
+        </div>
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Channel defaults cover all models without exceptions. Equal automatic ratios require an explicit purchase price or confirmation.'
           )}
+        </p>
+        <div className='grid gap-2 sm:grid-cols-2'>
+          <Input
+            type='search'
+            aria-label={t('Search channels')}
+            placeholder={t('Search channels')}
+            value={channelSearch}
+            onChange={(event) => {
+              setChannelSearch(event.target.value)
+              setIncludeOverrides(false)
+              setAppliedCount(0)
+            }}
+          />
+          <NativeSelect
+            className='w-full'
+            aria-label={t('Filter by group')}
+            value={groupFilter}
+            onChange={(event) => {
+              setGroupFilter(event.target.value)
+              setIncludeOverrides(false)
+              setAppliedCount(0)
+            }}
+          >
+            <NativeSelectOption value=''>{t('All Groups')}</NativeSelectOption>
+            {groups.map((group) => (
+              <NativeSelectOption key={group} value={group}>
+                {group}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
         </div>
-        <div className='grid gap-2.5 sm:grid-cols-12 sm:items-end'>
-          <div className='space-y-1 sm:col-span-5'>
-            <Label
-              htmlFor='profit-default-quick-upstream'
-              className='text-muted-foreground text-xs'
-            >
-              {t('Upstream ratio / price')}
-            </Label>
-            <Input
-              id='profit-default-quick-upstream'
-              type='number'
-              min={0}
-              step='any'
-              placeholder={t('e.g. 0.5 or 0.02')}
-              value={defaultQuickUpstream}
-              onChange={(event) =>
-                handleDefaultQuickChange(
-                  event.target.value,
-                  defaultQuickPlatform
-                )
-              }
-            />
-          </div>
-          <div className='space-y-1 sm:col-span-5'>
-            <Label
-              htmlFor='profit-default-quick-platform'
-              className='text-muted-foreground text-xs'
-            >
-              {t('My ratio / price')}
-            </Label>
-            <Input
-              id='profit-default-quick-platform'
-              type='number'
-              min={0}
-              step='any'
-              placeholder={t('e.g. 0.6 or 0.025')}
-              value={defaultQuickPlatform}
-              onChange={(event) =>
-                handleDefaultQuickChange(
-                  defaultQuickUpstream,
-                  event.target.value
-                )
-              }
-            />
-          </div>
-          <div className='sm:col-span-2'>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              className='w-full text-xs'
-              onClick={() =>
-                handleDefaultQuickChange(
-                  defaultQuickUpstream,
-                  formatEditableDecimal(defaultGroupRatio)
-                )
-              }
-            >
-              <Sparkles className='mr-1 h-3 w-3' aria-hidden='true' />
-              {t('Default {{ratio}}', {
-                ratio: formatEditableDecimal(defaultGroupRatio),
-              })}
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      <div className='space-y-2.5'>
-        <div className='flex items-center justify-between'>
-          <div>
-            <h4 className='text-sm font-medium'>
-              {t('Per-channel cost overrides')}
-            </h4>
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'Enter a cost percentage directly, or switch to By ratio / Unit price to calculate from upstream vs. platform pricing automatically.'
+        {visibleRows.length > 1 && (
+          <div className='bg-muted/30 space-y-2 rounded-md border p-3'>
+            <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+              <span>
+                {t(
+                  '{{matches}} matching channels · {{custom}} with custom rules',
+                  { matches: visibleRows.length, custom: overrideCount }
+                )}
+              </span>
+              {overrideCount > 0 && (
+                <Label className='text-xs'>
+                  <Checkbox
+                    checked={includeOverrides}
+                    onCheckedChange={setIncludeOverrides}
+                  />
+                  {t('Overwrite custom rules')}
+                </Label>
               )}
-            </p>
+            </div>
+            <div className='flex flex-wrap items-center gap-2'>
+              <NativeSelect
+                aria-label={t('Batch cost rule')}
+                value={batchMode}
+                onChange={(event) => {
+                  setBatchMode(event.target.value as DraftMode)
+                  setBatchValue('')
+                  setAppliedCount(0)
+                }}
+              >
+                {modes.map((mode) => (
+                  <NativeSelectOption key={mode.value} value={mode.value}>
+                    {mode.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {batchNeedsValue && (
+                <Input
+                  className='w-44'
+                  type='number'
+                  min={0}
+                  step='any'
+                  aria-label={t('Batch unit cost')}
+                  placeholder={
+                    batchMode === 'ratio'
+                      ? t('Upstream ratio')
+                      : `${t('Upstream unit price')} (${props.symbol})`
+                  }
+                  value={batchValue}
+                  onChange={(event) => setBatchValue(event.target.value)}
+                />
+              )}
+              <Button
+                type='button'
+                size='sm'
+                variant='secondary'
+                disabled={
+                  !batchTargets.size ||
+                  batchInvalid ||
+                  (batchMode === 'auto' && !includeOverrides)
+                }
+                onClick={applyToChannels}
+              >
+                {t('Apply to {{count}} channels', { count: batchTargets.size })}
+              </Button>
+            </div>
+            {appliedCount > 0 && (
+              <p role='status' className='text-xs'>
+                {t('{{count}} channel changes pending save', {
+                  count: appliedCount,
+                })}
+              </p>
+            )}
           </div>
-        </div>
-        {channelRows.length === 0 ? (
+        )}
+        {visibleRows.length === 0 ? (
           <p className='text-muted-foreground rounded-md border border-dashed px-3 py-4 text-center text-xs'>
-            {t('No enabled channels found')}
+            {t('No matching channels')}
           </p>
         ) : (
-          <div className='space-y-2.5'>
-            {channelRows.map((row) => {
+          <div className='max-h-96 space-y-2.5 overflow-y-auto pr-1'>
+            {visibleRows.map((row) => {
+              const rowModes: typeof modes = [
+                ...modes,
+                { value: 'exchange_rate', label: t('Exchange rate') },
+              ]
+              if (
+                advanced ||
+                row.pricingMode === 'percent' ||
+                row.pricingMode === 'unit_price'
+              ) {
+                rowModes.push(
+                  { value: 'percent', label: t('Cost %') },
+                  { value: 'unit_price', label: t('Unit price ratio') }
+                )
+              }
               const quickMetrics =
-                row.pricingMode === 'ratio' || row.pricingMode === 'unit_price'
+                row.pricingMode === 'exchange_rate' ||
+                row.pricingMode === 'ratio' ||
+                row.pricingMode === 'unit_price'
                   ? computeQuickCostMetrics(
                       row.upstreamValueText,
                       row.platformValueText
@@ -697,34 +795,30 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
                   ? formatEditableDecimal(row.avgBilledPerRequest)
                   : ''
               const isQuickMode =
-                row.pricingMode === 'ratio' || row.pricingMode === 'unit_price'
+                row.pricingMode === 'exchange_rate' ||
+                row.pricingMode === 'ratio' ||
+                row.pricingMode === 'unit_price'
+              const isExchange = row.pricingMode === 'exchange_rate'
               const isRatioMode = row.pricingMode === 'ratio'
-              const upstreamLabel = isRatioMode
-                ? t('Upstream ratio')
-                : t('Upstream unit price')
-              const platformLabel = isRatioMode
-                ? t('My ratio')
-                : t('My unit price')
-              let upstreamPlaceholder = t('e.g. 0.02')
+              const isUnitCost =
+                row.pricingMode === 'per_request' ||
+                row.pricingMode === 'per_output'
+              const {
+                upstreamLabel,
+                platformLabel,
+                spreadLabel,
+                quickEmptyHint,
+              } = priceLabels(row.pricingMode, t)
+              let upstreamPlaceholder = isExchange ? '' : t('e.g. 0.02')
               if (isRatioMode) {
                 upstreamPlaceholder =
                   row.channelUpstreamRatio != null
                     ? formatEditableDecimal(row.channelUpstreamRatio)
                     : t('e.g. 0.5')
               }
-              const platformPlaceholder = isRatioMode
-                ? suggestedGroupText
-                : suggestedUnitText || t('e.g. 0.025')
-              const quickEmptyHint = isRatioMode
-                ? t(
-                    'My ratio auto-fills from the channel group; enter upstream ratio to compute cost ratio & margin.'
-                  )
-                : t(
-                    'Use the same currency for upstream and platform unit prices (supports cent/milli markups like 0.005).'
-                  )
-              const spreadLabel = isRatioMode
-                ? t('Ratio spread')
-                : t('Per-call markup')
+              let platformPlaceholder = suggestedUnitText || t('e.g. 0.025')
+              if (isExchange) platformPlaceholder = ''
+              if (isRatioMode) platformPlaceholder = suggestedGroupText
               let quickMarginClass = 'text-destructive font-medium'
               if (quickMetrics && quickMetrics.grossMarginPercent >= 0) {
                 quickMarginClass =
@@ -746,91 +840,79 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
                         <span className='truncate text-sm font-medium'>
                           {row.channelName}
                         </span>
-                        {row.costSource === 'channel' && (
-                          <Badge variant='secondary' className='text-[11px]'>
-                            {t('Auto from channel')}
-                          </Badge>
-                        )}
+                        {row.pricingMode === 'auto' &&
+                          row.effectiveAutoRatio != null && (
+                            <Badge variant='secondary' className='text-[11px]'>
+                              {t('Auto from channel')}
+                            </Badge>
+                          )}
                       </div>
                       <div className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs'>
                         <span>#{row.channelId}</span>
                         {row.group && <span>· {row.group}</span>}
-                        {row.channelUpstreamRatio != null && (
+                        {row.pricingMode === 'auto' &&
+                          row.channelUpstreamRatio != null && (
+                            <span>
+                              ·{' '}
+                              {t('Channel upstream ratio {{ratio}}', {
+                                ratio: formatEditableDecimal(
+                                  row.channelUpstreamRatio
+                                ),
+                              })}
+                            </span>
+                          )}
+                        {(row.pricingMode === 'auto' ||
+                          row.pricingMode === 'ratio') && (
                           <span>
                             ·{' '}
-                            {t('Channel upstream ratio {{ratio}}', {
-                              ratio: formatEditableDecimal(
-                                row.channelUpstreamRatio
-                              ),
+                            {t('Platform ratio {{ratio}}', {
+                              ratio: suggestedGroupText,
                             })}
                           </span>
                         )}
-                        <span>
-                          ·{' '}
-                          {t('Platform ratio {{ratio}}', {
-                            ratio: suggestedGroupText,
-                          })}
-                        </span>
-                        {suggestedUnitText && (
-                          <span>
-                            ·{' '}
-                            {t('Model price {{symbol}}{{price}}', {
-                              symbol: props.symbol,
-                              price: suggestedUnitText,
-                            })}
-                          </span>
-                        )}
+                        {row.pricingMode === 'unit_price' &&
+                          suggestedUnitText && (
+                            <span>
+                              ·{' '}
+                              {t('Model price {{symbol}}{{price}}', {
+                                symbol: props.symbol,
+                                price: suggestedUnitText,
+                              })}
+                            </span>
+                          )}
                       </div>
                     </div>
                     <div
                       role='group'
                       aria-label={`${row.channelName} ${t('Calculation mode')}`}
-                      className='bg-muted/60 inline-flex items-center rounded-md border p-0.5'
+                      className='bg-muted/60 inline-flex flex-wrap items-center rounded-md border p-0.5'
                     >
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant={
-                          row.pricingMode === 'percent' ? 'secondary' : 'ghost'
-                        }
-                        aria-pressed={row.pricingMode === 'percent'}
-                        className='h-6 px-2 text-xs'
-                        onClick={() =>
-                          handleChannelModeChange(row.channelId, 'percent')
-                        }
-                      >
-                        {t('Cost %')}
-                      </Button>
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant={
-                          row.pricingMode === 'ratio' ? 'secondary' : 'ghost'
-                        }
-                        aria-pressed={row.pricingMode === 'ratio'}
-                        className='h-6 px-2 text-xs'
-                        onClick={() =>
-                          handleChannelModeChange(row.channelId, 'ratio')
-                        }
-                      >
-                        {t('By ratio')}
-                      </Button>
-                      <Button
-                        type='button'
-                        size='sm'
-                        variant={
-                          row.pricingMode === 'unit_price'
-                            ? 'secondary'
-                            : 'ghost'
-                        }
-                        aria-pressed={row.pricingMode === 'unit_price'}
-                        className='h-6 px-2 text-xs'
-                        onClick={() =>
-                          handleChannelModeChange(row.channelId, 'unit_price')
-                        }
-                      >
-                        {t('Unit price')}
-                      </Button>
+                      {rowModes.map((mode) => (
+                        <Button
+                          key={mode.value}
+                          type='button'
+                          size='sm'
+                          variant={
+                            row.pricingMode === mode.value
+                              ? 'secondary'
+                              : 'ghost'
+                          }
+                          aria-pressed={row.pricingMode === mode.value}
+                          className='h-6 px-2 text-xs'
+                          onClick={() => {
+                            if (row.pricingMode === mode.value) return
+                            setChannelRows((rows) =>
+                              rows.map((item) =>
+                                item.channelId === row.channelId
+                                  ? changeMode(item, mode.value)
+                                  : item
+                              )
+                            )
+                          }}
+                        >
+                          {mode.label}
+                        </Button>
+                      ))}
                     </div>
                   </div>
 
@@ -1062,25 +1144,59 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
                   {!isQuickMode && (
                     <div className='grid gap-2 sm:grid-cols-12 sm:items-center'>
                       <div className='sm:col-span-4'>
-                        <Input
-                          type='number'
-                          min={0}
-                          max={1000}
-                          step='any'
-                          placeholder={`${defaultCostRatioPct}%`}
-                          aria-label={`${row.channelName} ${t('Cost ratio (%)')}`}
-                          value={row.costRatioText}
-                          onChange={(event) => {
-                            const val = event.target.value
-                            setChannelRows((prev) =>
-                              prev.map((item) =>
-                                item.channelId === row.channelId
-                                  ? { ...item, costRatioText: val }
-                                  : item
+                        {isUnitCost && (
+                          <Input
+                            type='number'
+                            min={0}
+                            step='any'
+                            placeholder={`${t('Upstream unit price')} (${props.symbol})`}
+                            aria-label={`${row.channelName} ${t('Upstream unit price')}`}
+                            value={row.upstreamValueText}
+                            onChange={(event) => {
+                              const upstreamValueText = event.target.value
+                              setChannelRows((rows) =>
+                                rows.map((item) =>
+                                  item.channelId === row.channelId
+                                    ? { ...item, upstreamValueText }
+                                    : item
+                                )
                               )
-                            )
-                          }}
-                        />
+                            }}
+                          />
+                        )}
+                        {row.pricingMode === 'percent' && (
+                          <Input
+                            type='number'
+                            min={0}
+                            max={1000}
+                            step='any'
+                            placeholder={`${defaultCostRatioPct}%`}
+                            aria-label={`${row.channelName} ${t('Cost ratio (%)')}`}
+                            value={row.costRatioText}
+                            onChange={(event) => {
+                              const costRatioText = event.target.value
+                              setChannelRows((rows) =>
+                                rows.map((item) =>
+                                  item.channelId === row.channelId
+                                    ? { ...item, costRatioText }
+                                    : item
+                                )
+                              )
+                            }}
+                          />
+                        )}
+                        {row.pricingMode === 'free' && (
+                          <span className='text-xs'>
+                            {t('No upstream cost')} · {props.symbol}0
+                          </span>
+                        )}
+                        {row.pricingMode === 'auto' && (
+                          <span className='text-muted-foreground text-xs'>
+                            {row.effectiveAutoRatio != null
+                              ? `${t('Channel ratio')} · ${formatEditableDecimal(row.effectiveAutoRatio * 100, 2)}%`
+                              : t('Check model and group pricing')}
+                          </span>
+                        )}
                       </div>
                       <div className='sm:col-span-4'>
                         <Input
@@ -1120,11 +1236,190 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
                       </div>
                     </div>
                   )}
+                  {row.pricingMode === 'per_output' && (
+                    <p className='text-muted-foreground text-xs'>
+                      {t(
+                        'Each output uses the purchase price. Missing quantities count as one and are flagged in the report.'
+                      )}
+                    </p>
+                  )}
+                  {row.pricingMode === 'per_request' && (
+                    <p className='text-muted-foreground text-xs'>
+                      {t(
+                        'One purchase per request, regardless of the selling price or number of outputs.'
+                      )}
+                    </p>
+                  )}
                 </div>
               )
             })}
           </div>
         )}
+      </div>
+
+      <div className='flex items-start justify-between gap-4 rounded-md border p-3'>
+        <div className='space-y-0.5'>
+          <Label
+            htmlFor='profit-exclude-admin-default'
+            className='text-sm font-medium'
+          >
+            {t('Exclude admin accounts by default')}
+          </Label>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Exclude admin and super-admin test consumption, paid orders, redemptions, check-ins, and unspent balances from profit metrics.'
+            )}
+          </p>
+        </div>
+        <Switch
+          id='profit-exclude-admin-default'
+          checked={excludeAdminUsers}
+          onCheckedChange={setExcludeAdminUsers}
+        />
+      </div>
+
+      <div className='grid gap-4 sm:grid-cols-2'>
+        <div className='space-y-1.5'>
+          <Label htmlFor='profit-default-cost-ratio'>
+            {t('Reference cost ratio (%)')}
+          </Label>
+          <Input
+            id='profit-default-cost-ratio'
+            type='number'
+            min={0}
+            max={1000}
+            step='any'
+            value={defaultCostRatioPct}
+            onChange={(event) => setDefaultCostRatioPct(event.target.value)}
+          />
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Reference for the calculator. Missing purchase prices stay pending.'
+            )}
+          </p>
+        </div>
+        <div className='space-y-1.5'>
+          <Label htmlFor='profit-default-payment-fee'>
+            {t('Default payment gateway fee (%)')}
+          </Label>
+          <Input
+            id='profit-default-payment-fee'
+            type='number'
+            min={0}
+            max={100}
+            step='0.01'
+            value={defaultPaymentFeePct}
+            onChange={(event) => setDefaultPaymentFeePct(event.target.value)}
+          />
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Deducted from external cash revenue. Wallet balance redemptions are excluded.'
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div className='bg-muted/30 space-y-2.5 rounded-md border p-3'>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <div className='flex items-center gap-1.5 text-xs font-medium'>
+            <Calculator className='h-3.5 w-3.5' aria-hidden='true' />
+            <span>{t('Cost and margin calculator')}</span>
+          </div>
+          {defaultQuickMetrics ? (
+            <div className='flex flex-wrap items-center gap-2 text-xs tabular-nums'>
+              <Badge variant='secondary' className='font-normal'>
+                {t('Cost ratio')}:{' '}
+                {formatEditableDecimal(defaultQuickMetrics.costRatioPercent, 2)}
+                %
+              </Badge>
+              <span
+                className={
+                  defaultQuickMetrics.grossMarginPercent >= 0
+                    ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                    : 'text-destructive font-medium'
+                }
+              >
+                {t('Gross margin')}{' '}
+                {formatSignedDecimal(defaultQuickMetrics.grossMarginPercent, 2)}
+                %
+              </span>
+              <span className='text-muted-foreground'>
+                {t('Spread')} {formatSignedDecimal(defaultQuickMetrics.spread)}
+              </span>
+            </div>
+          ) : (
+            <span className='text-muted-foreground text-xs'>
+              {t(
+                'Enter the purchase and selling prices to estimate the cost ratio and margin.'
+              )}
+            </span>
+          )}
+        </div>
+        <div className='grid gap-2.5 sm:grid-cols-12 sm:items-end'>
+          <div className='space-y-1 sm:col-span-5'>
+            <Label
+              htmlFor='profit-default-quick-upstream'
+              className='text-muted-foreground text-xs'
+            >
+              {t('Upstream ratio / price')}
+            </Label>
+            <Input
+              id='profit-default-quick-upstream'
+              type='number'
+              min={0}
+              step='any'
+              placeholder={t('e.g. 0.5 or 0.02')}
+              value={defaultQuickUpstream}
+              onChange={(event) =>
+                handleDefaultQuickChange(
+                  event.target.value,
+                  defaultQuickPlatform
+                )
+              }
+            />
+          </div>
+          <div className='space-y-1 sm:col-span-5'>
+            <Label
+              htmlFor='profit-default-quick-platform'
+              className='text-muted-foreground text-xs'
+            >
+              {t('My ratio / price')}
+            </Label>
+            <Input
+              id='profit-default-quick-platform'
+              type='number'
+              min={0}
+              step='any'
+              placeholder={t('e.g. 0.6 or 0.025')}
+              value={defaultQuickPlatform}
+              onChange={(event) =>
+                handleDefaultQuickChange(
+                  defaultQuickUpstream,
+                  event.target.value
+                )
+              }
+            />
+          </div>
+          <div className='sm:col-span-2'>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='w-full text-xs'
+              onClick={() =>
+                handleDefaultQuickChange(
+                  defaultQuickUpstream,
+                  formatEditableDecimal(defaultGroupRatio)
+                )
+              }
+            >
+              <Sparkles className='mr-1 h-3 w-3' aria-hidden='true' />
+              {t('Default {{ratio}}', {
+                ratio: formatEditableDecimal(defaultGroupRatio),
+              })}
+            </Button>
+          </div>
+        </div>
       </div>
 
       <div className='space-y-2.5'>

@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import { Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -445,6 +446,15 @@ export function SiteOverviewTables(props: SiteOverviewTablesProps) {
                             <span className='text-muted-foreground font-mono text-xs'>
                               @{item.username} · #{item.user_id}
                             </span>
+                            {item.user_id > 0 && (
+                              <Link
+                                className='text-primary w-fit text-xs font-medium hover:underline'
+                                to='/profit-analytics'
+                                search={{ user_id: item.user_id }}
+                              >
+                                {t("Today's profit")}
+                              </Link>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>

@@ -10,11 +10,17 @@ export function formatMoney(
   const absVal = Math.abs(safeValue)
   const formatted = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: absVal < 0.01 ? 6 : 2,
   }).format(absVal)
   if (safeValue < 0) return `-${symbol}${formatted}`
   if (signed && safeValue > 0) return `+${symbol}${formatted}`
   return `${symbol}${formatted}`
+}
+
+export function formatMargin(billed: number, pct: number, locale?: string) {
+  return billed > 0 && Number.isFinite(pct)
+    ? `${formatPercent(pct, locale)}%`
+    : '—'
 }
 
 export function formatOneDecimal(

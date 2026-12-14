@@ -53,6 +53,7 @@ type SiteOverviewUsageSummary struct {
 }
 
 type SiteOverviewFinanceSummary struct {
+	ProfitCoverage
 	CashRevenue               float64  `json:"cash_revenue"`
 	PrevCashRevenue           float64  `json:"prev_cash_revenue"`
 	CashRevenueChangePct      *float64 `json:"cash_revenue_change_pct,omitempty"`
@@ -143,6 +144,7 @@ type SiteOverviewChannelsSummary struct {
 }
 
 type SiteOverviewTrendPoint struct {
+	ProfitCoverage
 	Ts                  int64   `json:"ts"`
 	Label               string  `json:"label"`
 	Requests            int64   `json:"requests"`
@@ -404,22 +406,15 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 	}
 	groupRatios, defaultGroupRatio := loadProfitGroupRatios()
 
-	type quotaTrendRow struct {
-		CreatedAt           int64
-		ChannelID           int
-		UseGroup            string
-		Requests            int64
-		Quota               int64
-		Tokens              int64
-		CacheReadTokens     int64
-		CacheCreationTokens int64
+	quotaTrendRows, err := loadProfitUsage(applyQuotaAdminFilter(DB.Model(&QuotaData{})), startBucket, endTs)
+	if err != nil {
+		return nil, err
 	}
-	var quotaTrendRows []quotaTrendRow
-	if err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-		Select("created_at, channel_id, use_group, COALESCE(SUM(count), 0) AS requests, COALESCE(SUM(quota), 0) AS quota, COALESCE(SUM(token_used), 0) AS tokens, COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens").
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTs).
-		Group("created_at, channel_id, use_group").
-		Scan(&quotaTrendRows).Error; err != nil {
+	pricing := ProfitPricingReference{GroupRatios: groupRatios, DefaultGroupRatio: defaultGroupRatio}
+	book := newProfitPriceBook(costCfg, channelUpstreamMap, pricing)
+	var coverage ProfitCoverage
+	quantities, err := profitQuantities(book, quotaTrendRows, startBucket, endTs)
+	if err != nil {
 		return nil, err
 	}
 
@@ -428,28 +423,33 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 	bucketUpstreamCost := make(map[string]float64, len(trendOrder))
 	channelRequests := make(map[int]int64)
 	for _, row := range quotaTrendRows {
-		usage.TotalRequests += row.Requests
+		usage.TotalRequests += row.Count
 		usage.TotalQuota += row.Quota
-		usage.TotalTokens += row.Tokens
+		usage.TotalTokens += row.TokenUsed
 		usage.CacheReadTokens += row.CacheReadTokens
 		usage.CacheCreationTokens += row.CacheCreationTokens
 		if row.ChannelID > 0 {
-			channelRequests[row.ChannelID] += row.Requests
+			channelRequests[row.ChannelID] += row.Count
 		}
 
 		_, rowLocal := quotaToUSDAndLocal(row.Quota, currency)
-		ratio, _ := resolveEffectiveChannelRowCostRatio(costCfg, channelUpstreamMap, groupRatios, defaultGroupRatio, row.ChannelID, row.UseGroup)
-		rowVarCost := rowLocal * ratio
+		rowVarCost, pending := row.upstreamCost(book, rowLocal, quantities)
+		if pending {
+			coverage.addPending(rowLocal, row.Count)
+		}
 		upstreamVariableCost += rowVarCost
 
 		label := siteOverviewBucketLabel(row.CreatedAt, bucketUnit, loc)
 		if point, ok := trendMap[label]; ok {
-			point.Requests += row.Requests
+			point.Requests += row.Count
 			point.Quota += row.Quota
-			point.Tokens += row.Tokens
+			point.Tokens += row.TokenUsed
 			point.CacheReadTokens += row.CacheReadTokens
 			point.CacheCreationTokens += row.CacheCreationTokens
 			bucketUpstreamCost[label] += rowVarCost
+			if pending {
+				point.addPending(rowLocal, row.Count)
+			}
 		}
 	}
 
@@ -677,6 +677,7 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 
 	// Paying users, cash revenue, payment fees, and profit summary (reusing profit analytics rules).
 	finance := SiteOverviewFinanceSummary{
+		ProfitCoverage:   coverage,
 		DefaultCostRatio: costCfg.DefaultCostRatio,
 	}
 	payingSet := make(map[int]struct{})
@@ -819,13 +820,14 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 	if finance.CashRevenue > 0 {
 		finance.CashNetMargin = roundPercent((finance.CashNetProfit / finance.CashRevenue) * 100)
 	}
-	finance.BilledGrossProfit = billedLocal - upstreamVariableCost
-	if billedLocal > 0 {
-		finance.BilledGrossMargin = roundPercent((finance.BilledGrossProfit / billedLocal) * 100)
+	covered := billedLocal - coverage.PendingBilled
+	finance.BilledGrossProfit = covered - upstreamVariableCost
+	if covered > 0 {
+		finance.BilledGrossMargin = roundPercent((finance.BilledGrossProfit / covered) * 100)
 	}
-	finance.BilledNetProfit = billedLocal - upstreamVariableCost - totalFixedCost
-	if billedLocal > 0 {
-		finance.BilledNetMargin = roundPercent((finance.BilledNetProfit / billedLocal) * 100)
+	finance.BilledNetProfit = covered - upstreamVariableCost - totalFixedCost
+	if covered > 0 {
+		finance.BilledNetMargin = roundPercent((finance.BilledNetProfit / covered) * 100)
 	}
 	finance.CashRevenueChangePct = siteOverviewPctChange(finance.CashRevenue, finance.PrevCashRevenue)
 
@@ -1241,7 +1243,7 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		point.CashRevenue = roundMoney(pCashRevenue)
 		point.EstimatedCost = roundMoney(pTotalCost)
 		point.CashNetProfit = roundMoney(pCashRevenue - pTotalCost)
-		point.BilledGrossProfit = roundMoney(pLocal - pUpstream)
+		point.BilledGrossProfit = roundMoney(pLocal - point.PendingBilled - pUpstream)
 		trend = append(trend, *point)
 	}
 

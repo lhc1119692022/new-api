@@ -24,6 +24,7 @@ const (
 	ContextKeyTokenRoutePolicy       ContextKey = "token_route_policy"
 
 	/* channel related keys */
+	ContextKeyUpstreamSiteKey          ContextKey = "upstream_site_key"
 	ContextKeyChannelId                ContextKey = "channel_id"
 	ContextKeyChannelName              ContextKey = "channel_name"
 	ContextKeyChannelCreateTime        ContextKey = "channel_create_time"

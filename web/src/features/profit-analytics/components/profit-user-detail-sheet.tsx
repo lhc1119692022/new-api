@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StaticDataTable } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
+import { Button } from '@/components/ui/button'
 import {
   Sheet,
   SheetContent,
@@ -11,23 +12,206 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import {
+  TableHeader,
+  TableRow,
+  TableHead,
+  TableBody,
+  TableCell,
+} from '@/components/ui/table'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { formatNumber } from '@/lib/format'
 
+import { formatEditableDecimal } from '../lib/cost-calc'
 import {
   formatDateTime,
   formatMoney,
-  formatOneDecimal,
+  formatMargin,
+  formatPercent,
   marginToneClass,
 } from '../lib/format'
-import type { ProfitRecentOrderItem, ProfitUserBreakdown } from '../types'
+import type {
+  ProfitChannelBreakdown,
+  ProfitRecentOrderItem,
+  ProfitUserBreakdown,
+  ProfitUserModelItem,
+  ProfitUserChannelItem,
+} from '../types'
+import { ProfitHeroCards } from './profit-hero-cards'
 
 interface ProfitUserDetailSheetProps {
+  period: string
+  topupPrice?: number
+  channels: ProfitChannelBreakdown[]
+  onEditCost?: (channelId: number) => void
   user: ProfitUserBreakdown | null
   onOpenChange: (open: boolean) => void
   symbol: string
   orders: ProfitRecentOrderItem[]
+}
+
+type Attribution = ProfitUserChannelItem | ProfitUserModelItem
+
+function ProfitAttributionTable(props: {
+  title: string
+  items: Attribution[]
+  symbol: string
+  channels?: ProfitChannelBreakdown[]
+  onEditCost?: (channelId: number) => void
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const channels = useMemo(
+    () => new Map(props.channels?.map((ch) => [ch.channel_id, ch])),
+    [props.channels]
+  )
+  const money = (amount: number, signed = false) =>
+    formatMoney(amount, props.symbol, locale, signed)
+  const sourceLabel = (item: ProfitUserChannelItem) => {
+    if (item.pending_requests) return t('Supply purchase price')
+    const channel = item.cost_source ? item : channels.get(item.channel_id)
+    if (channel?.pricing_mode === 'exchange_rate') {
+      return `${t('Exchange rate')} · ${channel.upstream_value} / ${channel.platform_value}`
+    }
+    if (channel?.pricing_mode === 'free') return t('No upstream cost')
+    if (
+      channel?.pricing_mode === 'per_request' ||
+      channel?.pricing_mode === 'per_output'
+    ) {
+      const unit =
+        channel.pricing_mode === 'per_request'
+          ? t('Per request')
+          : t('Per output')
+      return `${unit} · ${formatNumber(item.cost_units ?? item.requests, locale)} × ${props.symbol}${formatEditableDecimal(channel.upstream_value)}`
+    }
+    const ratio = item.cost_ratio ?? item.estimated_cost / item.billed_local
+    if (!Number.isFinite(ratio) || !item.billed_local) return '—'
+    const pct = `${formatPercent(ratio * 100, locale)}%`
+    if (
+      channel?.cost_source === 'override' ||
+      (channel && 'custom_cost_ratio' in channel && channel.custom_cost_ratio)
+    ) {
+      return `${pct} · ${t('Custom')}`
+    }
+    if (channel?.cost_source === 'channel') {
+      return `${pct} · ${t('Channel ratio')}`
+    }
+    if (channel?.cost_source === 'default') return `${pct} · ${t('Default')}`
+    return pct
+  }
+  return (
+    <section className='space-y-2'>
+      <h3 className='text-sm font-medium'>{props.title}</h3>
+      <StaticDataTable
+        tableProps={{ 'aria-label': props.title }}
+        tableClassName='[&_td]:text-xs [&_th]:text-xs'
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead>{props.channels ? t('Channel') : t('Model')}</TableHead>
+            <TableHead className='text-right'>{t('User spending')}</TableHead>
+            <TableHead className='text-right'>
+              {t('Estimated upstream cost')}
+            </TableHead>
+            <TableHead className='text-right'>{t('Gross profit')}</TableHead>
+            <TableHead className='text-right'>{t('Gross margin')}</TableHead>
+            {props.channels && (
+              <TableHead className='text-right'>{t('Cost rule')}</TableHead>
+            )}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {props.items.map((item) => {
+            const channel = 'channel_id' in item ? item : undefined
+            const name =
+              'model_name' in item ? item.model_name : item.channel_name
+            const profit =
+              item.gross_profit ?? item.billed_local - item.estimated_cost
+            const margin =
+              item.margin_rate ??
+              (item.billed_local > 0 ? (profit / item.billed_local) * 100 : 0)
+            return (
+              <TableRow
+                key={
+                  channel
+                    ? JSON.stringify([
+                        channel.channel_id,
+                        channel.route_model,
+                        channel.use_group,
+                      ])
+                    : name
+                }
+              >
+                <TableCell>
+                  <div className='max-w-56 min-w-32 wrap-anywhere whitespace-normal'>
+                    {name}
+                    {channel?.route_model && (
+                      <div className='text-muted-foreground text-xs'>
+                        {channel.route_model} · {channel.use_group}
+                      </div>
+                    )}
+                  </div>
+                  <div
+                    data-table-text='secondary'
+                    className='text-muted-foreground'
+                  >
+                    {formatNumber(item.requests, locale)} {t('Requests')}
+                  </div>
+                </TableCell>
+                <TableCell className='text-right'>
+                  {money(item.billed_local)}
+                </TableCell>
+                <TableCell className='text-right'>
+                  {item.pending_requests
+                    ? t('Price pending')
+                    : money(item.estimated_cost)}
+                </TableCell>
+                <TableCell className='text-right'>
+                  <span className={marginToneClass(profit)}>
+                    {item.pending_requests ? '—' : money(profit, true)}
+                  </span>
+                </TableCell>
+                <TableCell className='text-right'>
+                  <span className={marginToneClass(profit)}>
+                    {item.pending_requests
+                      ? '—'
+                      : formatMargin(item.billed_local, margin, locale)}
+                  </span>
+                </TableCell>
+                {channel && (
+                  <TableCell className='text-right'>
+                    {props.onEditCost && channel.channel_id > 0 ? (
+                      <Button
+                        type='button'
+                        className='h-auto p-0'
+                        variant='link'
+                        title={t('Edit cost')}
+                        onClick={() => props.onEditCost?.(channel.channel_id)}
+                      >
+                        {sourceLabel(channel)}
+                      </Button>
+                    ) : (
+                      sourceLabel(channel)
+                    )}
+                    {!!channel.fallback_units && (
+                      <div
+                        data-table-text='secondary'
+                        className='text-amber-700 dark:text-amber-400'
+                      >
+                        {t('{{count}} requests estimated at one output each', {
+                          count: channel.fallback_units,
+                        })}
+                      </div>
+                    )}
+                  </TableCell>
+                )}
+              </TableRow>
+            )
+          })}
+        </TableBody>
+      </StaticDataTable>
+    </section>
+  )
 }
 
 export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
@@ -50,11 +234,11 @@ export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
 
   return (
     <Sheet open={user !== null} onOpenChange={props.onOpenChange}>
-      <SheetContent className='w-full overflow-y-auto sm:max-w-lg'>
+      <SheetContent className='w-full overflow-y-auto sm:max-w-4xl'>
         {user && (
           <>
             <SheetHeader className='pb-2'>
-              <div className='flex flex-wrap items-center gap-2'>
+              <div className='flex flex-wrap items-center gap-2 pr-9 wrap-anywhere'>
                 <SheetTitle>
                   {user.display_name || user.username || `#${user.user_id}`}
                 </SheetTitle>
@@ -69,277 +253,87 @@ export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
                 )}
               </div>
               <SheetDescription>
-                @{user.username || `user_${user.user_id}`} · #{user.user_id}
+                @{user.username || `user_${user.user_id}`} · #{user.user_id} ·{' '}
+                {props.period}
               </SheetDescription>
             </SheetHeader>
 
             <div className='space-y-5 px-4 pb-6'>
-              <div className='grid grid-cols-2 gap-3'>
-                <div className='bg-muted/40 rounded-lg p-3'>
-                  <div className='text-muted-foreground text-xs'>
-                    {t('Cash paid')}
-                  </div>
-                  <div className='mt-1 text-lg font-semibold tabular-nums'>
-                    {formatMoney(user.cash_paid, props.symbol, locale)}
-                  </div>
-                  <div className='text-muted-foreground mt-0.5 text-[11px] tabular-nums'>
-                    {t('Net {{net}} · {{count}} orders', {
-                      net: formatMoney(
-                        user.net_cash_paid,
-                        props.symbol,
-                        locale
-                      ),
-                      count: user.paid_orders,
-                    })}
-                  </div>
-                </div>
-
-                <div className='bg-muted/40 rounded-lg p-3'>
-                  <div className='text-muted-foreground text-xs'>
-                    {t('Billed consumption')}
-                  </div>
-                  <div className='mt-1 text-lg font-semibold tabular-nums'>
-                    {formatMoney(user.billed_local, props.symbol, locale)}
-                  </div>
-                  <div className='text-muted-foreground mt-0.5 text-[11px] tabular-nums'>
-                    {formatNumber(user.requests, locale)} {t('Requests')} ·{' '}
-                    {formatCompactNumber(user.tokens, locale)} {t('Tokens')}
-                  </div>
-                </div>
-
-                <div className='bg-muted/40 rounded-lg p-3'>
-                  <div className='text-muted-foreground text-xs'>
-                    {t('Gross profit')}
-                  </div>
-                  <div
-                    className={cn(
-                      'mt-1 text-lg font-semibold tabular-nums',
-                      marginToneClass(user.gross_profit)
-                    )}
-                  >
-                    {formatMoney(user.gross_profit, props.symbol, locale, true)}
-                  </div>
-                  <div className='text-muted-foreground mt-0.5 text-[11px] tabular-nums'>
-                    {t('Upstream cost')}{' '}
-                    {formatMoney(user.estimated_cost, props.symbol, locale)}
-                    {user.billed_local > 0
-                      ? ` · ${formatOneDecimal(user.margin_rate, locale)}%`
-                      : ''}
-                  </div>
-                </div>
-
-                <div className='bg-muted/40 rounded-lg p-3'>
-                  <div className='text-muted-foreground text-xs'>
-                    {t('Remaining balance')}
-                  </div>
-                  <div className='mt-1 text-lg font-semibold tabular-nums'>
-                    {formatMoney(
-                      user.total_remaining_local,
-                      props.symbol,
-                      locale
-                    )}
-                  </div>
-                  <div className='text-muted-foreground mt-0.5 text-[11px] tabular-nums'>
-                    {t('Wallet {{wallet}} · Sub {{sub}}', {
-                      wallet: formatMoney(
-                        user.remaining_wallet_local,
-                        props.symbol,
-                        locale
-                      ),
-                      sub: formatMoney(
-                        user.remaining_sub_local,
-                        props.symbol,
-                        locale
-                      ),
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              <div className='space-y-2 text-sm'>
-                <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Cash & consumption reconciliation')}
-                </div>
-                <div className='space-y-1.5 rounded-lg border p-3 text-xs'>
-                  <div className='flex items-center justify-between'>
-                    <span className='text-muted-foreground'>
-                      {t('Wallet top-up')} / {t('Subscription direct')}
-                    </span>
-                    <span className='tabular-nums'>
-                      {formatMoney(
-                        user.wallet_topup_money,
-                        props.symbol,
-                        locale
-                      )}{' '}
-                      /{' '}
-                      {formatMoney(
-                        user.subscription_direct_money,
-                        props.symbol,
-                        locale
-                      )}
-                    </span>
-                  </div>
-                  {user.subscription_balance_money > 0 && (
-                    <div className='flex items-center justify-between'>
-                      <span className='text-muted-foreground'>
-                        {t('Balance sub conversion')}
-                      </span>
-                      <span className='tabular-nums'>
-                        {formatMoney(
-                          user.subscription_balance_money,
-                          props.symbol,
-                          locale
-                        )}
-                      </span>
-                    </div>
-                  )}
-                  <div className='flex items-center justify-between'>
-                    <span className='text-muted-foreground'>
-                      {t('Cash vs consumption gap')}
-                    </span>
-                    <span
-                      className={cn(
-                        'font-medium tabular-nums',
-                        marginToneClass(user.cash_vs_billed_diff)
-                      )}
-                    >
-                      {formatMoney(
-                        user.cash_vs_billed_diff,
-                        props.symbol,
-                        locale,
-                        true
-                      )}
-                    </span>
-                  </div>
-                  <div className='flex items-center justify-between'>
-                    <span className='text-muted-foreground'>
-                      {t('Cash net contribution')}
-                    </span>
-                    <span
-                      className={cn(
-                        'font-medium tabular-nums',
-                        marginToneClass(user.cash_net_contribution)
-                      )}
-                    >
-                      {formatMoney(
-                        user.cash_net_contribution,
-                        props.symbol,
-                        locale,
-                        true
-                      )}
-                    </span>
-                  </div>
-                  {(user.redeemed_local > 0 || user.checkin_local > 0) && (
-                    <div className='flex items-center justify-between'>
-                      <span className='text-muted-foreground'>
-                        {t('Giveaways (redemption / check-in)')}
-                      </span>
-                      <span className='tabular-nums'>
-                        {formatMoney(user.redeemed_local, props.symbol, locale)}{' '}
-                        /{' '}
-                        {formatMoney(user.checkin_local, props.symbol, locale)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {(user.top_channels?.length ?? 0) > 0 && (
-                <>
-                  <Separator />
-                  <div className='space-y-2'>
-                    <div className='text-muted-foreground text-xs font-medium'>
-                      {t('Upstream channel attribution')}
-                    </div>
-                    <div className='divide-y rounded-lg border'>
-                      {user.top_channels?.map((ch) => {
-                        const share =
-                          user.billed_local > 0
-                            ? (ch.billed_local / user.billed_local) * 100
-                            : 0
-                        return (
-                          <div
-                            key={ch.channel_id}
-                            className='flex items-center justify-between gap-2 px-3 py-2 text-xs'
-                          >
-                            <div className='min-w-0'>
-                              <div className='truncate font-medium'>
-                                {ch.channel_name}
-                              </div>
-                              <div className='text-muted-foreground tabular-nums'>
-                                {formatNumber(ch.requests, locale)}{' '}
-                                {t('Requests')} ·{' '}
-                                {formatOneDecimal(share, locale)}%
-                              </div>
-                            </div>
-                            <div className='shrink-0 text-right tabular-nums'>
-                              <div className='font-medium'>
-                                {formatMoney(
-                                  ch.billed_local,
-                                  props.symbol,
-                                  locale
-                                )}
-                              </div>
-                              <div className='text-muted-foreground'>
-                                {t('Cost')}{' '}
-                                {formatMoney(
-                                  ch.estimated_cost,
-                                  props.symbol,
-                                  locale
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {(user.top_models?.length ?? 0) > 0 && (
+              <ProfitHeroCards
+                user={user}
+                symbol={props.symbol}
+                topupPrice={props.topupPrice}
+              />
+              {user.top_models?.length ? (
+                <ProfitAttributionTable
+                  title={t('By model')}
+                  items={user.top_models}
+                  symbol={props.symbol}
+                />
+              ) : null}
+              {user.top_channels?.length ? (
                 <div className='space-y-2'>
-                  <div className='text-muted-foreground text-xs font-medium'>
-                    {t('Top models consumed')}
-                  </div>
-                  <div className='divide-y rounded-lg border'>
-                    {user.top_models?.map((item) => (
-                      <div
-                        key={item.model_name}
-                        className='flex items-center justify-between gap-2 px-3 py-2 text-xs'
-                      >
-                        <div className='min-w-0'>
-                          <div className='truncate font-mono font-medium'>
-                            {item.model_name}
-                          </div>
-                          <div className='text-muted-foreground tabular-nums'>
-                            {formatNumber(item.requests, locale)}{' '}
-                            {t('Requests')}
-                          </div>
-                        </div>
-                        <div className='shrink-0 text-right tabular-nums'>
-                          <div className='font-medium'>
-                            {formatMoney(
-                              item.billed_local,
-                              props.symbol,
-                              locale
-                            )}
-                          </div>
-                          <div className='text-muted-foreground'>
-                            {t('Cost')}{' '}
-                            {formatMoney(
-                              item.estimated_cost,
-                              props.symbol,
-                              locale
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <ProfitAttributionTable
+                    title={t('Upstream channel attribution')}
+                    items={user.top_channels}
+                    symbol={props.symbol}
+                    channels={props.channels}
+                    onEditCost={props.onEditCost}
+                  />
+                  <p className='text-muted-foreground text-xs leading-relaxed'>
+                    {t(
+                      'Each row uses the actual selling group and model. Missing purchase prices stay pending.'
+                    )}
+                  </p>
+                  {user.top_channels.some(
+                    (item) =>
+                      !item.pending_requests &&
+                      item.billed_local > 0 &&
+                      (item.cost_ratio ??
+                        item.estimated_cost / item.billed_local) >= 1
+                  ) && (
+                    <p className='text-xs leading-relaxed text-amber-700 dark:text-amber-400'>
+                      {t(
+                        'At 100% cost the estimated profit is zero. Above 100% the channel shows a loss. Check the purchase price.'
+                      )}
+                    </p>
+                  )}
                 </div>
-              )}
-
+              ) : null}
+              <div className='space-y-2 border-t pt-4'>
+                <h3 className='text-sm font-medium'>
+                  {t('Cash flow & prepaid ledger')}
+                </h3>
+                <dl className='grid grid-cols-2 gap-3 text-xs tabular-nums sm:grid-cols-4'>
+                  {(
+                    [
+                      [t('Wallet top-up'), user.wallet_topup_money],
+                      [
+                        t('Subscription direct'),
+                        user.subscription_direct_money,
+                      ],
+                      [t('Payment fees'), user.payment_fee],
+                      [t('Net cash inflow'), user.net_cash_paid],
+                      [t('Wallet'), user.remaining_wallet_local],
+                      [t('Subscription balance'), user.remaining_sub_local],
+                      [t('Remaining balance'), user.total_remaining_local],
+                      [
+                        t('Balance sub conversion'),
+                        user.subscription_balance_money,
+                      ],
+                      [t('Redemption codes used'), user.redeemed_local],
+                      [t('Check-in rewards issued'), user.checkin_local],
+                    ] as const
+                  ).map(([label, amount]) => (
+                    <div key={label}>
+                      <dt className='text-muted-foreground'>{label}</dt>
+                      <dd className='mt-1 font-medium'>
+                        {formatMoney(amount, props.symbol, locale)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
               {userOrders.length > 0 && (
                 <div className='space-y-2'>
                   <div className='text-muted-foreground text-xs font-medium'>

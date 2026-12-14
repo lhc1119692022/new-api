@@ -324,6 +324,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			recordResponsesWSPluginError(c, info, apiErr)
 			return apiErr
 		}
+		if err := appmodel.DebitUpstreamAttempt(common.GetContextKeyString(c, appconstant.ContextKeyUpstreamSiteKey), s.lockedChannelID); err != nil {
+			return types.NewErrorWithStatusCode(appmodel.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
 		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 			recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, started, time.Time{}, false, false, false)
 			writeErr := types.NewError(err, types.ErrorCodeDoRequestFailed)
@@ -393,6 +396,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			adaptor := GetAdaptor(info.ApiType)
 			adaptor.Init(info)
+			if err := appmodel.DebitUpstreamAttempt(channel.UpstreamSiteKey(), channel.Id); err != nil {
+				return types.NewErrorWithStatusCode(appmodel.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			}
 			dialStart := time.Now()
 			releaseDialInFlight := channelrouting.AcquireInFlight(channel.Id)
 			target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
@@ -454,7 +460,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				appconstant.ContextKeyChannelParamOverride, appconstant.ContextKeyChannelHeaderOverride, appconstant.ContextKeyChannelOrganization,
 				appconstant.ContextKeyChannelAutoBan, appconstant.ContextKeyChannelModelMapping, appconstant.ContextKeyChannelStatusCodeMapping,
 				appconstant.ContextKeyChannelIsMultiKey, appconstant.ContextKeyChannelMultiKeyIndex, appconstant.ContextKeyChannelKey, appconstant.ContextKeyChannelBaseUrl,
-				appconstant.ContextKeyUpstreamRequestOrigin, appconstant.ContextKeyProviderPlugin,
+				appconstant.ContextKeyUpstreamRequestOrigin, appconstant.ContextKeyProviderPlugin, appconstant.ContextKeyUpstreamSiteKey,
 			} {
 				if value, ok := c.Get(string(key)); ok {
 					s.lockedContext[key] = value

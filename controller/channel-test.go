@@ -568,6 +568,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
+	if err := model.DebitUpstreamAttempt(channel.UpstreamSiteKey(), channel.Id); err != nil {
+		return testResult{context: c, localErr: model.ErrUpstreamBudget, newAPIError: types.NewOpenAIError(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable)}
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return testResult{
@@ -1417,7 +1420,7 @@ func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Ch
 	defer releaseChannelHealthCheckSlot(channel.Id, chosenModel)
 	tik := time.Now()
 	first := probeChannelModelForHealthCheck(ctx, channel, testUserID, chosenModel, isChannelEnabled, allowDisable, disableThreshold)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || first.result.localErr == model.ErrUpstreamBudget {
 		return summary
 	}
 
@@ -1485,6 +1488,9 @@ func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Ch
 		}
 		outcome := probeChannelModelForHealthCheck(ctx, channel, testUserID, fallbackModel, isChannelEnabled, allowDisable, disableThreshold)
 		if ctx.Err() != nil {
+			return summary
+		}
+		if outcome.result.localErr == model.ErrUpstreamBudget {
 			return summary
 		}
 		if outcome.newAPIError == nil && outcome.result.localErr == nil {
@@ -2336,4 +2342,3 @@ func applyChannelTestClientHeaders(c *gin.Context, relayFormat types.RelayFormat
 		c.Request.Header.Set("User-Agent", "OpenAI/JS 4.104.0")
 	}
 }
-

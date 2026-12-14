@@ -610,6 +610,10 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		}
 		bgCtx.Request.Body = io.NopCloser(bodyStorage)
 		bgCtx.Request.MultipartForm = nil
+		if err := model.DebitUpstreamAttempt(common.GetContextKeyString(bgCtx, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
+			attemptErr = types.NewErrorWithStatusCode(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			break
+		}
 
 		attemptStart := relayInfo.EffectiveAttemptStartTime()
 		func() {

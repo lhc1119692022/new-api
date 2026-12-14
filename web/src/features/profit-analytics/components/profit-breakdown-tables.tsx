@@ -26,6 +26,7 @@ import {
   deltaBadgeClass,
   formatDateTime,
   formatDeltaPercent,
+  formatMargin,
   formatMoney,
   formatOneDecimal,
   formatPercent,
@@ -58,6 +59,8 @@ interface ProfitBreakdownTablesProps {
   isRoot: boolean
   channels: ProfitChannelBreakdown[]
   users: ProfitUserBreakdown[]
+  userCount: number
+  usersPending: boolean
   models: ProfitModelBreakdown[]
   groups: ProfitGroupBreakdown[]
   paymentMethods: ProfitPaymentMethodBreakdown[]
@@ -87,13 +90,15 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
 
   const filteredUsers = useMemo(() => {
     const list = needle
-      ? props.users.filter(
-          (item) =>
+      ? props.users.filter((item) => {
+          if (needle.startsWith('#')) return `#${item.user_id}` === needle
+          return (
             item.username.toLowerCase().includes(needle) ||
-            item.display_name.toLowerCase().includes(needle) ||
+            (item.display_name ?? '').toLowerCase().includes(needle) ||
             String(item.user_id).includes(needle) ||
             item.group.toLowerCase().includes(needle)
-        )
+          )
+        })
       : props.users
     return [...list].sort((left, right) => {
       if (userSort === 'cash') {
@@ -163,6 +168,7 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
       value === 'groups' ||
       value === 'orders'
     ) {
+      if (value !== props.activeTab) props.onKeywordChange('')
       props.onTabChange(value)
     }
   }
@@ -171,12 +177,12 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
     <Card>
       <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-3 pb-3'>
         <Tabs value={props.activeTab} onValueChange={handleTabChange}>
-          <TabsList className='flex-wrap'>
+          <TabsList className='flex-wrap group-data-horizontal/tabs:h-auto [&_[data-slot=tabs-trigger]]:h-7'>
+            <TabsTrigger value='users'>
+              {t('By user')} ({props.userCount})
+            </TabsTrigger>
             <TabsTrigger value='channels'>
               {t('By channel')} ({props.channels.length})
-            </TabsTrigger>
-            <TabsTrigger value='users'>
-              {t('By user')} ({props.users.length})
             </TabsTrigger>
             <TabsTrigger value='models'>
               {t('By model')} ({props.models.length})
@@ -197,7 +203,12 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
           <Input
             value={props.keyword}
             onChange={(event) => props.onKeywordChange(event.target.value)}
-            placeholder={t('Filter channel, user, model, trade no...')}
+            aria-label={t('Search')}
+            placeholder={
+              props.activeTab === 'users'
+                ? t('Username, name, group or #ID')
+                : t('Filter channel, user, model, trade no...')
+            }
             className='h-9 pl-8'
           />
         </div>
@@ -220,10 +231,10 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                         {t('Current balance')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Upstream drain')}
+                        {t('Estimated upstream cost')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Billed')}
+                        {t('User spending')}
                       </TableHead>
                       <TableHead className='text-right'>
                         {t('Cost ratio')}
@@ -235,7 +246,7 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                         {t('Net profit')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Margin')}
+                        {t('Net margin')}
                       </TableHead>
                       {props.isRoot && (
                         <TableHead className='text-right'>
@@ -246,6 +257,15 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                   </TableHeader>
                   <TableBody>
                     {filteredChannels.map((item) => {
+                      let ruleLabel = item.has_exceptions
+                        ? t('Model and group exceptions')
+                        : ''
+                      if (
+                        item.pending_requests ||
+                        (!item.requests && item.pending_routes?.length)
+                      ) {
+                        ruleLabel = t('Price pending')
+                      }
                       const hasBalance =
                         (item.balance_updated_time ?? 0) > 0 || item.balance > 0
                       const costDeltaText = formatDeltaPercent(
@@ -328,14 +348,16 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                           </TableCell>
                           <TableCell className='text-right tabular-nums'>
                             <div className='font-medium'>
-                              {formatMoney(
-                                item.variable_cost,
-                                props.symbol,
-                                locale
-                              )}
+                              {item.pending_requests
+                                ? t('Price pending')
+                                : formatMoney(
+                                    item.variable_cost,
+                                    props.symbol,
+                                    locale
+                                  )}
                             </div>
                             <div className='mt-0.5 flex items-center justify-end gap-1 text-xs'>
-                              {costDeltaText && (
+                              {!item.pending_requests && costDeltaText && (
                                 <span
                                   className={cn(
                                     'rounded px-1 py-0.5 text-[10px] font-medium',
@@ -348,15 +370,16 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                                   {costDeltaText}
                                 </span>
                               )}
-                              {(item.variable_cost_usd ?? 0) > 0 && (
-                                <span className='text-muted-foreground'>
-                                  {formatMoney(
-                                    item.variable_cost_usd ?? 0,
-                                    '$',
-                                    locale
-                                  )}
-                                </span>
-                              )}
+                              {!item.pending_requests &&
+                                (item.variable_cost_usd ?? 0) > 0 && (
+                                  <span className='text-muted-foreground'>
+                                    {formatMoney(
+                                      item.variable_cost_usd ?? 0,
+                                      '$',
+                                      locale
+                                    )}
+                                  </span>
+                                )}
                             </div>
                           </TableCell>
                           <TableCell className='text-right tabular-nums'>
@@ -373,29 +396,70 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                             </div>
                           </TableCell>
                           <TableCell className='text-right tabular-nums'>
-                            <Badge
-                              variant={
-                                item.custom_cost_ratio ||
-                                item.cost_source === 'channel'
-                                  ? 'secondary'
-                                  : 'outline'
-                              }
-                            >
-                              {formatPercent(item.cost_ratio * 100, locale)}%
-                            </Badge>
-                            {(item.pricing_mode === 'ratio' ||
-                              item.pricing_mode === 'unit_price') &&
-                              item.upstream_value != null &&
-                              item.platform_value != null && (
-                                <div className='text-muted-foreground mt-0.5 text-xs'>
-                                  {formatEditableDecimal(item.upstream_value)} /{' '}
-                                  {formatEditableDecimal(item.platform_value)}
-                                </div>
-                              )}
-                            {item.cost_source === 'channel' && (
-                              <div className='text-muted-foreground mt-0.5 text-[11px]'>
-                                {t('Auto from channel')}
-                              </div>
+                            {ruleLabel || (
+                              <>
+                                <Badge
+                                  variant={
+                                    item.custom_cost_ratio ||
+                                    item.cost_source === 'channel'
+                                      ? 'secondary'
+                                      : 'outline'
+                                  }
+                                >
+                                  {formatPercent(item.cost_ratio * 100, locale)}
+                                  %
+                                </Badge>
+                                {item.pricing_mode === 'free' && (
+                                  <div className='text-muted-foreground text-xs'>
+                                    {t('No upstream cost')}
+                                  </div>
+                                )}
+                                {(item.pricing_mode === 'per_request' ||
+                                  item.pricing_mode === 'per_output') && (
+                                  <div
+                                    data-table-text='secondary'
+                                    className='text-muted-foreground'
+                                  >
+                                    {item.pricing_mode === 'per_request'
+                                      ? t('Per request')
+                                      : t('Per output')}{' '}
+                                    ·{' '}
+                                    {formatNumber(
+                                      item.cost_units ?? item.requests,
+                                      locale
+                                    )}{' '}
+                                    × {props.symbol}
+                                    {formatEditableDecimal(item.upstream_value)}
+                                    {!!item.fallback_units && (
+                                      <div>
+                                        {t(
+                                          '{{count}} requests estimated at one output each',
+                                          { count: item.fallback_units }
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                                {(item.pricing_mode === 'ratio' ||
+                                  item.pricing_mode === 'unit_price') &&
+                                  item.upstream_value != null &&
+                                  item.platform_value != null && (
+                                    <div className='text-muted-foreground mt-0.5 text-xs'>
+                                      {formatEditableDecimal(
+                                        item.upstream_value
+                                      )}{' '}
+                                      /{' '}
+                                      {formatEditableDecimal(
+                                        item.platform_value
+                                      )}
+                                    </div>
+                                  )}
+                                {item.cost_source === 'channel' && (
+                                  <div className='text-muted-foreground mt-0.5 text-[11px]'>
+                                    {t('Auto from channel')}
+                                  </div>
+                                )}
+                              </>
                             )}
                           </TableCell>
                           <TableCell className='text-right tabular-nums'>
@@ -423,12 +487,14 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                               marginToneClass(item.net_profit)
                             )}
                           >
-                            {formatMoney(
-                              item.net_profit,
-                              props.symbol,
-                              locale,
-                              true
-                            )}
+                            {item.pending_requests
+                              ? t('Price pending')
+                              : formatMoney(
+                                  item.net_profit,
+                                  props.symbol,
+                                  locale,
+                                  true
+                                )}
                           </TableCell>
                           <TableCell
                             className={cn(
@@ -436,9 +502,13 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                               marginToneClass(item.margin_rate)
                             )}
                           >
-                            {item.billed_local > 0
-                              ? `${formatOneDecimal(item.margin_rate, locale)}%`
-                              : '-'}
+                            {item.pending_requests
+                              ? '—'
+                              : formatMargin(
+                                  item.billed_local,
+                                  item.margin_rate,
+                                  locale
+                                )}
                           </TableCell>
                           {props.isRoot && (
                             <TableCell className='text-right'>
@@ -469,10 +539,10 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <span className='text-muted-foreground text-xs'>
                 {t(
-                  'User-level cash receipts, API consumption, upstream cost, and remaining balance'
+                  'Upstream costs are estimated from current channel settings. Top-ups are tracked separately.'
                 )}
               </span>
-              <div className='bg-muted/60 inline-flex items-center rounded-md border p-0.5'>
+              <div className='bg-muted/60 inline-flex max-w-full flex-wrap items-center rounded-md border p-0.5'>
                 {(
                   [
                     { key: 'billed', label: t('Sort by consumption') },
@@ -487,6 +557,7 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                     size='sm'
                     variant={userSort === opt.key ? 'secondary' : 'ghost'}
                     className='h-6 px-2 text-xs'
+                    aria-pressed={userSort === opt.key}
                     onClick={() => setUserSort(opt.key)}
                   >
                     {opt.label}
@@ -495,36 +566,49 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
               </div>
             </div>
 
-            {filteredUsers.length === 0 ? (
+            {props.users.length >= 100 && props.userCount > 100 && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Showing up to 100 matches. Search by username or #ID to narrow the list.'
+                )}
+              </p>
+            )}
+            {filteredUsers.length === 0 && props.usersPending && (
+              <p role='status'>{t('Loading...')}</p>
+            )}
+            {filteredUsers.length === 0 && !props.usersPending && (
               <EmptyState
                 className='min-h-[200px]'
                 title={t('No user cash or consumption data in this period')}
               />
-            ) : (
+            )}
+            {filteredUsers.length > 0 && (
               <div className='overflow-x-auto'>
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>{t('User')}</TableHead>
                       <TableHead className='text-right'>
+                        {t('User spending')}
+                      </TableHead>
+                      <TableHead className='text-right'>
+                        {t('Estimated upstream cost')}
+                      </TableHead>
+                      <TableHead className='text-right'>
+                        {t('Estimated gross profit')}
+                      </TableHead>
+                      <TableHead className='text-right'>
+                        {t('Gross margin')}
+                      </TableHead>
+                      <TableHead className='text-right'>
+                        {t('Requests')}
+                      </TableHead>
+                      <TableHead className='text-right'>
                         {t('Cash paid')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Billed consumption')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Upstream cost')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Gross profit')}
-                      </TableHead>
-                      <TableHead className='text-right'>
-                        {t('Cash vs billed')}
                       </TableHead>
                       <TableHead className='text-right'>
                         {t('Remaining balance')}
                       </TableHead>
-                      <TableHead>{t('Primary channel')}</TableHead>
                       <TableHead className='text-right'>
                         {t('Actions')}
                       </TableHead>
@@ -532,17 +616,20 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                   </TableHeader>
                   <TableBody>
                     {filteredUsers.map((user) => {
-                      const primaryChannel = user.top_channels?.[0]
-                      const primaryModel = user.top_models?.[0]
                       return (
                         <TableRow key={user.user_id}>
                           <TableCell>
                             <div className='flex flex-wrap items-center gap-1.5 font-medium'>
-                              <span>
+                              <Button
+                                type='button'
+                                variant='link'
+                                className='h-auto max-w-52 truncate p-0'
+                                onClick={() => props.onSelectUser(user)}
+                              >
                                 {user.display_name ||
                                   user.username ||
                                   `#${user.user_id}`}
-                              </span>
+                              </Button>
                               {user.group && (
                                 <GroupBadge group={user.group} size='sm' />
                               )}
@@ -561,112 +648,61 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                             </div>
                           </TableCell>
                           <TableCell className='text-right tabular-nums'>
-                            <div className='font-medium'>
-                              {formatMoney(
-                                user.cash_paid,
-                                props.symbol,
-                                locale
-                              )}
-                            </div>
-                            {user.paid_orders > 0 && (
-                              <div className='text-muted-foreground text-xs'>
-                                {user.paid_orders} {t('orders')}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            <div className='font-medium'>
-                              {formatMoney(
-                                user.billed_local,
-                                props.symbol,
-                                locale
-                              )}
-                            </div>
-                            <div className='text-muted-foreground text-xs'>
-                              {formatNumber(user.requests, locale)}{' '}
-                              {t('Requests')}
-                            </div>
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
                             {formatMoney(
-                              user.estimated_cost,
+                              user.billed_local,
                               props.symbol,
                               locale
                             )}
                           </TableCell>
                           <TableCell className='text-right tabular-nums'>
-                            <div
-                              className={cn(
-                                'font-medium',
-                                marginToneClass(user.gross_profit)
-                              )}
-                            >
-                              {formatMoney(
-                                user.gross_profit,
-                                props.symbol,
-                                locale,
-                                true
-                              )}
-                            </div>
-                            {user.billed_local > 0 && (
-                              <div
-                                className={cn(
-                                  'text-xs',
-                                  marginToneClass(user.margin_rate)
+                            {user.pending_requests
+                              ? t('Price pending')
+                              : formatMoney(
+                                  user.estimated_cost,
+                                  props.symbol,
+                                  locale
                                 )}
-                              >
-                                {formatOneDecimal(user.margin_rate, locale)}%
-                              </div>
-                            )}
                           </TableCell>
                           <TableCell
                             className={cn(
                               'text-right font-medium tabular-nums',
-                              marginToneClass(user.cash_vs_billed_diff)
+                              marginToneClass(user.gross_profit)
                             )}
                           >
-                            {formatMoney(
-                              user.cash_vs_billed_diff,
-                              props.symbol,
-                              locale,
-                              true
-                            )}
-                          </TableCell>
-                          <TableCell className='text-right tabular-nums'>
-                            <div>
-                              {formatMoney(
-                                user.total_remaining_local,
-                                props.symbol,
-                                locale
-                              )}
-                            </div>
-                            {user.remaining_sub_local > 0 && (
-                              <div className='text-muted-foreground text-xs'>
-                                {t('Sub')}{' '}
-                                {formatMoney(
-                                  user.remaining_sub_local,
+                            {user.pending_requests
+                              ? t('Price pending')
+                              : formatMoney(
+                                  user.gross_profit,
                                   props.symbol,
+                                  locale,
+                                  true
+                                )}
+                          </TableCell>
+                          <TableCell
+                            className={cn(
+                              'text-right tabular-nums',
+                              marginToneClass(user.margin_rate)
+                            )}
+                          >
+                            {user.pending_requests
+                              ? '—'
+                              : formatMargin(
+                                  user.billed_local,
+                                  user.margin_rate,
                                   locale
                                 )}
-                              </div>
-                            )}
                           </TableCell>
-                          <TableCell>
-                            {primaryChannel ? (
-                              <div>
-                                <div className='max-w-[140px] truncate text-xs font-medium'>
-                                  {primaryChannel.channel_name}
-                                </div>
-                                {primaryModel && (
-                                  <div className='text-muted-foreground max-w-[140px] truncate font-mono text-[11px]'>
-                                    {primaryModel.model_name}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className='text-muted-foreground text-xs'>
-                                -
-                              </span>
+                          <TableCell className='text-muted-foreground text-right tabular-nums'>
+                            {formatNumber(user.requests, locale)}
+                          </TableCell>
+                          <TableCell className='text-muted-foreground text-right tabular-nums'>
+                            {formatMoney(user.cash_paid, props.symbol, locale)}
+                          </TableCell>
+                          <TableCell className='text-muted-foreground text-right tabular-nums'>
+                            {formatMoney(
+                              user.total_remaining_local,
+                              props.symbol,
+                              locale
                             )}
                           </TableCell>
                           <TableCell className='text-right'>
@@ -712,16 +748,16 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                         {t('Tokens')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Billed')}
+                        {t('User spending')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Estimated cost')}
+                        {t('Estimated upstream cost')}
                       </TableHead>
                       <TableHead className='text-right'>
                         {t('Gross profit')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Margin')}
+                        {t('Gross margin')}
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -741,11 +777,13 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                           {formatMoney(item.billed_local, props.symbol, locale)}
                         </TableCell>
                         <TableCell className='text-right tabular-nums'>
-                          {formatMoney(
-                            item.estimated_cost,
-                            props.symbol,
-                            locale
-                          )}
+                          {item.pending_requests
+                            ? t('Price pending')
+                            : formatMoney(
+                                item.estimated_cost,
+                                props.symbol,
+                                locale
+                              )}
                         </TableCell>
                         <TableCell
                           className={cn(
@@ -753,12 +791,14 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                             marginToneClass(item.gross_profit)
                           )}
                         >
-                          {formatMoney(
-                            item.gross_profit,
-                            props.symbol,
-                            locale,
-                            true
-                          )}
+                          {item.pending_requests
+                            ? t('Price pending')
+                            : formatMoney(
+                                item.gross_profit,
+                                props.symbol,
+                                locale,
+                                true
+                              )}
                         </TableCell>
                         <TableCell
                           className={cn(
@@ -766,7 +806,13 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                             marginToneClass(item.margin_rate)
                           )}
                         >
-                          {formatOneDecimal(item.margin_rate, locale)}%
+                          {item.pending_requests
+                            ? '—'
+                            : formatMargin(
+                                item.billed_local,
+                                item.margin_rate,
+                                locale
+                              )}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -795,16 +841,16 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                         {t('Requests')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Billed')}
+                        {t('User spending')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Estimated cost')}
+                        {t('Estimated upstream cost')}
                       </TableHead>
                       <TableHead className='text-right'>
                         {t('Gross profit')}
                       </TableHead>
                       <TableHead className='text-right'>
-                        {t('Margin')}
+                        {t('Gross margin')}
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -824,11 +870,13 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                           {formatMoney(item.billed_local, props.symbol, locale)}
                         </TableCell>
                         <TableCell className='text-right tabular-nums'>
-                          {formatMoney(
-                            item.estimated_cost,
-                            props.symbol,
-                            locale
-                          )}
+                          {item.pending_requests
+                            ? t('Price pending')
+                            : formatMoney(
+                                item.estimated_cost,
+                                props.symbol,
+                                locale
+                              )}
                         </TableCell>
                         <TableCell
                           className={cn(
@@ -836,12 +884,14 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                             marginToneClass(item.gross_profit)
                           )}
                         >
-                          {formatMoney(
-                            item.gross_profit,
-                            props.symbol,
-                            locale,
-                            true
-                          )}
+                          {item.pending_requests
+                            ? t('Price pending')
+                            : formatMoney(
+                                item.gross_profit,
+                                props.symbol,
+                                locale,
+                                true
+                              )}
                         </TableCell>
                         <TableCell
                           className={cn(
@@ -849,7 +899,13 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
                             marginToneClass(item.margin_rate)
                           )}
                         >
-                          {formatOneDecimal(item.margin_rate, locale)}%
+                          {item.pending_requests
+                            ? '—'
+                            : formatMargin(
+                                item.billed_local,
+                                item.margin_rate,
+                                locale
+                              )}
                         </TableCell>
                       </TableRow>
                     ))}

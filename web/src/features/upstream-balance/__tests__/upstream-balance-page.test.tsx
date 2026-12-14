@@ -271,6 +271,25 @@ afterEach(() => {
 })
 
 describe('UpstreamBalance page', () => {
+  it('distinguishes a protected site from an exhausted shared allowance', async () => {
+    const fixture = buildOfficialOverview()
+    const site = fixture.sites[1]
+    site.snapshot.status = 'ok'
+    site.snapshot.balance_cny = 0.04
+    site.budget_stopped = true
+    site.config.manual_balance_cny = 40
+    site.config.manual_debit_cny = 0.25
+    site.channels[0].budget_stopped = true
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    renderWithQuery(<UpstreamBalance />)
+    expect(await screen.findByText('Remaining routing budget')).toBeVisible()
+    expect(
+      screen.getAllByText('Budget exhausted · routing paused').length
+    ).toBeGreaterThan(0)
+  })
+
   it('shows official channels by name and saves their shared manual budget without remote query options', async () => {
     const user = userEvent.setup()
     const fixture = buildOfficialOverview()
@@ -307,6 +326,7 @@ describe('UpstreamBalance page', () => {
       dialog.getByLabelText('Manual upstream balance (CNY ¥)'),
       '40'
     )
+    await user.type(dialog.getByLabelText('Budget per attempt (CNY ¥)'), '0.25')
     await user.type(
       dialog.getByLabelText('Reference budget total (CNY ¥)'),
       '200'
@@ -321,6 +341,7 @@ describe('UpstreamBalance page', () => {
             'official:41': expect.objectContaining({
               provider_type: 'manual',
               manual_balance_cny: 40,
+              manual_debit_cny: 0.25,
               reference_total_cny: 200,
               min_percent: 25,
             }),

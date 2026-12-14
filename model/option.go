@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Option struct {
@@ -26,7 +27,7 @@ type Option struct {
 func AllOption() ([]*Option, error) {
 	var options []*Option
 	var err error
-	err = DB.Find(&options).Error
+	err = DB.Not(clause.Like{Column: clause.Column{Name: "key"}, Value: manualSpentPrefix + "%"}).Find(&options).Error
 	return options, err
 }
 
@@ -250,6 +251,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.HasPrefix(key, manualSpentPrefix) {
+		return common.NewMessage("Invalid option key")
+	}
 	if key == "EmailVerificationEnabled" && value != "true" {
 		return common.NewMessage("Require email verification for new accounts")
 	}

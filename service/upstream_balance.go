@@ -145,6 +145,7 @@ type UpstreamBalanceSummary struct {
 }
 
 type UpstreamBalanceChannelView struct {
+	BudgetStopped          bool                                           `json:"budget_stopped,omitempty"`
 	ChannelID              int                                            `json:"channel_id"`
 	ChannelName            string                                         `json:"channel_name"`
 	ChannelType            int                                            `json:"channel_type"`
@@ -167,6 +168,7 @@ type UpstreamBalanceChannelView struct {
 }
 
 type UpstreamBalanceSiteView struct {
+	BudgetStopped          bool                                        `json:"budget_stopped,omitempty"`
 	SiteKey                string                                      `json:"site_key"`
 	OfficialProvider       string                                      `json:"official_provider,omitempty"`
 	DisplayName            string                                      `json:"display_name"`
@@ -300,15 +302,9 @@ func groupChannelsByUpstreamSite(channels []*model.Channel) []siteChannelGroup {
 		if channel == nil {
 			continue
 		}
-		siteKey := ""
-		if channel.BaseURL != nil {
-			siteKey = operation_setting.NormalizeUpstreamSiteKey(*channel.BaseURL)
-		}
-		// The type ID is a stable settings key, not a URL. Never use the relay's
-		// default endpoint as a balance API or merge it with a custom site.
+		siteKey := channel.UpstreamSiteKey()
 		officialProvider := ""
-		if siteKey == "" || strings.HasPrefix(siteKey, "official:") {
-			siteKey = "official:" + strconv.Itoa(channel.Type)
+		if strings.HasPrefix(siteKey, "official:") {
 			officialProvider = constant.GetChannelTypeName(channel.Type)
 			if channel.Type == constant.ChannelTypeVertexAi {
 				officialProvider = "Google Vertex AI"
@@ -1072,7 +1068,7 @@ func buildManualSiteSnapshot(
 	if siteCfg.ManualBalanceCNY == nil {
 		return snap
 	}
-	balCNY := roundMoney(*siteCfg.ManualBalanceCNY)
+	balCNY := *siteCfg.ManualBalanceCNY
 	snap.BalanceSource = UpstreamBalanceSourceManual
 	snap.BalanceCNY = &balCNY
 	snap.LastSuccessAt = checkedAt
@@ -1137,7 +1133,7 @@ func buildManualChannelSnapshot(
 		}
 	}
 
-	balCNY := roundMoney(*chCfg.ManualBalanceCNY)
+	balCNY := *chCfg.ManualBalanceCNY
 	snap := UpstreamBalanceChannelSnapshot{
 		ChannelID:           channel.Id,
 		SiteKey:             siteKey,
@@ -1803,6 +1799,9 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 		return UpstreamBalanceRefreshSummary{}, err
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+	if err := model.ApplyManualBudgetUsage(&cfg); err != nil {
+		return UpstreamBalanceRefreshSummary{}, err
+	}
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
 	groups := groupChannelsByUpstreamSite(channels)
 
@@ -2046,6 +2045,11 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		return UpstreamBalanceOverview{}, err
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+	configured := cfg.Redacted()
+	if err := model.ApplyManualBudgetUsage(&cfg); err != nil {
+		return UpstreamBalanceOverview{}, err
+	}
+	stopped := func(remaining, debit *float64) bool { return debit != nil && (remaining == nil || *remaining < *debit) }
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
 	groups := groupChannelsByUpstreamSite(channels)
 
@@ -2058,7 +2062,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 	common.OptionMapRWMutex.RUnlock()
 
 	overview := UpstreamBalanceOverview{
-		Settings: cfg.Redacted(),
+		Settings: configured,
 		Meta: UpstreamBalanceMeta{
 			DefaultUSDExchangeRate: defaultRate,
 			EmailConfigured:        IsEmailDeliveryConfigured(),
@@ -2071,7 +2075,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 	for _, group := range groups {
 		siteKey := group.siteKey
 		siteCfg := cfg.Sites[siteKey]
-		siteRedacted := siteCfg
+		siteRedacted := configured.Sites[siteKey]
 		siteRedacted.HasAccessToken = strings.TrimSpace(siteCfg.AccessToken) != ""
 		siteRedacted.AccessToken = ""
 		siteRedacted.ClearAccessToken = false
@@ -2145,6 +2149,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		}
 
 		siteView := UpstreamBalanceSiteView{
+			BudgetStopped:          stopped(siteCfg.ManualBalanceCNY, siteCfg.ManualDebitCNY),
 			SiteKey:                siteKey,
 			OfficialProvider:       group.officialProvider,
 			DisplayName:            group.displayName(siteCfg.Name),
@@ -2277,7 +2282,8 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				IsMultiKey:             ch.ChannelInfo.IsMultiKey,
 				KeyCount:               keyCount,
 				EffectiveProvider:      chProvider,
-				Config:                 chCfg,
+				Config:                 configured.Channels[idKey],
+				BudgetStopped:          siteView.BudgetStopped || stopped(chCfg.ManualBalanceCNY, chCfg.ManualDebitCNY),
 				EffectiveAlertEnabled:  chAlertEnabled,
 				EffectiveMinBalanceCNY: chMinCNY,
 				EffectiveMinPercent:    chMinPct,
@@ -2285,7 +2291,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 			}
 			siteView.Channels = append(siteView.Channels, chView)
 			overview.Summary.TotalChannels++
-			if ch.Status == common.ChannelStatusEnabled {
+			if ch.Status == common.ChannelStatusEnabled && !chView.BudgetStopped {
 				siteView.EnabledChannelCount++
 			}
 			if chSnap.HasIndependentLimit {

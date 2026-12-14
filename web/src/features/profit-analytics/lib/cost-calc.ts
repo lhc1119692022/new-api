@@ -1,3 +1,36 @@
+import type { TFunction } from 'i18next'
+
+export function priceLabels(mode: string | undefined, t: TFunction) {
+  if (mode === 'exchange_rate') {
+    return {
+      upstreamLabel: t('Upstream exchange rate'),
+      platformLabel: t('Selling exchange rate'),
+      spreadLabel: t('Spread'),
+      quickEmptyHint: t(
+        'Cost equals spending multiplied by the upstream rate divided by the selling rate.'
+      ),
+    }
+  }
+  if (mode === 'ratio') {
+    return {
+      upstreamLabel: t('Upstream ratio'),
+      platformLabel: t('My ratio'),
+      spreadLabel: t('Ratio spread'),
+      quickEmptyHint: t(
+        'My ratio auto-fills from the channel group; enter upstream ratio to compute cost ratio & margin.'
+      ),
+    }
+  }
+  return {
+    upstreamLabel: t('Upstream unit price'),
+    platformLabel: t('My unit price'),
+    spreadLabel: t('Per-call markup'),
+    quickEmptyHint: t(
+      'Use the same currency for upstream and platform unit prices (supports cent/milli markups like 0.005).'
+    ),
+  }
+}
+
 export interface QuickCostMetrics {
   costRatio: number
   costRatioPercent: number

@@ -1,5 +1,16 @@
-export type ProfitChannelPricingMode = 'percent' | 'ratio' | 'unit_price'
-export type ProfitChannelCostSource = 'override' | 'channel' | 'default'
+export type ProfitChannelPricingMode =
+  | 'percent'
+  | 'ratio'
+  | 'exchange_rate'
+  | 'unit_price'
+  | 'per_request'
+  | 'per_output'
+  | 'free'
+export type ProfitChannelCostSource =
+  | 'override'
+  | 'channel'
+  | 'default'
+  | 'pending'
 export type ProfitRangeKey = 'today' | '24h' | '7d' | '14d' | '30d' | '90d'
 export type ProfitBucketUnit = 'hour' | 'day'
 
@@ -35,7 +46,21 @@ export interface ProfitFixedCostItem {
   note: string
 }
 
+export interface ProfitRoute {
+  channel_id: number
+  model_name: string
+  use_group: string
+}
+
+export interface ProfitRouteCost extends ProfitRoute, ProfitChannelCostConfig {}
+
+interface ProfitCoverage {
+  pending_billed?: number
+  pending_requests?: number
+}
+
 export interface ProfitAnalyticsSetting {
+  route_costs?: ProfitRouteCost[]
   exclude_admin_users: boolean
   default_cost_ratio: number
   payment_fee_rate: number
@@ -44,7 +69,8 @@ export interface ProfitAnalyticsSetting {
   extra_fixed_costs: ProfitFixedCostItem[]
 }
 
-export interface ProfitSummary {
+export interface ProfitSummary extends ProfitCoverage {
+  usage_interval_minutes?: number
   range_days: number
   range_key?: string
   bucket_unit?: ProfitBucketUnit
@@ -108,7 +134,7 @@ export interface ProfitLiabilitySnapshot {
   checkin_count: number
 }
 
-export interface ProfitDailyTrendPoint {
+export interface ProfitDailyTrendPoint extends ProfitCoverage {
   date: string
   cash_revenue: number
   wallet_topup_money: number
@@ -127,7 +153,11 @@ export interface ProfitDailyTrendPoint {
   orders: number
 }
 
-export interface ProfitChannelBreakdown {
+export interface ProfitChannelBreakdown extends ProfitCoverage {
+  pending_routes?: ProfitRoute[]
+  has_exceptions?: boolean
+  cost_units?: number
+  fallback_units?: number
   channel_id: number
   channel_name: string
   channel_type: number
@@ -187,22 +217,33 @@ export interface ProfitChannelFinanceSummary {
   last_balance_updated_at: number
 }
 
-export interface ProfitUserChannelItem {
+interface ProfitUserAttribution extends ProfitCoverage {
+  requests: number
+  billed_local: number
+  estimated_cost: number
+  gross_profit?: number
+  margin_rate?: number
+}
+
+export interface ProfitUserChannelItem extends ProfitUserAttribution {
+  route_model?: string
+  use_group?: string
+  pricing_mode?: ProfitChannelPricingMode
+  cost_source?: ProfitChannelCostSource
+  upstream_value?: number
+  platform_value?: number
+  cost_units?: number
+  fallback_units?: number
   channel_id: number
   channel_name: string
-  requests: number
-  billed_local: number
-  estimated_cost: number
+  cost_ratio?: number
 }
 
-export interface ProfitUserModelItem {
+export interface ProfitUserModelItem extends ProfitUserAttribution {
   model_name: string
-  requests: number
-  billed_local: number
-  estimated_cost: number
 }
 
-export interface ProfitUserBreakdown {
+export interface ProfitUserBreakdown extends ProfitCoverage {
   user_id: number
   username: string
   display_name: string
@@ -235,7 +276,7 @@ export interface ProfitUserBreakdown {
   top_models?: ProfitUserModelItem[]
 }
 
-export interface ProfitModelBreakdown {
+export interface ProfitModelBreakdown extends ProfitCoverage {
   model_name: string
   requests: number
   tokens: number
@@ -247,7 +288,7 @@ export interface ProfitModelBreakdown {
   margin_rate: number
 }
 
-export interface ProfitGroupBreakdown {
+export interface ProfitGroupBreakdown extends ProfitCoverage {
   group: string
   requests: number
   active_users: number
@@ -365,6 +406,7 @@ export interface ProfitAnalyticsReport {
   daily_trend: ProfitDailyTrendPoint[]
   channels: ProfitChannelBreakdown[]
   users?: ProfitUserBreakdown[]
+  user_count?: number
   models: ProfitModelBreakdown[]
   groups: ProfitGroupBreakdown[]
   payment_methods: ProfitPaymentMethodBreakdown[]

@@ -19,7 +19,11 @@ const (
 
 	ProfitPricingModePercent   = "percent"
 	ProfitPricingModeRatio     = "ratio"
+	ProfitPricingModeExchange  = "exchange_rate"
 	ProfitPricingModeUnitPrice = "unit_price"
+	ProfitPricingModeRequest   = "per_request"
+	ProfitPricingModeOutput    = "per_output"
+	ProfitPricingModeFree      = "free"
 )
 
 type ProfitChannelCostConfig struct {
@@ -29,6 +33,13 @@ type ProfitChannelCostConfig struct {
 	PricingMode      string   `json:"pricing_mode,omitempty"`
 	UpstreamValue    *float64 `json:"upstream_value,omitempty"`
 	PlatformValue    *float64 `json:"platform_value,omitempty"`
+}
+
+type ProfitRouteCost struct {
+	ChannelID int    `json:"channel_id"`
+	ModelName string `json:"model_name"`
+	UseGroup  string `json:"use_group"`
+	ProfitChannelCostConfig
 }
 
 type ProfitFixedCostItem struct {
@@ -41,6 +52,7 @@ type ProfitFixedCostItem struct {
 }
 
 type ProfitAnalyticsSetting struct {
+	RouteCosts        []ProfitRouteCost                  `json:"route_costs"`
 	ExcludeAdminUsers bool                               `json:"exclude_admin_users"`
 	DefaultCostRatio  float64                            `json:"default_cost_ratio"`
 	PaymentFeeRate    float64                            `json:"payment_fee_rate"`
@@ -67,30 +79,96 @@ func GetProfitAnalyticsSettingSnapshot() ProfitAnalyticsSetting {
 	defer common.OptionMapRWMutex.RUnlock()
 	copied := profitAnalyticsSetting
 	copied.PaymentFeeRates = maps.Clone(profitAnalyticsSetting.PaymentFeeRates)
-	copied.ChannelCosts = cloneProfitChannelCostMap(profitAnalyticsSetting.ChannelCosts)
+
 	copied.ExtraFixedCosts = slices.Clone(profitAnalyticsSetting.ExtraFixedCosts)
 	return copied.Normalized()
 }
 
-func cloneProfitChannelCostMap(source map[string]ProfitChannelCostConfig) map[string]ProfitChannelCostConfig {
-	result := make(map[string]ProfitChannelCostConfig, len(source))
-	for key, item := range source {
-		cloned := item
-		if item.CostRatio != nil {
-			val := *item.CostRatio
-			cloned.CostRatio = &val
-		}
-		if item.UpstreamValue != nil {
-			val := *item.UpstreamValue
-			cloned.UpstreamValue = &val
-		}
-		if item.PlatformValue != nil {
-			val := *item.PlatformValue
-			cloned.PlatformValue = &val
-		}
-		result[key] = cloned
+func normalizeProfitCost(item ProfitChannelCostConfig) (ProfitChannelCostConfig, bool) {
+	normalized := ProfitChannelCostConfig{
+		MonthlyFixedCost: item.MonthlyFixedCost,
+		Note:             strings.TrimSpace(item.Note),
 	}
-	return result
+	if len(normalized.Note) > 255 {
+		normalized.Note = normalized.Note[:255]
+	}
+	mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
+	switch {
+	case mode == ProfitPricingModeFree:
+		normalized.PricingMode = mode
+		normalized.CostRatio = new(float64)
+	case (mode == ProfitPricingModeRequest || mode == ProfitPricingModeOutput) && item.UpstreamValue != nil:
+		price := math.Round(*item.UpstreamValue*1e6) / 1e6
+		if price < 0 || price > MaxProfitFixedCost || math.IsNaN(price) || math.IsInf(price, 0) {
+			return ProfitChannelCostConfig{}, false
+		}
+		normalized.PricingMode = mode
+		normalized.UpstreamValue = &price
+	case (mode == ProfitPricingModeRatio || mode == ProfitPricingModeUnitPrice || mode == ProfitPricingModeExchange) &&
+		item.UpstreamValue != nil && item.PlatformValue != nil &&
+		!math.IsNaN(*item.UpstreamValue) && !math.IsInf(*item.UpstreamValue, 0) && *item.UpstreamValue >= 0 &&
+		!math.IsNaN(*item.PlatformValue) && !math.IsInf(*item.PlatformValue, 0) && *item.PlatformValue >= 0.0000005:
+		upstream := math.Round(*item.UpstreamValue*1e6) / 1e6
+		platform := math.Round(*item.PlatformValue*1e6) / 1e6
+		derived := math.Round((upstream/platform)*1e6) / 1e6
+		normalized.PricingMode = mode
+		normalized.UpstreamValue = &upstream
+		normalized.PlatformValue = &platform
+		normalized.CostRatio = &derived
+	default:
+		if item.CostRatio != nil {
+			ratio := *item.CostRatio
+			normalized.CostRatio = &ratio
+		}
+	}
+	if normalized.CostRatio == nil && normalized.UpstreamValue == nil && normalized.MonthlyFixedCost == 0 && normalized.Note == "" {
+		return ProfitChannelCostConfig{}, false
+	}
+	return normalized, true
+}
+
+func validateProfitCost(item ProfitChannelCostConfig) error {
+	mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
+	switch mode {
+	case ProfitPricingModeRequest, ProfitPricingModeOutput:
+		if item.UpstreamValue == nil || math.IsNaN(*item.UpstreamValue) || math.IsInf(*item.UpstreamValue, 0) ||
+			*item.UpstreamValue < 0 || *item.UpstreamValue > MaxProfitFixedCost || (*item.UpstreamValue > 0 && *item.UpstreamValue < 0.0000005) {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
+	case "", ProfitPricingModePercent, ProfitPricingModeRatio, ProfitPricingModeUnitPrice, ProfitPricingModeExchange, ProfitPricingModeFree:
+	default:
+		return common.NewMessage("Invalid pricing mode in cost configuration")
+	}
+	if mode == ProfitPricingModeRatio || mode == ProfitPricingModeUnitPrice || mode == ProfitPricingModeExchange {
+		if mode == ProfitPricingModeExchange || item.UpstreamValue != nil || item.PlatformValue != nil {
+			if item.UpstreamValue == nil || item.PlatformValue == nil {
+				return common.NewMessage("Both upstream and platform values are required")
+			}
+			upstream := *item.UpstreamValue
+			platform := *item.PlatformValue
+			if math.IsNaN(upstream) || math.IsInf(upstream, 0) || upstream < 0 || upstream > MaxProfitFixedCost {
+				return common.NewMessage("Upstream ratio or unit price must be non-negative")
+			}
+			if math.IsNaN(platform) || math.IsInf(platform, 0) || platform < 0.0000005 || platform > MaxProfitFixedCost {
+				return common.NewMessage("Platform ratio or unit price must be greater than 0")
+			}
+			derived := upstream / platform
+			if math.IsNaN(derived) || math.IsInf(derived, 0) || derived < 0 || derived > MaxProfitCostRatio {
+				return common.NewMessage("Channel cost ratio must be between 0 and 10")
+			}
+		}
+	}
+	if item.CostRatio != nil {
+		ratio := *item.CostRatio
+		if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > MaxProfitCostRatio {
+			return common.NewMessage("Channel cost ratio must be between 0 and 10")
+		}
+	}
+	if math.IsNaN(item.MonthlyFixedCost) || math.IsInf(item.MonthlyFixedCost, 0) ||
+		item.MonthlyFixedCost < 0 || item.MonthlyFixedCost > MaxProfitFixedCost {
+		return common.NewMessage("Monthly fixed cost must be non-negative")
+	}
+	return nil
 }
 
 func (setting ProfitAnalyticsSetting) Normalized() ProfitAnalyticsSetting {
@@ -120,38 +198,20 @@ func (setting ProfitAnalyticsSetting) Normalized() ProfitAnalyticsSetting {
 		if channelID == "" {
 			continue
 		}
-		normalized := ProfitChannelCostConfig{
-			MonthlyFixedCost: item.MonthlyFixedCost,
-			Note:             strings.TrimSpace(item.Note),
+		if normalized, ok := normalizeProfitCost(item); ok {
+			out.ChannelCosts[channelID] = normalized
 		}
-		if len(normalized.Note) > 255 {
-			normalized.Note = normalized.Note[:255]
-		}
-		mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
-		if (mode == ProfitPricingModeRatio || mode == ProfitPricingModeUnitPrice) &&
-			item.UpstreamValue != nil && item.PlatformValue != nil &&
-			!math.IsNaN(*item.UpstreamValue) && !math.IsInf(*item.UpstreamValue, 0) && *item.UpstreamValue >= 0 &&
-			!math.IsNaN(*item.PlatformValue) && !math.IsInf(*item.PlatformValue, 0) && *item.PlatformValue > 0 {
-			upstream := math.Round(*item.UpstreamValue*1e6) / 1e6
-			platform := math.Round(*item.PlatformValue*1e6) / 1e6
-			derived := math.Round((upstream/platform)*1e6) / 1e6
-			normalized.PricingMode = mode
-			normalized.UpstreamValue = &upstream
-			normalized.PlatformValue = &platform
-			normalized.CostRatio = &derived
-		} else {
-			if mode == ProfitPricingModePercent {
-				normalized.PricingMode = ""
-			}
-			if item.CostRatio != nil {
-				ratio := *item.CostRatio
-				normalized.CostRatio = &ratio
-			}
-		}
-		if normalized.CostRatio == nil && normalized.MonthlyFixedCost == 0 && normalized.Note == "" {
+	}
+	out.RouteCosts = make([]ProfitRouteCost, 0, len(setting.RouteCosts))
+	for _, route := range setting.RouteCosts {
+		normalized, ok := normalizeProfitCost(route.ProfitChannelCostConfig)
+		if !ok {
 			continue
 		}
-		out.ChannelCosts[channelID] = normalized
+		route.ModelName = strings.TrimSpace(route.ModelName)
+		route.UseGroup = strings.TrimSpace(route.UseGroup)
+		route.ProfitChannelCostConfig = normalized
+		out.RouteCosts = append(out.RouteCosts, route)
 	}
 	for idx, item := range setting.ExtraFixedCosts {
 		name := strings.TrimSpace(item.Name)
@@ -212,40 +272,27 @@ func (setting ProfitAnalyticsSetting) Validate() error {
 		if parsedID, err := strconv.Atoi(channelID); err != nil || parsedID <= 0 {
 			return common.NewMessage("Invalid channel ID in cost configuration")
 		}
-		mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
-		switch mode {
-		case "", ProfitPricingModePercent, ProfitPricingModeRatio, ProfitPricingModeUnitPrice:
-		default:
-			return common.NewMessage("Invalid pricing mode in cost configuration")
+		if err := validateProfitCost(item); err != nil {
+			return err
 		}
-		if mode == ProfitPricingModeRatio || mode == ProfitPricingModeUnitPrice {
-			if item.UpstreamValue != nil || item.PlatformValue != nil {
-				if item.UpstreamValue == nil || item.PlatformValue == nil {
-					return common.NewMessage("Both upstream and platform values are required")
-				}
-				upstream := *item.UpstreamValue
-				platform := *item.PlatformValue
-				if math.IsNaN(upstream) || math.IsInf(upstream, 0) || upstream < 0 || upstream > MaxProfitFixedCost {
-					return common.NewMessage("Upstream ratio or unit price must be non-negative")
-				}
-				if math.IsNaN(platform) || math.IsInf(platform, 0) || platform <= 0 || platform > MaxProfitFixedCost {
-					return common.NewMessage("Platform ratio or unit price must be greater than 0")
-				}
-				derived := upstream / platform
-				if math.IsNaN(derived) || math.IsInf(derived, 0) || derived < 0 || derived > MaxProfitCostRatio {
-					return common.NewMessage("Channel cost ratio must be between 0 and 10")
-				}
-			}
+	}
+	type scope struct {
+		channel      int
+		model, group string
+	}
+	seen := make(map[scope]bool)
+	for _, route := range setting.RouteCosts {
+		key := scope{route.ChannelID, strings.TrimSpace(route.ModelName), strings.TrimSpace(route.UseGroup)}
+		if key.channel < 0 || (key.model == "" && key.group == "") || seen[key] || route.MonthlyFixedCost != 0 {
+			return common.NewMessage("Invalid or duplicate pricing exception")
 		}
-		if item.CostRatio != nil {
-			ratio := *item.CostRatio
-			if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > MaxProfitCostRatio {
-				return common.NewMessage("Channel cost ratio must be between 0 and 10")
-			}
+		seen[key] = true
+		if err := validateProfitCost(route.ProfitChannelCostConfig); err != nil {
+			return err
 		}
-		if math.IsNaN(item.MonthlyFixedCost) || math.IsInf(item.MonthlyFixedCost, 0) ||
-			item.MonthlyFixedCost < 0 || item.MonthlyFixedCost > MaxProfitFixedCost {
-			return common.NewMessage("Monthly fixed cost must be non-negative")
+		rule, ok := normalizeProfitCost(route.ProfitChannelCostConfig)
+		if !ok || (rule.CostRatio == nil && rule.UpstreamValue == nil) {
+			return common.NewMessage("Missing upstream price for pricing exception")
 		}
 	}
 	for _, item := range setting.ExtraFixedCosts {
@@ -288,6 +335,10 @@ func (setting ProfitAnalyticsSetting) ToOptionMap() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	routeCostsRaw, err := common.Marshal(cfg.RouteCosts)
+	if err != nil {
+		return nil, err
+	}
 	fixedCostsRaw, err := common.Marshal(cfg.ExtraFixedCosts)
 	if err != nil {
 		return nil, err
@@ -297,6 +348,7 @@ func (setting ProfitAnalyticsSetting) ToOptionMap() (map[string]string, error) {
 		"profit_analytics_setting.default_cost_ratio":  strconv.FormatFloat(cfg.DefaultCostRatio, 'f', -1, 64),
 		"profit_analytics_setting.payment_fee_rate":    strconv.FormatFloat(cfg.PaymentFeeRate, 'f', -1, 64),
 		"profit_analytics_setting.payment_fee_rates":   string(feeRatesRaw),
+		"profit_analytics_setting.route_costs":         string(routeCostsRaw),
 		"profit_analytics_setting.channel_costs":       string(channelCostsRaw),
 		"profit_analytics_setting.extra_fixed_costs":   string(fixedCostsRaw),
 	}, nil

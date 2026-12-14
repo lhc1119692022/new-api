@@ -37,6 +37,7 @@ type UpstreamBalanceSiteConfig struct {
 	Name              string   `json:"name"`
 	ProviderType      string   `json:"provider_type"`
 	CNYRate           *float64 `json:"cny_rate,omitempty"`
+	ManualDebitCNY    *float64 `json:"manual_debit_cny,omitempty"`
 	ManualBalanceCNY  *float64 `json:"manual_balance_cny,omitempty"`
 	ReferenceTotalCNY *float64 `json:"reference_total_cny,omitempty"`
 	AlertEnabled      *bool    `json:"alert_enabled,omitempty"`
@@ -51,6 +52,7 @@ type UpstreamBalanceSiteConfig struct {
 
 type UpstreamBalanceChannelConfig struct {
 	ProviderOverride  string   `json:"provider_override,omitempty"`
+	ManualDebitCNY    *float64 `json:"manual_debit_cny,omitempty"`
 	ManualBalanceCNY  *float64 `json:"manual_balance_cny,omitempty"`
 	AlertEnabled      *bool    `json:"alert_enabled,omitempty"`
 	MinBalanceCNY     *float64 `json:"min_balance_cny,omitempty"`
@@ -187,6 +189,7 @@ func cloneUpstreamBalanceSiteMap(source map[string]UpstreamBalanceSiteConfig) ma
 			ProviderType:      item.ProviderType,
 			CNYRate:           cloneFloatPtr(item.CNYRate),
 			ManualBalanceCNY:  cloneFloatPtr(item.ManualBalanceCNY),
+			ManualDebitCNY:    cloneFloatPtr(item.ManualDebitCNY),
 			ReferenceTotalCNY: cloneFloatPtr(item.ReferenceTotalCNY),
 			AlertEnabled:      cloneBoolPtr(item.AlertEnabled),
 			MinBalanceCNY:     cloneFloatPtr(item.MinBalanceCNY),
@@ -207,6 +210,7 @@ func cloneUpstreamBalanceChannelMap(source map[string]UpstreamBalanceChannelConf
 		result[key] = UpstreamBalanceChannelConfig{
 			ProviderOverride:  item.ProviderOverride,
 			ManualBalanceCNY:  cloneFloatPtr(item.ManualBalanceCNY),
+			ManualDebitCNY:    cloneFloatPtr(item.ManualDebitCNY),
 			AlertEnabled:      cloneBoolPtr(item.AlertEnabled),
 			MinBalanceCNY:     cloneFloatPtr(item.MinBalanceCNY),
 			MinPercent:        cloneFloatPtr(item.MinPercent),
@@ -281,6 +285,9 @@ func (setting UpstreamBalanceSetting) Validate() error {
 		if site.CNYRate != nil && (math.IsNaN(*site.CNYRate) || math.IsInf(*site.CNYRate, 0) || *site.CNYRate <= 0 || *site.CNYRate > MaxUpstreamCNYRate) {
 			return common.NewMessage("CNY exchange rate must be greater than 0 and no more than 1000")
 		}
+		if err := validateManualBudget(site.ProviderType, site.ManualBalanceCNY, site.ManualDebitCNY); err != nil {
+			return err
+		}
 		if err := validateOptionalAmount(site.ManualBalanceCNY, MaxUpstreamCNYThreshold, "Manual balance must be between 0 and 100000000"); err != nil {
 			return err
 		}
@@ -302,6 +309,9 @@ func (setting UpstreamBalanceSetting) Validate() error {
 		if !isValidUpstreamProviderType(channel.ProviderOverride, true) {
 			return common.NewMessage("Invalid upstream provider type")
 		}
+		if err := validateManualBudget(channel.ProviderOverride, channel.ManualBalanceCNY, channel.ManualDebitCNY); err != nil {
+			return err
+		}
 		if err := validateOptionalAmount(channel.ManualBalanceCNY, MaxUpstreamCNYThreshold, "Manual balance must be between 0 and 100000000"); err != nil {
 			return err
 		}
@@ -316,6 +326,25 @@ func (setting UpstreamBalanceSetting) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validateManualBudget(provider string, balance, debit *float64) error {
+	if debit == nil {
+		return nil
+	}
+	if balance == nil || provider != UpstreamBalanceProviderManual || *debit < 0.000001 || *debit > MaxUpstreamCNYThreshold || math.IsNaN(*debit) || math.IsInf(*debit, 0) {
+		return common.NewMessage("A manual budget requires a balance and a positive amount per attempt")
+	}
+	return nil
+}
+
+// Read only the two rules for the selected channel, without copying access tokens.
+func ManualBudgetRules(siteKey string, channelID int) (siteLimit, siteDebit, channelLimit, channelDebit *float64) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	site := upstreamBalanceSetting.Sites[siteKey]
+	channel := upstreamBalanceSetting.Channels[strconv.Itoa(channelID)]
+	return site.ManualBalanceCNY, site.ManualDebitCNY, channel.ManualBalanceCNY, channel.ManualDebitCNY
 }
 
 func validateOptionalAmount(value *float64, maxValue float64, message string) error {
@@ -389,6 +418,7 @@ func (setting UpstreamBalanceSetting) Normalized() UpstreamBalanceSetting {
 			Name:              strings.TrimSpace(site.Name),
 			ProviderType:      normalizeUpstreamProviderType(site.ProviderType, false),
 			CNYRate:           sanitizePositiveFloat(site.CNYRate, MaxUpstreamCNYRate),
+			ManualDebitCNY:    cloneFloatPtr(site.ManualDebitCNY),
 			ManualBalanceCNY:  sanitizeOptionalFloat(site.ManualBalanceCNY, 0, MaxUpstreamCNYThreshold),
 			ReferenceTotalCNY: sanitizePositiveFloat(site.ReferenceTotalCNY, MaxUpstreamCNYThreshold),
 			AlertEnabled:      cloneBoolPtr(site.AlertEnabled),
@@ -412,6 +442,7 @@ func (setting UpstreamBalanceSetting) Normalized() UpstreamBalanceSetting {
 		}
 		normalizedChannel := UpstreamBalanceChannelConfig{
 			ProviderOverride:  normalizeUpstreamProviderType(channel.ProviderOverride, true),
+			ManualDebitCNY:    cloneFloatPtr(channel.ManualDebitCNY),
 			ManualBalanceCNY:  sanitizeOptionalFloat(channel.ManualBalanceCNY, 0, MaxUpstreamCNYThreshold),
 			AlertEnabled:      cloneBoolPtr(channel.AlertEnabled),
 			MinBalanceCNY:     sanitizeOptionalFloat(channel.MinBalanceCNY, 0, MaxUpstreamCNYThreshold),

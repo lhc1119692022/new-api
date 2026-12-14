@@ -15,12 +15,15 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { ProfitCostSettingsDialog } from '../components/profit-cost-settings-dialog'
+import { ProfitHeroCards } from '../components/profit-hero-cards'
 import { ProfitAnalytics } from '../index'
 import {
   computeQuickCostMetrics,
   formatEditableDecimal,
   formatSignedDecimal,
 } from '../lib/cost-calc'
+import type { ProfitChannelBreakdown, ProfitUserBreakdown } from '../types'
 
 vi.mock('@visactor/react-vchart', () => ({
   VChart: () => <div data-testid='mock-vchart' />,
@@ -73,6 +76,282 @@ afterEach(() => {
 })
 
 describe('ProfitAnalytics page', () => {
+  it('keeps the full spend and identifies priced usage when one purchase price is missing', () => {
+    render(
+      <ProfitHeroCards
+        symbol='¥'
+        user={
+          {
+            billed_local: 10,
+            requests: 9,
+            pending_billed: 5,
+            pending_requests: 3,
+            estimated_cost: 4,
+            gross_profit: 1,
+            margin_rate: 20,
+          } as ProfitUserBreakdown
+        }
+      />
+    )
+    expect(screen.getByText('¥10.00', { selector: 'dd' })).toBeVisible()
+    expect(
+      screen.getAllByText('Price pending', { selector: 'dd' })
+    ).toHaveLength(3)
+    expect(
+      screen.getByText(/Priced spending ¥5.00.*cost ¥4.00.*profit .*1.00/)
+    ).toBeVisible()
+  })
+
+  it('shows missing spreads and saves a model and group exchange rate exception', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(
+      <ProfitCostSettingsDialog
+        open
+        onOpenChange={vi.fn()}
+        symbol='¥'
+        isSaving={false}
+        onSave={onSave}
+        channels={[
+          {
+            channel_id: 9,
+            channel_name: 'Image relay',
+            group: 'retail,pro',
+            pending_routes: [{ model_name: 'demo-gen', use_group: 'retail' }],
+          } as ProfitChannelBreakdown,
+        ]}
+        settings={{
+          exclude_admin_users: true,
+          default_cost_ratio: 0.5,
+          payment_fee_rate: 0,
+          payment_fee_rates: {},
+          extra_fixed_costs: [],
+          channel_costs: {},
+        }}
+      />
+    )
+    await user.click(
+      await screen.findByRole('button', { name: /demo-gen.*retail/ })
+    )
+    await user.selectOptions(
+      screen.getByLabelText('Exception pricing'),
+      'exchange_rate'
+    )
+    await user.type(screen.getByLabelText('Upstream exchange rate'), '3.2')
+    await user.type(screen.getByLabelText('Selling exchange rate'), '4')
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route_costs: [
+          expect.objectContaining({
+            channel_id: 9,
+            model_name: 'demo-gen',
+            use_group: 'retail',
+            pricing_mode: 'exchange_rate',
+            upstream_value: 3.2,
+            platform_value: 4,
+          }),
+        ],
+      })
+    )
+  })
+
+  it('applies a purchase price to a filtered group while retaining exceptions and hidden channels', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const channels = ['Video', 'Audio', 'Chat', 'Other'].map((name, i) => ({
+      channel_id: i + 1,
+      channel_name: name,
+      group: i === 3 ? 'alt' : 'pro, batch',
+      suggested_group_ratio: 0.2,
+      requests: 4,
+      billed_local: 2,
+    })) as ProfitChannelBreakdown[]
+    render(
+      <ProfitCostSettingsDialog
+        open
+        onOpenChange={vi.fn()}
+        symbol='¥'
+        isSaving={false}
+        onSave={onSave}
+        channels={channels}
+        settings={{
+          exclude_admin_users: true,
+          default_cost_ratio: 0.5,
+          payment_fee_rate: 0,
+          payment_fee_rates: {},
+          extra_fixed_costs: [],
+          channel_costs: {
+            '3': {
+              pricing_mode: 'free',
+              cost_ratio: 0,
+              monthly_fixed_cost: 9,
+              note: 'pool',
+            },
+            '4': {
+              pricing_mode: 'per_output',
+              upstream_value: 0.01,
+              monthly_fixed_cost: 0,
+              note: '',
+            },
+          },
+        }}
+      />
+    )
+    await user.selectOptions(screen.getByLabelText('Filter by group'), 'batch')
+    expect(screen.queryByText('Other')).not.toBeInTheDocument()
+    await user.selectOptions(
+      screen.getByLabelText('Batch cost rule'),
+      'per_request'
+    )
+    await user.type(screen.getByLabelText('Batch unit cost'), '0.25')
+    await user.click(
+      screen.getByRole('button', { name: 'Apply to 2 channels' })
+    )
+    expect(screen.getByLabelText('Video Upstream unit price')).toHaveValue(0.25)
+    expect(screen.getByLabelText('Audio Upstream unit price')).toHaveValue(0.25)
+    expect(onSave).not.toHaveBeenCalled()
+    await user.click(
+      within(
+        screen.getByRole('group', { name: 'Audio Calculation mode' })
+      ).getByRole('button', { name: 'No upstream cost' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel_costs: {
+          '1': expect.objectContaining({
+            pricing_mode: 'per_request',
+            upstream_value: 0.25,
+          }),
+          '2': expect.objectContaining({ pricing_mode: 'free', cost_ratio: 0 }),
+          '3': expect.objectContaining({
+            pricing_mode: 'free',
+            cost_ratio: 0,
+            monthly_fixed_cost: 9,
+            note: 'pool',
+          }),
+          '4': expect.objectContaining({
+            pricing_mode: 'per_output',
+            upstream_value: 0.01,
+          }),
+        },
+      })
+    )
+  })
+
+  it('opens today’s user from the overview beyond the first 100 and explains unprofitable channels', async () => {
+    const user = userEvent.setup()
+    const target = {
+      user_id: 106,
+      username: 'existing_balance',
+      display_name: 'Balance user',
+      group: 'vip',
+      requests: 244,
+      tokens: 18000000,
+      cash_paid: 10,
+      net_cash_paid: 10,
+      wallet_topup_money: 10,
+      billed_local: 13.413438,
+      estimated_cost: 12.763626,
+      gross_profit: 0.649812,
+      margin_rate: 4.84,
+      cash_vs_billed_diff: -3.41,
+      cash_net_contribution: -2.76,
+      top_channels: [
+        {
+          channel_id: 1,
+          channel_name: 'Images',
+          requests: 20,
+          billed_local: 7.75,
+          estimated_cost: 7.75,
+          cost_ratio: 1,
+          gross_profit: 0,
+          margin_rate: 0,
+        },
+        {
+          channel_id: 2,
+          channel_name: 'Loss',
+          requests: 1,
+          billed_local: 0.001,
+          estimated_cost: 0.0012,
+          cost_ratio: 1.2,
+          gross_profit: -0.0002,
+          margin_rate: -20,
+        },
+        {
+          channel_id: 3,
+          channel_name: 'Chat',
+          requests: 223,
+          billed_local: 5.662438,
+          estimated_cost: 5.012426,
+        },
+      ],
+    }
+    const getSpy = vi
+      .spyOn(api, 'get')
+      .mockImplementation(async (_url, config) => ({
+        data: {
+          success: true,
+          data: {
+            currency: { symbol: '¥' },
+            summary: {
+              billed_local: 55,
+              exclude_admin_users: true,
+              usage_interval_minutes: 5,
+            },
+            cost_settings: { exclude_admin_users: true },
+            user_count: 101,
+            channels: [
+              {
+                channel_id: 1,
+                channel_name: 'Images',
+                group: 'images',
+                tag: '',
+                cost_source: 'channel',
+              },
+              {
+                channel_id: 2,
+                channel_name: 'Loss',
+                group: 'images',
+                tag: '',
+                cost_source: 'default',
+              },
+            ],
+            users:
+              (config?.params as { user_search?: string })?.user_search ===
+              '#106'
+                ? [target]
+                : [],
+          },
+        },
+      }))
+    renderWithQuery(<ProfitAnalytics initialUserId={106} />)
+    const sheet = within(await screen.findByRole('dialog'))
+    expect(getSpy).toHaveBeenCalledWith('/api/data/profit', {
+      params: { range: 'today', order_limit: 50, user_search: '#106' },
+    })
+    for (const value of ['¥13.41', '¥12.76', '+¥0.65', '4.84%']) {
+      expect(sheet.getByText(value, { selector: 'dd' })).toBeVisible()
+    }
+    const images = within(sheet.getByRole('row', { name: /Images/ }))
+    expect(images.getByText('100% · Channel ratio')).toBeVisible()
+    expect(images.getByText('0%')).toBeVisible()
+    const loss = within(sheet.getByRole('row', { name: /Loss/ }))
+    expect(loss.getByText('120% · Default')).toBeVisible()
+    expect(loss.getByText('-¥0.0002')).toBeVisible()
+    expect(loss.getByText('-20%')).toBeVisible()
+    expect(sheet.queryByText('-¥3.41')).not.toBeInTheDocument()
+    expect(sheet.queryByText('-¥2.76')).not.toBeInTheDocument()
+    expect(sheet.getByText(/At 100% cost/)).toBeVisible()
+    await user.click(sheet.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('textbox', { name: 'Search' })).toHaveValue(
+      '#106'
+    )
+    expect(screen.getByText('¥55.00')).toBeVisible()
+    expect(screen.getByText('Usage updates every 5 min')).toBeVisible()
+  })
+
   it('renders profit metrics, switches breakdown tabs, and allows root to update cost settings', async () => {
     const user = userEvent.setup()
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
@@ -381,12 +660,23 @@ describe('ProfitAnalytics page', () => {
 
     renderWithQuery(<ProfitAnalytics />)
 
-    expect((await screen.findAllByText('OpenAI Relay')).length).toBeGreaterThan(
-      0
+    expect(await screen.findByText('Alice')).toBeVisible()
+    expect(
+      screen.getByRole('tab', { name: /By user/, selected: true })
+    ).toBeVisible()
+    const row = screen.getByRole('row', { name: /Alice/ })
+    expect(
+      within(row)
+        .getAllByRole('cell')
+        .slice(1, 5)
+        .map((cell) => cell.textContent)
+    ).toEqual(['¥70.00', '¥42.00', '+¥28.00', '40%'])
+    expect(screen.queryByText('Cash vs billed')).not.toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Cash flow & prepaid ledger' })
     )
     expect(screen.getByText('¥170.00')).toBeInTheDocument()
     expect(screen.getByText('Admins excluded (2)')).toBeInTheDocument()
-    expect(screen.getByText('Cash flow & prepaid ledger')).toBeInTheDocument()
     expect(
       screen.getByText('Consumption & upstream channel flow')
     ).toBeInTheDocument()
@@ -440,20 +730,29 @@ describe('ProfitAnalytics page', () => {
     expect(
       await screen.findByText('Upstream channel attribution')
     ).toBeInTheDocument()
-    expect(screen.getByText('Top models consumed')).toBeInTheDocument()
+    const detail = within(screen.getByRole('dialog'))
+    expect(
+      detail.getByText('Estimated upstream cost', { selector: 'dt' })
+    ).toBeVisible()
+    expect(detail.getByText('Gross margin', { selector: 'dt' })).toBeVisible()
+    const model = detail.getByRole('row', { name: /gpt-4o/ })
+    expect(within(model).getByText('+¥28.00')).toBeVisible()
+    expect(within(model).getByText('40%')).toBeVisible()
+    const costButton = detail.getByRole('button', { name: '60% · Custom' })
+    expect(costButton).toBeVisible()
     expect(screen.getByText('TOPUP-1')).toBeInTheDocument()
+    costButton.focus()
     await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-    await user.click(screen.getByRole('tab', { name: /By model/ }))
+    await user.click(await screen.findByRole('tab', { name: /By model/ }))
     expect(await screen.findByText('gpt-4o')).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: /Payments & orders/ }))
     expect(await screen.findByText('TOPUP-1')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Cost model' }))
-    const ratioInput = await screen.findByLabelText(
-      'Default upstream cost ratio (%)'
-    )
+    const ratioInput = await screen.findByLabelText('Reference cost ratio (%)')
     await user.clear(ratioInput)
     await user.type(ratioInput, '40')
     await user.click(screen.getByRole('button', { name: 'Save settings' }))
@@ -622,9 +921,8 @@ describe('ProfitAnalytics page', () => {
     })
 
     renderWithQuery(<ProfitAnalytics />)
-    expect((await screen.findAllByText('OpenAI Relay')).length).toBeGreaterThan(
-      0
-    )
+    await user.click(await screen.findByRole('tab', { name: /By channel/ }))
+    expect(await screen.findByText('OpenAI Relay')).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: 'Cost model' }))
 
@@ -634,9 +932,7 @@ describe('ProfitAnalytics page', () => {
     expect(defaultQuickPlatform).toHaveValue(1)
     const defaultQuickUpstream = screen.getByLabelText('Upstream ratio / price')
     await user.type(defaultQuickUpstream, '0.8')
-    expect(
-      screen.getByLabelText('Default upstream cost ratio (%)')
-    ).toHaveValue(80)
+    expect(screen.getByLabelText('Reference cost ratio (%)')).toHaveValue(80)
 
     // Switch OpenAI Relay to By ratio -> My ratio auto-fills 1.2 from group vip.
     const ratioButtons = screen.getAllByRole('button', { name: 'By ratio' })
@@ -649,8 +945,11 @@ describe('ProfitAnalytics page', () => {
     )
 
     // Switch Flux Per-Image to Unit price -> My unit price auto-fills 0.025 from model price.
+    await user.click(
+      screen.getByRole('switch', { name: 'Advanced rate options' })
+    )
     const unitPriceButtons = screen.getAllByRole('button', {
-      name: 'Unit price',
+      name: 'Unit price ratio',
     })
     await user.click(unitPriceButtons[1])
     const imagePlatformInput = screen.getByLabelText(
@@ -1035,6 +1334,7 @@ describe('ProfitAnalytics page', () => {
     expect(
       await screen.findByText('Residual records from deleted users detected')
     ).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: /By channel/ }))
     expect(screen.getByText('Deleted channel')).toBeInTheDocument()
 
     await user.click(screen.getByRole('tab', { name: /Payments & orders/ }))
@@ -1517,6 +1817,7 @@ describe('MediaTraffic page', () => {
 
     renderWithQuery(<ProfitAnalytics />)
 
+    await user.click(await screen.findByRole('tab', { name: /By channel/ }))
     expect((await screen.findAllByText('Auto Channel')).length).toBeGreaterThan(
       0
     )

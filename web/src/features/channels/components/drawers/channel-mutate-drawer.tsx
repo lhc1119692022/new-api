@@ -3415,6 +3415,12 @@ export function ChannelMutateDrawer({
   )
 
   const currentUpstreamGroupName = form.watch('upstream_group_name') || ''
+  const matchingRatioGroups = formValues.group.filter(
+    (group) =>
+      formValues.upstream_group_ratio?.trim() &&
+      groupsData?.group_ratio?.[group] ===
+        Number(formValues.upstream_group_ratio)
+  )
 
   const handleApplyUpstreamRatioOption = useCallback(
     (option: UpstreamGroupRatioOption) => {
@@ -3927,7 +3933,7 @@ export function ChannelMutateDrawer({
                       </FormLabel>
                       <FormDescription>
                         {t(
-                          'Fetch the upstream billing ratio for this channel or enter it manually. Profit Analytics automatically computes channel cost from this value and your platform group ratio.'
+                          'Fetch or enter the upstream ratio. Profit Analytics uses the ratio for the actual selling group unless a cost rule applies.'
                         )}
                       </FormDescription>
                     </div>
@@ -4000,6 +4006,18 @@ export function ChannelMutateDrawer({
                       </Badge>
                     )}
                   </div>
+
+                  {matchingRatioGroups.length > 0 && (
+                    <p
+                      role='status'
+                      className='text-xs text-amber-700 dark:text-amber-400'
+                    >
+                      {t(
+                        'Matching ratios in {{groups}}. After saving, confirm the purchase prices for these models in Profit Analytics. Unpriced usage stays pending.',
+                        { groups: matchingRatioGroups.join(', ') }
+                      )}
+                    </p>
+                  )}
 
                   {upstreamRatioFetchState === 'supported' &&
                     upstreamRatioOptions.length > 0 && (

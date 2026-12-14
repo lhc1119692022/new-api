@@ -11,6 +11,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -81,6 +82,9 @@ func ProxyCountTokens(c *gin.Context, info *relaycommon.RelayInfo, request dto.R
 	}
 	defer closer.Close()
 
+	if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
+		return false, nil
+	}
 	resp, err := adaptor.DoRequest(c, info, body)
 	if err != nil {
 		return true, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusBadGateway)

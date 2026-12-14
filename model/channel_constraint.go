@@ -21,7 +21,7 @@ var filterEvalOrder = []dto.ChannelFilterKind{
 // On false, it returns the first violated filter in filterEvalOrder for error
 // attribution.
 func ChannelSatisfiesFilters(ch *Channel, modelName string, filters []dto.ChannelFilter) (bool, dto.ChannelFilterKind) {
-	if ch == nil {
+	if ch == nil || manualBudgetBlocked(ch) {
 		return false, ""
 	}
 	for _, kind := range filterEvalOrder {
@@ -46,6 +46,17 @@ func filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter
 		return ids, ""
 	}
 	kept = ids
+	for i, id := range ids {
+		if ch := channelsIDM[id]; ch != nil && manualBudgetBlocked(ch) {
+			kept = slices.Clone(ids[:i])
+			for _, candidate := range ids[i+1:] {
+				if other := channelsIDM[candidate]; other == nil || !manualBudgetBlocked(other) {
+					kept = append(kept, candidate)
+				}
+			}
+			break
+		}
+	}
 	for _, kind := range filterEvalOrder {
 		kindFilters := filtersByKind(filters, kind)
 		if len(kindFilters) == 0 {

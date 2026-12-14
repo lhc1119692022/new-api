@@ -56,10 +56,9 @@ export function ProfitCashConsumptionOverview(
     summary.cash_vs_billed_diff ??
     summary.net_cash_inflow - summary.billed_local
   const cashCoverageRatio =
-    summary.cash_coverage_ratio ??
-    (summary.billed_local > 0
-      ? (summary.cash_revenue / summary.billed_local) * 100
-      : 0)
+    summary.billed_local > 0
+      ? (summary.net_cash_inflow / summary.billed_local) * 100
+      : 0
   const fixedCostTotal =
     summary.channel_fixed_cost + summary.platform_fixed_cost
   const totalLiabilityLocal =
@@ -125,7 +124,12 @@ export function ProfitCashConsumptionOverview(
   }
 
   return (
-    <div className='grid gap-4 lg:grid-cols-2'>
+    <div
+      className={cn(
+        'grid gap-4',
+        !summary.pending_requests && 'lg:grid-cols-2'
+      )}
+    >
       <Card>
         <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-2 pb-3'>
           <div className='space-y-1'>
@@ -140,26 +144,19 @@ export function ProfitCashConsumptionOverview(
               {t('External cash inflow, fees, and unspent user balances')}
             </CardDescription>
           </div>
-          <Badge
-            variant='outline'
-            className={cn(
-              'font-medium tabular-nums',
-              cashVsBilledDiff >= 0
-                ? 'border-emerald-500/30 bg-emerald-500/8 text-emerald-700 dark:text-emerald-400'
-                : 'border-amber-500/30 bg-amber-500/8 text-amber-700 dark:text-amber-400'
-            )}
-          >
-            {cashVsBilledDiff >= 0
-              ? t('Cash surplus {{amount}}', {
-                  amount: formatMoney(cashVsBilledDiff, symbol, locale, true),
-                })
-              : t('Balance burn {{amount}}', {
-                  amount: formatMoney(cashVsBilledDiff, symbol, locale, true),
-                })}
+          <Badge variant='outline' className='font-medium tabular-nums'>
+            {t('Net receipts minus spending')}{' '}
+            {formatMoney(cashVsBilledDiff, symbol, locale, true)}
           </Badge>
         </CardHeader>
         <CardContent className='space-y-4'>
           <div className='space-y-2 text-sm'>
+            <div className='flex items-center justify-between gap-2'>
+              <span>{t('Cash revenue')}</span>
+              <span className='font-medium tabular-nums'>
+                {formatMoney(summary.cash_revenue, symbol, locale)}
+              </span>
+            </div>
             <div className='flex items-center justify-between gap-2'>
               <span className='text-muted-foreground'>
                 {t('Wallet top-up')} ({summary.wallet_topup_orders})
@@ -180,7 +177,7 @@ export function ProfitCashConsumptionOverview(
             <div className='flex items-center justify-between gap-2'>
               <span className='text-muted-foreground'>{t('Payment fees')}</span>
               <span className='text-muted-foreground tabular-nums'>
-                -{formatMoney(summary.payment_fee_cost, symbol, locale)}
+                {formatMoney(summary.payment_fee_cost, symbol, locale)}
               </span>
             </div>
             <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md px-3 py-2'>
@@ -322,246 +319,246 @@ export function ProfitCashConsumptionOverview(
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-2 pb-3'>
-          <div className='space-y-1'>
-            <CardTitle className='flex items-center gap-2 text-base'>
-              <Layers
-                className='text-muted-foreground size-4'
-                aria-hidden='true'
-              />
-              {t('Consumption & upstream channel flow')}
-            </CardTitle>
-            <CardDescription>
-              {t(
-                'API usage margin alongside upstream channel balance and spend shifts'
-              )}
-            </CardDescription>
-          </div>
-          {upstreamStatusBadge}
-        </CardHeader>
-        <CardContent className='space-y-4'>
-          <div className='space-y-2 text-sm'>
-            <div className='flex items-center justify-between gap-2'>
-              <span className='text-muted-foreground'>
-                {t('Billed consumption')} (
-                {formatMoney(summary.billed_usd, '$', locale)})
-              </span>
-              <span className='font-medium tabular-nums'>
-                {formatMoney(summary.billed_local, symbol, locale)}
-              </span>
-            </div>
-            <div className='flex items-center justify-between gap-2'>
-              <span className='text-muted-foreground'>
-                {t('Upstream variable')} (
-                {formatMoney(
-                  channelFinance?.period_upstream_drain_usd ?? 0,
-                  '$',
-                  locale
+      {!summary.pending_requests && (
+        <Card>
+          <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-2 pb-3'>
+            <div className='space-y-1'>
+              <CardTitle className='flex items-center gap-2 text-base'>
+                <Layers
+                  className='text-muted-foreground size-4'
+                  aria-hidden='true'
+                />
+                {t('Consumption & upstream channel flow')}
+              </CardTitle>
+              <CardDescription>
+                {t(
+                  'API usage margin alongside upstream channel balance and spend shifts'
                 )}
-                )
-              </span>
-              <span className='text-muted-foreground tabular-nums'>
-                -{formatMoney(summary.upstream_variable_cost, symbol, locale)}
-              </span>
+              </CardDescription>
             </div>
-            <div className='flex items-center justify-between gap-2'>
-              <span className='text-muted-foreground'>
-                {t('Fixed amortized')}
-              </span>
-              <span className='text-muted-foreground tabular-nums'>
-                -{formatMoney(fixedCostTotal, symbol, locale)}
-              </span>
-            </div>
-            <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md px-3 py-2'>
-              <div>
-                <div className='font-medium'>{t('Billed net profit')}</div>
-                <div className='text-muted-foreground text-xs tabular-nums'>
-                  {t('Gross')}{' '}
-                  {formatMoney(
-                    summary.billed_gross_profit,
-                    symbol,
-                    locale,
-                    true
-                  )}{' '}
-                  ({formatOneDecimal(summary.billed_gross_margin, locale)}%)
-                </div>
+            {upstreamStatusBadge}
+          </CardHeader>
+          <CardContent className='space-y-4'>
+            <div className='space-y-2 text-sm'>
+              <div className='flex items-center justify-between gap-2'>
+                <span className='text-muted-foreground'>
+                  {t('User spending')}
+                </span>
+                <span className='font-medium tabular-nums'>
+                  {formatMoney(summary.billed_local, symbol, locale)}
+                </span>
               </div>
-              <span
-                className={cn(
-                  'text-base font-semibold tabular-nums',
-                  marginToneClass(summary.billed_net_profit)
-                )}
-              >
-                {formatMoney(summary.billed_net_profit, symbol, locale, true)}
-              </span>
-            </div>
-          </div>
-
-          <Separator />
-
-          <div className='space-y-3'>
-            <div className='grid grid-cols-3 gap-3 text-sm'>
-              <div>
-                <div className='text-muted-foreground text-xs'>
-                  {t('Channel balance pool')}
-                </div>
-                <div className='mt-0.5 font-semibold tabular-nums'>
-                  {channelFinance
-                    ? formatMoney(channelFinance.total_balance_usd, '$', locale)
-                    : '-'}
-                </div>
-                <div className='text-muted-foreground text-[11px] tabular-nums'>
-                  {channelFinance && channelFinance.balance_tracked_channels > 0
-                    ? t('{{tracked}}/{{total}} synced', {
-                        tracked: channelFinance.balance_tracked_channels,
-                        total: channelFinance.total_channels,
-                      })
-                    : t('No balance synced')}
-                </div>
+              <div className='flex items-center justify-between gap-2'>
+                <span className='text-muted-foreground'>
+                  {t('Estimated upstream cost')}
+                </span>
+                <span className='text-muted-foreground tabular-nums'>
+                  {formatMoney(summary.upstream_variable_cost, symbol, locale)}
+                </span>
               </div>
-
-              <div>
-                <div className='text-muted-foreground text-xs'>
-                  {t('Period channel drain')}
+              <div className='flex items-center justify-between gap-2'>
+                <span className='text-muted-foreground'>
+                  {t('Fixed amortized')}
+                </span>
+                <span className='text-muted-foreground tabular-nums'>
+                  {formatMoney(fixedCostTotal, symbol, locale)}
+                </span>
+              </div>
+              <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md px-3 py-2'>
+                <div>
+                  <div className='font-medium'>{t('Billed net profit')}</div>
+                  <div className='text-muted-foreground text-xs tabular-nums'>
+                    {t('Gross')}{' '}
+                    {formatMoney(
+                      summary.billed_gross_profit,
+                      symbol,
+                      locale,
+                      true
+                    )}{' '}
+                    ({formatOneDecimal(summary.billed_gross_margin, locale)}%)
+                  </div>
                 </div>
-                <div className='mt-0.5 font-semibold tabular-nums'>
-                  -
-                  {formatMoney(
-                    channelFinance?.period_upstream_drain ??
-                      summary.upstream_variable_cost,
-                    symbol,
-                    locale
+                <span
+                  className={cn(
+                    'text-base font-semibold tabular-nums',
+                    marginToneClass(summary.billed_net_profit)
                   )}
-                </div>
-                <div className='text-muted-foreground text-[11px] tabular-nums'>
-                  {channelFinance && channelFinance.prev_upstream_drain > 0
-                    ? t('Prev {{amount}}', {
-                        amount: formatMoney(
-                          channelFinance.prev_upstream_drain,
-                          symbol,
-                          locale
-                        ),
-                      })
-                    : `${formatMoney(channelFinance?.period_upstream_drain_usd ?? 0, '$', locale)} USD`}
-                </div>
-              </div>
-
-              <div>
-                <div className='text-muted-foreground text-xs'>
-                  {t('Active channels')}
-                </div>
-                <div className='mt-0.5 font-semibold tabular-nums'>
-                  {channelFinance
-                    ? `${formatNumber(channelFinance.active_channels, locale)} / ${formatNumber(channelFinance.total_channels, locale)}`
-                    : formatNumber(props.channels.length, locale)}
-                </div>
-                <div className='text-muted-foreground text-[11px] tabular-nums'>
-                  {channelFinance?.last_balance_updated_at
-                    ? t('Synced {{time}}', {
-                        time: formatDateTime(
-                          channelFinance.last_balance_updated_at,
-                          locale
-                        ),
-                      })
-                    : t('Not synced yet')}
-                </div>
+                >
+                  {formatMoney(summary.billed_net_profit, symbol, locale, true)}
+                </span>
               </div>
             </div>
 
-            {spotlightChannels.length > 0 && (
-              <div className='space-y-1.5'>
-                <div className='text-muted-foreground text-xs font-medium'>
-                  {t('Top upstream channel spend & balance')}
+            <Separator />
+
+            <div className='space-y-3'>
+              <div className='grid grid-cols-3 gap-3 text-sm'>
+                <div>
+                  <div className='text-muted-foreground text-xs'>
+                    {t('Channel balance pool')}
+                  </div>
+                  <div className='mt-0.5 font-semibold tabular-nums'>
+                    {channelFinance
+                      ? formatMoney(
+                          channelFinance.total_balance_usd,
+                          '$',
+                          locale
+                        )
+                      : '-'}
+                  </div>
+                  <div className='text-muted-foreground text-[11px] tabular-nums'>
+                    {channelFinance &&
+                    channelFinance.balance_tracked_channels > 0
+                      ? t('{{tracked}}/{{total}} synced', {
+                          tracked: channelFinance.balance_tracked_channels,
+                          total: channelFinance.total_channels,
+                        })
+                      : t('No balance synced')}
+                  </div>
                 </div>
-                <div className='divide-y rounded-md border'>
-                  {spotlightChannels.map((item) => {
-                    const chDelta = formatDeltaPercent(
-                      item.variable_cost_change_pct,
+
+                <div>
+                  <div className='text-muted-foreground text-xs'>
+                    {t('Estimated upstream cost')}
+                  </div>
+                  <div className='mt-0.5 font-semibold tabular-nums'>
+                    {formatMoney(
+                      channelFinance?.period_upstream_drain ??
+                        summary.upstream_variable_cost,
+                      symbol,
                       locale
-                    )
-                    const hasBalance =
-                      (item.balance_updated_time ?? 0) > 0 || item.balance > 0
-                    const lowRunway =
-                      item.estimated_runway_days != null &&
-                      item.estimated_runway_days <= 7
-                    return (
-                      <button
-                        key={item.channel_id}
-                        type='button'
-                        onClick={() =>
-                          props.onInspectChannel(item.channel_name)
-                        }
-                        className='hover:bg-muted/50 flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors'
-                      >
-                        <div className='min-w-0'>
-                          <div className='flex items-center gap-1.5 font-medium'>
-                            <span className='truncate'>
-                              {item.channel_name}
-                            </span>
-                            {lowRunway && (
-                              <Badge
-                                variant='outline'
-                                className='border-amber-500/40 px-1 py-0 text-[10px] font-normal text-amber-700 dark:text-amber-400'
-                              >
-                                ~
-                                {formatOneDecimal(
-                                  item.estimated_runway_days ?? 0,
-                                  locale
-                                )}
-                                d
-                              </Badge>
-                            )}
-                          </div>
-                          <div className='text-muted-foreground mt-0.5 tabular-nums'>
-                            {hasBalance
-                              ? t('Bal {{usd}}', {
-                                  usd: formatMoney(item.balance, '$', locale),
-                                })
-                              : t('Bal untracked')}
-                            {' · '}
-                            {t('{{count}} users', {
-                              count: item.active_users ?? 0,
-                            })}
-                          </div>
-                        </div>
-                        <div className='shrink-0 text-right tabular-nums'>
-                          <div className='font-semibold'>
-                            -{formatMoney(item.variable_cost, symbol, locale)}
-                          </div>
-                          <div className='mt-0.5 flex items-center justify-end gap-1.5'>
-                            {chDelta ? (
-                              <span
-                                className={cn(
-                                  'rounded px-1 py-0.5 text-[10px] font-medium',
-                                  deltaBadgeClass(
-                                    item.variable_cost_change_pct,
-                                    true
-                                  )
-                                )}
-                              >
-                                {chDelta}
-                              </span>
-                            ) : (
-                              <span className='text-muted-foreground text-[11px]'>
-                                {formatOneDecimal(
-                                  item.cost_share_pct ?? 0,
-                                  locale
-                                )}
-                                %
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                    )
-                  })}
+                    )}
+                  </div>
+                  <div className='text-muted-foreground text-[11px] tabular-nums'>
+                    {channelFinance && channelFinance.prev_upstream_drain > 0
+                      ? t('Prev {{amount}}', {
+                          amount: formatMoney(
+                            channelFinance.prev_upstream_drain,
+                            symbol,
+                            locale
+                          ),
+                        })
+                      : `${formatMoney(channelFinance?.period_upstream_drain_usd ?? 0, '$', locale)} USD`}
+                  </div>
+                </div>
+
+                <div>
+                  <div className='text-muted-foreground text-xs'>
+                    {t('Active channels')}
+                  </div>
+                  <div className='mt-0.5 font-semibold tabular-nums'>
+                    {channelFinance
+                      ? `${formatNumber(channelFinance.active_channels, locale)} / ${formatNumber(channelFinance.total_channels, locale)}`
+                      : formatNumber(props.channels.length, locale)}
+                  </div>
+                  <div className='text-muted-foreground text-[11px] tabular-nums'>
+                    {channelFinance?.last_balance_updated_at
+                      ? t('Synced {{time}}', {
+                          time: formatDateTime(
+                            channelFinance.last_balance_updated_at,
+                            locale
+                          ),
+                        })
+                      : t('Not synced yet')}
+                  </div>
                 </div>
               </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+
+              {spotlightChannels.length > 0 && (
+                <div className='space-y-1.5'>
+                  <div className='text-muted-foreground text-xs font-medium'>
+                    {t('Top upstream channel spend & balance')}
+                  </div>
+                  <div className='divide-y rounded-md border'>
+                    {spotlightChannels.map((item) => {
+                      const chDelta = formatDeltaPercent(
+                        item.variable_cost_change_pct,
+                        locale
+                      )
+                      const hasBalance =
+                        (item.balance_updated_time ?? 0) > 0 || item.balance > 0
+                      const lowRunway =
+                        item.estimated_runway_days != null &&
+                        item.estimated_runway_days <= 7
+                      return (
+                        <Button
+                          key={item.channel_id}
+                          variant='ghost'
+                          type='button'
+                          onClick={() =>
+                            props.onInspectChannel(item.channel_name)
+                          }
+                          className='hover:bg-muted/50 flex h-auto w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors'
+                        >
+                          <div className='min-w-0'>
+                            <div className='flex items-center gap-1.5 font-medium'>
+                              <span className='truncate'>
+                                {item.channel_name}
+                              </span>
+                              {lowRunway && (
+                                <Badge
+                                  variant='outline'
+                                  className='border-amber-500/40 px-1 py-0 text-[10px] font-normal text-amber-700 dark:text-amber-400'
+                                >
+                                  ~
+                                  {formatOneDecimal(
+                                    item.estimated_runway_days ?? 0,
+                                    locale
+                                  )}
+                                  d
+                                </Badge>
+                              )}
+                            </div>
+                            <div className='text-muted-foreground mt-0.5 tabular-nums'>
+                              {hasBalance
+                                ? t('Bal {{usd}}', {
+                                    usd: formatMoney(item.balance, '$', locale),
+                                  })
+                                : t('Bal untracked')}
+                              {' · '}
+                              {t('{{count}} users', {
+                                count: item.active_users ?? 0,
+                              })}
+                            </div>
+                          </div>
+                          <div className='shrink-0 text-right tabular-nums'>
+                            <div className='font-semibold'>
+                              {formatMoney(item.variable_cost, symbol, locale)}
+                            </div>
+                            <div className='mt-0.5 flex items-center justify-end gap-1.5'>
+                              {chDelta ? (
+                                <span
+                                  className={cn(
+                                    'rounded px-1 py-0.5 text-[10px] font-medium',
+                                    deltaBadgeClass(
+                                      item.variable_cost_change_pct,
+                                      true
+                                    )
+                                  )}
+                                >
+                                  {chDelta}
+                                </span>
+                              ) : (
+                                <span className='text-muted-foreground text-[11px]'>
+                                  {formatOneDecimal(
+                                    item.cost_share_pct ?? 0,
+                                    locale
+                                  )}
+                                  %
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </Button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }

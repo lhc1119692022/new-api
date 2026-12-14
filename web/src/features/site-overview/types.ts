@@ -57,6 +57,8 @@ export interface SiteOverviewFinanceSummary {
   upstream_variable_cost: number
   channel_fixed_cost: number
   platform_fixed_cost: number
+  pending_requests?: number
+  pending_billed?: number
   total_estimated_cost: number
   cash_net_profit: number
   cash_net_margin: number
@@ -165,6 +167,8 @@ export interface SiteOverviewTrendPoint {
   billed_usd: number
   billed_local: number
   cash_revenue: number
+  pending_requests?: number
+  pending_billed?: number
   estimated_cost: number
   cash_net_profit: number
   billed_gross_profit: number
