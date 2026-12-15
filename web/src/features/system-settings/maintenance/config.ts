@@ -32,7 +32,7 @@ export type HeaderNavModulesConfig = {
   docs: boolean
   about: boolean
   canvasUrl?: string
-  workbenchUrl?: string
+  workspaceUrl?: string
   [key: string]: boolean | HeaderNavAccessConfig | string | undefined
 }
 
@@ -171,8 +171,14 @@ export function parseHeaderNavModules(
     }
 
     Object.entries(parsed).forEach(([key, raw]) => {
-      if (key === 'canvasUrl' || key === 'workbenchUrl') {
+      if (key === 'canvasUrl' || key === 'workspaceUrl') {
         result[key] = creationDestination(raw)
+        return
+      }
+      if (key === 'workbenchUrl') {
+        if (!Object.hasOwn(parsed, 'workspaceUrl')) {
+          result.workspaceUrl = creationDestination(raw)
+        }
         return
       }
       if (key === 'pricing') {

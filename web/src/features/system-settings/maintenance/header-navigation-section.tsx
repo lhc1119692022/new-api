@@ -64,7 +64,7 @@ const headerNavSchema = z.object({
   console: z.boolean(),
   creation: z.boolean(),
   canvasUrl: destination,
-  workbenchUrl: destination,
+  workspaceUrl: destination,
   pricingEnabled: z.boolean(),
   pricingRequireAuth: z.boolean(),
   rankingsEnabled: z.boolean(),
@@ -89,7 +89,7 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
       : Boolean(config.console),
   creation: config.creation ?? config.console ?? HEADER_NAV_DEFAULT.creation,
   canvasUrl: config.canvasUrl ?? '',
-  workbenchUrl: config.workbenchUrl ?? '',
+  workspaceUrl: config.workspaceUrl ?? '',
   pricingEnabled:
     config.pricing?.enabled === undefined
       ? HEADER_NAV_DEFAULT.pricing.enabled
@@ -138,7 +138,7 @@ export function HeaderNavigationSection({
       console: values.console,
       creation: values.creation,
       canvasUrl: creationDestination(values.canvasUrl),
-      workbenchUrl: creationDestination(values.workbenchUrl),
+      workspaceUrl: creationDestination(values.workspaceUrl),
       docs: values.docs,
       about: values.about,
       pricing: {
@@ -152,6 +152,8 @@ export function HeaderNavigationSection({
         requireAuth: values.rankingsRequireAuth,
       },
     }
+
+    delete payload.workbenchUrl
 
     const serialized = serializeHeaderNavModules(payload)
     if (serialized === initialSerialized) {
@@ -270,7 +272,7 @@ export function HeaderNavigationSection({
           </div>
 
           <div className='grid gap-4 lg:grid-cols-2'>
-            {(['canvasUrl', 'workbenchUrl'] as const).map((key) => (
+            {(['canvasUrl', 'workspaceUrl'] as const).map((key) => (
               <FormField
                 key={key}
                 control={form.control}
@@ -278,7 +280,7 @@ export function HeaderNavigationSection({
                 render={({ field, fieldState }) => (
                   <FormItem>
                     <FormLabel>
-                      {key === 'canvasUrl' ? t('Canvas') : t('Workbench')} ·{' '}
+                      {key === 'canvasUrl' ? t('Canvas') : t('Workspace')} ·{' '}
                       {t('URL')}
                     </FormLabel>
                     <FormControl>

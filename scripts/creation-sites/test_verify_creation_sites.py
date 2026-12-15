@@ -17,11 +17,11 @@ spec.loader.exec_module(sites)
 class CreationSitesTest(unittest.TestCase):
     def setUp(self):
         self.origin = "https://site.invalid"
-        self.nav = {"creation": True, "workbenchUrl": "/workbench/", "canvasUrl": "/canvas/"}
+        self.nav = {"creation": True, "workspaceUrl": "/workspace/", "canvasUrl": "/canvas/"}
         self.routes = {}
         for path, title, script in (
             ("/", "Home", "/static/js/index.1.js"),
-            ("/workbench/", "MagiStudio", "/workbench/assets/index-A.js"),
+            ("/workspace/", "MagiStudio", "/workspace/assets/index-A.js"),
             ("/canvas/", "MagiCanva", "/canvas/assets/main-B.js"),
             ("/canvas/asset-bridge.html", "MagiCanva 资产同步", "/canvas/assets/assetsBridge-C.js"),
         ):
@@ -60,7 +60,7 @@ class CreationSitesTest(unittest.TestCase):
             self.assertEqual(request.get_header("Cache-control"), "no-cache")
 
     def test_fallback_pages_are_not_successful_mounts(self):
-        for path, fallback in (("/workbench/", "/"), ("/canvas/asset-bridge.html", "/canvas/")):
+        for path, fallback in (("/workspace/", "/"), ("/canvas/asset-bridge.html", "/canvas/")):
             with self.subTest(path=path):
                 original = self.routes[path]
                 self.routes[path] = self.routes[fallback]
@@ -74,7 +74,7 @@ class CreationSitesTest(unittest.TestCase):
             self.check()
 
     def test_hidden_or_off_origin_navigation_can_be_staged(self):
-        for change in ({"creation": False}, {"workbenchUrl": "https://other.invalid/workbench/"},
+        for change in ({"creation": False}, {"workspaceUrl": "https://other.invalid/workspace/"},
                        {"canvasUrl": ""}):
             with self.subTest(change=change):
                 original = self.nav.copy()

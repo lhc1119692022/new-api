@@ -14,8 +14,8 @@ map $uri $magirouter_auth_limit_key {
 map $uri $magirouter_web_limit_key {
     default $binary_remote_addr;
     /api/setup $binary_remote_addr;
-    ~^/(canvas|workbench)/assets/ "";
-    ~^/(canvas|workbench)/[^/]+\.(svg|ico|png|jpe?g|webp|webmanifest|woff2?)$ "";
+    ~^/(canvas|workspace)/assets/ "";
+    ~^/(canvas|workspace)/[^/]+\.(svg|ico|png|jpe?g|webp|webmanifest|woff2?)$ "";
     ~^/(api|v1|v1beta|v2|assets|static)(/|$) "";
     ~^/(responses|chat/completions|completions|messages|embeddings|moderations|rerank|realtime|alpha/search|tools/(search|fetch)|images/(generations|edits|variations)|edits|audio/(transcriptions|translations|speech)|engines/[^/]+/embeddings|videos|video/generations|files|fine-tunes)(/|$) "";
     ~^/models/[^/]+:.+$ "";

@@ -53,11 +53,19 @@ server {
         return 301 /canvas/$is_args$args;
     }
 
-    location = /workbench {
-        return 301 /workbench/$is_args$args;
+    location = /workspace {
+        return 301 /workspace/$is_args$args;
     }
 
-    location ~ ^/(?:canvas|workbench)/assets/ {
+    location = /workbench {
+        return 301 /workspace/$is_args$args;
+    }
+
+    location ^~ /workbench/ {
+        rewrite ^/workbench/(.*)$ /workspace/$1 permanent;
+    }
+
+    location ~ ^/(?:canvas|workspace)/assets/ {
         root /var/www/magirouter;
         try_files $uri /.previous$uri =404;
         gzip on;
@@ -74,7 +82,7 @@ server {
         add_header Cache-Control "no-cache" always;
     }
 
-    location ~ ^/(?<creation_app>canvas|workbench)/ {
+    location ~ ^/(?<creation_app>canvas|workspace)/ {
         root /var/www/magirouter;
         index index.html;
         try_files $uri $uri/ /$creation_app/index.html =404;

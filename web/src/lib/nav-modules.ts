@@ -33,7 +33,7 @@ export type HeaderNavModules = {
   docs: boolean
   about: boolean
   canvasUrl?: string
-  workbenchUrl?: string
+  workspaceUrl?: string
   [key: string]: boolean | ModuleAccess | string | undefined
 }
 
@@ -140,8 +140,14 @@ export function parseHeaderNavModules(raw: unknown): HeaderNavModules {
   if (!parsed) return result
 
   Object.entries(parsed).forEach(([key, value]) => {
-    if (key === 'canvasUrl' || key === 'workbenchUrl') {
+    if (key === 'canvasUrl' || key === 'workspaceUrl') {
       result[key] = creationDestination(value)
+      return
+    }
+    if (key === 'workbenchUrl') {
+      if (!Object.hasOwn(parsed, 'workspaceUrl')) {
+        result.workspaceUrl = creationDestination(value)
+      }
       return
     }
     if (key === 'pricing') {

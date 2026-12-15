@@ -68,6 +68,7 @@ describe('authentication redirect validation', () => {
     expect(isStandaloneAppRedirect('/canvas/')).toBe(true)
     expect(isStandaloneAppRedirect('/canvas/#/flows/abc?node=1')).toBe(true)
     expect(isStandaloneAppRedirect('/magicanva/#/dashboard')).toBe(true)
+    expect(isStandaloneAppRedirect('/workspace/project-1')).toBe(true)
     expect(isStandaloneAppRedirect('/workbench/project-1')).toBe(true)
     expect(isStandaloneAppRedirect('/dashboard')).toBe(false)
     expect(isStandaloneAppRedirect('/create/canvas')).toBe(false)

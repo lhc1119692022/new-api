@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import type { AuthUser } from '@/stores/auth-store'
 
 const allowedRedirectProtocols = new Set(['http:', 'https:'])
-const standaloneAppRedirectPrefixes = ['/canvas', '/magicanva', '/workbench']
+const standaloneAppRedirectPrefixes = [
+  '/canvas',
+  '/magicanva',
+  '/workspace',
+  '/workbench',
+]
 
 export function isStandaloneAppRedirect(path: string): boolean {
   const trimmed = path.trim()

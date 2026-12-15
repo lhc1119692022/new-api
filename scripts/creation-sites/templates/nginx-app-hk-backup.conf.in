@@ -80,10 +80,16 @@ server {
     location = /canvas {
         return 301 /canvas/$is_args$args;
     }
-    location = /workbench {
-        return 301 /workbench/$is_args$args;
+    location = /workspace {
+        return 301 /workspace/$is_args$args;
     }
-    location ~ ^/(?:canvas|workbench)/assets/ {
+    location = /workbench {
+        return 301 /workspace/$is_args$args;
+    }
+    location ^~ /workbench/ {
+        rewrite ^/workbench/(.*)$ /workspace/$1 permanent;
+    }
+    location ~ ^/(?:canvas|workspace)/assets/ {
         proxy_pass https://magirouter_us_origin;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -110,7 +116,7 @@ server {
         add_header Strict-Transport-Security "max-age=31536000" always;
         add_header X-MagiRouter-Cache $upstream_cache_status always;
     }
-    location ~ ^/(?:canvas|workbench)/ {
+    location ~ ^/(?:canvas|workspace)/ {
         proxy_pass https://magirouter_us_origin;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

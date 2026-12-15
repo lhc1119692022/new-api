@@ -21,7 +21,7 @@ const creativeIcons = {
       <path d='M10 6.5h4.5A2.5 2.5 0 0 1 17 9v5' />
     </>
   ),
-  workbench: (
+  workspace: (
     <>
       <rect x='3' y='4' width='18' height='16' rx='2.5' />
       <path d='M3 10h18M9 10v10' />
@@ -63,7 +63,7 @@ export function CreationNavigation({
 }) {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { canvasUrl, workbenchUrl } = parseHeaderNavModulesFromStatus(
+  const { canvasUrl, workspaceUrl } = parseHeaderNavModulesFromStatus(
     status ?? null
   )
   const localSnapshot =
@@ -120,10 +120,10 @@ export function CreationNavigation({
       link,
     },
     {
-      id: 'workbench',
-      title: t('Workbench'),
+      id: 'workspace',
+      title: t('Workspace'),
       description: t('Chat, product art & short dramas'),
-      link: destination(workbenchUrl, 5174),
+      link: destination(workspaceUrl, 5174),
     },
     {
       id: 'canvas',

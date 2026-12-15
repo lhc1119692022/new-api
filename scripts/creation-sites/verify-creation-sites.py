@@ -63,7 +63,7 @@ def check_site(origin, require_navigation=False, fetch=read):
     enabled = nav.get("creation", nav.get("console", True))
     visible = str(enabled).strip().lower() in ("true", "1")
     issues = [] if visible else ["creation menu hidden"]
-    for site in ("workbench", "canvas"):
+    for site in ("workspace", "canvas"):
         target = nav.get(site + "Url")
         if not isinstance(target, str) or urljoin(base + "/", target.strip()).rstrip("/") != base + "/" + site:
             issues.append(f"{site} navigation missing or points to another destination")
@@ -71,7 +71,7 @@ def check_site(origin, require_navigation=False, fetch=read):
     modules = set()
     for path, title, prefix in (
         ("/", "", "/static/js/"),
-        ("/workbench/", "MagiStudio", "/workbench/assets/"),
+        ("/workspace/", "MagiStudio", "/workspace/assets/"),
         ("/canvas/", "MagiCanva", "/canvas/assets/"),
         ("/canvas/asset-bridge.html", "MagiCanva", "/canvas/assets/assetsBridge-"),
     ):

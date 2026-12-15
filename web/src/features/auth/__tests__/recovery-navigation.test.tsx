@@ -23,7 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it.each(['/workbench/#/drama', '/canvas/#/flows/aaa?node=one'])(
+it.each(['/workspace/#/drama', '/canvas/#/flows/aaa?node=one'])(
   'keeps %s across reset email and return to sign in',
   async (redirect) => {
     const user = userEvent.setup()

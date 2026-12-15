@@ -64,7 +64,7 @@ async function renderRegistration(
   render(
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={testI18n}>
-        <SignUpForm redirectTo='/workbench/#/agent/story' />
+        <SignUpForm redirectTo='/workspace/#/agent/story' />
       </I18nextProvider>
     </QueryClientProvider>
   )
@@ -233,6 +233,6 @@ test('registration sends the full address and clears a code when the address cha
     )
   )
   await waitFor(() =>
-    expect(redirectToLogin).toHaveBeenCalledWith('/workbench/#/agent/story')
+    expect(redirectToLogin).toHaveBeenCalledWith('/workspace/#/agent/story')
   )
 })

@@ -120,7 +120,7 @@ test('a throttled login waits for Retry-After before accepting a manual retry wi
   expect(submit).toBeEnabled()
 })
 
-test.each(['/workbench/#/agent/story', '/canvas/#/flows/scenes'])(
+test.each(['/workspace/#/agent/story', '/canvas/#/flows/scenes'])(
   'keeps the original project %s when switching between login and registration',
   async (target) => {
     const user = userEvent.setup()

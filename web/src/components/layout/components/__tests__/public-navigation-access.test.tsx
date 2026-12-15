@@ -151,7 +151,7 @@ test('publishing a studio destination enables only that item and rejects unsafe 
   const user = userEvent.setup()
   await renderHeader({
     canvasUrl: 'https://canvas.example.test/editor',
-    workbenchUrl: 'javascript:void(0)',
+    workspaceUrl: 'javascript:void(0)',
   })
   await user.click(screen.getByRole('button', { name: 'AI Studio' }))
   const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
@@ -160,19 +160,19 @@ test('publishing a studio destination enables only that item and rejects unsafe 
     'https://canvas.example.test/editor'
   )
   expect(
-    menu.getByRole('button', { name: /Workbench.*Under construction/ })
+    menu.getByRole('button', { name: /Workspace.*Under construction/ })
   ).toBeDisabled()
 })
 
-test('when both tools are available, AI Studio lists Workbench before Canvas', async () => {
+test('when both tools are available, AI Studio lists Workspace before Canvas', async () => {
   const user = userEvent.setup()
-  await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '/workbench/' })
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
   await user.click(screen.getByRole('button', { name: 'AI Studio' }))
   const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
   const links = menu.getAllByRole('link')
   expect(links).toHaveLength(4)
   expect(links[0]).toHaveAccessibleName(/^AI Creation Center/)
-  expect(links[1]).toHaveAccessibleName(/^Workbench/)
+  expect(links[1]).toHaveAccessibleName(/^Workspace/)
   expect(links[2]).toHaveAccessibleName(/^Canvas/)
   expect(links[3]).toHaveAccessibleName(/^All creative models/)
 })
@@ -188,7 +188,7 @@ test('Chinese AI Studio descriptions distinguish the four creation paths in 8–
   })
   await i18next.changeLanguage('zhCN')
   const user = userEvent.setup()
-  await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '/workbench/' })
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
   await user.click(screen.getByRole('button', { name: 'AI创作' }))
   const menu = within(screen.getByRole('group', { name: 'AI创作菜单' }))
   const links = menu.getAllByRole('link')
@@ -219,7 +219,7 @@ test('opening AI Studio uses the solid theme surface over page content', async (
 }) => {
   onTestFinished(loadNavigationStyles())
   const user = userEvent.setup()
-  await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '/workbench/' })
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
   await user.click(screen.getByRole('button', { name: 'AI Studio' }))
   const panel = screen.getByRole('group', { name: 'AI Studio menu' })
   expect(getComputedStyle(panel).background).toBe('var(--popover)')
@@ -268,20 +268,20 @@ test.each([
     config.version = version
     try {
       const user = userEvent.setup()
-      await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '' })
+      await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '' })
       await user.click(screen.getByRole('button', { name: 'AI Studio' }))
       const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
       const canvas = menu.getByRole('link', { name: /Canvas/ })
       if (!preview) {
         expect(canvas).toHaveAttribute('href', '/canvas/')
-        expect(menu.getByRole('button', { name: /Workbench/ })).toBeDisabled()
+        expect(menu.getByRole('button', { name: /Workspace/ })).toBeDisabled()
         return
       }
       expect(canvas).toHaveAttribute('href', 'http://127.0.0.1:5173/')
       expect(canvas).toHaveAttribute('target', '_blank')
-      const workbench = menu.getByRole('link', { name: /Workbench/ })
-      expect(workbench).toHaveAttribute('href', 'http://127.0.0.1:5174/')
-      expect(workbench).toHaveAttribute('target', '_blank')
+      const workspace = menu.getByRole('link', { name: /Workspace/ })
+      expect(workspace).toHaveAttribute('href', 'http://127.0.0.1:5174/')
+      expect(workspace).toHaveAttribute('target', '_blank')
     } finally {
       jsdom.reconfigure({ url: originalUrl })
       config.version = ''
@@ -354,7 +354,7 @@ test('the AI Studio label and arrow toggle one button without navigating; protec
   expect(
     menu.getByRole('button', { name: /Canvas.*Under construction/ })
   ).toBeDisabled()
-  expect(menu.getByRole('button', { name: /Workbench/ })).toBeDisabled()
+  expect(menu.getByRole('button', { name: /Workspace/ })).toBeDisabled()
   expect(
     new URL(
       menu

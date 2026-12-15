@@ -49,14 +49,14 @@ describe('creation navigation destinations', () => {
       ...previous,
       creation: true,
       canvasUrl: '/create/canvas?preview=1',
-      workbenchUrl: 'https://studio.example.test/editor',
+      workspaceUrl: 'https://studio.example.test/editor',
     })
     const published = parseHeaderNavModules(saved)
     expect(published).toMatchObject({
       console: false,
       creation: true,
       canvasUrl: '/create/canvas?preview=1',
-      workbenchUrl: 'https://studio.example.test/editor',
+      workspaceUrl: 'https://studio.example.test/editor',
       pricing: { enabled: true, requireAuth: true },
     })
     const reopened = parseAdminNavigation(saved)
@@ -65,7 +65,30 @@ describe('creation navigation destinations', () => {
       serializeHeaderNavModules({ ...reopened, canvasUrl: undefined })
     )
     expect(cleared.canvasUrl).toBeUndefined()
-    expect(cleared.workbenchUrl).toBe(reopened.workbenchUrl)
+    expect(cleared.workspaceUrl).toBe(reopened.workspaceUrl)
+  })
+
+  it('migrates legacy workbenchUrl cleanly and prefers explicit workspaceUrl', () => {
+    const fromLegacy = parseHeaderNavModules(
+      JSON.stringify({ workbenchUrl: '/workbench/' })
+    )
+    expect(fromLegacy.workspaceUrl).toBe('/workbench/')
+    expect('workbenchUrl' in fromLegacy).toBe(false)
+
+    const adminFromLegacy = parseAdminNavigation(
+      JSON.stringify({ workbenchUrl: '/workbench/' })
+    )
+    expect(adminFromLegacy.workspaceUrl).toBe('/workbench/')
+    expect('workbenchUrl' in adminFromLegacy).toBe(false)
+
+    const preferred = parseHeaderNavModules(
+      JSON.stringify({
+        workbenchUrl: '/workbench/',
+        workspaceUrl: '/workspace/',
+      })
+    )
+    expect(preferred.workspaceUrl).toBe('/workspace/')
+    expect('workbenchUrl' in preferred).toBe(false)
   })
 
   it.each([

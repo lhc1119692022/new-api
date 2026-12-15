@@ -255,7 +255,7 @@ func TestEmailKeyStatusIsDerivedAndReadOnly(t *testing.T) {
 }
 
 func TestPasswordResetReturnPath(t *testing.T) {
-	for _, target := range []string{"/workbench/#/drama", "/canvas/#/flows/aaa?node=one", "/dashboard"} {
+	for _, target := range []string{"/workspace/#/drama", "/canvas/#/flows/aaa?node=one", "/dashboard"} {
 		assert.Equal(t, target, passwordResetReturnPath(target))
 	}
 	for _, target := range []string{"", "https://other.example/", "//other.example/", "dashboard", "/\\other.example", "/%2fother.example"} {
@@ -341,7 +341,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	// 2. Preserve the mailbox on file for delivery, but use the normalized key in the URL.
 	resp = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(resp)
-	const returnPath = "/workbench/#/drama"
+	const returnPath = "/workspace/#/drama"
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("VICTIM+TAG@EXAMPLE.COM")+"&redirect="+url.QueryEscape(returnPath), nil)
 	SendPasswordResetEmail(ctx)
 	require.Equal(t, http.StatusOK, resp.Code)
