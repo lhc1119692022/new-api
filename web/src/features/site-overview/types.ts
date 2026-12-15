@@ -255,6 +255,7 @@ export interface SiteOverviewResources {
     memory_usage: number
     memory_used_bytes: number
     memory_total_bytes: number
+    memory_available_bytes?: number
     disk: { used: number; total: number; free: number; used_percent: number }
   }
   cpu_usage: number

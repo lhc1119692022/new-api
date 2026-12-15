@@ -26,10 +26,11 @@ type DiskSpaceInfo struct {
 
 // HostResourceSample 是概览使用的整机读数。CPU 为 nil 或内存总量为零表示该项采集失败。
 type HostResourceSample struct {
-	CPUUsage         *float64 `json:"cpu_usage"`
-	MemoryUsage      float64  `json:"memory_usage"`
-	MemoryTotalBytes uint64   `json:"memory_total_bytes"`
-	MemoryUsedBytes  uint64   `json:"memory_used_bytes"`
+	CPUUsage             *float64 `json:"cpu_usage"`
+	MemoryUsage          float64  `json:"memory_usage"`
+	MemoryTotalBytes     uint64   `json:"memory_total_bytes"`
+	MemoryUsedBytes      uint64   `json:"memory_used_bytes"`
+	MemoryAvailableBytes *uint64  `json:"memory_available_bytes,omitempty"`
 }
 
 // SystemStatus 的顶层使用率供网关过载保护使用，优先按容器配额计算。
@@ -149,6 +150,10 @@ func sampleSystemUsage(usage *containerUsage, now time.Time, percents []float64,
 		status.MemoryUsage = virtual.UsedPercent
 		used := virtual.Used
 		if runtime.GOOS == "linux" {
+			// 保留同一次采样的可用内存，供概览按 free 的口径对照。
+			if available := virtual.Available; available <= virtual.Total {
+				status.Host.MemoryAvailableBytes = &available
+			}
 			// Komari 的 htop 口径计入共享内存。gopsutil v3 的 Cached 已含 SReclaimable。
 			used = virtual.Total - min(virtual.Free, virtual.Total)
 			if cache := virtual.Buffers + virtual.Cached; cache <= used {

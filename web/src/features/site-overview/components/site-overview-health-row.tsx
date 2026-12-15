@@ -7,6 +7,7 @@ import {
   Radio,
   Server,
 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupBadge } from '@/components/group-badge'
@@ -20,16 +21,27 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { Progress } from '@/components/ui/progress'
 import { formatLatency } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber, formatTimeStr } from '@/lib/format'
+import {
+  formatBinaryBytes,
+  formatCompactNumber,
+  formatNumber,
+  formatTimeStr,
+} from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { formatBytes, formatOneDecimal } from '../lib/format'
 import type {
   SiteOverviewChannelIssue,
   SiteOverviewChannelsSummary,
+  SiteOverviewResources,
   SiteOverviewRuntimeSnapshot,
 } from '../types'
 
@@ -84,12 +96,79 @@ function channelIssueBadge(
   return { variant: 'neutral', label: t('Manual disabled') }
 }
 
+function HostMemoryDetail(props: {
+  host: NonNullable<SiteOverviewResources['host']>
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const host = props.host
+  const total = host.memory_total_bytes
+  const available = host.memory_available_bytes
+  const usedLabel = formatBinaryBytes(host.memory_used_bytes, locale)
+  const capacity = `${usedLabel} / ${formatBinaryBytes(total, locale)}`
+  if (
+    available == null ||
+    !Number.isFinite(available) ||
+    available < 0 ||
+    available > total
+  ) {
+    return capacity
+  }
+
+  const linuxUsed = total - available
+  const title = t('Compare memory usage')
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        aria-label={`${title} · ${capacity}`}
+        className='focus-visible:ring-ring cursor-help rounded-sm underline decoration-dotted underline-offset-4 focus-visible:ring-2'
+      >
+        {capacity}
+      </PopoverTrigger>
+      <PopoverContent
+        side='top'
+        aria-label={title}
+        className='max-w-[calc(100vw-2rem)] text-xs tabular-nums'
+      >
+        <div className='space-y-1'>
+          <div className='flex flex-wrap justify-between gap-1 font-medium'>
+            <span>Komari</span>
+            <span>
+              {usedLabel} · {formatOneDecimal(host.memory_usage, locale)}%
+            </span>
+          </div>
+          <p className='text-muted-foreground'>
+            {t(
+              'Excludes buffers and reclaimable cache. Includes shared memory.'
+            )}
+          </p>
+        </div>
+        <div className='space-y-1'>
+          <div className='flex flex-wrap justify-between gap-1 font-medium'>
+            <span>Linux · free</span>
+            <span>
+              {formatBinaryBytes(linuxUsed, locale)} ·{' '}
+              {formatOneDecimal((linuxUsed / total) * 100, locale)}%
+            </span>
+          </div>
+          <p className='text-muted-foreground'>
+            {t('Total memory minus available memory ({{available}}).', {
+              available: formatBinaryBytes(available, locale),
+            })}
+          </p>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 function ResourceMeter(props: {
   label: string
   value: number | null
   threshold: number
   overloaded: boolean
-  detail?: string
+  detail?: ReactNode
   locale: string | undefined
 }) {
   const { t } = useTranslation()
@@ -179,11 +258,11 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
   }
   const cpu = host ? host.cpu_usage : (runtime?.cpu_usage ?? null)
   let memory = runtime?.memory_usage ?? null
-  let memoryDetail: string | undefined
+  let memoryDetail: ReactNode
   if (host) {
     memory = host.memory_total_bytes > 0 ? host.memory_usage : null
     if (memory !== null) {
-      memoryDetail = `${formatBytes(host.memory_used_bytes)} / ${formatBytes(host.memory_total_bytes)}`
+      memoryDetail = <HostMemoryDetail host={host} />
     }
   } else if (runtime && runtime.memory_threshold > 0) {
     memoryDetail = t('Threshold {{pct}}%', { pct: runtime.memory_threshold })
@@ -217,7 +296,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
 
   const diskDetail =
     diskTotal > 0
-      ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}`
+      ? `${formatBinaryBytes(diskUsed, locale)} / ${formatBinaryBytes(diskTotal, locale)}`
       : undefined
 
   return (

@@ -448,11 +448,51 @@ describe('SiteOverview page', () => {
     expect(await screen.findByText(/origin-us/)).toBeVisible()
     expect(screen.getByText('2.1%')).toBeVisible()
     expect(screen.getByText('31.3%')).toBeVisible()
-    expect(screen.getByText('1.3 GB / 4.0 GB')).toBeVisible()
+    expect(screen.getByText('1.25 GiB / 4 GiB')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: /Compare memory usage/ })
+    ).not.toBeInTheDocument()
     expect(screen.getByText('6.5%')).toBeVisible()
-    expect(screen.getByText('5.2 GB / 80.0 GB')).toBeVisible()
+    expect(screen.getByText('5.2 GiB / 80 GiB')).toBeVisible()
     expect(screen.queryByText('3.4%')).not.toBeInTheDocument()
     expect(screen.queryByText('36.5%')).not.toBeInTheDocument()
+  })
+
+  it('compares Komari and Linux memory from one sample without changing the probe meter', async () => {
+    const user = userEvent.setup()
+    const host = {
+      ...HOST_SAMPLE,
+      memory_usage: 32.704,
+      memory_total_bytes: 4_112_396_288,
+      memory_used_bytes: 1_344_921_600,
+      memory_available_bytes: 2_462_937_088,
+    }
+    const runtime = { ...MOCK_REPORT.runtime, host }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { ...MOCK_REPORT, runtime } },
+    })
+
+    renderWithQuery(<SiteOverview />)
+
+    const trigger = await screen.findByRole('button', {
+      name: /Compare memory usage/,
+    })
+    expect(trigger).toHaveTextContent('1.25 GiB / 3.83 GiB')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    const details = await screen.findByRole('dialog', {
+      name: 'Compare memory usage',
+    })
+    expect(details).toHaveTextContent(/Komari.*1.25 GiB.*32.7%/)
+    expect(details).toHaveTextContent(/Linux.*1.54 GiB.*40.1%/)
+    expect(screen.getByRole('progressbar', { name: 'Memory' })).toHaveAttribute(
+      'aria-valuenow',
+      '32.704'
+    )
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('keeps a failed CPU reading unavailable while displaying valid host memory', async () => {
@@ -727,6 +767,7 @@ describe('SiteOverview page', () => {
     await locale.init({ lng: 'en', resources: { zhCN }, fallbackLng: false })
     const report = {
       ...MOCK_REPORT,
+      runtime: { ...MOCK_REPORT.runtime, host: HOST_SAMPLE },
       usage: {
         ...MOCK_REPORT.usage,
         total_tokens: 1_200_000_000,
@@ -758,6 +799,8 @@ describe('SiteOverview page', () => {
       expect(screen.getByText('1.2B')).toBeVisible()
       expect(screen.getByText('-12.5K')).toHaveClass('text-amber-600')
       expect(screen.getByText('5.2M')).toBeVisible()
+      const memorySize = ['fr', 'ru', 'vi'].includes(language) ? '1,25' : '1.25'
+      expect(screen.getByText(`${memorySize} GiB / 4 GiB`)).toBeVisible()
       if (language === 'zhCN') {
         expect(screen.getByText('-12.5K')).toHaveAccessibleName(
           /上期 1,200,012,500/

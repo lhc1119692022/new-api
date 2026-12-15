@@ -208,7 +208,7 @@ func TestHostSampleKeepsContainerLimitsOutOfOverview(t *testing.T) {
 	usage.cpuLastUsec = 500000
 	proc := t.TempDir()
 	t.Setenv("HOST_PROC", proc)
-	const meminfo = "MemTotal: 4096 kB\nMemFree: 512 kB\nBuffers: 768 kB\nCached: 1536 kB\nSReclaimable: 256 kB\nShmem: 256 kB\n"
+	const meminfo = "MemTotal: 4096 kB\nMemFree: 512 kB\nMemAvailable: 2560 kB\nBuffers: 768 kB\nCached: 1536 kB\nSReclaimable: 256 kB\nShmem: 256 kB\n"
 	require.NoError(t, os.WriteFile(filepath.Join(proc, "meminfo"), []byte(meminfo), 0o600))
 	virtual, err := mem.VirtualMemory()
 	require.NoError(t, err)
@@ -220,6 +220,8 @@ func TestHostSampleKeepsContainerLimitsOutOfOverview(t *testing.T) {
 	assert.Equal(t, uint64(1280*1024), status.Host.MemoryUsedBytes)
 	assert.Equal(t, uint64(4096*1024), status.Host.MemoryTotalBytes)
 	assert.Equal(t, 31.25, status.Host.MemoryUsage)
+	require.NotNil(t, status.Host.MemoryAvailableBytes)
+	assert.Equal(t, uint64(2560*1024), *status.Host.MemoryAvailableBytes)
 	fallback := sampleSystemUsage(newTestContainerUsage(t, 4, nil), now, []float64{12.5}, virtual)
 	assert.Equal(t, 25.0, fallback.MemoryUsage)
 	assert.Equal(t, 31.25, fallback.Host.MemoryUsage)
@@ -227,6 +229,7 @@ func TestHostSampleKeepsContainerLimitsOutOfOverview(t *testing.T) {
 	missing := sampleSystemUsage(usage, now.Add(5*time.Second), nil, nil)
 	assert.Nil(t, missing.Host.CPUUsage)
 	assert.Zero(t, missing.Host.MemoryTotalBytes)
+	assert.Nil(t, missing.Host.MemoryAvailableBytes)
 	assert.Equal(t, 96.0, missing.MemoryUsage)
 }
 
