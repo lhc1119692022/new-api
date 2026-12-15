@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -12,34 +13,46 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type SiteOverviewHost struct {
+	common.HostResourceSample
+	NodeName  string               `json:"node_name"`
+	SampledAt int64                `json:"sampled_at"`
+	Disk      common.DiskSpaceInfo `json:"disk"`
+}
+
+type SiteOverviewResources struct {
+	Host             SiteOverviewHost `json:"host"`
+	CPUUsage         float64          `json:"cpu_usage"`
+	MemoryUsage      float64          `json:"memory_usage"`
+	DiskUsage        float64          `json:"disk_usage"`
+	DiskTotalBytes   uint64           `json:"disk_total_bytes"`
+	DiskUsedBytes    uint64           `json:"disk_used_bytes"`
+	DiskFreeBytes    uint64           `json:"disk_free_bytes"`
+	MonitorEnabled   bool             `json:"monitor_enabled"`
+	MonitorSampled   bool             `json:"monitor_sampled"`
+	CPUThreshold     int              `json:"cpu_threshold"`
+	MemoryThreshold  int              `json:"memory_threshold"`
+	DiskThreshold    int              `json:"disk_threshold"`
+	CPUOverloaded    bool             `json:"cpu_overloaded"`
+	MemoryOverloaded bool             `json:"memory_overloaded"`
+	DiskOverloaded   bool             `json:"disk_overloaded"`
+}
+
 type SiteOverviewRuntimeSnapshot struct {
-	AllocBytes         uint64  `json:"alloc_bytes"`
-	SysBytes           uint64  `json:"sys_bytes"`
-	NumGC              uint32  `json:"num_gc"`
-	NumGoroutine       int     `json:"num_goroutine"`
-	DiskCacheEnabled   bool    `json:"disk_cache_enabled"`
-	DiskCacheSizeBytes int64   `json:"disk_cache_size_bytes"`
-	DiskCacheFiles     int64   `json:"disk_cache_files"`
-	CPUUsage           float64 `json:"cpu_usage"`
-	MemoryUsage        float64 `json:"memory_usage"`
-	DiskUsage          float64 `json:"disk_usage"`
-	DiskTotalBytes     uint64  `json:"disk_total_bytes"`
-	DiskUsedBytes      uint64  `json:"disk_used_bytes"`
-	DiskFreeBytes      uint64  `json:"disk_free_bytes"`
-	MonitorEnabled     bool    `json:"monitor_enabled"`
-	MonitorSampled     bool    `json:"monitor_sampled"`
-	CPUThreshold       int     `json:"cpu_threshold"`
-	MemoryThreshold    int     `json:"memory_threshold"`
-	DiskThreshold      int     `json:"disk_threshold"`
-	CPUOverloaded      bool    `json:"cpu_overloaded"`
-	MemoryOverloaded   bool    `json:"memory_overloaded"`
-	DiskOverloaded     bool    `json:"disk_overloaded"`
-	LogFilesEnabled    bool    `json:"log_files_enabled"`
-	LogFileCount       int     `json:"log_file_count"`
-	LogFilesTotalBytes int64   `json:"log_files_total_bytes"`
-	DBLogStatsReady    bool    `json:"db_log_stats_ready"`
-	DBLogTotalCount    int64   `json:"db_log_total_count"`
-	DBLogOlder30dCount int64   `json:"db_log_older_30d_count"`
+	SiteOverviewResources
+	AllocBytes         uint64 `json:"alloc_bytes"`
+	SysBytes           uint64 `json:"sys_bytes"`
+	NumGC              uint32 `json:"num_gc"`
+	NumGoroutine       int    `json:"num_goroutine"`
+	DiskCacheEnabled   bool   `json:"disk_cache_enabled"`
+	DiskCacheSizeBytes int64  `json:"disk_cache_size_bytes"`
+	DiskCacheFiles     int64  `json:"disk_cache_files"`
+	LogFilesEnabled    bool   `json:"log_files_enabled"`
+	LogFileCount       int    `json:"log_file_count"`
+	LogFilesTotalBytes int64  `json:"log_files_total_bytes"`
+	DBLogStatsReady    bool   `json:"db_log_stats_ready"`
+	DBLogTotalCount    int64  `json:"db_log_total_count"`
+	DBLogOlder30dCount int64  `json:"db_log_older_30d_count"`
 }
 
 type SiteOverviewResponse struct {
@@ -70,19 +83,44 @@ func parseSiteOverviewExcludeAdmins(c *gin.Context) (*bool, bool) {
 	return &parsed, true
 }
 
+func siteOverviewResources() SiteOverviewResources {
+	status := common.GetSystemStatus()
+	config := common.GetPerformanceMonitorConfig()
+	disk := common.GetDiskSpaceInfo()
+	resources := SiteOverviewResources{
+		Host: SiteOverviewHost{
+			NodeName: common.GetNodeIdentity().Name,
+			Disk:     common.GetHostDiskSpaceInfo(),
+		},
+		DiskUsage:       disk.UsedPercent,
+		DiskTotalBytes:  disk.Total,
+		DiskUsedBytes:   disk.Used,
+		DiskFreeBytes:   disk.Free,
+		MonitorEnabled:  config.Enabled,
+		CPUThreshold:    config.CPUThreshold,
+		MemoryThreshold: config.MemoryThreshold,
+		DiskThreshold:   config.DiskThreshold,
+	}
+	if !config.Enabled || !status.Fresh(time.Now()) {
+		return resources
+	}
+	resources.Host.HostResourceSample = status.Host
+	resources.Host.SampledAt = status.SampledAt.Unix()
+	resources.MonitorSampled = true
+	resources.CPUUsage = status.CPUUsage
+	resources.MemoryUsage = status.MemoryUsage
+	resources.CPUOverloaded = status.CPUOverloaded
+	resources.MemoryOverloaded = status.MemoryOverloaded
+	resources.DiskOverloaded = status.DiskOverloaded
+	return resources
+}
+
 func buildSiteOverviewRuntimeSnapshot(base *model.SiteOverviewBaseReport) *SiteOverviewRuntimeSnapshot {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
 	diskConfig := common.GetDiskCacheConfig()
 	cacheStats := common.GetDiskCacheStats()
-	sysStatus := common.GetSystemStatus()
-	monitorConfig := common.GetPerformanceMonitorConfig()
-	diskInfo := common.GetDiskSpaceInfo()
-	diskUsage := sysStatus.DiskUsage
-	if diskUsage <= 0 {
-		diskUsage = diskInfo.UsedPercent
-	}
 
 	var logFilesEnabled bool
 	var logFileCount int
@@ -107,37 +145,35 @@ func buildSiteOverviewRuntimeSnapshot(base *model.SiteOverviewBaseReport) *SiteO
 	}
 
 	return &SiteOverviewRuntimeSnapshot{
-		AllocBytes:         memStats.Alloc,
-		SysBytes:           memStats.Sys,
-		NumGC:              memStats.NumGC,
-		NumGoroutine:       runtime.NumGoroutine(),
-		DiskCacheEnabled:   diskConfig.Enabled,
-		DiskCacheSizeBytes: cacheStats.CurrentDiskUsageBytes,
-		DiskCacheFiles:     cacheStats.ActiveDiskFiles,
-		CPUUsage:           sysStatus.CPUUsage,
-		MemoryUsage:        sysStatus.MemoryUsage,
-		DiskUsage:          diskUsage,
-		DiskTotalBytes:     diskInfo.Total,
-		DiskUsedBytes:      diskInfo.Used,
-		DiskFreeBytes:      diskInfo.Free,
-		MonitorEnabled:     monitorConfig.Enabled,
-		MonitorSampled:     !sysStatus.SampledAt.IsZero(),
-		CPUThreshold:       monitorConfig.CPUThreshold,
-		MemoryThreshold:    monitorConfig.MemoryThreshold,
-		DiskThreshold:      monitorConfig.DiskThreshold,
-		CPUOverloaded:      sysStatus.CPUOverloaded,
-		MemoryOverloaded:   sysStatus.MemoryOverloaded,
-		DiskOverloaded:     sysStatus.DiskOverloaded,
-		LogFilesEnabled:    logFilesEnabled,
-		LogFileCount:       logFileCount,
-		LogFilesTotalBytes: logFilesTotalBytes,
-		DBLogStatsReady:    dbLogStatsReady,
-		DBLogTotalCount:    dbLogTotalCount,
-		DBLogOlder30dCount: dbLogOlder30dCount,
+		SiteOverviewResources: siteOverviewResources(),
+		AllocBytes:            memStats.Alloc,
+		SysBytes:              memStats.Sys,
+		NumGC:                 memStats.NumGC,
+		NumGoroutine:          runtime.NumGoroutine(),
+		DiskCacheEnabled:      diskConfig.Enabled,
+		DiskCacheSizeBytes:    cacheStats.CurrentDiskUsageBytes,
+		DiskCacheFiles:        cacheStats.ActiveDiskFiles,
+		LogFilesEnabled:       logFilesEnabled,
+		LogFileCount:          logFileCount,
+		LogFilesTotalBytes:    logFilesTotalBytes,
+		DBLogStatsReady:       dbLogStatsReady,
+		DBLogTotalCount:       dbLogTotalCount,
+		DBLogOlder30dCount:    dbLogOlder30dCount,
 	}
 }
 
 func GetSiteOverview(c *gin.Context) {
+	canViewRuntime := c.GetInt("role") >= common.RoleRootUser
+	// 资源轮询只读取本机状态，避免重复聚合整份报表和遍历日志目录。
+	if c.Query("section") == "resources" {
+		if !canViewRuntime {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Access Forbidden"))
+			return
+		}
+		common.ApiSuccess(c, siteOverviewResources())
+		return
+	}
+
 	excludeAdmins, ok := parseSiteOverviewExcludeAdmins(c)
 	if !ok {
 		return
@@ -230,7 +266,7 @@ func GetSiteOverview(c *gin.Context) {
 		Groups:      base.Groups,
 		TopUsers:    base.TopUsers,
 	}
-	if c.GetInt("role") >= common.RoleRootUser {
+	if canViewRuntime {
 		resp.Runtime = buildSiteOverviewRuntimeSnapshot(base)
 	}
 

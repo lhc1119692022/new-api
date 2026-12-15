@@ -247,14 +247,16 @@ export interface SiteOverviewUserItem {
   created_at: number
 }
 
-export interface SiteOverviewRuntimeSnapshot {
-  alloc_bytes: number
-  sys_bytes: number
-  num_gc: number
-  num_goroutine: number
-  disk_cache_enabled: boolean
-  disk_cache_size_bytes: number
-  disk_cache_files: number
+export interface SiteOverviewResources {
+  host?: {
+    node_name: string
+    sampled_at: number
+    cpu_usage: number | null
+    memory_usage: number
+    memory_used_bytes: number
+    memory_total_bytes: number
+    disk: { used: number; total: number; free: number; used_percent: number }
+  }
   cpu_usage: number
   memory_usage: number
   disk_usage: number
@@ -269,6 +271,16 @@ export interface SiteOverviewRuntimeSnapshot {
   cpu_overloaded: boolean
   memory_overloaded: boolean
   disk_overloaded: boolean
+}
+
+export interface SiteOverviewRuntimeSnapshot extends SiteOverviewResources {
+  alloc_bytes: number
+  sys_bytes: number
+  num_gc: number
+  num_goroutine: number
+  disk_cache_enabled: boolean
+  disk_cache_size_bytes: number
+  disk_cache_files: number
   log_files_enabled: boolean
   log_file_count: number
   log_files_total_bytes: number

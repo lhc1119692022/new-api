@@ -23,7 +23,7 @@ import {
 import { Progress } from '@/components/ui/progress'
 import { formatLatency } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatNumber } from '@/lib/format'
+import { formatCompactNumber, formatNumber, formatTimeStr } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { formatBytes, formatOneDecimal } from '../lib/format'
@@ -41,6 +41,8 @@ const LOG_FILES_COUNT_WARN = 30
 interface SiteOverviewHealthRowProps {
   channels: SiteOverviewChannelsSummary
   runtime?: SiteOverviewRuntimeSnapshot | null
+  resourcesUnavailable: boolean
+  isOverloaded: boolean
 }
 
 function resolveResourceTone(
@@ -84,16 +86,22 @@ function channelIssueBadge(
 
 function ResourceMeter(props: {
   label: string
-  value: number
+  value: number | null
   threshold: number
   overloaded: boolean
   detail?: string
   locale: string | undefined
 }) {
-  const clamped = Math.max(
-    0,
-    Math.min(100, Number.isFinite(props.value) ? props.value : 0)
-  )
+  const { t } = useTranslation()
+  if (props.value === null || !Number.isFinite(props.value)) {
+    return (
+      <div className='text-muted-foreground flex justify-between text-xs'>
+        <span>{props.label}</span>
+        <span>{t('Unavailable')}</span>
+      </div>
+    )
+  }
+  const clamped = Math.max(0, Math.min(100, props.value))
   const tone = resolveResourceTone(clamped, props.threshold, props.overloaded)
   return (
     <div className='space-y-1.5'>
@@ -111,6 +119,7 @@ function ResourceMeter(props: {
         </div>
       </div>
       <Progress
+        aria-label={props.label}
         value={clamped}
         className={cn(
           'gap-0 [&_[data-slot=progress-track]]:h-1.5',
@@ -156,32 +165,60 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
     (runtime.log_files_total_bytes >= LOG_FILES_BYTES_WARN ||
       runtime.log_file_count >= LOG_FILES_COUNT_WARN)
   )
-  const isOverloaded = Boolean(
-    runtime?.cpu_overloaded ||
-    runtime?.memory_overloaded ||
-    runtime?.disk_overloaded
-  )
-  const isHighLoad = Boolean(
-    runtime &&
-    ((runtime.monitor_sampled &&
-      (runtime.cpu_usage >= 75 || runtime.memory_usage >= 75)) ||
-      runtime.disk_usage >= 80)
-  )
+  const host = runtime?.host
+  const sampled = Boolean(runtime?.monitor_enabled && runtime.monitor_sampled)
+  let description = t('Gateway resources and log storage')
+  if (host) {
+    description = host.node_name
+      ? t('Host {{node}}', { node: host.node_name })
+      : t('Host CPU, memory, disk utilization, and log accumulation checks')
+    if (sampled && host.sampled_at > 0 && !props.resourcesUnavailable) {
+      const time = formatTimeStr(new Date(host.sampled_at * 1000))
+      description += ` · ${t('Sampled at {{time}}', { time })}`
+    }
+  }
+  const cpu = host ? host.cpu_usage : (runtime?.cpu_usage ?? null)
+  let memory = runtime?.memory_usage ?? null
+  let memoryDetail: string | undefined
+  if (host) {
+    memory = host.memory_total_bytes > 0 ? host.memory_usage : null
+    if (memory !== null) {
+      memoryDetail = `${formatBytes(host.memory_used_bytes)} / ${formatBytes(host.memory_total_bytes)}`
+    }
+  } else if (runtime && runtime.memory_threshold > 0) {
+    memoryDetail = t('Threshold {{pct}}%', { pct: runtime.memory_threshold })
+  }
+  const diskUsage = host ? host.disk.used_percent : (runtime?.disk_usage ?? 0)
+  const diskTotal = host ? host.disk.total : (runtime?.disk_total_bytes ?? 0)
+  const diskUsed = host ? host.disk.used : (runtime?.disk_used_bytes ?? 0)
+  const isHighLoad =
+    !props.resourcesUnavailable &&
+    ((sampled && ((cpu ?? 0) >= 75 || (memory ?? 0) >= 75)) || diskUsage >= 80)
 
-  let systemBadgeVariant: 'success' | 'warning' | 'danger' = 'success'
+  let systemBadgeVariant: 'success' | 'warning' | 'danger' | 'neutral' =
+    'success'
   let systemBadgeLabel = t('Healthy')
-  if (isOverloaded) {
+  if (props.isOverloaded) {
     systemBadgeVariant = 'danger'
-    systemBadgeLabel = t('Overloaded')
+    systemBadgeLabel = t('Gateway overloaded')
   } else if (isHighLoad || dbLogNeedsCleanup || fileLogNeedsCleanup) {
     systemBadgeVariant = 'warning'
     systemBadgeLabel = t('Attention needed')
+  } else if (
+    props.resourcesUnavailable ||
+    !sampled ||
+    cpu === null ||
+    memory === null ||
+    !diskTotal
+  ) {
+    systemBadgeVariant = 'neutral'
+    systemBadgeLabel = t('Unavailable')
   }
 
-  let diskDetail: string | undefined
-  if (runtime && runtime.disk_total_bytes > 0) {
-    diskDetail = `${formatBytes(runtime.disk_used_bytes)} / ${formatBytes(runtime.disk_total_bytes)}`
-  }
+  const diskDetail =
+    diskTotal > 0
+      ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}`
+      : undefined
 
   return (
     <div
@@ -373,10 +410,8 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                   label={systemBadgeLabel}
                 />
               </CardTitle>
-              <CardDescription>
-                {t(
-                  'Host CPU, memory, disk utilization, and log accumulation checks'
-                )}
+              <CardDescription className='wrap-anywhere'>
+                {description}
               </CardDescription>
             </div>
             <div className='flex items-center gap-1'>
@@ -407,15 +442,15 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
           </CardHeader>
           <CardContent className='space-y-4'>
             <div className='space-y-3'>
-              {runtime.monitor_sampled ? (
+              {sampled && !props.resourcesUnavailable ? (
                 <>
                   <ResourceMeter
                     label='CPU'
-                    value={runtime.cpu_usage}
-                    threshold={runtime.cpu_threshold}
-                    overloaded={runtime.cpu_overloaded}
+                    value={cpu}
+                    threshold={host ? 0 : runtime.cpu_threshold}
+                    overloaded={!host && runtime.cpu_overloaded}
                     detail={
-                      runtime.cpu_threshold > 0
+                      !host && runtime.cpu_threshold > 0
                         ? t('Threshold {{pct}}%', {
                             pct: runtime.cpu_threshold,
                           })
@@ -425,36 +460,34 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                   />
                   <ResourceMeter
                     label={t('Memory')}
-                    value={runtime.memory_usage}
-                    threshold={runtime.memory_threshold}
-                    overloaded={runtime.memory_overloaded}
-                    detail={
-                      runtime.memory_threshold > 0
-                        ? t('Threshold {{pct}}%', {
-                            pct: runtime.memory_threshold,
-                          })
-                        : undefined
-                    }
+                    value={memory}
+                    threshold={host ? 0 : runtime.memory_threshold}
+                    overloaded={!host && runtime.memory_overloaded}
+                    detail={memoryDetail}
                     locale={locale}
                   />
                 </>
               ) : (
                 <div className='text-muted-foreground bg-muted/30 rounded-md border px-3 py-2 text-xs'>
-                  {t(
-                    'Performance monitor is disabled or awaiting first sample.'
-                  )}
+                  {props.resourcesUnavailable ||
+                  (host && runtime.monitor_enabled)
+                    ? t('Monitoring unavailable')
+                    : t(
+                        'Performance monitor is disabled or awaiting first sample.'
+                      )}
                 </div>
               )}
-              {(runtime.disk_usage > 0 || runtime.disk_total_bytes > 0) && (
-                <ResourceMeter
-                  label={t('Disk')}
-                  value={runtime.disk_usage}
-                  threshold={runtime.disk_threshold}
-                  overloaded={runtime.disk_overloaded}
-                  detail={diskDetail}
-                  locale={locale}
-                />
-              )}
+              {!props.resourcesUnavailable &&
+                (host || diskUsage > 0 || diskTotal > 0) && (
+                  <ResourceMeter
+                    label={host ? t('Visible disks') : t('Disk')}
+                    value={host && !diskTotal ? null : diskUsage}
+                    threshold={host ? 0 : runtime.disk_threshold}
+                    overloaded={!host && sampled && runtime.disk_overloaded}
+                    detail={diskDetail}
+                    locale={locale}
+                  />
+                )}
             </div>
 
             <div className='grid grid-cols-1 gap-2.5 border-t pt-3 sm:grid-cols-2'>

@@ -345,6 +345,21 @@ const MOCK_REPORT: SiteOverviewResponse = {
   },
 }
 
+const HOST_SAMPLE = {
+  node_name: 'origin-us',
+  sampled_at: 1700604800,
+  cpu_usage: 2.1,
+  memory_usage: 31.25,
+  memory_used_bytes: 1280 * 1024 ** 2,
+  memory_total_bytes: 4 * 1024 ** 3,
+  disk: {
+    used_percent: 6.5,
+    used: 5.2 * 1024 ** 3,
+    total: 80 * 1024 ** 3,
+    free: 74.8 * 1024 ** 3,
+  },
+}
+
 function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: {
@@ -365,11 +380,124 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
 })
 
 describe('SiteOverview page', () => {
+  it('polls only resources, hides failed readings and recovers with a gateway alert independent of host usage', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const runtime = { ...MOCK_REPORT.runtime, host: HOST_SAMPLE }
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce({
+        data: { success: true, data: { ...MOCK_REPORT, runtime } },
+      })
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            host: { ...HOST_SAMPLE, sampled_at: 1700604810, cpu_usage: 0 },
+            monitor_enabled: true,
+            monitor_sampled: true,
+            memory_usage: 97,
+            memory_overloaded: true,
+          },
+        },
+      })
+
+    renderWithQuery(<SiteOverview />)
+    await screen.findByText('2.1%')
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(await screen.findByText('Monitoring unavailable')).toBeVisible()
+    expect(screen.queryByText('2.1%')).not.toBeInTheDocument()
+    expect(screen.getByText(/Goroutines 128/)).toBeVisible()
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(
+      await screen.findByText(
+        'Gateway CPU, memory or cache disk usage exceeded its protection threshold.'
+      )
+    ).toBeVisible()
+    expect(screen.getByRole('progressbar', { name: 'CPU' })).toHaveAttribute(
+      'aria-valuenow',
+      '0'
+    )
+    expect(screen.getByText('31.3%')).toBeVisible()
+    expect(screen.queryByText('97%')).not.toBeInTheDocument()
+    expect(get.mock.calls.map(([, config]) => config?.params)).toEqual([
+      { range: '24h' },
+      { section: 'resources' },
+      { section: 'resources' },
+    ])
+  })
+
+  it('shows the node sample instead of container quotas and cache volume when host data is available', async () => {
+    const runtime = {
+      ...MOCK_REPORT.runtime,
+      memory_usage: 3.4,
+      host: HOST_SAMPLE,
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { ...MOCK_REPORT, runtime } },
+    })
+
+    renderWithQuery(<SiteOverview />)
+
+    expect(await screen.findByText(/origin-us/)).toBeVisible()
+    expect(screen.getByText('2.1%')).toBeVisible()
+    expect(screen.getByText('31.3%')).toBeVisible()
+    expect(screen.getByText('1.3 GB / 4.0 GB')).toBeVisible()
+    expect(screen.getByText('6.5%')).toBeVisible()
+    expect(screen.getByText('5.2 GB / 80.0 GB')).toBeVisible()
+    expect(screen.queryByText('3.4%')).not.toBeInTheDocument()
+    expect(screen.queryByText('36.5%')).not.toBeInTheDocument()
+  })
+
+  it('keeps a failed CPU reading unavailable while displaying valid host memory', async () => {
+    const runtime = {
+      ...MOCK_REPORT.runtime,
+      host: { ...HOST_SAMPLE, cpu_usage: null },
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { ...MOCK_REPORT, runtime } },
+    })
+
+    renderWithQuery(<SiteOverview />)
+
+    expect(await screen.findByText('31.3%')).toBeVisible()
+    expect(screen.getByText('Unavailable')).toBeVisible()
+    expect(
+      screen.queryByRole('progressbar', { name: 'CPU' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('avoids showing zero usage and a healthy badge for a disabled monitor with a placeholder sample', async () => {
+    const runtime = {
+      ...MOCK_REPORT.runtime,
+      monitor_enabled: false,
+      monitor_sampled: true,
+      cpu_usage: 0,
+      memory_usage: 0,
+      db_log_total_count: 10,
+      db_log_older_30d_count: 0,
+      log_files_enabled: false,
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { ...MOCK_REPORT, runtime } },
+    })
+
+    renderWithQuery(<SiteOverview />)
+
+    expect(
+      await screen.findByText(/Performance monitor is disabled/)
+    ).toBeVisible()
+    expect(screen.queryByText('CPU')).not.toBeInTheDocument()
+    expect(screen.queryByText('Healthy')).not.toBeInTheDocument()
+    expect(screen.getByText('36.5%')).toBeVisible()
+  })
+
   it('renders streamlined KPIs without estimated profit, highlights active range, surfaces upstream and system log health, and filters breakdown tabs', async () => {
     const user = userEvent.setup()
     const getSpy = vi.spyOn(api, 'get').mockResolvedValue({
@@ -440,6 +568,7 @@ describe('SiteOverview page', () => {
     expect(screen.getByText('openai-relay-sg')).toBeVisible()
     expect(screen.getByText('Soft demoted')).toBeVisible()
     expect(screen.getByText('System Status & Log Storage')).toBeVisible()
+    expect(screen.getByText('Gateway resources and log storage')).toBeVisible()
     expect(screen.getByText('Attention needed')).toBeVisible()
     expect(screen.getAllByText('Cleanup suggested')).toHaveLength(2)
     expect(screen.getByText(/Goroutines 128/)).toBeVisible()

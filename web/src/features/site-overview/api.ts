@@ -1,7 +1,14 @@
 import { api } from '@/lib/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
-import type { SiteOverviewRange, SiteOverviewResponse } from './types'
+import type {
+  SiteOverviewRange,
+  SiteOverviewResources,
+  SiteOverviewResponse,
+} from './types'
 
 interface ApiEnvelope<T> {
   success: boolean
@@ -18,4 +25,14 @@ export async function getSiteOverview(params: {
     { params }
   )
   return requireServerSuccess(res.data).data
+}
+
+export async function getSiteOverviewResources(): Promise<SiteOverviewResources> {
+  const res = await api.get<ApiEnvelope<SiteOverviewResources>>(
+    '/api/data/site-overview',
+    { params: { section: 'resources' }, timeout: 10_000 }
+  )
+  const resources = requireServerSuccess(res.data).data
+  if (!resources?.host?.disk) throw createServerError(res.data)
+  return resources
 }

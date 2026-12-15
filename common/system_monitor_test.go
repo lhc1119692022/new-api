@@ -1,11 +1,15 @@
 package common
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/shirou/gopsutil/disk"
+	"github.com/shirou/gopsutil/mem"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -186,6 +190,68 @@ func TestContainerMemoryUsageFallsBackWhenUnavailable(t *testing.T) {
 			assert.False(t, ok, "拿不到可信工作集时交由调用方回退宿主机口径")
 		})
 	}
+}
+
+func TestHostSampleKeepsContainerLimitsOutOfOverview(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux cgroups and memory accounting")
+	}
+	usage := newTestContainerUsage(t, 4, map[string]string{
+		"cpu.max":        "100000 100000",
+		"cpu.stat":       "usage_usec 3000000",
+		"memory.current": "1000",
+		"memory.max":     "1000",
+		"memory.stat":    "inactive_file 40",
+	})
+	now := time.Now()
+	usage.cpuLastSampled = now.Add(-5 * time.Second)
+	usage.cpuLastUsec = 500000
+	proc := t.TempDir()
+	t.Setenv("HOST_PROC", proc)
+	const meminfo = "MemTotal: 4096 kB\nMemFree: 512 kB\nBuffers: 768 kB\nCached: 1536 kB\nSReclaimable: 256 kB\nShmem: 256 kB\n"
+	require.NoError(t, os.WriteFile(filepath.Join(proc, "meminfo"), []byte(meminfo), 0o600))
+	virtual, err := mem.VirtualMemory()
+	require.NoError(t, err)
+	status := sampleSystemUsage(usage, now, []float64{12.5}, virtual)
+	assert.Equal(t, 50.0, status.CPUUsage)
+	assert.Equal(t, 96.0, status.MemoryUsage)
+	require.NotNil(t, status.Host.CPUUsage)
+	assert.Equal(t, 12.5, *status.Host.CPUUsage)
+	assert.Equal(t, uint64(1280*1024), status.Host.MemoryUsedBytes)
+	assert.Equal(t, uint64(4096*1024), status.Host.MemoryTotalBytes)
+	assert.Equal(t, 31.25, status.Host.MemoryUsage)
+	fallback := sampleSystemUsage(newTestContainerUsage(t, 4, nil), now, []float64{12.5}, virtual)
+	assert.Equal(t, 25.0, fallback.MemoryUsage)
+	assert.Equal(t, 31.25, fallback.Host.MemoryUsage)
+
+	missing := sampleSystemUsage(usage, now.Add(5*time.Second), nil, nil)
+	assert.Nil(t, missing.Host.CPUUsage)
+	assert.Zero(t, missing.Host.MemoryTotalBytes)
+	assert.Equal(t, 96.0, missing.MemoryUsage)
+}
+
+func TestHostDiskSpaceCountsEachLocalVolumeOnce(t *testing.T) {
+	parts := []disk.PartitionStat{
+		{Device: "overlay", Mountpoint: "/", Fstype: "overlay"},
+		{Device: "/dev/vda1", Mountpoint: "/etc/hosts", Fstype: "ext4"},
+		{Device: "/dev/vda1", Mountpoint: "/etc/hostname", Fstype: "ext4"},
+		{Device: "/dev/vdb1", Mountpoint: "/data", Fstype: "ext4"},
+		{Device: "/dev/vdb1", Mountpoint: "/app/logs", Fstype: "ext4"},
+		{Device: "tmpfs", Mountpoint: "/tmp", Fstype: "tmpfs"},
+		{Device: "remote:/backup", Mountpoint: "/backup", Fstype: "nfs"},
+		{Device: "/dev/vdc1", Mountpoint: "/unavailable", Fstype: "ext4"},
+	}
+	read := func(path string) (*disk.UsageStat, error) {
+		switch path {
+		case "/unavailable":
+			return nil, errors.New("unmounted")
+		case "/data", "/app/logs":
+			return &disk.UsageStat{Total: 60, Used: 3, Free: 54}, nil
+		default:
+			return &disk.UsageStat{Total: 40, Used: 5, Free: 33}, nil
+		}
+	}
+	assert.Equal(t, DiskSpaceInfo{Total: 100, Used: 8, Free: 87, UsedPercent: 8}, hostDiskSpace(parts, read))
 }
 
 func TestSystemOverloadRequiresConsecutiveSamples(t *testing.T) {

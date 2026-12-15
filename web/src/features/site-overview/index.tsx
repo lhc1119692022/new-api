@@ -35,7 +35,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { getSiteOverview } from './api'
+import { getSiteOverview, getSiteOverviewResources } from './api'
 import { SiteOverviewCharts } from './components/site-overview-charts'
 import { SiteOverviewHealthRow } from './components/site-overview-health-row'
 import { SiteOverviewTables } from './components/site-overview-tables'
@@ -107,7 +107,33 @@ export function SiteOverview() {
   const perf = report?.performance
   const users = report?.users
   const channels = report?.channels
-  const runtime = report?.runtime
+  const snapshot = report?.runtime
+  const resourcesQuery = useQuery({
+    queryKey: ['site-overview', 'resources', snapshot?.host?.node_name],
+    queryFn: getSiteOverviewResources,
+    enabled: Boolean(snapshot?.host),
+    initialData: snapshot?.host ? snapshot : undefined,
+    initialDataUpdatedAt: overviewQuery.dataUpdatedAt,
+    staleTime: 5000,
+    refetchInterval: 5000,
+    refetchOnWindowFocus: true,
+    retry: false,
+    meta: { errorToast: false, redirectOnInternalServerError: false },
+  })
+  const resourcesUnavailable = Boolean(
+    snapshot?.host &&
+    (resourcesQuery.isPaused ||
+      (resourcesQuery.isError &&
+        resourcesQuery.errorUpdatedAt > overviewQuery.dataUpdatedAt))
+  )
+  const live = resourcesQuery.data
+  // A slow poll may finish after a manual refresh that already has a newer sample.
+  const useLiveResources =
+    snapshot?.host &&
+    live?.host &&
+    resourcesQuery.dataUpdatedAt > overviewQuery.dataUpdatedAt &&
+    (!live.monitor_sampled || live.host.sampled_at >= snapshot.host.sampled_at)
+  const runtime = useLiveResources ? { ...snapshot, ...live } : snapshot
   const symbol = meta?.currency.symbol || '$'
 
   const effectiveExcludeAdmins =
@@ -148,9 +174,12 @@ export function SiteOverview() {
     : t('All users included')
 
   const isSystemOverloaded = Boolean(
-    runtime?.cpu_overloaded ||
-    runtime?.memory_overloaded ||
-    runtime?.disk_overloaded
+    !resourcesUnavailable &&
+    runtime?.monitor_enabled &&
+    runtime.monitor_sampled &&
+    (runtime.cpu_overloaded ||
+      runtime.memory_overloaded ||
+      runtime.disk_overloaded)
   )
 
   const revenueDescription = finance
@@ -261,7 +290,7 @@ export function SiteOverview() {
               <Alert variant='destructive'>
                 <AlertTriangle />
                 <AlertTitle className='flex flex-wrap items-center justify-between gap-2'>
-                  <span>{t('System resource overload detected')}</span>
+                  <span>{t('Gateway overloaded')}</span>
                   <Button
                     type='button'
                     size='sm'
@@ -278,7 +307,7 @@ export function SiteOverview() {
                 </AlertTitle>
                 <AlertDescription>
                   {t(
-                    'CPU, memory, or disk utilization has exceeded configured overload thresholds. Check system load and log storage.'
+                    'Gateway CPU, memory or cache disk usage exceeded its protection threshold.'
                   )}
                 </AlertDescription>
               </Alert>
@@ -453,7 +482,9 @@ export function SiteOverview() {
               <>
                 <SiteOverviewHealthRow
                   channels={report.channels}
-                  runtime={report.runtime}
+                  runtime={runtime}
+                  resourcesUnavailable={resourcesUnavailable}
+                  isOverloaded={isSystemOverloaded}
                 />
                 <SiteOverviewCharts
                   trend={report.trend}

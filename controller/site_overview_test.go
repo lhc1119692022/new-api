@@ -65,6 +65,7 @@ func TestSiteOverviewPermissionsAndRuntimeVisibility(t *testing.T) {
 		{"admin session allowed", "/api/data/site-overview", adminSession, http.StatusOK},
 		{"log:read PAT allowed", "/api/data/site-overview", logReader, http.StatusOK},
 		{"root session allowed", "/api/data/site-overview", rootSession, http.StatusOK},
+		{"admin cannot poll host resources", "/api/data/site-overview?section=resources", adminSession, http.StatusForbidden},
 		{"invalid exclude_admins rejected", "/api/data/site-overview?exclude_admins=maybe", adminSession, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +73,26 @@ func TestSiteOverviewPermissionsAndRuntimeVisibility(t *testing.T) {
 			require.Equal(t, tc.status, resp.Code, resp.Body.String())
 		})
 	}
+
+	t.Run("resource refresh returns only host and protection readings", func(t *testing.T) {
+		previous := common.GetPerformanceMonitorConfig()
+		common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{Enabled: false})
+		t.Cleanup(func() { common.SetPerformanceMonitorConfig(previous) })
+		resp := accessTokenRequest(router, http.MethodGet, "/api/data/site-overview?section=resources", rootSession, "", "")
+		require.Equal(t, http.StatusOK, resp.Code)
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &body))
+		host, ok := body.Data["host"].(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, host, "disk")
+		assert.Nil(t, host["cpu_usage"])
+		assert.Equal(t, false, body.Data["monitor_sampled"])
+		assert.Equal(t, false, body.Data["memory_overloaded"])
+		assert.NotContains(t, body.Data, "finance")
+		assert.NotContains(t, body.Data, "db_log_total_count")
+	})
 
 	t.Run("runtime snapshot exposed only to root", func(t *testing.T) {
 		logDir := t.TempDir()
