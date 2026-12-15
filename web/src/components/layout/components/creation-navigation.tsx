@@ -6,6 +6,7 @@ import { isStandaloneAppRedirect } from '@/features/auth/lib/auth-redirect'
 import { useStatus } from '@/hooks/use-status'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { cn } from '@/lib/utils'
+import { resolveWorkspaceDestination } from '@/lib/workspace-handoff'
 
 import type { TopNavLink } from '../types'
 import { HeaderNavLink } from './header-nav-link'
@@ -63,9 +64,7 @@ export function CreationNavigation({
 }) {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { canvasUrl, workspaceUrl } = parseHeaderNavModulesFromStatus(
-    status ?? null
-  )
+  const { canvasUrl } = parseHeaderNavModulesFromStatus(status ?? null)
   const localSnapshot =
     /-local-\d{8}-\d{6}$/.test(status?.version ?? '') &&
     (window.location.origin === 'http://127.0.0.1:18081' ||
@@ -123,7 +122,16 @@ export function CreationNavigation({
       id: 'workspace',
       title: t('Workspace'),
       description: t('Chat, product art & short dramas'),
-      link: destination(workspaceUrl, 5174),
+      link: (() => {
+        const target = resolveWorkspaceDestination(status)
+        if (!target) return undefined
+        return {
+          ...link,
+          href: target.href,
+          requiresAuth: target.requiresAuth ? link.requiresAuth : false,
+          external: target.external,
+        }
+      })(),
     },
     {
       id: 'canvas',

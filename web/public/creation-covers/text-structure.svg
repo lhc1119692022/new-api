@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900" fill="none">
+  <defs>
+    <linearGradient id="ts-bg" x1="0" y1="0" x2="1200" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14171c" />
+      <stop offset="100%" stop-color="#0b0d10" />
+    </linearGradient>
+    <radialGradient id="ts-glow" cx="72%" cy="26%" r="54%">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0b0d10" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="900" fill="url(#ts-bg)" />
+  <rect width="1200" height="900" fill="url(#ts-glow)" />
+
+  <!-- Minimal geometric arc & node flow diagram lines -->
+  <circle cx="940" cy="240" r="240" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1.5" />
+  <circle cx="940" cy="240" r="360" stroke="#ffffff" stroke-opacity="0.04" stroke-width="1.2" />
+
+  <path d="M240 420 C420 420, 440 280, 620 280 L940 280" stroke="#93c5fd" stroke-opacity="0.34" stroke-width="1.8" />
+  <path d="M240 420 C420 420, 440 520, 620 520 L920 520" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5" />
+  <path d="M620 280 C740 280, 740 400, 880 400" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.2" stroke-dasharray="6 6" />
+
+  <!-- Structured geometric block nodes (no clutter text) -->
+  <rect x="170" y="378" width="140" height="84" rx="14" fill="#ffffff" fill-opacity="0.04" stroke="#ffffff" stroke-opacity="0.2" stroke-width="1.4" />
+  <rect x="200" y="406" width="80" height="8" rx="4" fill="#ffffff" fill-opacity="0.36" />
+  <rect x="200" y="426" width="54" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.16" />
+
+  <rect x="550" y="232" width="220" height="94" rx="14" fill="#ffffff" fill-opacity="0.045" stroke="#93c5fd" stroke-opacity="0.36" stroke-width="1.4" />
+  <rect x="582" y="264" width="136" height="9" rx="4.5" fill="#93c5fd" fill-opacity="0.58" />
+  <rect x="582" y="286" width="96" height="8" rx="4" fill="#ffffff" fill-opacity="0.2" />
+
+  <rect x="550" y="472" width="240" height="94" rx="14" fill="#ffffff" fill-opacity="0.03" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.4" />
+  <rect x="582" y="504" width="154" height="9" rx="4.5" fill="#ffffff" fill-opacity="0.32" />
+  <rect x="582" y="526" width="112" height="8" rx="4" fill="#ffffff" fill-opacity="0.14" />
+
+  <circle cx="940" cy="280" r="8" fill="#93c5fd" fill-opacity="0.85" />
+  <circle cx="920" cy="520" r="6" fill="#ffffff" fill-opacity="0.45" />
+</svg>

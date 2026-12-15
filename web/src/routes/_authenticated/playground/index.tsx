@@ -35,7 +35,7 @@ function PlaygroundPage() {
   return (
     <Main className='console-document-page pg-document-page overflow-visible'>
       {presetId ? (
-        <PresetWorkspace id={presetId} group={group} />
+        <PresetWorkspace id={presetId} group={group} model={model} />
       ) : (
         <Playground
           key={JSON.stringify([mode, model, editPreset])}

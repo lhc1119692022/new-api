@@ -83,6 +83,134 @@ function resolveModelMode(
   return mode ?? fallback
 }
 
+const HERO_TEXT_CODE_LINES = [
+  {
+    num: '01',
+    content: <span className='t-cmt'>// Unified MagiRouter Responses API</span>,
+  },
+  {
+    num: '02',
+    content: (
+      <>
+        <span className='t-kw'>const</span> stream{' '}
+        <span className='t-op'>=</span> <span className='t-kw'>await</span>{' '}
+        client.responses.<span className='t-fn'>create</span>({'{'}
+      </>
+    ),
+  },
+  {
+    num: '03',
+    content: (
+      <>
+        {'  '}model: <span className='t-str'>&apos;gpt-6.2-sol&apos;</span>,
+      </>
+    ),
+  },
+  {
+    num: '04',
+    content: (
+      <>
+        {'  '}reasoning: {'{'} effort:{' '}
+        <span className='t-str'>&apos;high&apos;</span> {'}'},
+      </>
+    ),
+  },
+  {
+    num: '05',
+    content: (
+      <>
+        {'  '}stream: <span className='t-num'>true</span>,
+      </>
+    ),
+  },
+  {
+    num: '06',
+    content: (
+      <>
+        {'  '}input:{' '}
+        <span className='t-str'>&apos;规划高并发多模型路由与剧本&apos;</span>,
+      </>
+    ),
+  },
+  {
+    num: '07',
+    content: '})',
+  },
+  {
+    num: '08',
+    divider: true,
+    content: (
+      <>
+        <span className='t-num'>event:</span>{' '}
+        <span className='t-cmt'>response.reasoning.summary</span>
+      </>
+    ),
+  },
+  {
+    num: '09',
+    content: (
+      <>
+        {'  '}step:{' '}
+        <span className='t-str'>&quot;Route GPT / Claude / Gemini&quot;</span>,
+      </>
+    ),
+  },
+  {
+    num: '10',
+    active: true,
+    content: (
+      <>
+        <span className='t-num'>event:</span>{' '}
+        <span className='t-cmt'>response.output_text.delta</span>
+      </>
+    ),
+  },
+  {
+    num: '11',
+    active: true,
+    content: (
+      <>
+        data: {'{'} <span className='t-kw'>&quot;scene&quot;</span>:{' '}
+        <span className='t-str'>&quot;INT. COASTAL CAFE - DAY&quot;</span>,
+      </>
+    ),
+  },
+  {
+    num: '12',
+    content: (
+      <>
+        {'       '}
+        <span className='t-kw'>&quot;tone&quot;</span>:{' '}
+        <span className='t-str'>
+          &quot;clear architecture &amp; script&quot;
+        </span>{' '}
+        {'}'}
+      </>
+    ),
+  },
+  {
+    num: '13',
+    content: (
+      <>
+        <span className='t-num'>status:</span>{' '}
+        <span className='t-str'>&quot;completed · ttft 0.28s&quot;</span>
+      </>
+    ),
+  },
+  {
+    num: '14',
+    content: (
+      <>
+        <span className='t-cmt'>
+          usage: {'{'} reasoning: <span className='t-num'>412</span>, cached:{' '}
+          <span className='t-num'>true</span> {'}'}
+        </span>
+        <span className='showcase-code-caret' />
+      </>
+    ),
+  },
+]
+
 export function Hero(props: HeroProps) {
   const [copiedUrl, setCopiedUrl] = useState(false)
   const endpoint = props.baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '')
@@ -124,18 +252,68 @@ export function Hero(props: HeroProps) {
   const title = customItem?.title ?? activeDefaults.title
   const description = customItem?.description ?? activeDefaults.description
   const exploreLabel = customItem?.explore_label ?? '探索全部'
-  const mediaUrl = customItem?.media_url
-  const posterUrl = customItem?.poster_url
-  const mediaKind = resolveShowcaseMediaKind(mediaUrl, customItem?.media_type)
-
-  let mediaBackdrop = (
-    <div className={`showcase-ambient showcase-ambient-${activeCapability}`}>
-      <span className='showcase-orb showcase-orb-primary' />
-      <span className='showcase-orb showcase-orb-secondary' />
-      <span className='showcase-orb showcase-orb-accent' />
-      <span className='showcase-grain' />
-    </div>
+  const hasCustomMedia = Boolean(customItem?.media_url)
+  const mediaUrl = customItem?.media_url ?? activeDefaults.defaultMediaUrl
+  const posterUrl = hasCustomMedia
+    ? customItem?.poster_url
+    : activeDefaults.defaultPosterUrl
+  const mediaKind = resolveShowcaseMediaKind(
+    mediaUrl,
+    hasCustomMedia ? customItem?.media_type : undefined
   )
+  const mediaTone = hasCustomMedia ? undefined : activeDefaults.defaultMediaTone
+
+  let mediaBackdrop =
+    activeCapability === 'text' ? (
+      <div className='showcase-ambient showcase-ambient-text'>
+        <div className='showcase-code-stage' aria-hidden='true'>
+          <div className='showcase-code-header'>
+            <div className='showcase-code-dots'>
+              <span />
+              <span />
+              <span />
+            </div>
+            <span className='showcase-code-filename'>responses-stream.ts</span>
+            <span className='showcase-code-status'>
+              <span className='showcase-code-live-dot' />
+              <span>200 OK · stream</span>
+            </span>
+          </div>
+          <div className='showcase-code-viewport'>
+            <div className='showcase-code-track'>
+              {HERO_TEXT_CODE_LINES.map((line, index) => (
+                <div
+                  key={line.num}
+                  data-step={index}
+                  className={[
+                    'showcase-code-line',
+                    line.divider ? 'has-divider' : '',
+                    line.active ? 'is-active' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                >
+                  <span className='showcase-code-ln'>{line.num}</span>
+                  <code className='showcase-code-content'>{line.content}</code>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className='showcase-code-footer'>
+            <span>POST /v1/responses</span>
+            <span>OpenAI · Claude · Gemini</span>
+          </div>
+        </div>
+        <span className='showcase-grain' />
+      </div>
+    ) : (
+      <div className={`showcase-ambient showcase-ambient-${activeCapability}`}>
+        <span className='showcase-orb showcase-orb-primary' />
+        <span className='showcase-orb showcase-orb-secondary' />
+        <span className='showcase-orb showcase-orb-accent' />
+        <span className='showcase-grain' />
+      </div>
+    )
   if (mediaKind === 'video' && mediaUrl) {
     mediaBackdrop = (
       <video
@@ -393,7 +571,8 @@ export function Hero(props: HeroProps) {
               id='showcase-stage-panel'
               role='tabpanel'
               aria-labelledby={`showcase-tab-${activeCapability}`}
-              data-media={mediaKind}
+              data-media={mediaKind ?? undefined}
+              data-media-tone={mediaTone}
               className={`showcase-card showcase-stage showcase-stage-${activeCapability}`}
             >
               <div className='showcase-media-layer' aria-hidden='true'>

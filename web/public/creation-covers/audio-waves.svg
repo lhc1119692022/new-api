@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900" fill="none">
+  <defs>
+    <linearGradient id="aw-bg" x1="0" y1="0" x2="1200" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171412" />
+      <stop offset="100%" stop-color="#0d0b0a" />
+    </linearGradient>
+    <radialGradient id="aw-glow" cx="68%" cy="42%" r="50%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0d0b0a" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="900" fill="url(#aw-bg)" />
+  <rect width="1200" height="900" fill="url(#aw-glow)" />
+
+  <!-- Subtle studio horizontal center guide & vertical tick marks -->
+  <line x1="80" y1="410" x2="1120" y2="410" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1" />
+  <g stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.2">
+    <line x1="200" y1="398" x2="200" y2="422" />
+    <line x1="360" y1="398" x2="360" y2="422" />
+    <line x1="520" y1="398" x2="520" y2="422" />
+    <line x1="680" y1="398" x2="680" y2="422" />
+    <line x1="840" y1="398" x2="840" y2="422" />
+    <line x1="1000" y1="398" x2="1000" y2="422" />
+  </g>
+
+  <!-- Minimalist smooth sine-wave harmonics (no text) -->
+  <path d="M60 410 C180 410, 220 270, 340 270 C460 270, 500 540, 620 540 C740 540, 790 250, 910 250 C1020 250, 1060 410, 1140 410" stroke="#f59e0b" stroke-opacity="0.52" stroke-width="2.2" />
+  <path d="M60 410 C170 410, 240 315, 360 315 C480 315, 510 500, 630 500 C750 500, 810 300, 930 300 C1030 300, 1070 410, 1140 410" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.5" />
+  <path d="M60 410 C190 410, 260 355, 390 355 C510 355, 540 465, 660 465 C780 465, 830 350, 950 350 C1040 350, 1080 410, 1140 410" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.2" />
+
+  <!-- Subtle minimal vertical meter needles -->
+  <g stroke="#ffffff" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round">
+    <line x1="480" y1="362" x2="480" y2="458" />
+    <line x1="510" y1="330" x2="510" y2="490" />
+    <line x1="540" y1="294" x2="540" y2="526" />
+    <line x1="570" y1="340" x2="570" y2="480" />
+    <line x1="600" y1="312" x2="600" y2="508" />
+    <line x1="630" y1="274" x2="630" y2="546" />
+    <line x1="660" y1="332" x2="660" y2="488" />
+    <line x1="690" y1="364" x2="690" y2="456" />
+  </g>
+</svg>

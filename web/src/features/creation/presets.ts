@@ -132,13 +132,18 @@ const audio = z.strictObject({
 })
 
 export const presetCoverUrl = z.string().refine((value) => {
-  const authority = /^https:\/\/([^/?#]+)/.exec(value)?.[1]
   if (
-    !authority ||
-    authority.includes('@') ||
-    /[\\\s#]/u.test(value) ||
+    !value ||
+    /[\\\s#\p{Cc}]/u.test(value) ||
     new TextEncoder().encode(value).length > 2048
   ) {
+    return false
+  }
+  if (value.startsWith('/')) {
+    return !value.startsWith('//')
+  }
+  const authority = /^https:\/\/([^/?#]+)/.exec(value)?.[1]
+  if (!authority || authority.includes('@')) {
     return false
   }
   try {
@@ -204,6 +209,12 @@ export const creationPresetList = z
   )
 export type CreationPreset = z.infer<typeof preset>
 export type StudioMode = CreationPreset['mode']
+export type CreationCatalogItem = CreationPreset & {
+  builtin?: boolean
+  recommendedModels?: readonly string[]
+  workspaceToolPath?: string
+  workspaceToolLabel?: string
+}
 export const creationPresetOption = 'console_setting.creation_presets'
 export const mediaLabels = {
   chat: 'Text Chat',
@@ -403,4 +414,109 @@ export function presetAvailable(
   if (item.mode === 'image') task = item.parameters?.imageTask
   if (item.mode === 'video') task = item.parameters?.videoTask
   return supportsStudioTask(model, item.mode, task)
+}
+
+function resolveItemTask(item: CreationPreset): string | undefined {
+  if (item.mode === 'image') return item.parameters?.imageTask
+  if (item.mode === 'video') return item.parameters?.videoTask
+  return undefined
+}
+
+export function stripCatalogItemToPreset(
+  item: CreationCatalogItem,
+  modelOverride?: string
+): CreationPreset {
+  const {
+    builtin: _builtin,
+    recommendedModels: _recommended,
+    workspaceToolPath: _toolPath,
+    workspaceToolLabel: _toolLabel,
+    ...base
+  } = item
+  return {
+    ...base,
+    model: modelOverride ?? base.model,
+  } as CreationPreset
+}
+
+export interface CreationItemTarget {
+  model?: string
+  group?: string
+  available: boolean
+  supportedModels: string[]
+  supportedCount: number
+}
+
+export function resolveCreationItemTarget(
+  item: CreationCatalogItem,
+  access: ReturnType<typeof useCreationModels>
+): CreationItemTarget {
+  const basePreset = stripCatalogItemToPreset(item)
+  if (!item.builtin) {
+    const groups = getPresetGroups(basePreset, access)
+    return groups[0]
+      ? {
+          model: basePreset.model,
+          group: groups[0],
+          available: true,
+          supportedModels: [basePreset.model],
+          supportedCount: 1,
+        }
+      : { available: false, supportedModels: [], supportedCount: 0 }
+  }
+  const task = resolveItemTask(basePreset)
+  const preferred = [item.model, ...(item.recommendedModels ?? [])]
+  if (access.loading) {
+    const fallbackModels = [...new Set(preferred)]
+    return {
+      available: false,
+      supportedModels: fallbackModels,
+      supportedCount: fallbackModels.length,
+    }
+  }
+  const seen = new Set<string>()
+  const candidates: string[] = []
+  for (const name of preferred) {
+    const matched = access.allowed.find(
+      (opt) => opt.value.toLowerCase() === name.toLowerCase()
+    )?.value
+    if (matched && !seen.has(matched)) {
+      seen.add(matched)
+      candidates.push(matched)
+    }
+  }
+  for (const opt of access.allowed) {
+    if (!seen.has(opt.value)) {
+      seen.add(opt.value)
+      candidates.push(opt.value)
+    }
+  }
+  const supportedModels: string[] = []
+  let primaryModel: string | undefined
+  let primaryGroup: string | undefined
+  for (const candidateModel of candidates) {
+    const pricing = access.catalog.find(
+      (row) => row.model_name === candidateModel
+    )
+    if (!pricing?.enable_groups?.length) continue
+    if (!supportsStudioTask(pricing, item.mode, task)) continue
+    const candidatePreset = stripCatalogItemToPreset(item, candidateModel)
+    const groups = getPresetGroups(candidatePreset, access)
+    if (!groups[0]) continue
+    supportedModels.push(candidateModel)
+    if (!primaryModel) {
+      primaryModel = candidateModel
+      primaryGroup = groups[0]
+    }
+  }
+  if (primaryModel && primaryGroup) {
+    return {
+      model: primaryModel,
+      group: primaryGroup,
+      available: true,
+      supportedModels,
+      supportedCount: supportedModels.length,
+    }
+  }
+  return { available: false, supportedModels: [], supportedCount: 0 }
 }

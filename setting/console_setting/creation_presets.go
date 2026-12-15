@@ -138,7 +138,16 @@ func ValidateCreationPreset(preset map[string]any) error {
 			}
 		case "cover_url":
 			cover, ok := value.(string)
-			if !ok || len(cover) > 2048 || strings.ContainsAny(cover, "\\ \t\r\n#") || !strings.HasPrefix(cover, "https://") {
+			if !ok || len(cover) > 2048 || strings.ContainsAny(cover, "\\ \t\r\n#") {
+				return ErrInvalidCreationPreset
+			}
+			if strings.HasPrefix(cover, "/") {
+				if strings.HasPrefix(cover, "//") {
+					return ErrInvalidCreationPreset
+				}
+				break
+			}
+			if !strings.HasPrefix(cover, "https://") {
 				return ErrInvalidCreationPreset
 			}
 			address, err := url.ParseRequestURI(cover)

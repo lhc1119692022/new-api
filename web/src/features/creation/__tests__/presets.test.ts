@@ -7,7 +7,11 @@ import {
 } from '@/features/playground/lib/image-model-params'
 import type { PricingModel } from '@/features/pricing/types'
 
-import { creationPresetList, supportsStudioTask } from '../presets'
+import {
+  creationPresetList,
+  presetCoverUrl,
+  supportsStudioTask,
+} from '../presets'
 
 const base = {
   id: 'draft',
@@ -20,6 +24,17 @@ it('accepts typed controls, rejects duplicate IDs, unknown fields and cross-mode
   expect(
     creationPresetList.parse([{ ...base, parameters: { imageCount: 2 } }])
   ).toHaveLength(1)
+  expect(presetCoverUrl.safeParse('/creation-covers/tryon.jpg').success).toBe(
+    true
+  )
+  for (const invalidCover of [
+    '//evil.test/x.jpg',
+    'http://insecure.test/x.jpg',
+    'https://user@host.test/x.jpg',
+    '/creation-covers/bad\\path.jpg',
+  ]) {
+    expect(presetCoverUrl.safeParse(invalidCover).success).toBe(false)
+  }
   for (const invalid of [
     [base, base],
     [{ ...base, prompt: '' }],

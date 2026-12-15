@@ -25,6 +25,18 @@ type precompressedFile struct {
 	err         error
 }
 
+// isPrecompressedMediaExt reports whether the extension corresponds to a
+// precompressed media/font format that should bypass gzip caching and be served
+// directly via http.FileServer (supporting Range requests).
+func isPrecompressedMediaExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".mp4", ".webm", ".m4v", ".mov", ".mp3", ".m4a", ".ogg", ".wav", ".webp", ".avif", ".woff2":
+		return true
+	default:
+		return false
+	}
+}
+
 // ServeFrontendFiles serves files from the embedded frontend build. The build
 // never changes while the process runs, so each file is gzip-compressed once
 // and the bytes are reused, instead of recompressing multi-megabyte chunks on
@@ -41,7 +53,9 @@ func ServeFrontendFiles(frontendFS static.ServeFileSystem) gin.HandlerFunc {
 		}
 		c.Abort()
 		if !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") ||
+			c.GetHeader("Range") != "" ||
 			ginGzip.DefaultExcludedExtentions.Contains(path.Ext(urlPath)) ||
+			isPrecompressedMediaExt(path.Ext(urlPath)) ||
 			strings.HasSuffix(urlPath, "/index.html") {
 			fileServer.ServeHTTP(c.Writer, c.Request)
 			return

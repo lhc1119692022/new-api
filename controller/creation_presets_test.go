@@ -103,10 +103,16 @@ func TestCreationPresetPersistence(t *testing.T) {
 				strings.Replace(draft, `"tags":["Editorial"]`, `"tags":["`+strings.Repeat("猫", 33)+`"]`, 1),
 				strings.Replace(draft, `"tags"`, `"attachments"`, 1),
 				strings.Replace(draft, `"temperature":0`, `"provider_settings":{}`, 1),
+				strings.Replace(draft, `"tags":["Editorial"]`, `"cover_url":"//evil.test/x.jpg"`, 1),
+				strings.Replace(draft, `"tags":["Editorial"]`, `"cover_url":"http://insecure.test/x.jpg"`, 1),
+				strings.Replace(draft, `"tags":["Editorial"]`, `"cover_url":"https://user@host.test/x.jpg"`, 1),
 			} {
 				response := post(bad)
 				require.Equal(t, http.StatusBadRequest, response.Code)
 			}
+			relativeCover, err := console_setting.ParseCreationPresets(`[` + strings.Replace(live, `"published":true`, `"published":true,"cover_url":"/creation-covers/tryon.jpg"`, 1) + `]`)
+			require.NoError(t, err)
+			require.Len(t, relativeCover, 1)
 			require.Equal(t, http.StatusConflict, post(strings.Replace(draft, "writing-alias", "another-alias", 1)).Code)
 			old := "[]"
 			for _, previous := range []*string{nil, &old} {

@@ -104,3 +104,49 @@ func TestServeFrontendFilesCompressesEachFileOnce(t *testing.T) {
 	assert.Equal(t, http.StatusTeapot, missing.Code)
 	assert.Equal(t, "fallback", missing.Body.String())
 }
+
+func performFrontendRangeRequest(router http.Handler, method, target, acceptEncoding, rangeHeader string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(method, target, nil)
+	if acceptEncoding != "" {
+		request.Header.Set("Accept-Encoding", acceptEncoding)
+	}
+	if rangeHeader != "" {
+		request.Header.Set("Range", rangeHeader)
+	}
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestServeFrontendFilesServesMediaWithoutGzipAndSupportsRange(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	frontendDir := t.TempDir()
+	mp4Bytes := []byte("0123456789abcdefMP4PAYLOAD")
+	webpBytes := []byte("RIFF\x00\x00\x00\x00WEBPVP8 demo")
+	require.NoError(t, os.MkdirAll(filepath.Join(frontendDir, "showcase-media"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "showcase-media", "demo.mp4"), mp4Bytes, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "showcase-media", "poster.webp"), webpBytes, 0o644))
+	frontendFS := static.LocalFile(frontendDir, false)
+
+	router := gin.New()
+	router.NoRoute(ServeFrontendFiles(frontendFS), func(c *gin.Context) {
+		c.String(http.StatusTeapot, "fallback")
+	})
+
+	fullVideo := performFrontendRangeRequest(router, http.MethodGet, "/showcase-media/demo.mp4", "gzip", "")
+	require.Equal(t, http.StatusOK, fullVideo.Code)
+	assert.Empty(t, fullVideo.Header().Get("Content-Encoding"))
+	assert.Equal(t, "bytes", fullVideo.Header().Get("Accept-Ranges"))
+	assert.Equal(t, mp4Bytes, fullVideo.Body.Bytes())
+
+	partialVideo := performFrontendRangeRequest(router, http.MethodGet, "/showcase-media/demo.mp4", "gzip", "bytes=0-7")
+	require.Equal(t, http.StatusPartialContent, partialVideo.Code)
+	assert.Empty(t, partialVideo.Header().Get("Content-Encoding"))
+	assert.True(t, strings.HasPrefix(partialVideo.Header().Get("Content-Range"), "bytes 0-7/"))
+	assert.Equal(t, mp4Bytes[:8], partialVideo.Body.Bytes())
+
+	poster := performFrontendRangeRequest(router, http.MethodGet, "/showcase-media/poster.webp", "gzip", "")
+	require.Equal(t, http.StatusOK, poster.Code)
+	assert.Empty(t, poster.Header().Get("Content-Encoding"))
+	assert.Equal(t, webpBytes, poster.Body.Bytes())
+}

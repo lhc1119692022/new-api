@@ -3,7 +3,7 @@ import { getUserAvatarFallback } from '@/lib/avatar'
 import { cn } from '@/lib/utils'
 
 const sizes = {
-  nav: { root: 'nav-user-avatar size-6', text: 'text-[11px]' },
+  nav: { root: 'nav-user-avatar size-8 after:hidden', text: 'text-xs' },
   sm: { root: 'size-6', text: 'text-[11px]' },
   default: { root: 'size-8', text: 'text-xs' },
   mobile: { root: 'size-9', text: 'text-xs' },

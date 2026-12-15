@@ -10530,7 +10530,7 @@
     "{{installs}} installs in 30 days": "{{installs}} installs in 30 days",
     "{{key}} · from {{source}}": "{{key}} · from {{source}}",
     "{{key}} · version {{version}} · from {{source}}": "{{key}} · version {{version}} · from {{source}}",
-    "{{matches}} matching channels \u00b7 {{custom}} with custom rules": "{{matches}} matching channels · {{custom}} with custom rules",
+    "{{matches}} matching channels · {{custom}} with custom rules": "{{matches}} matching channels · {{custom}} with custom rules",
     "{{method}} {{route}}": "{{method}} {{route}}",
     "{{missing}} models need prices · {{failed}} channel lookups failed": "{{missing}} models need prices · {{failed}} channel lookups failed",
     "{{modality}} not supported": "{{modality}} not supported",
@@ -10806,6 +10806,23 @@
     "Too many attempts. Try signing in again in {{seconds}} s.": "Too many attempts. Try signing in again in {{seconds}} s.",
     "Session check temporarily unavailable": "Session check temporarily unavailable",
     "We could not verify your session. Retry in {{seconds}} s.": "We could not verify your session. Retry in {{seconds}} s.",
-    "We could not verify your session. Retry to continue on this page.": "We could not verify your session. Retry to continue on this page."
+    "We could not verify your session. Retry to continue on this page.": "We could not verify your session. Retry to continue on this page.",
+    "Hover to launch": "Hover to launch",
+    "Debug in Playground": "Debug in Playground",
+    "Continue in Workspace": "Continue in Workspace",
+    "Tune parameters & API schema": "Tune parameters & API schema",
+    "Multi-turn Agent, assets & canvas": "Multi-turn Agent, assets & canvas",
+    "View & copy prompt": "View & copy prompt",
+    "Workspace not configured": "Workspace not configured",
+    "Scene prompt (editable before launch)": "Scene prompt (editable before launch)",
+    "You can copy or tweak placeholders like [...] directly. Sending to Workspace passes your edited prompt automatically.": "You can copy or tweak placeholders like [...] directly. Sending to Workspace passes your edited prompt automatically.",
+    "Choose a curated scene with ready-to-use prompts, then open it in Playground or continue in Workspace.": "Choose a curated scene with ready-to-use prompts, then open it in Playground or continue in Workspace.",
+    "Catalog summary": "Catalog summary",
+    "Scenes": "Scenes",
+    "Categories": "Categories",
+    "Search scenes, prompts, or models (e.g. Seedream, TTS)...": "Search scenes, prompts, or models (e.g. Seedream, TTS)...",
+    "Open in Playground": "Playground",
+    "Open in Workspace": "Workspace",
+    "View prompt": "View prompt"
   }
 }
