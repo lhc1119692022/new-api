@@ -1,17 +1,89 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google" content="notranslate" />
+    <meta name="applicable-device" content="pc,mobile" />
 
     <!-- Primary Meta Tags -->
-    <title>MagiRouter</title>
-    <meta name="title" content="MagiRouter" />
+    <title>MagiRouter — 统一 AI 模型 API 网关 | OpenAI · Claude · Gemini 多模态路由</title>
     <meta
       name="description"
-      content="Unified AI API gateway and admin dashboard."
+      content="MagiRouter 是企业级多协议 AI 模型 API 网关，统一支持 OpenAI Responses、Chat Completions、Anthropic Messages 与 Google Gemini 原生协议，覆盖对话、图像、视频与音频模型，按量透明计费、失败免扣费、默认零对话正文留存。"
     />
+    <link rel="canonical" href="https://magirouter.com/" />
+
+    <!-- Open Graph / Social -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="MagiRouter" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:url" content="https://magirouter.com/" />
+    <meta
+      property="og:title"
+      content="MagiRouter — 统一 AI 模型 API 网关 | OpenAI · Claude · Gemini 多模态路由"
+    />
+    <meta
+      property="og:description"
+      content="统一支持 OpenAI、Anthropic Claude、Google Gemini 原生协议，覆盖对话、图像、视频与音频模型，按量透明计费、失败免扣费、默认零对话正文留存。"
+    />
+    <meta property="og:image" content="https://magirouter.com/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="MagiRouter — 统一 AI 模型 API 网关" />
+    <meta
+      name="twitter:description"
+      content="统一支持 OpenAI、Anthropic Claude、Google Gemini 原生协议，覆盖对话、图像、视频与音频模型，失败免扣费、零正文留存。"
+    />
+    <meta name="twitter:image" content="https://magirouter.com/og-image.png" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://magirouter.com/#organization",
+            "name": "MagiRouter",
+            "url": "https://magirouter.com/",
+            "logo": "https://magirouter.com/icon-512.png",
+            "email": "mailto:support@magirouter.com",
+            "contactPoint": [
+              {
+                "@type": "ContactPoint",
+                "contactType": "customer support",
+                "email": "support@magirouter.com"
+              }
+            ]
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://magirouter.com/#website",
+            "url": "https://magirouter.com/",
+            "name": "MagiRouter",
+            "inLanguage": "zh-CN",
+            "publisher": {
+              "@id": "https://magirouter.com/#organization"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://magirouter.com/#app",
+            "name": "MagiRouter",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Web, API",
+            "url": "https://magirouter.com/",
+            "description": "企业级多协议 AI 模型 API 路由网关，支持 OpenAI Responses、Chat Completions、Anthropic Messages 与 Google Gemini 原生协议，提供按量透明计费、失败免扣费与默认零对话正文留存。",
+            "provider": {
+              "@id": "https://magirouter.com/#organization"
+            }
+          }
+        ]
+      }
+    </script>
 
     <link rel="icon" href="/favicon.svg?v=20261121b" type="image/svg+xml" />
     <link
@@ -22,7 +94,7 @@
     />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
-    <meta name="theme-color" content="#fff" />
+    <meta name="theme-color" content="#FA4028" />
     <!-- Resolve the theme before first paint so the page never flashes light
          and one-shot detectors (e.g. Dark Reader) see the real theme.
          Keep in sync with ThemeProvider and THEME_STORAGE_KEYS.mode. -->

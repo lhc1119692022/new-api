@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
 import type { PricingModel } from '@/features/pricing/types'
@@ -11,6 +11,7 @@ import {
   DEFAULT_SHOWCASE_CAROUSEL,
   DEFAULT_SHOWCASE_TABS,
   SHOWCASE_CAPABILITY_KEYS,
+  isSafeShowcaseMediaUrl,
   resolveShowcaseMediaKind,
   type CapabilityKey,
   type HomeShowcaseConfig,
@@ -246,6 +247,64 @@ export function Hero(props: HeroProps) {
     }
   }, [endpoint])
 
+  useEffect(() => {
+    const preloadUrls = (['image', 'video', 'audio'] as const)
+      .map((capability) => {
+        const custom = props.showcaseConfig?.[capability]
+        const defaults = DEFAULT_SHOWCASE_TABS[capability]
+        const configured = Boolean(custom?.media_url)
+        const rawUrl = custom?.media_url ?? defaults.defaultMediaUrl
+        const poster = configured
+          ? custom?.poster_url
+          : defaults.defaultPosterUrl
+        const kind = resolveShowcaseMediaKind(
+          rawUrl,
+          configured ? custom?.media_type : undefined
+        )
+        if (kind === 'image') {
+          return rawUrl
+        }
+        if (kind === 'video') {
+          return poster
+        }
+        return undefined
+      })
+      .filter(
+        (url, index, arr): url is string =>
+          Boolean(url) &&
+          isSafeShowcaseMediaUrl(url) &&
+          arr.indexOf(url) === index
+      )
+    if (preloadUrls.length === 0) return
+
+    let disposed = false
+    const images: HTMLImageElement[] = []
+    const preload = () => {
+      if (disposed) return
+      for (const url of preloadUrls) {
+        const img = new Image()
+        img.decoding = 'async'
+        img.src = url
+        images.push(img)
+      }
+    }
+
+    if (typeof window.requestIdleCallback === 'function') {
+      const idleId = window.requestIdleCallback(preload, { timeout: 800 })
+      return () => {
+        disposed = true
+        window.cancelIdleCallback(idleId)
+        images.length = 0
+      }
+    }
+    const timer = window.setTimeout(preload, 350)
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      images.length = 0
+    }
+  }, [props.showcaseConfig])
+
   const activeDefaults = DEFAULT_SHOWCASE_TABS[activeCapability]
   const customItem = props.showcaseConfig?.[activeCapability]
   const eyebrow = customItem?.eyebrow ?? activeDefaults.eyebrow
@@ -321,6 +380,7 @@ export function Hero(props: HeroProps) {
         className='showcase-media-bg'
         src={mediaUrl}
         poster={posterUrl}
+        preload='auto'
         autoPlay
         muted
         loop
@@ -329,7 +389,13 @@ export function Hero(props: HeroProps) {
     )
   } else if (mediaKind === 'image' && mediaUrl) {
     mediaBackdrop = (
-      <img key={mediaUrl} className='showcase-media-bg' src={mediaUrl} alt='' />
+      <img
+        key={mediaUrl}
+        className='showcase-media-bg'
+        src={mediaUrl}
+        alt=''
+        decoding='async'
+      />
     )
   }
 

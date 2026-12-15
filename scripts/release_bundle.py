@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {'.dockerignore', 'Dockerfile', 'LICENSE', 'NOTICE', 'THIRD-PARTY-LICENSES.md', 'VERSION', 'go.mod', 'go.sum', 'main.go'}
 GO_DIRS = set('common constant controller dto i18n logger middleware model oauth pkg pluginkit plugins relay relaykit router service setting tokenkit types'.split())
 WEB_FILES = {'bun.lock', 'index.html', 'package.json', 'rsbuild.config.ts', 'tsconfig.json', 'tsconfig.app.json', 'tsconfig.node.json'}
-PUBLIC = set('apple-touch-icon.png cc-switch-icon.png favicon-16.png favicon-32.png favicon-48.png favicon-mr.ico favicon.ico favicon.svg icon-192.png icon-512.png icon-maskable-512.png logo.png magirouter-logo.png magpie-icon.svg pay-apple.png pay-card.png pay-google.png site.webmanifest waffo-logo-dark.svg waffo-logo-light.svg'.split())
+PUBLIC = set('apple-touch-icon.png cc-switch-icon.png eba660d6e8f60bcf67a9393fb6241869.txt favicon-16.png favicon-32.png favicon-48.png favicon-mr.ico favicon.ico favicon.svg icon-192.png icon-512.png icon-maskable-512.png logo.png magirouter-logo.png magpie-icon.svg og-image.png pay-apple.png pay-card.png pay-google.png robots.txt site.webmanifest sitemap.xml waffo-logo-dark.svg waffo-logo-light.svg'.split())
 PRIVATE = {'local-state', 'node_modules', 'logs', 'backup', 'backups', 'secrets', 'credentials', 'accounts', '__tests__', 'testdata', '__mocks__'}
 UNSAFE = re.compile(rb'host[.]docker[.]internal:\d+|(?:127[.]0[.]0[.]1|localhost):7890\b|-----BEGIN (?:\w+ )?PRIVATE KEY-----(?:\s|\\[nr])+[A-Z\d+/=]{24,}|(?<![\w-])(?:sk-(?:proj-|svcacct-)?[\w-]{32,}|ghp_[a-z\d]{36,}|AKIA[A-Z\d]{16})(?![\w-])', re.I)
 

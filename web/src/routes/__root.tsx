@@ -34,6 +34,7 @@ import { saveAffiliateCode } from '@/features/auth/lib/storage'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { isSetupComplete } from '@/features/setup/api'
+import { useRouteSeo } from '@/hooks/use-route-seo'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import {
   bootstrapAuthentication,
@@ -49,6 +50,7 @@ import { useAuthStore } from '@/stores/auth-store'
 function RootComponent() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  useRouteSeo()
 
   // The startup request already tried to load branding. Do not repeat it
   // while the service is asking us to wait.

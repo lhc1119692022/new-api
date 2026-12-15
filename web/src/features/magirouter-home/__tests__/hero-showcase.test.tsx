@@ -271,20 +271,32 @@ test('renders light-tone default media assets across image, video, and audio tab
   expect(panel).toHaveAttribute('data-media-tone', 'light')
   expect(document.querySelector('img.showcase-media-bg')).toHaveAttribute(
     'src',
-    '/showcase-media/image.webp'
+    '/showcase-media/image.webp?v=20261216c'
   )
 
   await user.click(screen.getByRole('tab', { name: '视频生成' }))
   expect(panel).toHaveAttribute('data-media', 'video')
   expect(panel).toHaveAttribute('data-media-tone', 'light')
   const videoBg = document.querySelector('video.showcase-media-bg')
-  expect(videoBg).toHaveAttribute('src', '/showcase-media/video.mp4')
-  expect(videoBg).toHaveAttribute('poster', '/showcase-media/video-poster.webp')
+  expect(videoBg).toHaveAttribute(
+    'src',
+    '/showcase-media/video.mp4?v=20261216c'
+  )
+  expect(videoBg).toHaveAttribute(
+    'poster',
+    '/showcase-media/video-poster.webp?v=20261216c'
+  )
 
   await user.click(screen.getByRole('tab', { name: '音频生成' }))
   expect(panel).toHaveAttribute('data-media', 'video')
   expect(panel).toHaveAttribute('data-media-tone', 'light')
   const audioBg = document.querySelector('video.showcase-media-bg')
-  expect(audioBg).toHaveAttribute('src', '/showcase-media/audio.mp4')
-  expect(audioBg).toHaveAttribute('poster', '/showcase-media/audio-poster.webp')
+  expect(audioBg).toHaveAttribute(
+    'src',
+    '/showcase-media/audio.mp4?v=20261216c'
+  )
+  expect(audioBg).toHaveAttribute(
+    'poster',
+    '/showcase-media/audio-poster.webp?v=20261216c'
+  )
 })

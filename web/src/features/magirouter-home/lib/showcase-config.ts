@@ -79,7 +79,7 @@ export const DEFAULT_SHOWCASE_TABS: Record<CapabilityKey, ShowcaseTabDefaults> =
         'seedream-5.5',
         'flux-3-klein',
       ],
-      defaultMediaUrl: '/showcase-media/image.webp',
+      defaultMediaUrl: '/showcase-media/image.webp?v=20261216c',
       defaultMediaTone: 'light',
     },
     video: {
@@ -90,8 +90,8 @@ export const DEFAULT_SHOWCASE_TABS: Record<CapabilityKey, ShowcaseTabDefaults> =
       description:
         '统一异步任务接口接入主流视频大模型，支持高清镜头运动、多图参考驱动与异常自动退费。',
       preferredModels: ['seedance-2.5', 'kling-4.0', 'veo-3.1', 'minimax-h3'],
-      defaultMediaUrl: '/showcase-media/video.mp4',
-      defaultPosterUrl: '/showcase-media/video-poster.webp',
+      defaultMediaUrl: '/showcase-media/video.mp4?v=20261216c',
+      defaultPosterUrl: '/showcase-media/video-poster.webp?v=20261216c',
       defaultMediaTone: 'light',
     },
     audio: {
@@ -102,8 +102,8 @@ export const DEFAULT_SHOWCASE_TABS: Record<CapabilityKey, ShowcaseTabDefaults> =
       description:
         '覆盖 TTS 语音合成、高精度 STT 识别与音频配音生成，适配实时语音助手与内容创作工作流。',
       preferredModels: ['gpt-audio-1.5', 'whisper-1'],
-      defaultMediaUrl: '/showcase-media/audio.mp4',
-      defaultPosterUrl: '/showcase-media/audio-poster.webp',
+      defaultMediaUrl: '/showcase-media/audio.mp4?v=20261216c',
+      defaultPosterUrl: '/showcase-media/audio-poster.webp?v=20261216c',
       defaultMediaTone: 'light',
     },
   }
