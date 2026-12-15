@@ -517,6 +517,9 @@ body:is([data-theme-preset], [data-theme-radius]) {
 .console-shell,
 .magi-public {
   --app-header-height: 53px;
+  --sticky-sidebar-height: calc(
+    100svh - var(--app-header-height) - var(--visible-announcement-height, 0px)
+  );
 }
 
 [data-slot='sidebar-wrapper'] {

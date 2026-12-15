@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 export interface AnnouncementBannerProps {
@@ -27,9 +28,41 @@ export interface AnnouncementBannerProps {
 
 export function AnnouncementBanner(props: AnnouncementBannerProps) {
   const { t } = useTranslation()
+  const bannerRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const banner = bannerRef.current
+    const shell = banner?.parentElement
+    if (!banner || !shell) return
+
+    // The announcement scrolls away above the sticky toolbar. Measure wrapping
+    // on resize and reuse that height while scrolling.
+    const property = '--visible-announcement-height'
+    let height = banner.offsetHeight
+    let lastVisible: number | undefined
+    const update = () => {
+      const visible = Math.max(0, height - Math.max(0, window.scrollY))
+      if (lastVisible === visible) return
+      lastVisible = visible
+      shell.style.setProperty(property, `${visible}px`)
+    }
+    const observer = new ResizeObserver(() => {
+      height = banner.offsetHeight
+      update()
+    })
+    update()
+    observer.observe(banner)
+    window.addEventListener('scroll', update, { passive: true })
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('scroll', update)
+      shell.style.removeProperty(property)
+    }
+  }, [])
 
   return (
     <div
+      ref={bannerRef}
       id='announcement-bar'
       className='el-banner'
       role='region'

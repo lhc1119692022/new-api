@@ -43,7 +43,7 @@
     position: sticky;
     top: var(--app-header-height);
     bottom: auto;
-    height: calc(100svh - var(--app-header-height));
+    height: var(--sticky-sidebar-height);
   }
 
   .console-shell:has(.console-document-page)
@@ -58,7 +58,7 @@
     [data-slot='sidebar']:not([data-variant]) {
     position: sticky;
     top: var(--app-header-height);
-    height: calc(100svh - var(--app-header-height));
+    height: var(--sticky-sidebar-height);
   }
 }
 

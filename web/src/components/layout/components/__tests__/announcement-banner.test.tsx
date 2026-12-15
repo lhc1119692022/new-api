@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { readFileSync } from 'node:fs'
 
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
@@ -70,6 +70,43 @@ test.for(['light', 'dark'])(
     expect(surfaces[0]).toEqual(surfaces[1])
   }
 )
+
+test('sticky sidebars reserve only the visible part of a wrapping announcement and recover the space on dismissal', ({
+  onTestFinished,
+}) => {
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+  height.mockReturnValue(68)
+  onTestFinished(() => {
+    height.mockRestore()
+    vi.unstubAllGlobals()
+  })
+  vi.stubGlobal('scrollY', 0)
+  const { container, unmount } = render(
+    <AnnouncementBanner
+      message='Site update'
+      showAction
+      onAction={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  )
+  const visibleHeight = () =>
+    container.style.getPropertyValue('--visible-announcement-height')
+  expect(visibleHeight()).toBe('68px')
+
+  vi.stubGlobal('scrollY', 20)
+  fireEvent.scroll(window)
+  expect(visibleHeight()).toBe('48px')
+  vi.stubGlobal('scrollY', 130)
+  fireEvent.scroll(window)
+  expect(visibleHeight()).toBe('0px')
+  vi.stubGlobal('scrollY', 0)
+  fireEvent.scroll(window)
+  expect(visibleHeight()).toBe('68px')
+
+  unmount()
+  fireEvent.scroll(window)
+  expect(visibleHeight()).toBe('')
+})
 
 test('clicking the close control dismisses the banner', async () => {
   const user = userEvent.setup()

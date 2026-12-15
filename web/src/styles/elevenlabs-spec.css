@@ -2530,7 +2530,7 @@ body:not([data-current-page='models']):not([data-current-page='console'])
   position: sticky;
   top: var(--app-header-height);
   bottom: auto;
-  height: calc(100svh - var(--app-header-height));
+  height: var(--sticky-sidebar-height);
 }
 /* Use the configured rows as placeholders so the wrapped mobile rail keeps its height. */
 .models-sidebar
