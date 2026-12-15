@@ -16,11 +16,60 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { readFileSync } from 'node:fs'
+
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
 import { AnnouncementBanner } from '../announcement-banner'
+
+test.for(['light', 'dark'])(
+  'public and console announcements share the gradient, action, height and curved ends in %s mode',
+  (theme, { onTestFinished }) => {
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = readFileSync(
+      'src/styles/elevenlabs-spec.css',
+      'utf8'
+    )
+    document.head.appendChild(stylesheet)
+    const root = document.documentElement
+    const originalTheme = root.dataset.theme
+    root.dataset.theme = theme
+    onTestFinished(() => {
+      stylesheet.remove()
+      if (originalTheme === undefined) delete root.dataset.theme
+      else root.dataset.theme = originalTheme
+    })
+
+    const { container } = render(
+      <AnnouncementBanner
+        message='Site update'
+        showAction
+        onAction={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    )
+
+    const banner = screen.getByRole('region', { name: 'System Announcement' })
+    const action = screen.getByRole('button', { name: /查看通知/ })
+    const surfaces = ['magi-public', 'console-shell'].map((shell) => {
+      container.className = shell
+      expect(banner).toHaveStyle({ minHeight: '44px', paddingTop: '8px' })
+      const ends = banner.querySelectorAll('svg[class^="el-banner-ear-"]')
+      expect(ends).toHaveLength(2)
+      ends.forEach((end) => expect(end).toBeVisible())
+      const background = getComputedStyle(banner).background
+      expect(background).toContain('radial-gradient')
+      return {
+        background,
+        action: getComputedStyle(action).background,
+        text: getComputedStyle(action).color,
+      }
+    })
+    expect(surfaces[0]).toEqual(surfaces[1])
+  }
+)
 
 test('clicking the close control dismisses the banner', async () => {
   const user = userEvent.setup()

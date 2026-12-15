@@ -187,16 +187,31 @@ test('Chinese AI Studio descriptions distinguish the four creation paths in 8–
   })
 })
 
-test('AI Studio centers icons beside single-line descriptions for available and disabled items', async ({
-  onTestFinished,
-}) => {
+function loadNavigationStyles() {
   const stylesheet = document.createElement('style')
   stylesheet.textContent = readFileSync(
     'src/styles/elevenlabs-spec.css',
     'utf8'
   )
   document.head.appendChild(stylesheet)
-  onTestFinished(() => stylesheet.remove())
+  return () => stylesheet.remove()
+}
+
+test('opening AI Studio uses the solid theme surface over page content', async ({
+  onTestFinished,
+}) => {
+  onTestFinished(loadNavigationStyles())
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workbenchUrl: '/workbench/' })
+  await user.click(screen.getByRole('button', { name: 'AI Studio' }))
+  const panel = screen.getByRole('group', { name: 'AI Studio menu' })
+  expect(getComputedStyle(panel).background).toBe('var(--popover)')
+})
+
+test('AI Studio centers icons beside single-line descriptions for available and disabled items', async ({
+  onTestFinished,
+}) => {
+  onTestFinished(loadNavigationStyles())
 
   const user = userEvent.setup()
   await renderHeader({})

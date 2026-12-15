@@ -128,18 +128,21 @@ html[data-theme='dark'] {
 }
 
 /* ── 1. Top Announcement Banner (ElevenLabs style + close button) ── */
+body {
+  /* Resolve the console action colors before the public layout overrides them. */
+  --banner-action-bg: var(--primary);
+  --banner-action-fg: var(--primary-foreground);
+}
 .el-banner {
+  --banner-edge: var(--bg-subtle);
   position: relative;
   z-index: 49;
-  background:
-    radial-gradient(
-      ellipse 40% 160% at 50% 60%,
-      rgba(255, 192, 144, 0.44) 0%,
-      rgba(250, 165, 120, 0.16) 50%,
-      rgba(245, 243, 241, 0) 80%
-    ),
-    #f5f3f1;
-  color: #000000;
+  background: radial-gradient(
+    ellipse 45% 350% at 50% 10%,
+    color-mix(in srgb, var(--mr-orange) 9%, var(--banner-edge)),
+    var(--banner-edge)
+  );
+  color: var(--ink-strong);
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -148,13 +151,14 @@ html[data-theme='dark'] {
   border-bottom: 0.5px solid rgba(0, 0, 0, 0.06);
 }
 html[data-theme='dark'] .el-banner {
+  --banner-edge: #161412;
   background:
     radial-gradient(
       ellipse 40% 160% at 50% 60%,
       rgba(250, 145, 92, 0.14) 0%,
       transparent 78%
     ),
-    #161412;
+    var(--banner-edge);
   color: #faf9f7;
   border-bottom-color: rgba(255, 255, 255, 0.1);
 }
@@ -167,7 +171,8 @@ html[data-theme='dark'] .el-banner {
   bottom: -20px;
   width: 20px;
   height: 22px;
-  color: #f5f3f1;
+  color: var(--banner-edge);
+  filter: drop-shadow(0 1px 0 var(--divider-color));
   pointer-events: none;
 }
 .el-banner-ear-left {
@@ -176,11 +181,6 @@ html[data-theme='dark'] .el-banner {
 .el-banner-ear-right {
   right: 0;
 }
-html[data-theme='dark'] .el-banner-ear-left,
-html[data-theme='dark'] .el-banner-ear-right {
-  display: none;
-}
-
 .el-banner-inner {
   display: flex;
   align-items: center;
@@ -221,10 +221,10 @@ html[data-theme='dark'] .el-banner-text {
   align-items: center;
   gap: 4px;
   height: 28px;
-  padding: 0 12px;
-  border-radius: 9999px;
-  background: #ffffff;
-  color: #000000;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--banner-action-bg);
+  color: var(--banner-action-fg);
   font-size: 12px;
   font-weight: 500;
   box-shadow:
@@ -236,7 +236,11 @@ html[data-theme='dark'] .el-banner-text {
     background-color 150ms var(--ease-default);
 }
 .el-banner-cta:hover {
-  background: #faf9f7;
+  background: color-mix(
+    in srgb,
+    var(--banner-action-bg) 86%,
+    var(--background)
+  );
 }
 .el-banner-cta:active {
   transform: scale(0.97);
@@ -299,36 +303,6 @@ body:not([data-current-page='home']) .site-header {
 /* The console toolbar and its sticky offset share one height. */
 body[data-current-page='console'] .site-header {
   --nav-glass: color-mix(in srgb, var(--background) 92%, transparent);
-}
-.console-shell .el-banner {
-  min-height: 40px;
-  padding-block: 6px;
-  background: radial-gradient(
-    ellipse 45% 350% at 50% 10%,
-    color-mix(in srgb, var(--mr-orange) 9%, var(--bg-subtle)),
-    var(--bg-subtle)
-  );
-  color: var(--ink-strong);
-}
-.console-shell .el-banner-ear-left,
-.console-shell .el-banner-ear-right {
-  display: none;
-}
-.console-shell .el-banner-cta {
-  color: var(--primary-foreground);
-  background: var(--primary);
-  border-radius: 8px;
-  padding-inline: 10px;
-}
-.console-shell .el-banner-cta:hover {
-  background: color-mix(in srgb, var(--primary) 86%, var(--background));
-}
-.magi-public .el-banner {
-  background: var(--bg-cream);
-}
-.magi-public .el-banner-ear-left,
-.magi-public .el-banner-ear-right {
-  color: var(--bg-cream);
 }
 body:not([data-current-page='home']) .site-header .el-container,
 body:not([data-current-page='home']) section[data-page] > .el-container {
@@ -479,8 +453,7 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   min-width: 208px;
   padding: 6px;
   border-radius: var(--rounded-card);
-  background: var(--menu-surface);
-  backdrop-filter: blur(8px);
+  background: var(--popover);
   box-shadow: var(--menu-shadow);
   z-index: 80;
 }
