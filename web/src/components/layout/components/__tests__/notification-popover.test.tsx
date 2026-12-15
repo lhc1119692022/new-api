@@ -224,3 +224,21 @@ test('notification popover renders full notice body content and fully expanded i
     'https://cdn.example.com/seedream.png'
   )
 })
+
+test('floating menus and notification popovers use opaque surfaces without backdrop blur', () => {
+  const magirouterCss = readFileSync('src/styles/magirouter.css', 'utf8')
+  const specCss = readFileSync('src/styles/elevenlabs-spec.css', 'utf8')
+
+  expect(magirouterCss).toMatch(/--menu-surface:\s*var\(--popover\);/)
+  expect(magirouterCss).not.toMatch(/--menu-surface:[^;]*transparent/i)
+
+  const portalMenuRule = magirouterCss.match(
+    /:is\(\s*\[data-slot='dropdown-menu-content'\][\s\S]*?\)\s*\{([\s\S]*?)\}/
+  )
+  expect(portalMenuRule?.[1]).toContain('background: var(--menu-surface);')
+  expect(portalMenuRule?.[1]).not.toMatch(/backdrop-filter/i)
+
+  const navPopoverRule = specCss.match(/\.nav-popover-panel\s*\{([\s\S]*?)\}/)
+  expect(navPopoverRule?.[1]).toContain('background: var(--menu-surface);')
+  expect(navPopoverRule?.[1]).not.toMatch(/backdrop-filter/i)
+})

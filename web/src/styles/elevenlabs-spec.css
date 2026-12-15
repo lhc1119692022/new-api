@@ -5828,7 +5828,6 @@ html[data-theme='dark'] .kf-group-add-select .el-select-trigger {
   z-index: 160;
   border-radius: var(--rounded-card);
   background: var(--menu-surface);
-  backdrop-filter: blur(8px);
   box-shadow: var(--menu-shadow);
   overflow: hidden;
 }
