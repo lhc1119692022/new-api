@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,43 @@ import {
   usesChannelRatio,
   validChannelCostRule,
 } from '../../lib/channel-cost'
+
+interface CostInputProps {
+  label: string
+  scope?: string
+  value: string | number
+  invalid?: boolean
+  max?: number
+  onChange: (value: number | undefined) => void
+}
+
+export function ChannelCostInput(props: CostInputProps) {
+  const { t } = useTranslation()
+  const [draft, setDraft] = useState<string>()
+  return (
+    <Input
+      type='number'
+      inputMode='decimal'
+      step='any'
+      min={0}
+      max={props.max}
+      aria-invalid={props.invalid}
+      aria-label={
+        props.scope
+          ? t('{{model}} {{field}}', { model: props.scope, field: props.label })
+          : props.label
+      }
+      value={draft ?? props.value}
+      onChange={(event) => {
+        // Keep fractional zeros in the editor while previews and validation use numbers.
+        const raw = event.currentTarget.value
+        setDraft(raw)
+        props.onChange(raw === '' ? undefined : Number(raw))
+      }}
+      onBlur={() => setDraft(undefined)}
+    />
+  )
+}
 
 interface RuleProps {
   scope: string
@@ -79,21 +117,17 @@ export function ChannelCostRule(props: RuleProps) {
     return (
       <Label className='grid min-w-0 gap-1 text-xs'>
         {label}
-        <Input
-          type='number'
-          step='any'
-          min={0}
-          aria-invalid={invalid}
-          aria-label={t('{{model}} {{field}}', {
-            model: props.scope,
-            field: label,
-          })}
+        <ChannelCostInput
+          scope={props.scope}
+          label={label}
+          invalid={invalid}
           value={current == null ? '' : formatEditableDecimal(current * scale)}
-          onChange={(event) => {
-            const value = event.target.value
+          onChange={(value) => {
             props.onChange({
               ...rule,
-              [field]: value === '' ? undefined : Number(value) / scale,
+              // Legacy percentages infer the mode from the amount, even while clearing it.
+              pricing_mode: mode === 'percent' ? mode : rule.pricing_mode,
+              [field]: value == null ? undefined : value / scale,
             })
           }}
         />
@@ -199,7 +233,9 @@ export function ChannelCostRule(props: RuleProps) {
         )}
       </div>
       {inputs && (
-        <div className='grid min-w-0 grid-cols-2 items-end gap-2'>{inputs}</div>
+        <div key={mode} className='grid min-w-0 grid-cols-2 items-end gap-2'>
+          {inputs}
+        </div>
       )}
     </div>
   )

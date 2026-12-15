@@ -25,6 +25,7 @@ import {
 } from '@tanstack/react-router'
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -632,6 +633,58 @@ test('a failed lookup at a new upstream does not claim that the previous prices 
   expect(
     screen.getAllByText('No upstream price. Estimated from group ratios.')
   ).toHaveLength(3)
+})
+
+test('typing a per-request price keeps fractional zeros until the full price is submitted', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { supported: false, groups: [] } },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<DrawerHarness initialChannelId={18} />)
+  await user.click(await screen.findByRole('radio', { name: 'Per request' }))
+  const cost = screen.getByLabelText('Upstream billing method Cost per request')
+  await user.click(cost)
+  // user-event coerces number inputs through Number(), unlike a browser mid-edit.
+  fireEvent.input(cost, { target: { value: '0.00' } })
+  expect(cost).toHaveDisplayValue('0.00')
+  fireEvent.input(cost, { target: { value: '0.000125' } })
+  await user.tab()
+  expect(cost).toHaveValue(0.000125)
+
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0][1]).toMatchObject({
+    profit_cost: {
+      default_rule: { pricing_mode: 'per_request', upstream_value: 0.000125 },
+    },
+  })
+})
+
+test('a fractional monthly cost keeps its leading zero when replacing an existing charge', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { supported: false, groups: [] } },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<DrawerHarness initialChannelId={18} />)
+  await user.click(
+    await screen.findByRole('button', { name: 'Monthly fixed cost' })
+  )
+  const cost = screen.getByRole('spinbutton', { name: 'Monthly fixed cost' })
+  await user.clear(cost)
+  await user.type(cost, '0')
+  expect(cost).toHaveDisplayValue('0')
+  await user.keyboard('.05')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0][1]).toMatchObject({
+    profit_cost: { default_rule: { monthly_fixed_cost: 0.05 } },
+  })
 })
 
 test('saving only a per-second model exception preserves the channel default and saved catalogue', async () => {

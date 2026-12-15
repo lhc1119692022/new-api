@@ -1673,6 +1673,25 @@ test('the preview skips manual models, respects selling groups and keeps a legac
   })
 })
 
+test('clearing an existing percentage and typing a fractional percent keeps the percentage editor active', async () => {
+  editingChannel = {
+    ...editingChannel,
+    profit_cost: {
+      default_rule: { monthly_fixed_cost: 0, note: '', cost_ratio: 0.8 },
+      overrides: [],
+    },
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  const percent = await screen.findByLabelText('Upstream billing method Cost %')
+  expect(percent).toHaveValue(80)
+  await user.clear(percent)
+  expect(percent).toBeVisible()
+  await user.type(percent, '0.05')
+  await user.tab()
+  expect(percent).toHaveValue(0.05)
+})
+
 test('a channel with a manual default keeps a zero multiplier and only looks up prices after switching to automatic', async () => {
   editingChannel = {
     ...editingChannel,

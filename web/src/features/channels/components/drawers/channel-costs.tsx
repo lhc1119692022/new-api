@@ -33,7 +33,7 @@ import type {
   ChannelPriceList,
   UpstreamModelPrice,
 } from '../../types'
-import { ChannelCostRule } from './channel-cost-rule'
+import { ChannelCostInput, ChannelCostRule } from './channel-cost-rule'
 
 interface Props {
   channelId: number | null
@@ -489,18 +489,15 @@ export function ChannelCosts(props: Props) {
           <CollapsibleContent className='grid grid-cols-2 gap-2 py-2'>
             <Label className='grid min-w-0 gap-1 text-xs'>
               {t('Monthly fixed cost')} ({symbol})
-              <Input
-                aria-label={t('Monthly fixed cost')}
-                type='number'
-                min={0}
+              <ChannelCostInput
+                label={t('Monthly fixed cost')}
                 max={1e8}
-                step='any'
                 value={rule.monthly_fixed_cost || ''}
-                onChange={(e) =>
+                onChange={(value) =>
                   props.onChange({
                     default_rule: {
                       ...rule,
-                      monthly_fixed_cost: Number(e.target.value),
+                      monthly_fixed_cost: value ?? 0,
                     },
                     overrides,
                   })
