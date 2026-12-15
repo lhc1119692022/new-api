@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import {
   createMemoryHistory,
   createRootRoute,
@@ -48,6 +50,17 @@ async function showCard(
   render(<RouterProvider router={router} />)
   return within(await screen.findByRole('article'))
 }
+
+test('a long model identifier wraps inside the featured card and remains the accessible title', async () => {
+  const name = 'model'.repeat(24)
+  const card = await showCard({ ...catalogRecord, model_name: name })
+  render(
+    <style>{readFileSync('src/styles/elevenlabs-spec.css', 'utf8')}</style>
+  )
+  expect(card.getByRole('heading', { name })).toHaveStyle({
+    overflowWrap: 'anywhere',
+  })
+})
 
 test('a keyboard user can open the original Playground with the exact catalog alias or open details separately', async () => {
   const user = userEvent.setup()

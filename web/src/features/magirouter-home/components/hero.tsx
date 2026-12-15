@@ -1,14 +1,9 @@
 import { Link } from '@tanstack/react-router'
-import {
-  type FocusEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
 import type { PricingModel } from '@/features/pricing/types'
+import { useCarouselRotation } from '@/hooks/use-carousel-rotation'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
@@ -89,13 +84,7 @@ function resolveModelMode(
 }
 
 export function Hero(props: HeroProps) {
-  const [activeCapability, setActiveCapability] =
-    useState<CapabilityKey>('text')
   const [copiedUrl, setCopiedUrl] = useState(false)
-  const [isHovered, setIsHovered] = useState(false)
-  const [isFocusVisible, setIsFocusVisible] = useState(false)
-  const [isDocumentHidden, setIsDocumentHidden] = useState(false)
-  const [rotationKey, setRotationKey] = useState(0)
   const endpoint = props.baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '')
 
   const carouselEnabled =
@@ -103,66 +92,15 @@ export function Hero(props: HeroProps) {
   const carouselIntervalSeconds =
     props.showcaseConfig?.carousel?.interval_seconds ??
     DEFAULT_SHOWCASE_CAROUSEL.interval_seconds
-  const isCarouselPaused = isHovered || isFocusVisible || isDocumentHidden
-
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      setIsDocumentHidden(document.visibilityState === 'hidden')
-    }
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    return () =>
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
-  }, [])
-
-  useEffect(() => {
-    if (!carouselEnabled || isCarouselPaused) return
-    const timer = window.setTimeout(() => {
-      setActiveCapability((current) => {
-        const currentIndex = SHOWCASE_CAPABILITY_KEYS.indexOf(current)
-        const nextIndex = (currentIndex + 1) % SHOWCASE_CAPABILITY_KEYS.length
-        return SHOWCASE_CAPABILITY_KEYS[nextIndex]
-      })
-    }, carouselIntervalSeconds * 1000)
-    return () => window.clearTimeout(timer)
-  }, [
-    activeCapability,
-    carouselEnabled,
+  const rotation = useCarouselRotation(
+    SHOWCASE_CAPABILITY_KEYS.length,
     carouselIntervalSeconds,
-    isCarouselPaused,
-    rotationKey,
-  ])
-
-  const handleSelectCapability = useCallback((capability: CapabilityKey) => {
-    setActiveCapability(capability)
-    setRotationKey((current) => current + 1)
-  }, [])
-
-  const handleShowcaseFocus = useCallback(
-    (event: FocusEvent<HTMLDivElement>) => {
-      if (
-        event.target instanceof HTMLElement &&
-        typeof event.target.matches === 'function'
-      ) {
-        try {
-          if (event.target.matches(':focus-visible')) {
-            setIsFocusVisible(true)
-          }
-        } catch {
-          // Ignore selector errors in environments without :focus-visible
-        }
-      }
-    },
-    []
+    carouselEnabled
   )
-
-  const handleShowcaseBlur = useCallback(
-    (event: FocusEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        setIsFocusVisible(false)
-      }
-    },
-    []
-  )
+  const activeCapability = SHOWCASE_CAPABILITY_KEYS[rotation.index]
+  const handleSelectCapability = (capability: CapabilityKey) => {
+    rotation.select(SHOWCASE_CAPABILITY_KEYS.indexOf(capability))
+  }
 
   const modelByName = useMemo(() => {
     const map = new Map<string, PricingModel>()
@@ -338,11 +276,8 @@ export function Hero(props: HeroProps) {
           <div
             className='showcase-shell'
             data-carousel-active={carouselEnabled ? 'true' : 'false'}
-            data-carousel-paused={isCarouselPaused ? 'true' : 'false'}
-            onMouseEnter={() => setIsHovered(true)}
-            onMouseLeave={() => setIsHovered(false)}
-            onFocus={handleShowcaseFocus}
-            onBlur={handleShowcaseBlur}
+            data-carousel-paused={rotation.paused ? 'true' : 'false'}
+            {...rotation.handlers}
           >
             <div className='showcase-tab-collar'>
               <div

@@ -10,10 +10,20 @@ import {
   Search,
   Video,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Markdown } from '@/components/ui/markdown'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
@@ -157,10 +167,8 @@ export function DocsCenter() {
   const [query, setQuery] = useState('')
   const [codeTab, setCodeTab] = useState<Exclude<CodeLanguage, 'bash'>>('curl')
   const [expandedFamilies, setExpandedFamilies] = useState<string[]>([])
-  const [exportOpen, setExportOpen] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [activeSectionId, setActiveSectionId] = useState<string>('')
-  const exportMenuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const previousPage = document.body.dataset.currentPage
@@ -173,20 +181,6 @@ export function DocsCenter() {
       }
     }
   }, [])
-
-  useEffect(() => {
-    if (!exportOpen) return
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        exportMenuRef.current &&
-        !exportMenuRef.current.contains(event.target as Node)
-      ) {
-        setExportOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [exportOpen])
 
   const liveModelMap = useMemo(() => {
     const map = new Map<string, PricingModel>()
@@ -396,7 +390,6 @@ export function DocsCenter() {
       buildDocMarkdown(activeArticle),
       'text/markdown;charset=utf-8'
     )
-    setExportOpen(false)
   }
 
   const handleDownloadCurrentHtml = () => {
@@ -406,7 +399,6 @@ export function DocsCenter() {
       buildDocHtml(activeArticle),
       'text/html;charset=utf-8'
     )
-    setExportOpen(false)
   }
 
   const handleDownloadAllMarkdown = () => {
@@ -415,7 +407,6 @@ export function DocsCenter() {
       buildAllMarkdown(),
       'text/markdown;charset=utf-8'
     )
-    setExportOpen(false)
   }
 
   const isModelDoc = activeArticle.id.startsWith('model:')
@@ -665,13 +656,9 @@ export function DocsCenter() {
                     <h1 className='docs-article-title'>
                       {activeArticle.title}
                     </h1>
-                    <div className='docs-export-wrap' ref={exportMenuRef}>
-                      <button
-                        type='button'
-                        className='el-btn el-btn-sm el-btn-white'
-                        aria-haspopup='menu'
-                        aria-expanded={exportOpen}
-                        onClick={() => setExportOpen((prev) => !prev)}
+                    <DropdownMenu modal={false}>
+                      <DropdownMenuTrigger
+                        render={<Button type='button' variant='outline' />}
                       >
                         {copiedKey === 'markdown' || copiedKey === 'html' ? (
                           <Check size={14} />
@@ -684,95 +671,79 @@ export function DocsCenter() {
                             : '复制 Markdown'}
                         </span>
                         <ChevronDown size={13} />
-                      </button>
-                      {exportOpen && (
-                        <div
-                          className='docs-export-menu'
-                          role='menu'
-                          aria-label='文档复制与下载选项'
-                        >
-                          <div className='docs-export-group-label'>
-                            当前文档
-                          </div>
-                          <button
-                            type='button'
-                            className='docs-export-item'
-                            role='menuitem'
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent
+                        className='docs-export-menu w-56'
+                        align='end'
+                        sideOffset={6}
+                        aria-label='文档复制与下载选项'
+                      >
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>当前文档</DropdownMenuLabel>
+                          <DropdownMenuItem
+                            className='justify-between gap-2 px-2.5'
                             onClick={() => {
                               void copyWithFeedback(
                                 'markdown',
                                 buildDocMarkdown(activeArticle)
                               )
-                              setExportOpen(false)
                             }}
                           >
                             <span>复制当前 Markdown</span>
                             <span className='docs-export-ext'>.md</span>
-                          </button>
-                          <button
-                            type='button'
-                            className='docs-export-item'
-                            role='menuitem'
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className='justify-between gap-2 px-2.5'
                             onClick={handleDownloadCurrentMarkdown}
                           >
                             <span>下载当前 Markdown</span>
                             <span className='docs-export-ext'>.md</span>
-                          </button>
-                          <button
-                            type='button'
-                            className='docs-export-item'
-                            role='menuitem'
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className='justify-between gap-2 px-2.5'
                             onClick={() => {
                               void copyWithFeedback(
                                 'html',
                                 buildDocHtml(activeArticle)
                               )
-                              setExportOpen(false)
                             }}
                           >
                             <span>复制当前 HTML</span>
                             <span className='docs-export-ext'>.html</span>
-                          </button>
-                          <button
-                            type='button'
-                            className='docs-export-item'
-                            role='menuitem'
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className='justify-between gap-2 px-2.5'
                             onClick={handleDownloadCurrentHtml}
                           >
                             <span>下载当前 HTML</span>
                             <span className='docs-export-ext'>.html</span>
-                          </button>
-                          <div className='docs-export-sep' />
-                          <div className='docs-export-group-label'>
-                            全量文档
-                          </div>
-                          <button
-                            type='button'
-                            className='docs-export-item'
-                            role='menuitem'
+                          </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>全量文档</DropdownMenuLabel>
+                          <DropdownMenuItem
+                            className='justify-between gap-2 px-2.5'
                             onClick={() => {
                               void copyWithFeedback(
                                 'markdown',
                                 buildAllMarkdown()
                               )
-                              setExportOpen(false)
                             }}
                           >
                             <span>复制全量指南</span>
                             <span className='docs-export-ext'>.md</span>
-                          </button>
-                          <button
-                            type='button'
-                            className='docs-export-item'
-                            role='menuitem'
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            className='justify-between gap-2 px-2.5'
                             onClick={handleDownloadAllMarkdown}
                           >
                             <span>下载全量 Markdown</span>
                             <span className='docs-export-ext'>.md</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                          </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
 
                   <p

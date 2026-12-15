@@ -94,7 +94,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
             {iconKey ? (
               <span className='shrink-0'>{getLobeIcon(iconKey, 18)}</span>
             ) : (
-              <span className='bg-muted text-muted-foreground flex size-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px]'>
+              <span className='bg-muted text-muted-foreground flex size-5 shrink-0 items-center justify-center rounded-lg font-mono text-[10px]'>
                 M
               </span>
             )}
@@ -129,7 +129,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
       contentHeight='auto'
     >
       <div className='space-y-4'>
-        <div className='border-border bg-muted/50 focus-within:border-foreground/40 focus-within:bg-background flex items-center gap-2.5 rounded-full border px-4 py-2.5 transition-colors'>
+        <div className='border-border bg-muted/50 focus-within:border-foreground/40 focus-within:bg-background flex items-center gap-2.5 rounded-lg border px-4 py-2.5 transition-colors'>
           <Search className='text-muted-foreground size-4 shrink-0' />
           <input
             type='text'
@@ -154,7 +154,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
           <button
             type='button'
             onClick={() => goToPath('/pricing')}
-            className='border-border hover:bg-muted text-foreground inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors'
+            className='border-border hover:bg-muted text-foreground inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors'
           >
             <Sparkles className='size-3.5' />
             {t('Model Square')}
@@ -162,7 +162,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
           <button
             type='button'
             onClick={() => goToPath('/playground')}
-            className='border-border hover:bg-muted text-foreground inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors'
+            className='border-border hover:bg-muted text-foreground inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors'
           >
             <FlaskConical className='size-3.5' />
             {t('Playground')}
@@ -170,7 +170,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
           <button
             type='button'
             onClick={() => goToPath('/docs')}
-            className='border-border hover:bg-muted text-foreground inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors'
+            className='border-border hover:bg-muted text-foreground inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors'
           >
             <BookOpen className='size-3.5' />
             {t('Docs')}

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -111,10 +113,10 @@ it('keeps the manufacturer selected while switching between plain and media bann
   expect(banner).not.toHaveAttribute('data-media')
   expect(screen.getByRole('button', { name: 'Explore' })).toBeVisible()
   const firstSlide = screen.getByRole('button', {
-    name: '第 1 条',
+    name: 'Slide 1',
     pressed: true,
   })
-  const secondSlide = screen.getByRole('button', { name: '第 2 条' })
+  const secondSlide = screen.getByRole('button', { name: 'Slide 2' })
   await user.click(firstSlide)
   await user.tab()
   expect(secondSlide).toHaveFocus()
@@ -128,6 +130,59 @@ it('keeps the manufacturer selected while switching between plain and media bann
   expect(
     screen.getByRole('button', { name: 'Alba', pressed: true })
   ).toBeVisible()
+})
+
+it('wraps long identifiers, manufacturer names and tags inside their table columns', async () => {
+  await visit('/pricing?view=table')
+  const name = `model-${'a'.repeat(100)}`
+  const vendor = `vendor-${'b'.repeat(60)}`
+  const tag = `tag-${'c'.repeat(60)}`
+  act(() => {
+    client.setQueryData(['pricing'], {
+      success: true,
+      vendors: [{ id: 1, name: vendor }],
+      data: [
+        {
+          id: 1,
+          vendor_id: 1,
+          model_name: name,
+          tags: tag,
+          enable_groups: ['shared'],
+          quota_type: 0,
+        },
+      ],
+      usable_group: { shared: {} },
+    })
+  })
+  const table = within(await screen.findByRole('table'))
+  const model = await table.findByText(name)
+  render(
+    <style>{readFileSync('src/styles/elevenlabs-spec.css', 'utf8')}</style>
+  )
+  expect(model).toHaveStyle({ whiteSpace: 'normal', overflowWrap: 'anywhere' })
+  expect(table.getByText(vendor).parentElement).toHaveStyle({
+    overflowWrap: 'anywhere',
+  })
+  expect(table.getByText(tag)).toHaveStyle({ overflowWrap: 'anywhere' })
+})
+
+it('supports keyboard navigation in the sort menu and restores focus on Escape without changing the selected sort', async () => {
+  await visit('/pricing')
+  const user = userEvent.setup()
+  const trigger = await screen.findByRole('button', { name: '排序方式' })
+  trigger.focus()
+  await user.keyboard('{ArrowDown}')
+  const menu = await screen.findByRole('menu')
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    within(menu).getByRole('menuitem', { name: 'Recommended' })
+  ).toHaveAttribute('aria-current', 'true')
+  await user.keyboard('{End}')
+  expect(within(menu).getAllByRole('menuitem').at(-1)).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(trigger).toHaveFocus()
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(trigger).toHaveTextContent('Recommended')
 })
 
 it('unions the selected manufacturers’ groups, drops an unsupported group and restores the old single-manufacturer link on history navigation', async () => {
@@ -336,7 +391,7 @@ it('collapses filters by default, excludes remark tags from filters, and renders
   expect(screen.queryByRole('group', { name: 'Multiplier groups' })).toBeNull()
 
   // Switch to list view and verify unified 6-column layout and availability ticks
-  await user.click(screen.getByRole('button', { name: '价格表视图' }))
+  await user.click(screen.getByRole('button', { name: 'Table view' }))
   const table = screen.getByRole('table')
   expect(
     within(table)

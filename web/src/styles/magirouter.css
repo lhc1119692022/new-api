@@ -17,8 +17,7 @@
 /* ===== ElevenLabs Design Tokens ===== */
 :root,
 body:not([data-theme-preset]),
-body[data-theme-preset='default'],
-.magi-public {
+body[data-theme-preset='default'] {
   /* ElevenLabs Color Palette - Light */
   --el-eggshell: #fdfcfc;
   --el-cream: #f5f3f1;
@@ -37,26 +36,11 @@ body[data-theme-preset='default'],
   --el-red-600: #fa4028;
 
   /* Semantic Tokens - Light */
-  --bg-page: var(--background);
-  --bg-cream: var(--muted);
-  --bg-elevated: var(--card);
   --bg-subtle: #fafafa;
-  --ink-strong: var(--foreground);
-  --ink-heading: var(--ink-strong);
   --ink-body: #333335;
-  --ink-muted: var(--muted-foreground);
-  --ink-subtle: var(--muted-foreground);
-  --btn-primary-bg: #000000;
-  --btn-primary-fg: #ffffff;
-  --btn-primary-hover: var(--el-gray-700);
-  --btn-white-bg: #ffffff;
-  --btn-white-fg: var(--ink-strong);
-  --btn-white-hover: var(--el-gray-50);
-  --line-default: var(--input);
-  --line-subtle: var(--border);
 
   /* Legacy tokens (map to new system for compatibility) */
-  --magi-heading: var(--ink-strong);
+  --magi-heading: var(--foreground);
   --magi-accent: #fa4028;
   --magi-surface: #f5f3f1;
   --magi-line-strong: #d7d2cc;
@@ -98,17 +82,9 @@ body[data-theme-preset='default'],
 /* Dark Mode Overrides */
 .dark,
 .dark body:not([data-theme-preset]),
-.dark body[data-theme-preset='default'],
-.dark .magi-public,
-.magi-public .dark {
+.dark body[data-theme-preset='default'] {
   --bg-subtle: #191919;
   --ink-body: #dfdfe1;
-  --btn-primary-bg: #f9f9f9;
-  --btn-primary-fg: #141414;
-  --btn-primary-hover: #dedede;
-  --btn-white-bg: #232323;
-  --btn-white-fg: #f9f9f9;
-  --btn-white-hover: #303030;
 
   --magi-heading: #fdfcfc;
   --magi-accent: #fa4028;
@@ -138,14 +114,45 @@ body[data-theme-preset='default'],
   --mr-code-muted: #9e9ea8;
 }
 
-html:not(.dark) .magi-public {
-  --muted: var(--el-cream);
-  --primary: #000;
+/* Resolve aliases on the element that owns the palette, including portal content. */
+body,
+.dark {
+  --magi-heading: var(--foreground);
+  --nav-glass: color-mix(in srgb, var(--background) 92%, transparent);
+  --bg-page: var(--background);
+  --bg-elevated: var(--card);
+  --bg-cream: var(--muted);
+  --ink-strong: var(--foreground);
+  --ink-heading: var(--foreground);
+  --ink-muted: var(--muted-foreground);
+  --ink-subtle: var(--muted-foreground);
+  --btn-primary-bg: var(--primary);
+  --btn-primary-fg: var(--primary-foreground);
+  --btn-primary-hover: color-mix(
+    in srgb,
+    var(--primary) 88%,
+    var(--primary-foreground)
+  );
+  --btn-white-bg: var(--card);
+  --btn-white-fg: var(--card-foreground);
+  --btn-white-hover: var(--accent);
+  --line-default: var(--input);
+  --line-subtle: var(--border);
+}
+
+body[data-theme-preset]:not([data-theme-preset='default']) {
+  --ink-body: color-mix(in srgb, var(--foreground) 84%, var(--background));
+  --bg-subtle: color-mix(in srgb, var(--muted) 60%, var(--background));
+}
+
+html:not(.dark)
+  body:is(:not([data-theme-preset]), [data-theme-preset='default'])
+  [data-page='home'] {
+  --bg-cream: var(--el-cream);
 }
 
 :root,
-body,
-.magi-public {
+body {
   --menu-surface: color-mix(in srgb, var(--popover) 94%, transparent);
   --menu-shadow:
     0 0 0 var(--hairline) var(--card-edge), 0 1px 2px rgb(0 0 0 / 0.06),
@@ -397,8 +404,7 @@ body,
 
 /* ===== Card System ===== */
 :root,
-body,
-.magi-public {
+body {
   --card-surface: var(--muted);
   --card-paper: var(--card);
   --card-muted: var(--muted-foreground);
@@ -507,25 +513,23 @@ body:is([data-theme-preset], [data-theme-radius]) {
   color: var(--ink-muted);
 }
 
-/* ===== Console & Admin Skin =====
- * The authenticated shell (sidebar, header, cards, tables, forms) is shared by
- * every console/admin page. Restyling it here is what keeps ~30 pages on the
- * same editorial system without rewriting each upstream page component.
- * Scoped to `[data-slot='sidebar-wrapper']` so public pages never inherit it.
- */
+/* Public pages and the console use the same toolbar height for sticky offsets. */
+.console-shell,
+.magi-public {
+  --app-header-height: 53px;
+}
 
 [data-slot='sidebar-wrapper'] {
-  --app-header-height: 53px;
   /* The collapsed rail is 64px in the design, not the stock 44px. */
   --sidebar-width-icon: 4rem;
   --magi-console-line: var(--divider-color);
 }
 
-.console-shell .site-header .site-nav {
+.site-header .site-nav {
   height: calc(var(--app-header-height) - 1px);
 }
 
-/* The app toolbar has compact controls. Public calls to action use pills. */
+/* Sticky toolbars within the console. */
 [data-slot='sidebar-wrapper'] header.sticky {
   background: color-mix(in srgb, var(--bg-page) 88%, transparent);
   border-bottom: 1px solid var(--magi-console-line);
@@ -533,8 +537,7 @@ body:is([data-theme-preset], [data-theme-radius]) {
   backdrop-filter: saturate(180%) blur(12px);
 }
 
-.console-shell
-  .site-header
+.site-header
   :is(.nav-icon-btn, .theme-toggle-btn, .nav-balance-pill, .header-search-btn) {
   background: var(--card);
   border-radius: var(--radius);
@@ -543,27 +546,26 @@ body:is([data-theme-preset], [data-theme-radius]) {
   color: var(--foreground);
 }
 
-.console-shell .site-header :is(.nav-icon-btn, .theme-toggle-btn) {
+.site-header :is(.nav-icon-btn, .theme-toggle-btn) {
   width: 32px;
 }
 
-.console-shell .site-header .header-search-btn {
+.site-header .header-search-btn {
   color: var(--muted-foreground);
   font-size: 13px;
 }
 
-.console-shell .site-header .nav-link-item {
+.site-header .nav-link-item {
   font-weight: 400;
   font-size: 14px;
   border-radius: var(--radius);
 }
 
-.console-shell .site-header .nav-balance-tag {
+.site-header .nav-balance-tag {
   border-radius: min(6px, var(--radius));
 }
 
-.console-shell
-  .site-header
+.site-header
   :is(
     .nav-icon-btn,
     .theme-toggle-btn,
@@ -572,6 +574,34 @@ body:is([data-theme-preset], [data-theme-radius]) {
   ):is(:hover, [aria-expanded='true']) {
   background: var(--accent);
   color: var(--accent-foreground);
+}
+
+.site-header .el-btn,
+.console-shell .el-btn,
+.auth-topbar .theme-toggle-btn {
+  border-radius: var(--radius);
+}
+
+.site-header .el-btn {
+  height: 32px;
+  padding-inline: 12px;
+}
+
+.auth-topbar .theme-toggle-btn {
+  width: 32px;
+  height: 32px;
+  background: var(--card);
+  box-shadow: var(--control-shadow);
+}
+
+.auth-topbar .theme-toggle-btn:hover {
+  background: var(--accent);
+}
+
+:where(.magi-public, .console-shell, .auth-shell)
+  :where(button, a):focus-visible:not([data-slot]) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 /* Sidebar: paper surface, hairline divider, roomier rows. */
@@ -597,18 +627,39 @@ body:is([data-theme-preset], [data-theme-radius]) {
   gap: 20px;
 }
 
-.console-shell [data-collapsible='icon'] .sidebar-playground-text,
-.console-shell [data-collapsible='icon'] .sidebar-playground-arrow {
+[data-collapsible='icon'] [data-slot='sidebar-content'] {
+  overflow-y: auto;
+}
+
+[data-collapsible='icon'] .console-sidebar-more > summary {
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 0;
+  text-align: center;
+}
+
+[data-collapsible='icon'] .console-sidebar-more > summary::marker {
+  font-size: 14px;
+}
+
+[data-slot='sidebar-wrapper']
+  [data-collapsible='icon']
+  .sidebar-playground-text,
+[data-slot='sidebar-wrapper']
+  [data-collapsible='icon']
+  .sidebar-playground-arrow {
   display: none;
 }
 
-.console-shell [data-collapsible='icon'] .sidebar-footer {
+[data-slot='sidebar-wrapper'] [data-collapsible='icon'] .sidebar-footer {
   display: flex;
   justify-content: center;
   padding: 10px 0;
 }
 
-.console-shell [data-collapsible='icon'] .sidebar-playground-card {
+[data-slot='sidebar-wrapper']
+  [data-collapsible='icon']
+  .sidebar-playground-card {
   width: min(42px, 100%);
   height: 42px;
   justify-content: center;
@@ -632,7 +683,7 @@ body:is([data-theme-preset], [data-theme-radius]) {
   color: var(--muted-foreground);
 }
 
-.console-shell .console-sidebar-more > summary:focus-visible {
+.console-sidebar-more > summary:focus-visible {
   outline: 2px solid var(--ink-strong);
   outline-offset: -2px;
 }
@@ -836,36 +887,15 @@ body:is([data-theme-preset], [data-theme-radius]) {
   background: var(--bg-cream);
 }
 
-/* Apply the field surface once, including grouped combobox inputs. */
-[data-slot='sidebar-wrapper']
-  :is(
-    [data-slot='input'],
-    [data-slot='input-group'],
-    [data-slot='select-trigger'],
-    [data-slot='native-select']
-  ) {
-  min-height: 32px;
-  border-radius: var(--radius);
-  border-color: var(--line-default);
-  background: var(--card);
-}
-
-[data-slot='sidebar-wrapper'] [data-slot='input']:focus-visible,
-[data-slot='sidebar-wrapper'] [data-slot='select-trigger']:focus-visible {
-  border-color: var(--ink-body);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink-body) 10%, transparent);
-}
-
-/* Table toolbar controls: the design system's pill search field and pill
-   filter triggers, so list pages share one control shape. */
+/* Shared table filters and search controls. */
 [data-slot='sidebar-wrapper'] .magi-search-pill {
-  height: 34px;
+  height: 32px;
   border: 0;
-  border-radius: 9999px;
+  border-radius: var(--radius);
   padding-left: 32px;
   font-size: 13px;
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 var(--hairline) var(--ring-color);
+  background: var(--card);
+  box-shadow: var(--control-shadow);
 }
 
 [data-slot='sidebar-wrapper'] .magi-search-pill:focus-visible {
@@ -874,19 +904,24 @@ body:is([data-theme-preset], [data-theme-radius]) {
 }
 
 [data-slot='sidebar-wrapper'] .magi-filter-pill {
-  height: 28px;
+  min-height: 32px;
   border: 0;
-  border-radius: 9999px;
+  border-radius: var(--radius);
   padding: 0 11px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--ink-muted);
-  box-shadow: inset 0 0 0 var(--hairline) var(--ring-color);
+  color: var(--muted-foreground);
+  box-shadow: var(--control-shadow);
 }
 
 [data-slot='sidebar-wrapper'] .magi-filter-pill:hover {
   color: var(--ink-strong);
   background: var(--bg-subtle);
+}
+
+.console-head-right
+  :is([data-slot='button'], [data-slot='dropdown-menu-trigger']) {
+  min-height: 32px;
 }
 
 /* Portals mount outside the sidebar wrapper. Keep the same menu treatment. */
@@ -934,6 +969,12 @@ body:is([data-theme-preset], [data-theme-radius]) {
   border-radius: min(8px, var(--radius));
   font-size: 14px;
   line-height: 20px;
+}
+
+[data-slot='tabs-list'][data-variant='default']
+  [data-slot='tabs-trigger']:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 [data-slot='sidebar-wrapper']

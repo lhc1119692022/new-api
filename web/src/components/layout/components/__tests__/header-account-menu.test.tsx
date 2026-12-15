@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -163,6 +165,24 @@ test('the avatar trigger keeps long account details in the menu where they can w
   expect(menu.getByText(displayName)).toHaveClass('wrap-anywhere')
   expect(menu.getByText(email)).toHaveClass('wrap-anywhere')
   expect(menu.getByText('L')).toHaveClass('user-portrait')
+})
+
+test('the balance can shrink at desktop widths without pushing the logo into navigation', async () => {
+  const { user, trigger } = await renderHeader(1_234_567_890_123_456)
+  render(
+    <style>
+      {readFileSync(
+        'src/components/layout/components/public-header-responsive.css',
+        'utf8'
+      )}
+    </style>
+  )
+  const value = screen.getByText('Recharge').previousElementSibling
+  expect(value).toHaveStyle({ overflow: 'hidden', textOverflow: 'ellipsis' })
+  const fullAmount = value?.textContent
+  await user.click(trigger)
+  const menu = within(await screen.findByRole('menu', { name: 'Account menu' }))
+  expect(menu.getByText(fullAmount ?? '')).toBeVisible()
 })
 
 test('a single recharge action inside the balance group opens the wallet and removes the redundant menu rows', async () => {

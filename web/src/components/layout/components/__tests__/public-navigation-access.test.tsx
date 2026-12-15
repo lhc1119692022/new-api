@@ -76,6 +76,23 @@ async function renderHeader(
   return router
 }
 
+test('public navigation uses the same compact search and theme controls as console navigation', async () => {
+  await renderHeader({ pricing: true })
+  const header = screen.getByRole('banner')
+  const layout = header.parentElement
+  if (!layout) throw new Error('Expected a header container')
+  render(<style>{readFileSync('src/styles/magirouter.css', 'utf8')}</style>)
+  for (const shell of ['console-shell', 'magi-public']) {
+    layout.className = shell
+    expect(
+      within(header).getByRole('button', { name: 'Search models...' })
+    ).toHaveStyle({ height: '32px' })
+    expect(
+      within(header).getByRole('button', { name: 'Toggle theme' })
+    ).toHaveStyle({ width: '32px', height: '32px' })
+  }
+})
+
 test('disabled header modules stay hidden on desktop and in the mobile menu, including when every module is off', async () => {
   const user = userEvent.setup()
   await renderHeader({

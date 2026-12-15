@@ -6,7 +6,14 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -47,6 +54,8 @@ let client: QueryClient
 afterEach(() => {
   cleanup()
   client.clear()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -71,9 +80,24 @@ it.each([
     search: {},
   },
 ])('$label', async ({ models, heading, search }) => {
+  const router = await renderCatalog(models)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Slide 2' }))
+  expect(screen.getByRole('heading', { name: heading, level: 2 })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '打开 Playground' }))
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe('/playground')
+  )
+  expect(router.state.location.search).toEqual(search)
+})
+
+async function renderCatalog(
+  models: PricingModel[],
+  slides?: { title: string; media_url?: string }[]
+) {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  client.setQueryData(['status'], {})
+  client.setQueryData(['status'], { pricing_banner: slides })
   client.setQueryData(['pricing'], { success: true, data: models, vendors: [] })
   const root = createRootRoute()
   const pricing = createRoute({
@@ -96,12 +120,112 @@ it.each([
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
-  const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: '第 2 条' }))
-  expect(screen.getByRole('heading', { name: heading, level: 2 })).toBeVisible()
-  await user.click(screen.getByRole('button', { name: '打开 Playground' }))
-  await waitFor(() =>
-    expect(router.state.location.pathname).toBe('/playground')
+  return router
+}
+
+function enableAutoplay() {
+  vi.useFakeTimers()
+  const match = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    ...match(query),
+    matches: false,
+  }))
+}
+
+function advanceSlide() {
+  act(() => {
+    vi.advanceTimersByTime(5000)
+  })
+}
+
+it('cycles through the three built-in banners and returns to the featured model', async () => {
+  enableAutoplay()
+  await renderCatalog([runnable])
+  expect(screen.getByRole('heading', { name: /^studio\/film ·/ })).toBeVisible()
+  advanceSlide()
+  expect(screen.getByRole('heading', { name: /· studio\/film$/ })).toBeVisible()
+  advanceSlide()
+  expect(screen.getByRole('button', { name: '查看文档说明' })).toBeVisible()
+  advanceSlide()
+  expect(screen.getByRole('heading', { name: /^studio\/film ·/ })).toBeVisible()
+})
+
+it('pauses custom banners while hovered, keyboard-focused or hidden and resumes on return', async () => {
+  enableAutoplay()
+  await renderCatalog(
+    [],
+    [{ title: 'First' }, { title: 'Second', media_url: '/demo.mp4' }]
   )
-  expect(router.state.location.search).toEqual(search)
+  const title = screen.getByRole('heading', { name: 'First' })
+  fireEvent.pointerEnter(title, { pointerType: 'mouse' })
+  advanceSlide()
+  expect(title).toBeVisible()
+  fireEvent.pointerLeave(title, { pointerType: 'mouse' })
+  advanceSlide()
+  expect(screen.getByRole('heading', { name: 'Second' })).toBeVisible()
+  const selected = screen.getByRole('button', {
+    name: 'Slide 2',
+    pressed: true,
+  })
+  fireEvent.keyDown(document, { key: 'Tab' })
+  act(() => selected.focus())
+  expect(selected).toHaveFocus()
+  advanceSlide()
+  expect(selected).toHaveAttribute('aria-pressed', 'true')
+  act(() => selected.blur())
+  const visibility = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockReturnValue('hidden')
+  fireEvent(document, new Event('visibilitychange'))
+  advanceSlide()
+  expect(selected).toHaveAttribute('aria-pressed', 'true')
+  visibility.mockReturnValue('visible')
+  fireEvent(document, new Event('visibilitychange'))
+  advanceSlide()
+  expect(screen.getByRole('heading', { name: 'First' })).toBeVisible()
+  expect(document.querySelector('video')).toBeNull()
+})
+
+it('resumes rotation after a touchscreen chooses a slide and sends a compatibility mouse event', async () => {
+  enableAutoplay()
+  await renderCatalog([runnable])
+  const second = screen.getByRole('button', { name: 'Slide 2' })
+  fireEvent.pointerEnter(second, { pointerType: 'touch' })
+  fireEvent.pointerLeave(second, { pointerType: 'touch' })
+  fireEvent.mouseEnter(second)
+  fireEvent.click(second)
+  expect(second).toHaveAttribute('aria-pressed', 'true')
+  advanceSlide()
+  expect(
+    screen.getByRole('button', { name: 'Slide 3', pressed: true })
+  ).toBeVisible()
+})
+
+it('keeps a single configured banner static without rotation controls', async () => {
+  enableAutoplay()
+  await renderCatalog([], [{ title: 'Single' }])
+  advanceSlide()
+  expect(screen.getByRole('heading', { name: 'Single' })).toBeVisible()
+  expect(
+    screen.queryByRole('group', { name: 'Model Square Banner' })
+  ).toBeNull()
+})
+
+it('keeps the text and manual controls when a background fails with reduced motion enabled', async () => {
+  vi.useFakeTimers()
+  await renderCatalog(
+    [],
+    [{ title: 'Image', media_url: '/broken.png' }, { title: 'Text' }]
+  )
+  const title = screen.getByRole('heading', { name: 'Image' })
+  const banner = title.closest('.compact-banner')
+  expect(banner).toHaveAttribute('data-media', 'image')
+  const image = banner?.querySelector('img')
+  if (!image) throw new Error('Expected the configured image')
+  fireEvent.error(image)
+  advanceSlide()
+  expect(banner).not.toHaveAttribute('data-media')
+  expect(title).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Slide 2' }))
+  expect(screen.getByRole('heading', { name: 'Text' })).toBeVisible()
 })

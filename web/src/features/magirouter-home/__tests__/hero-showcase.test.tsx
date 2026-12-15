@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import {
   createMemoryHistory,
   createRootRoute,
@@ -83,6 +85,22 @@ test('the home page keeps its centered intro and the original showcase fallback'
     'aria-hidden',
     'true'
   )
+})
+
+test('a long unbroken model identifier wraps inside the showcase and keeps its full destination', async () => {
+  const name = `provider/${'long'.repeat(22)}`
+  await renderHero({ text: { models: [name] } })
+  render(
+    <style>{readFileSync('src/styles/elevenlabs-spec.css', 'utf8')}</style>
+  )
+  const link = await screen.findByRole('link', { name })
+  expect(link).toHaveStyle({ maxWidth: '100%', overflowWrap: 'anywhere' })
+  expect(
+    new URL(
+      link.getAttribute('href') ?? '',
+      window.location.origin
+    ).searchParams.get('model')
+  ).toBe(name)
 })
 
 test('links featured models directly to Playground and appends inline explore-all link', async () => {
@@ -200,13 +218,13 @@ test('auto-rotates across all four showcase tabs at the configured interval and 
   expect(imageTab).toHaveAttribute('aria-selected', 'true')
   expect(document.querySelector('.showcase-tab-progress')).toBeNull()
 
-  fireEvent.mouseEnter(shell)
+  fireEvent.pointerEnter(shell, { pointerType: 'mouse' })
   act(() => {
     vi.advanceTimersByTime(9000)
   })
   expect(imageTab).toHaveAttribute('aria-selected', 'true')
 
-  fireEvent.mouseLeave(shell)
+  fireEvent.pointerLeave(shell, { pointerType: 'mouse' })
   act(() => {
     vi.advanceTimersByTime(3000)
   })

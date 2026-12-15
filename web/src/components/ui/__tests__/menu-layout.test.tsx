@@ -9,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '../popover'
 import {
   Select,
   SelectContent,
@@ -23,6 +24,20 @@ afterEach(() => {
 })
 
 describe('dropdown popup alignment and sizing defaults', () => {
+  test('a floating panel opened near the viewport edge is bounded by the available space', async () => {
+    const user = userEvent.setup()
+    render(
+      <Popover>
+        <PopoverTrigger>Options</PopoverTrigger>
+        <PopoverContent aria-label='Panel'>Details</PopoverContent>
+      </Popover>
+    )
+    await user.click(screen.getByRole('button', { name: 'Options' }))
+    const popup = await screen.findByRole('dialog', { name: 'Panel' })
+    expect(popup).toHaveClass('max-h-(--available-height)', 'overflow-y-auto')
+    expect(popup.className).toContain('max-w-[min(var(--available-width')
+  })
+
   test('SelectContent detaches from the trigger and expands to fit long labels without clipping', async () => {
     const user = userEvent.setup()
     const longLabel = 'GPT UltraFast 「需传参」'
@@ -59,6 +74,7 @@ describe('dropdown popup alignment and sizing defaults', () => {
     expect(itemText).not.toHaveClass('shrink-0')
     expect(itemText).not.toHaveClass('whitespace-nowrap')
     expect(itemText).toHaveClass('min-w-0')
+    expect(itemText).toHaveClass('wrap-anywhere')
   })
 
   test('DropdownMenuContent expands beyond narrow icon triggers instead of locking to anchor width', async () => {

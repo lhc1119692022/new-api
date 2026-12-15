@@ -72,6 +72,22 @@ it('shows the documentation without the public site footer', async () => {
   expect(screen.queryByRole('contentinfo', { hidden: true })).toBeNull()
 })
 
+it('opens all six document export actions from the keyboard and returns focus on Escape', async () => {
+  await showDocs(undefined, async () => [])
+  const user = userEvent.setup()
+  const trigger = await screen.findByRole('button', { name: '复制 Markdown' })
+  trigger.focus()
+  await user.keyboard('{ArrowDown}')
+  expect(await screen.findByRole('menu')).toBeVisible()
+  const actions = screen.getAllByRole('menuitem')
+  expect(actions).toHaveLength(6)
+  await user.keyboard('{End}')
+  expect(actions[5]).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(trigger).toHaveFocus()
+})
+
 it('keeps the requested model link pending, then renders only a catalog-backed article', async () => {
   let resolveCatalog: (models: object[]) => void = () => {
     throw new Error('Uninitialized catalog')

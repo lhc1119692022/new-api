@@ -46,6 +46,19 @@ import { SidebarViewHeader } from './sidebar-view-header'
  */
 export function AppSidebar() {
   const { collapsible, variant } = useLayout()
+  return (
+    <Sidebar
+      id='console-navigation'
+      collapsible={collapsible}
+      variant={variant}
+    >
+      <SidebarNavigation />
+      <SidebarRail />
+    </Sidebar>
+  )
+}
+
+export function SidebarNavigation() {
   const { key, view, navGroups } = useSidebarView()
   const shouldReduce = useReducedMotion()
   const playground = !view
@@ -57,11 +70,7 @@ export function AppSidebar() {
     : undefined
 
   return (
-    <Sidebar
-      id='console-navigation'
-      collapsible={collapsible}
-      variant={variant}
-    >
+    <>
       {view && <SidebarViewHeader view={view} />}
 
       <SidebarContent>
@@ -97,8 +106,6 @@ export function AppSidebar() {
           <SidebarPlaygroundCard title={playground.title} />
         </div>
       )}
-
-      <SidebarRail />
-    </Sidebar>
+    </>
   )
 }
