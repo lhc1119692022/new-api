@@ -1,9 +1,9 @@
 /*
  * MagiRouter ElevenLabs Monochrome Editorial Design System
- * Complete 1:1 implementation from design spec: ElevenLabs设计体系预览.html
+ * Public pages and the workspace share the same page background.
  * Applies to default theme preset; preserves non-default user presets.
  */
-@import '@fontsource-variable/outfit';
+@import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 @import './elevenlabs-spec.css';
 
@@ -37,57 +37,57 @@ body[data-theme-preset='default'],
   --el-red-600: #fa4028;
 
   /* Semantic Tokens - Light */
-  --bg-page: var(--el-eggshell);
-  --bg-cream: var(--el-cream);
-  --bg-elevated: var(--el-paper);
-  --bg-subtle: var(--el-gray-50);
-  --ink-strong: var(--el-gray-800);
+  --bg-page: var(--background);
+  --bg-cream: var(--muted);
+  --bg-elevated: var(--card);
+  --bg-subtle: #fafafa;
+  --ink-strong: var(--foreground);
   --ink-heading: var(--ink-strong);
-  --ink-body: var(--el-gray-700);
+  --ink-body: #333335;
   --ink-muted: var(--muted-foreground);
-  --ink-subtle: var(--el-gray-400);
+  --ink-subtle: var(--muted-foreground);
   --btn-primary-bg: #000000;
   --btn-primary-fg: #ffffff;
   --btn-primary-hover: var(--el-gray-700);
   --btn-white-bg: #ffffff;
   --btn-white-fg: var(--ink-strong);
   --btn-white-hover: var(--el-gray-50);
-  --line-default: var(--el-gray-300);
-  --line-subtle: var(--el-gray-200);
+  --line-default: var(--input);
+  --line-subtle: var(--border);
 
   /* Legacy tokens (map to new system for compatibility) */
   --magi-heading: var(--ink-strong);
   --magi-accent: #fa4028;
   --magi-surface: #f5f3f1;
   --magi-line-strong: #d7d2cc;
-  --background: #fdfcfc;
-  --foreground: #292524;
+  --background: var(--el-eggshell);
+  --foreground: #0f0f10;
   --card: #ffffff;
-  --card-foreground: #1c1917;
+  --card-foreground: var(--foreground);
   --popover: #ffffff;
-  --popover-foreground: #1c1917;
-  --primary: #000000;
+  --popover-foreground: var(--foreground);
+  --primary: #121213;
   --primary-foreground: #ffffff;
-  --secondary: #f5f3f1;
-  --secondary-foreground: #1c1917;
-  --muted: #f5f3f1;
-  --muted-foreground: #66605a;
-  --accent: #f5f3f1;
-  --accent-foreground: #000000;
-  --border: #e6e4e0;
-  --input: #dcd9d3;
-  --ring: #1c1917;
-  --sidebar: #faf8f6;
-  --sidebar-foreground: #292524;
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --muted: #f5f5f5;
+  --muted-foreground: #69696d;
+  --accent: #f1f1f2;
+  --accent-foreground: var(--foreground);
+  --border: rgb(0 0 0 / 8%);
+  --input: rgb(0 0 0 / 12%);
+  --ring: var(--foreground);
+  --sidebar: #fafafa;
+  --sidebar-foreground: var(--foreground);
   --sidebar-primary: #000000;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #efece8;
+  --sidebar-accent: #efefef;
   --sidebar-accent-foreground: #000000;
-  --sidebar-border: #e6e4e0;
-  --sidebar-ring: #1c1917;
-  --table-row: #ffffff;
-  --table-header: #f8f6f4;
-  --table-header-hover: #f2efeb;
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+  --table-row: var(--card);
+  --table-header: var(--bg-subtle);
+  --table-header-hover: var(--muted);
   --mr-code-bg: #ffffff;
   --mr-code-head: #f6f6f7;
   --mr-code-divider: #ececef;
@@ -101,61 +101,75 @@ body[data-theme-preset='default'],
 .dark body[data-theme-preset='default'],
 .dark .magi-public,
 .magi-public .dark {
-  --bg-page: #0c0a09;
-  --bg-cream: #1c1917;
-  --bg-elevated: #292524;
-  --bg-subtle: #151210;
-  --ink-strong: #fdfcfc;
-  --ink-heading: #fdfcfc;
-  --ink-body: #ebe8e4;
-  --ink-muted: #a59f97;
-  --ink-subtle: #777169;
-  --btn-primary-bg: #fdfcfc;
-  --btn-primary-fg: #0c0a09;
-  --btn-primary-hover: #d7d2cc;
-  --btn-white-bg: #292524;
-  --btn-white-fg: #fdfcfc;
-  --btn-white-hover: #3b3633;
-  --line-default: #44403b;
-  --line-subtle: #292524;
+  --bg-subtle: #191919;
+  --ink-body: #dfdfe1;
+  --btn-primary-bg: #f9f9f9;
+  --btn-primary-fg: #141414;
+  --btn-primary-hover: #dedede;
+  --btn-white-bg: #232323;
+  --btn-white-fg: #f9f9f9;
+  --btn-white-hover: #303030;
 
   --magi-heading: #fdfcfc;
   --magi-accent: #fa4028;
   --magi-surface: #1c1917;
   --magi-line-strong: rgba(255, 255, 255, 0.2);
-  --background: #0c0a09;
-  --foreground: #ebe8e4;
-  --card: #171513;
-  --card-foreground: #fdfcfc;
-  --popover: #1c1917;
-  --popover-foreground: #fdfcfc;
-  --primary: #fdfcfc;
-  --primary-foreground: #0c0a09;
-  --secondary: #1c1917;
-  --secondary-foreground: #fdfcfc;
-  --muted: #1c1917;
-  --muted-foreground: #a59f97;
-  --accent: #23201d;
-  --accent-foreground: #fdfcfc;
-  --border: rgba(255, 255, 255, 0.11);
-  --input: rgba(255, 255, 255, 0.16);
-  --ring: #fdfcfc;
-  --sidebar: #110f0e;
-  --sidebar-foreground: #ebe8e4;
-  --sidebar-primary: #fdfcfc;
-  --sidebar-primary-foreground: #0c0a09;
-  --sidebar-accent: #1f1c1a;
-  --sidebar-accent-foreground: #fdfcfc;
-  --sidebar-border: rgba(255, 255, 255, 0.09);
-  --sidebar-ring: #fdfcfc;
-  --table-row: #141210;
-  --table-header: #1c1917;
-  --table-header-hover: #24201d;
+  --background: var(--el-gray-950);
+  --foreground: #f9f9f9;
+  --card: #1c1c1c;
+  --popover: #232323;
+  --primary: #f9f9f9;
+  --primary-foreground: #141414;
+  --muted: #232323;
+  --muted-foreground: #adadb1;
+  --accent: #2e2e30;
+  --border: rgb(255 255 255 / 9%);
+  --input: rgb(255 255 255 / 15%);
+  --sidebar: #191919;
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #282828;
+  --sidebar-accent-foreground: var(--foreground);
+  --table-header: var(--card);
   --mr-code-bg: #141416;
   --mr-code-head: #1d1d20;
   --mr-code-divider: rgba(255, 255, 255, 0.08);
   --mr-code-ink: #f5f2ee;
   --mr-code-muted: #9e9ea8;
+}
+
+html:not(.dark) .magi-public {
+  --muted: var(--el-cream);
+  --primary: #000;
+}
+
+:root,
+body,
+.magi-public {
+  --menu-surface: color-mix(in srgb, var(--popover) 94%, transparent);
+  --menu-shadow:
+    0 0 0 var(--hairline) var(--card-edge), 0 1px 2px rgb(0 0 0 / 0.06),
+    0 4px 8px rgb(0 0 0 / 0.05), 0 12px 24px rgb(0 0 0 / 0.07);
+  --control-shadow: inset 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / 0.035);
+}
+
+.dark body {
+  --menu-shadow:
+    0 0 0 1px var(--border), 0 3px 8px rgb(0 0 0 / 0.24),
+    0 14px 28px rgb(0 0 0 / 0.32);
+}
+
+.user-portrait {
+  background:
+    radial-gradient(
+      ellipse,
+      rgb(43 16 9 / 74%) 12%,
+      rgb(64 24 9 / 54%) 50%,
+      transparent 95%
+    ),
+    url('../assets/magi-portrait.webp') center / cover #6b3528;
+  color: white;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.22);
 }
 
 .magi-public .magi-dark-band {
@@ -501,21 +515,17 @@ body:is([data-theme-preset], [data-theme-radius]) {
  */
 
 [data-slot='sidebar-wrapper'] {
-  /* 64px is the design system's app bar height (.console-sidebar sticks to
-     --sidebar-stick-top: 64px and .models-workspace subtracts it from 100vh). */
-  --app-header-height: 65px;
+  --app-header-height: 53px;
   /* The collapsed rail is 64px in the design, not the stock 44px. */
   --sidebar-width-icon: 4rem;
   --magi-console-line: var(--divider-color);
 }
 
-@media (max-width: 640px) {
-  [data-slot='sidebar-wrapper'] {
-    --app-header-height: 57px;
-  }
+.console-shell .site-header .site-nav {
+  height: calc(var(--app-header-height) - 1px);
 }
 
-/* Header: eggshell, hairline underline, no heavy shadow. */
+/* The app toolbar has compact controls. Public calls to action use pills. */
 [data-slot='sidebar-wrapper'] header.sticky {
   background: color-mix(in srgb, var(--bg-page) 88%, transparent);
   border-bottom: 1px solid var(--magi-console-line);
@@ -523,8 +533,45 @@ body:is([data-theme-preset], [data-theme-radius]) {
   backdrop-filter: saturate(180%) blur(12px);
 }
 
-[data-slot='sidebar-wrapper'] header.sticky .nav-balance-pill {
-  border-radius: 999px;
+.console-shell
+  .site-header
+  :is(.nav-icon-btn, .theme-toggle-btn, .nav-balance-pill, .header-search-btn) {
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--control-shadow);
+  height: 32px;
+  color: var(--foreground);
+}
+
+.console-shell .site-header :is(.nav-icon-btn, .theme-toggle-btn) {
+  width: 32px;
+}
+
+.console-shell .site-header .header-search-btn {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.console-shell .site-header .nav-link-item {
+  font-weight: 400;
+  font-size: 14px;
+  border-radius: var(--radius);
+}
+
+.console-shell .site-header .nav-balance-tag {
+  border-radius: min(6px, var(--radius));
+}
+
+.console-shell
+  .site-header
+  :is(
+    .nav-icon-btn,
+    .theme-toggle-btn,
+    .nav-balance-pill,
+    .header-search-btn
+  ):is(:hover, [aria-expanded='true']) {
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 
 /* Sidebar: paper surface, hairline divider, roomier rows. */
@@ -534,7 +581,7 @@ body:is([data-theme-preset], [data-theme-radius]) {
 }
 
 [data-slot='sidebar-wrapper'] [data-slot='sidebar-inner'] {
-  background: var(--bg-subtle);
+  background: var(--sidebar);
 }
 
 /* Content sits on the page surface, flush against the rail. */
@@ -547,7 +594,7 @@ body:is([data-theme-preset], [data-theme-radius]) {
 }
 
 .console-sidebar-groups {
-  gap: 13px;
+  gap: 20px;
 }
 
 .console-shell [data-collapsible='icon'] .sidebar-playground-text,
@@ -580,9 +627,9 @@ body:is([data-theme-preset], [data-theme-radius]) {
 .console-sidebar-more > summary {
   cursor: pointer;
   border-radius: 10px;
-  padding: 5px 10px;
-  font-size: 13px;
-  color: var(--ink-body);
+  padding: 6px 8px;
+  font-size: 14px;
+  color: var(--muted-foreground);
 }
 
 .console-shell .console-sidebar-more > summary:focus-visible {
@@ -687,31 +734,26 @@ body:is([data-theme-preset], [data-theme-radius]) {
   margin-inline: auto;
 }
 
-[data-slot='sidebar-wrapper'] [data-sidebar='group'] > div:first-child {
-  color: #706a63;
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
+[data-slot='sidebar-wrapper'] [data-sidebar='group-label'] {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: normal;
   text-transform: none;
   height: auto;
-  padding: 0 10px 6px;
-}
-
-.dark
-  [data-slot='sidebar-wrapper']
-  [data-sidebar='group']
-  > [data-sidebar='group-label'] {
-  color: #a59f97;
+  padding: 0 8px 6px;
 }
 
 [data-slot='sidebar-wrapper'] [data-sidebar='menu-button'] {
-  min-height: 34px;
-  border-radius: 10px;
-  padding-inline: 10px;
-  gap: 10px;
-  font-size: 13.5px;
+  min-height: 32px;
+  border-radius: var(--radius);
+  padding-inline: 8px;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 400;
-  color: var(--ink-body);
+  color: var(--muted-foreground);
   transition:
     background-color 0.12s ease,
     color 0.12s ease;
@@ -724,17 +766,9 @@ body:is([data-theme-preset], [data-theme-radius]) {
 
 [data-slot='sidebar-wrapper'] [data-sidebar='menu-button'][data-active],
 [data-slot='sidebar-wrapper'] [data-sidebar='menu-sub-button'][data-active] {
-  background: var(--bg-cream);
-  color: var(--ink-strong);
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
   font-weight: 500;
-}
-
-.dark [data-slot='sidebar-wrapper'] [data-sidebar='menu-button'][data-active],
-.dark
-  [data-slot='sidebar-wrapper']
-  [data-sidebar='menu-sub-button'][data-active] {
-  background: rgba(255, 255, 255, 0.09);
-  color: var(--ink-strong);
 }
 
 [data-slot='sidebar-wrapper'] [data-sidebar='menu-button'] svg {
@@ -802,14 +836,18 @@ body:is([data-theme-preset], [data-theme-radius]) {
   background: var(--bg-cream);
 }
 
-/* Inputs and selects: one consistent 34px control. */
-[data-slot='sidebar-wrapper'] [data-slot='input'],
-[data-slot='sidebar-wrapper'] [data-slot='select-trigger'],
-[data-slot='sidebar-wrapper'] [data-slot='native-select'] {
-  min-height: 34px;
-  border-radius: 9px;
+/* Apply the field surface once, including grouped combobox inputs. */
+[data-slot='sidebar-wrapper']
+  :is(
+    [data-slot='input'],
+    [data-slot='input-group'],
+    [data-slot='select-trigger'],
+    [data-slot='native-select']
+  ) {
+  min-height: 32px;
+  border-radius: var(--radius);
   border-color: var(--line-default);
-  background: var(--bg-elevated);
+  background: var(--card);
 }
 
 [data-slot='sidebar-wrapper'] [data-slot='input']:focus-visible,
@@ -851,24 +889,57 @@ body:is([data-theme-preset], [data-theme-radius]) {
   background: var(--bg-subtle);
 }
 
-/* Primary buttons read as ink pills in the console too. */
-[data-slot='sidebar-wrapper'] [data-slot='button'] {
-  border-radius: 999px;
+/* Portals mount outside the sidebar wrapper. Keep the same menu treatment. */
+:is(
+  [data-slot='dropdown-menu-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='select-content'],
+  [data-slot='combobox-content']
+) {
+  background: var(--menu-surface);
+  color: var(--popover-foreground);
+  border-radius: var(--rounded-card);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--menu-shadow);
 }
 
-[data-slot='sidebar-wrapper'] [data-slot='button']:has(> svg:only-child) {
-  border-radius: 8px;
+:where(
+  [data-slot='dropdown-menu-item'],
+  [data-slot='context-menu-item'],
+  [data-slot='select-item'],
+  [data-slot='combobox-item']
+) {
+  min-height: 32px;
+  border-radius: min(8px, var(--radius));
+  font-size: 14px;
+  line-height: 20px;
+}
+
+:is(
+    [data-slot='dropdown-menu-item'],
+    [data-slot='context-menu-item'],
+    [data-slot='select-item'],
+    [data-slot='combobox-item']
+  ):is(:hover, [data-highlighted]):not(
+    [data-disabled],
+    [data-variant='destructive'],
+    .account-recharge-action
+  ) {
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 
 /* Tabs and segmented controls. */
 [data-slot='sidebar-wrapper'] [data-slot='tabs-trigger'] {
-  border-radius: 8px;
-  font-size: 12.5px;
+  border-radius: min(8px, var(--radius));
+  font-size: 14px;
+  line-height: 20px;
 }
 
-[data-slot='sidebar-wrapper'] [data-slot='tabs-list'] {
-  background: var(--bg-subtle);
-  border-radius: 10px;
+[data-slot='sidebar-wrapper']
+  [data-slot='tabs-list']:not([data-variant='line']) {
+  background: var(--muted);
+  border-radius: var(--radius);
   padding: 3px;
 }
 

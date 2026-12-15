@@ -56,6 +56,7 @@ it('only offers real, site-allowed sidebar entries to the current role and prese
       screen.getByRole('switch', { name: 'Models & operations' })
     ).not.toBeChecked()
   )
+  expect(screen.getByText('/dashboard/overview')).toHaveClass('wrap-anywhere')
   expect(
     within(screen.getByRole('group', { name: 'Configuration' })).getByRole(
       'switch',

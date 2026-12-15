@@ -1,53 +1,48 @@
 .header-account-popover.nav-account-menu {
   width: 272px;
   max-width: min(var(--available-width), calc(100vw - 16px));
-  padding: 6px;
-  border-radius: 16px;
-  background: var(--bg-elevated);
-  box-shadow:
-    inset 0 0 0 var(--hairline) var(--ring-strong),
-    0 18px 44px rgb(0 0 0 / 0.12),
-    0 2px 8px rgb(0 0 0 / 0.05);
-}
-
-html[data-theme='dark'] .header-account-popover.nav-account-menu {
-  background: #181614;
-  box-shadow:
-    inset 0 0 0 var(--hairline) rgb(255 255 255 / 0.12),
-    0 20px 48px rgb(0 0 0 / 0.45);
+  padding: 4px;
+  border-radius: var(--rounded-card-sm);
 }
 
 .header-account-popover .account-balance-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 12px;
   min-height: 72px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 var(--hairline) var(--ring-color);
+  padding: 10px 12px;
+  border-radius: min(8px, var(--radius));
+  background: var(--card);
+  box-shadow: var(--card-paper-shadow);
 }
 
 .header-account-popover .account-balance-details {
   display: grid;
   gap: 4px;
-  color: var(--ink-body);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted-foreground);
 }
 
 .header-account-popover .account-balance-details strong {
   font-size: 22px;
+  font-weight: var(--font-medium-ui);
+  color: var(--card-foreground);
   line-height: 1.15;
   overflow-wrap: anywhere;
 }
 
 .header-account-popover .account-recharge-action {
   display: inline-flex;
+  align-items: center;
   justify-content: center;
   min-height: 32px;
   padding: 4px 12px;
-  border-radius: 999px;
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-fg);
-  font-size: 12px;
+  border-radius: min(8px, var(--radius));
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 13px;
   line-height: 1.25;
   font-weight: 500;
   cursor: pointer;
@@ -55,16 +50,7 @@ html[data-theme='dark'] .header-account-popover.nav-account-menu {
 
 .header-account-popover
   .account-recharge-action:is(:hover, [data-highlighted]) {
-  background: color-mix(
-    in srgb,
-    var(--btn-primary-bg) 85%,
-    var(--btn-primary-fg)
-  );
-}
-
-.header-account-popover .nav-menu-item[data-highlighted]:not(.is-danger) {
-  background: var(--bg-cream);
-  color: var(--ink-strong);
+  background: color-mix(in srgb, var(--primary) 85%, var(--primary-foreground));
 }
 
 .header-account-popover [role='menuitem']:focus-visible {
@@ -74,6 +60,38 @@ html[data-theme='dark'] .header-account-popover.nav-account-menu {
 
 .header-account-popover .account-recharge-action:focus-visible {
   outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  #site-header .nav-popover-anchor:has(.nav-notify-popover) {
+    position: static;
+  }
+
+  #site-header .nav-notify-popover {
+    top: 100%;
+    right: 14px;
+    display: flex;
+    max-height: calc(100dvh - 140px);
+    flex-direction: column;
+  }
+
+  #site-header .nav-right {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  #site-header .nav-right > :not(.nav-balance-pill) {
+    flex-shrink: 0;
+  }
+
+  #site-header .nav-balance-pill {
+    min-width: 0;
+  }
+
+  #site-header .nav-balance-val {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 @media (max-width: 480px) {

@@ -43,8 +43,8 @@ type ProfitRouteCost struct {
 	ProfitChannelCostConfig
 }
 
-// Published upstream base prices, before the channel's group multiplier.
-// Model ratios use New API units ($2 per million input tokens at 1x).
+// Fixed prices are USD per unit. Token schedules use New API units
+// ($2 per million input tokens at 1x) before the channel's group multiplier.
 type UpstreamModelPrice struct {
 	UpstreamModel      string              `json:"upstream_model"`
 	PricingMode        string              `json:"pricing_mode"`

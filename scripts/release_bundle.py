@@ -41,7 +41,7 @@ def allowed(name):
         return parts[-1] in PUBLIC
     if parts[:2] != ('web', 'src'):
         return False
-    return (path.suffix in {'.ts', '.tsx', '.css'} or name in {'web/src/assets/brand-icons/sglang.svg', 'web/src/assets/custom/wan.png'}
+    return (path.suffix in {'.ts', '.tsx', '.css'} or name in {'web/src/assets/brand-icons/sglang.svg', 'web/src/assets/custom/wan.png', 'web/src/assets/magi-portrait.webp'}
             or re.fullmatch(r'web/src/i18n/locales/(?:en|zh)\.json', name) is not None)
 
 

@@ -1,8 +1,5 @@
-/* Pruned: rules no component references were removed so this file only holds
-   styling the application actually uses. The complete original spec, including
-   the parts not wired up yet, lives in docs/ElevenLabs设计体系预览.html. */
-/* Extracted 1:1 from docs/ElevenLabs设计体系预览.html — MagiRouter ElevenLabs Monochrome Editorial System */
-/* Pure ElevenLabs Systematic Design Tokens */
+/* MagiRouter's public and workspace components. The current visual guide
+   lives in .agents/skills/magirouter-ui. */
 :root {
   color-scheme: light;
   --el-eggshell: #fdfcfc;
@@ -41,13 +38,13 @@
 
   --hairline: 0.5px;
   --card-edge: rgb(0 0 0 / 0.075);
-  --card-paper-edge: rgb(0 0 0 / 0.125);
+  --card-paper-edge: rgb(0 0 0 / 0.09);
   --ring-color: rgba(0, 0, 0, 0.085);
   --ring-strong: rgba(0, 0, 0, 0.16);
   --divider-color: rgba(0, 0, 0, 0.065);
   --nav-glass: rgba(253, 252, 252, 0.88);
 
-  --shadow-sm: 0 1px 1px rgb(0 0 0 / 0.04), 0 2px 4px rgb(0 0 0 / 0.04);
+  --shadow-sm: 0 1px 1px rgb(0 0 0 / 0.035), 0 3px 4px -2px rgb(0 0 0 / 0.05);
   --shadow-md: 0 2px 4px rgb(0 0 0 / 0.04), 0 6px 16px rgb(0 0 0 / 0.04);
   --shadow-lg:
     0 3px 6px -1.5px rgb(0 0 0 / 0.04), 0 12px 12px -6px rgb(0 0 0 / 0.04),
@@ -109,12 +106,12 @@ html[data-theme='dark'] {
 
   --ring-color: rgba(255, 255, 255, 0.11);
   --card-edge: rgb(255 255 255 / 0.11);
-  --card-paper-edge: rgb(255 255 255 / 0.14);
+  --card-paper-edge: rgb(255 255 255 / 0.1);
   --ring-strong: rgba(255, 255, 255, 0.2);
   --divider-color: rgba(255, 255, 255, 0.085);
   --nav-glass: rgba(12, 10, 9, 0.86);
 
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.28), 0 2px 6px rgb(0 0 0 / 0.22);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 0.16);
   --shadow-md: 0 4px 12px rgb(0 0 0 / 0.32), 0 10px 24px rgb(0 0 0 / 0.28);
   --shadow-lg: 0 8px 24px rgb(0 0 0 / 0.4), 0 24px 48px rgb(0 0 0 / 0.38);
 }
@@ -299,14 +296,39 @@ html[data-theme='dark'] .el-banner-close:hover {
 body:not([data-current-page='home']) .site-header {
   border-bottom-color: var(--divider-color);
 }
-/* The console draws the divider outside the 64px row, so the inset never
-   overflows the viewport by a hairline. */
+/* The console toolbar and its sticky offset share one height. */
 body[data-current-page='console'] .site-header {
-  --nav-glass: rgba(253, 252, 252, 0.88);
+  --nav-glass: color-mix(in srgb, var(--background) 92%, transparent);
 }
-
-.dark body[data-current-page='console'] .site-header {
-  --nav-glass: rgba(12, 10, 9, 0.86);
+.console-shell .el-banner {
+  min-height: 40px;
+  padding-block: 6px;
+  background: radial-gradient(
+    ellipse 45% 350% at 50% 10%,
+    color-mix(in srgb, var(--mr-orange) 9%, var(--bg-subtle)),
+    var(--bg-subtle)
+  );
+  color: var(--ink-strong);
+}
+.console-shell .el-banner-ear-left,
+.console-shell .el-banner-ear-right {
+  display: none;
+}
+.console-shell .el-banner-cta {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-radius: 8px;
+  padding-inline: 10px;
+}
+.console-shell .el-banner-cta:hover {
+  background: color-mix(in srgb, var(--primary) 86%, var(--background));
+}
+.magi-public .el-banner {
+  background: var(--bg-cream);
+}
+.magi-public .el-banner-ear-left,
+.magi-public .el-banner-ear-right {
+  color: var(--bg-cream);
 }
 body:not([data-current-page='home']) .site-header .el-container,
 body:not([data-current-page='home']) section[data-page] > .el-container {
@@ -359,6 +381,7 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   gap: 8px;
   height: 36px;
   width: 204px;
+  min-width: 0;
   padding: 0 12px;
   border-radius: 9999px;
   background: var(--bg-cream);
@@ -454,12 +477,11 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   left: 0;
   width: max-content;
   min-width: 208px;
-  padding: 8px;
-  border-radius: var(--rounded-card-sm);
-  background: var(--bg-elevated);
-  box-shadow:
-    inset 0 0 0 var(--hairline) var(--ring-strong),
-    var(--shadow-lg);
+  padding: 6px;
+  border-radius: var(--rounded-card);
+  background: var(--menu-surface);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--menu-shadow);
   z-index: 80;
 }
 .nav-dropdown-panel[hidden] {
@@ -511,40 +533,23 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   flex-shrink: 0;
 }
 .nav-user-pill {
-  height: 34px;
-  padding: 0 12px 0 6px;
-  border-radius: 9999px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--bg-cream);
-  color: var(--ink-strong);
-  font-size: 13px;
-  font-weight: 500;
-  box-shadow: inset 0 0 0 var(--hairline) var(--ring-color);
-  transition:
-    background-color 150ms var(--ease-default),
-    box-shadow 150ms var(--ease-default);
-}
-.nav-user-pill:hover {
-  background: var(--bg-elevated);
-  box-shadow: inset 0 0 0 var(--hairline) var(--ring-strong);
-}
-.nav-user-avatar {
-  width: 22px;
-  height: 22px;
-  border-radius: 9999px;
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-fg);
-  font-size: 11px;
-  font-weight: var(--font-title-ui);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
-  overflow: hidden;
-  background-size: cover;
-  background-position: center;
+  background: var(--card);
+  box-shadow: inset 0 0 0 2px var(--border);
+  transition: box-shadow 150ms var(--ease-default);
+}
+.nav-user-pill:hover,
+.nav-user-pill[aria-expanded='true'] {
+  box-shadow: inset 0 0 0 2px var(--muted-foreground);
+}
+.site-header :is(button, a):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 /* Theme switch pill */
@@ -581,7 +586,7 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
     var(--shadow-xs);
 }
 
-@media (max-width: 1020px) {
+@media (max-width: 1279px) {
   .header-search-btn {
     width: 36px;
     flex-shrink: 0;
@@ -592,6 +597,11 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   .header-search-kbd {
     display: none;
   }
+  .nav-link-item {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 1023px) {
   .nav-center {
     display: none;
   }
@@ -642,21 +652,6 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
     height: 20px;
     padding: 0 5px;
     font-size: 10.5px;
-  }
-  .nav-user-pill {
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    justify-content: center;
-    gap: 0;
-  }
-  #nav-user-label,
-  .nav-user-chevron {
-    display: none;
-  }
-  .nav-user-avatar {
-    width: 24px;
-    height: 24px;
   }
   .nav-right .el-btn-md {
     height: 30px;
@@ -4650,9 +4645,7 @@ html[data-theme='dark'] .auth-backdrop {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding-bottom: 18px;
-  margin-bottom: 20px;
-  border-bottom: var(--hairline) solid var(--divider-color);
+  margin-bottom: 24px;
 }
 .console-head-left {
   display: flex;
@@ -4663,10 +4656,10 @@ html[data-theme='dark'] .auth-backdrop {
 }
 .console-h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 400;
-  line-height: 1.2;
-  letter-spacing: -0.025em;
+  line-height: 36px;
+  letter-spacing: -0.0075em;
   color: var(--ink-strong);
 }
 .console-head-meta {
@@ -5470,32 +5463,16 @@ html[data-theme='dark'] .kf-group-add-select .el-select-trigger {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
 }
-.nav-user-chevron {
-  color: var(--ink-muted);
-  transition: transform 160ms var(--ease-default);
-  flex-shrink: 0;
-}
-.nav-user-pill[aria-expanded='true'] .nav-user-chevron {
-  transform: rotate(180deg);
-}
 .nav-popover-panel {
   position: absolute;
   top: calc(100% + 10px);
   right: 0;
   z-index: 160;
-  border-radius: 16px;
-  background: var(--bg-elevated);
-  box-shadow:
-    inset 0 0 0 var(--hairline) var(--ring-strong),
-    0 18px 44px rgba(0, 0, 0, 0.12),
-    0 2px 8px rgba(0, 0, 0, 0.05);
+  border-radius: var(--rounded-card);
+  background: var(--menu-surface);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--menu-shadow);
   overflow: hidden;
-}
-html[data-theme='dark'] .nav-popover-panel {
-  background: #181614;
-  box-shadow:
-    inset 0 0 0 var(--hairline) rgba(255, 255, 255, 0.12),
-    0 20px 48px rgba(0, 0, 0, 0.45);
 }
 .nav-notify-popover {
   width: 404px;
@@ -5638,40 +5615,22 @@ html[data-theme='dark'] .nav-notice-item:hover {
 html[data-theme='dark'] .nav-notify-foot {
   background: #141210;
 }
-.nav-account-menu {
-  width: 236px;
-  padding: 6px;
-}
 .nav-account-header {
-  padding: 10px 10px 11px;
-  border-bottom: var(--hairline) solid var(--divider-color);
-  margin-bottom: 5px;
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
 }
 .nav-account-name {
-  font-size: 13.5px;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 500;
   color: var(--ink-strong);
 }
 .nav-account-email {
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--ink-muted);
   margin-top: 2px;
-}
-.nav-account-bal {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  padding: 6px 9px;
-  border-radius: 9px;
-  background: var(--bg-cream);
-  color: var(--ink-muted);
-}
-.nav-account-bal strong {
-  font-family: var(--font-mono);
-  font-weight: 500;
-  color: var(--ink-strong);
 }
 .nav-menu-item {
   width: 100%;
@@ -5679,11 +5638,12 @@ html[data-theme='dark'] .nav-notify-foot {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-body);
+  padding: 6px 12px;
+  border-radius: min(8px, var(--radius));
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--popover-foreground);
   text-align: left;
   transition:
     background-color 140ms var(--ease-default),
@@ -5713,20 +5673,13 @@ html[data-theme='dark'] .nav-notify-foot {
   margin: 5px 4px;
 }
 .nav-menu-item.is-danger {
-  color: #dc2626;
+  color: var(--destructive);
 }
 .nav-menu-item.is-danger svg {
-  color: #dc2626;
+  color: currentColor;
 }
-.nav-menu-item.is-danger:hover {
-  background: color-mix(in srgb, #ef4444 10%, var(--bg-elevated));
-  color: #b91c1c;
-}
-html[data-theme='dark'] .nav-menu-item.is-danger {
-  color: #fca5a5;
-}
-html[data-theme='dark'] .nav-menu-item.is-danger svg {
-  color: #fca5a5;
+.nav-menu-item.is-danger:is(:hover, [data-highlighted]) {
+  background: color-mix(in srgb, var(--destructive) 10%, var(--popover));
 }
 
 /* ── 14. ElevenLabs Custom Dropdown (.el-select) ── */
@@ -6175,13 +6128,9 @@ html[data-theme='dark'] .auth-editorial-note.is-warn svg {
   box-shadow: inset 0 0 0 var(--hairline) var(--ring-color);
 }
 /* ── 18. Console Sub-Pages & Billing (aligned with design spec) ── */
-.console-head-meta {
-  font-size: 12px;
-  color: var(--ink-muted);
-}
 .console-sub-grid-2 {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 @media (min-width: 1024px) {
@@ -6228,6 +6177,7 @@ html[data-theme='dark'] .auth-editorial-note.is-warn svg {
   line-height: 1.5;
 }
 .billing-balance-hero {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -6248,7 +6198,13 @@ html[data-theme='dark'] .auth-editorial-note.is-warn svg {
 }
 .billing-balance-big {
   font-family: var(--font-mono);
-  font-size: clamp(34px, 4vw, 46px);
+  /* Reserve 0.625em per monospace character for long balances. */
+  font-size: clamp(
+    18px,
+    160cqi / var(--balance-length),
+    clamp(34px, 4vw, 46px)
+  );
+  overflow-wrap: anywhere;
   font-weight: 400;
   line-height: 1.05;
   letter-spacing: -0.03em;
@@ -6408,8 +6364,8 @@ html[data-theme='dark'] .billing-invoice-banner svg {
   flex-wrap: wrap;
 }
 .billing-input-box {
-  flex: 1;
-  min-width: 180px;
+  flex: 1 1 180px;
+  min-width: 0;
   display: flex;
   align-items: center;
   height: 40px;
@@ -8258,7 +8214,7 @@ html[data-theme='dark'] .docs-ref-pre .tok-com {
   border-radius: 9999px;
   font-size: 11px;
   font-weight: 500;
-  color: #71717a;
+  color: var(--ink-muted);
   transition:
     background-color 120ms,
     color 120ms;

@@ -141,7 +141,7 @@ export function NotificationTab({
       {(quotaRemindEnabled || isAdmin) && (
         <>
           {/* Notification Type */}
-          <div className='space-y-2.5'>
+          <div className='@container/notify space-y-2.5'>
             <Label>{t('Notification Method')}</Label>
             <ToggleGroup
               value={[notifyType]}
@@ -155,7 +155,7 @@ export function NotificationTab({
               variant='outline'
               size='lg'
               spacing={2}
-              className='grid w-full grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3'
+              className='grid w-full grid-cols-2 gap-2 @min-[23rem]/notify:grid-cols-4'
             >
               {NOTIFICATION_METHODS.map((method) => {
                 const Icon = NOTIFICATION_ICONS[method.value]
@@ -163,10 +163,10 @@ export function NotificationTab({
                   <ToggleGroupItem
                     key={method.value}
                     value={method.value}
-                    className='h-auto min-h-14 w-full flex-col gap-1.5 px-3 py-3 sm:min-h-16'
+                    className='h-auto min-h-14 w-full min-w-0 flex-col gap-1.5 px-1 py-2'
                   >
-                    <Icon className='h-4 w-4 sm:h-5 sm:w-5' />
-                    <span className='max-w-full truncate text-xs font-medium sm:text-sm'>
+                    <Icon className='size-4' />
+                    <span className='max-w-full text-[13px] font-normal wrap-anywhere whitespace-normal'>
                       {t(method.label)}
                     </span>
                   </ToggleGroupItem>

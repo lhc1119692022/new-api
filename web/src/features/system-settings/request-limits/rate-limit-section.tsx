@@ -244,8 +244,8 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             control={form.control}
             name='ModelRequestRateLimitGroup'
             render={({ field }) => (
-              <FormItem>
-                <div className='flex items-center justify-between'>
+              <FormItem className='grid-cols-1'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
                   <FormLabel>{t('Group-based rate limits')}</FormLabel>
                   <Button
                     type='button'

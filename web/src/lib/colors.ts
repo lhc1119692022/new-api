@@ -173,7 +173,7 @@ const TAG_COLORS = [
   'blue',
   'cyan',
   'green',
-  'grey',
+  'light-green',
   'indigo',
   'light-blue',
   'lime',

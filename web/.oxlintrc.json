@@ -198,6 +198,27 @@
   },
   "overrides": [
     {
+      "files": [
+        "src/features/**/*.tsx",
+        "src/routes/**/*.tsx",
+        "src/components/layout/**/*.tsx"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^@base-ui/react(/(alert-dialog|avatar|button|combobox|context-menu|dialog|input|menu|popover|select|tabs|tooltip))?$",
+                "allowTypeImports": true,
+                "message": "Use the styled MagiRouter component from @/components or @/components/ui. Use @/components/user-avatar for accounts."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/routes/**/*.{ts,tsx}"],
       "rules": {
         "react/only-export-components": "off"

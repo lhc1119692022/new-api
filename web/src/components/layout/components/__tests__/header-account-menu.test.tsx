@@ -18,6 +18,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
@@ -45,6 +46,7 @@ const originalUser = useAuthStore.getState().auth.user
 const originalCurrency = useSystemConfigStore.getState().config.currency
 
 afterEach(() => {
+  vi.restoreAllMocks()
   act(() => {
     useAuthStore.getState().auth.setUser(originalUser)
     useSystemConfigStore.getState().setConfig({ currency: originalCurrency })
@@ -62,11 +64,7 @@ async function renderHeader(quota?: number, role = 1) {
   const root = createRootRoute({
     component: () => (
       <>
-        <PublicHeader
-          showBanner={false}
-          showNotifications={false}
-          onOpenCommands={onCommands}
-        />
+        <PublicHeader showNotifications={false} onOpenCommands={onCommands} />
         <Outlet />
       </>
     ),
@@ -96,6 +94,76 @@ async function renderHeader(quota?: number, role = 1) {
   const trigger = await screen.findByTitle('Account menu')
   return { trigger, router, onCommands, user: userEvent.setup() }
 }
+
+test('closing quick model search returns keyboard focus to its opener', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+  const { user } = await renderHeader()
+  const search = screen.getByRole('button', { name: 'Search models...' })
+  search.focus()
+  await user.keyboard('{Enter}')
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Quick Model Search',
+  })
+  await waitFor(() => expect(within(dialog).getByRole('textbox')).toHaveFocus())
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(search).toHaveFocus())
+})
+
+test('the home page keeps its announcement area when the feed is empty', async () => {
+  await renderHeader()
+  const banner = screen.getByRole('region', { name: 'System Announcement' })
+  expect(
+    within(banner).getByText('No announcements at this time')
+  ).toBeVisible()
+})
+
+test('the empty announcement follows the header setting across routes', async () => {
+  const { router } = await renderHeader()
+  await act(() => router.navigate({ to: '/wallet' }))
+  expect(screen.getByText('Wallet destination')).toBeVisible()
+  expect(
+    screen.getByRole('region', { name: 'System Announcement' })
+  ).toBeVisible()
+})
+
+test('desktop and mobile navigation show the same themed initials without requesting a sample portrait', async () => {
+  const { trigger, user } = await renderHeader()
+  act(() =>
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      role: 1,
+      username: 'menu-fixture',
+      display_name: '林  Qing',
+    })
+  )
+  expect(within(trigger).getByText('林Q')).toHaveClass('user-portrait')
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  const drawer = within(await screen.findByRole('dialog'))
+  expect(drawer.getByText('林Q')).toHaveClass('user-portrait')
+  expect(drawer.queryByRole('img', { name: /林/ })).toBeNull()
+})
+
+test('the avatar trigger keeps long account details in the menu where they can wrap', async () => {
+  const { trigger, user } = await renderHeader()
+  const displayName = 'LongDisplayNameWithoutSpaces'.repeat(3)
+  const email = `${'longaddress'.repeat(4)}@example.com`
+  act(() =>
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      role: 1,
+      username: 'menu-fixture',
+      display_name: displayName,
+      email,
+    })
+  )
+  expect(within(trigger).queryByText(displayName)).toBeNull()
+  expect(trigger).toHaveAccessibleName('Account menu')
+  await user.click(trigger)
+  const menu = within(await screen.findByRole('menu', { name: 'Account menu' }))
+  expect(menu.getByText(displayName)).toHaveClass('wrap-anywhere')
+  expect(menu.getByText(email)).toHaveClass('wrap-anywhere')
+  expect(menu.getByText('L')).toHaveClass('user-portrait')
+})
 
 test('a single recharge action inside the balance group opens the wallet and removes the redundant menu rows', async () => {
   const { trigger, router, onCommands, user } = await renderHeader(1_000_000)

@@ -749,7 +749,7 @@ export function RechargeFormCard({
           >
             {t('Have a Code?')}
           </Label>
-          <div className='flex items-center gap-2'>
+          <div className='flex flex-wrap items-center gap-2'>
             <div className='billing-input-box'>
               <input
                 id='redemption-code'

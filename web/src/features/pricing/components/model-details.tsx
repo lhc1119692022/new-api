@@ -1081,7 +1081,7 @@ function GroupPerfStrip(props: {
   return (
     <div className='border-border/45 mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t pt-2.5 text-[11px] sm:grid-cols-[minmax(158px,1.55fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]'>
       <div className='col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-1'>
-        <span className='text-muted-foreground/80 truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-[10px]'>
           {t('Availability')}
         </span>
         <div className='flex items-center gap-2'>
@@ -1123,7 +1123,7 @@ function GroupPerfStrip(props: {
       </div>
 
       <div className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground/80 truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-[10px]'>
           {t('Latency')}
         </span>
         <span className='text-foreground truncate font-mono text-xs font-medium tabular-nums'>
@@ -1137,7 +1137,7 @@ function GroupPerfStrip(props: {
       </div>
 
       <div className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground/80 truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-[10px]'>
           {t('Throughput')}
         </span>
         <span
@@ -1153,7 +1153,7 @@ function GroupPerfStrip(props: {
       </div>
 
       <div className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground/80 truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-[10px]'>
           {t('Cache hit rate')}
         </span>
         <span className='text-foreground truncate font-mono text-xs font-medium tabular-nums'>

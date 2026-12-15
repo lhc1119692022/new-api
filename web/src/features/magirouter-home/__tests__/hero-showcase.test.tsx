@@ -65,6 +65,26 @@ async function renderHero(showcaseConfig?: HomeShowcaseConfig) {
   return render(<RouterProvider router={router} />)
 }
 
+test('the home page keeps its centered intro and the original showcase fallback', async () => {
+  await renderHero()
+  const heading = await screen.findByRole('heading', { level: 1 })
+  const intro = heading.closest('.hero-header-center')
+  expect(intro).toContainElement(
+    screen.getByRole('link', { name: '进入控制台' })
+  )
+  expect(intro).toContainElement(
+    screen.getByRole('button', { name: /复制 Base URL/ })
+  )
+  const panel = screen.getByRole('tabpanel')
+  expect(intro).not.toContainElement(panel)
+  expect(panel.querySelector('.showcase-ambient')).toBeVisible()
+  expect(panel.querySelector('.showcase-grain')).toBeInTheDocument()
+  expect(panel.querySelector('.showcase-media-layer')).toHaveAttribute(
+    'aria-hidden',
+    'true'
+  )
+})
+
 test('links featured models directly to Playground and appends inline explore-all link', async () => {
   await renderHero({
     text: {

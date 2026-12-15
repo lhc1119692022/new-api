@@ -6,7 +6,7 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -24,6 +24,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
   const pricing = usePricingData(props.open)
 
   const filteredModels = useMemo(() => {
@@ -119,6 +120,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
     <Dialog
       open={props.open}
       onOpenChange={handleOpenChange}
+      initialFocus={searchRef}
       title={t('Quick Model Search')}
       description={t(
         'Jump straight to any live model pricing card, developer docs, or Playground.'
@@ -134,7 +136,7 @@ export function QuickModelSearchDialog(props: QuickModelSearchDialogProps) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t('Search model name, provider, or tag...')}
-            autoFocus
+            ref={searchRef}
             className='text-foreground placeholder:text-muted-foreground w-full bg-transparent text-sm outline-none'
           />
           {query && (

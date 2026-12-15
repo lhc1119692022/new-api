@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { formatEditableDecimal } from '@/features/profit-analytics/lib/cost-calc'
 import type { ProfitChannelCostConfig } from '@/features/profit-analytics/types'
 import { cn } from '@/lib/utils'
@@ -17,6 +19,7 @@ import {
 interface RuleProps {
   scope: string
   source?: string
+  selectRef?: (control: HTMLSelectElement | null) => void
   isChannel?: boolean
   channelRatio?: number
   rule?: ProfitChannelCostConfig
@@ -29,8 +32,25 @@ export function ChannelCostRule(props: RuleProps) {
   const mode = costMode(props.rule)
   const invalid = props.showErrors && !validChannelCostRule(props.rule)
   const rule = props.rule ?? { monthly_fixed_cost: 0, note: '' }
+  const options: { value: CostMode; label: string }[] = [
+    { value: 'auto', label: props.isChannel ? t('Auto') : t('Inherit') },
+    { value: 'ratio', label: t('By ratio') },
+    { value: 'per_request', label: t('Per request') },
+    { value: 'per_output', label: t('Per output') },
+    { value: 'per_second', label: t('Per second') },
+    { value: 'exchange_rate', label: t('Exchange rate') },
+    { value: 'free', label: t('No upstream cost') },
+    { value: 'at_cost', label: t('At cost') },
+  ]
+  if (mode === 'unit_price') {
+    options.push({ value: 'unit_price', label: t('Unit price ratio') })
+  }
+  if (mode === 'percent') {
+    options.push({ value: 'percent', label: t('Cost %') })
+  }
 
   function selectMode(next: CostMode) {
+    if (next === mode) return
     if (next === 'auto') {
       props.onChange(undefined)
       return
@@ -122,7 +142,13 @@ export function ChannelCostRule(props: RuleProps) {
         invalid && 'border-destructive border-l-2 pl-2'
       )}
     >
-      <div className='flex flex-wrap items-center justify-between gap-2'>
+      <div
+        className={
+          props.isChannel
+            ? 'grid min-w-0 gap-2'
+            : 'flex flex-wrap items-center justify-between gap-2'
+        }
+      >
         <div className='min-w-0 flex-1 text-sm font-medium wrap-anywhere'>
           {props.scope}
           {props.source && (
@@ -131,48 +157,46 @@ export function ChannelCostRule(props: RuleProps) {
             </p>
           )}
         </div>
-        <NativeSelect
-          aria-label={
-            props.isChannel
-              ? t('Channel cost mode')
-              : t('{{model}} cost mode', { model: props.scope })
-          }
-          value={mode}
-          onChange={(event) => selectMode(event.target.value as CostMode)}
-        >
-          <NativeSelectOption value='auto'>
-            {props.isChannel ? t('Auto') : t('Inherit')}
-          </NativeSelectOption>
-          <NativeSelectOption value='ratio'>{t('By ratio')}</NativeSelectOption>
-          <NativeSelectOption value='per_request'>
-            {t('Per request')}
-          </NativeSelectOption>
-          <NativeSelectOption value='per_output'>
-            {t('Per output')}
-          </NativeSelectOption>
-          <NativeSelectOption value='per_second'>
-            {t('Per second')}
-          </NativeSelectOption>
-          <NativeSelectOption value='exchange_rate'>
-            {t('Exchange rate')}
-          </NativeSelectOption>
-          <NativeSelectOption value='free'>
-            {t('No upstream cost')}
-          </NativeSelectOption>
-          <NativeSelectOption value='at_cost'>
-            {t('At cost')}
-          </NativeSelectOption>
-          {mode === 'unit_price' && (
-            <NativeSelectOption value='unit_price'>
-              {t('Unit price ratio')}
-            </NativeSelectOption>
-          )}
-          {mode === 'percent' && (
-            <NativeSelectOption value='percent'>
-              {t('Cost %')}
-            </NativeSelectOption>
-          )}
-        </NativeSelect>
+        {props.isChannel ? (
+          <RadioGroup
+            aria-label={props.scope}
+            className='flex min-w-0 flex-wrap gap-1.5'
+            value={mode}
+            onValueChange={selectMode}
+          >
+            {options.map(({ value, label }) => (
+              <RadioGroupItem
+                key={value}
+                value={value}
+                nativeButton
+                className='aspect-auto size-auto min-h-8 max-w-full cursor-pointer rounded-full px-3 py-1 text-center wrap-anywhere whitespace-normal after:hidden sm:px-2'
+                render={(radioProps) => (
+                  <Button
+                    {...radioProps}
+                    type='button'
+                    size='sm'
+                    variant={value === mode ? 'default' : 'outline'}
+                  >
+                    {label}
+                  </Button>
+                )}
+              />
+            ))}
+          </RadioGroup>
+        ) : (
+          <NativeSelect
+            ref={props.selectRef}
+            aria-label={t('{{model}} cost mode', { model: props.scope })}
+            value={mode}
+            onChange={(event) => selectMode(event.target.value as CostMode)}
+          >
+            {options.map(({ value, label }) => (
+              <NativeSelectOption key={value} value={value}>
+                {label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        )}
       </div>
       {inputs && (
         <div className='grid min-w-0 grid-cols-2 items-end gap-2'>{inputs}</div>

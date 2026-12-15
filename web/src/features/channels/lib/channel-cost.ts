@@ -30,10 +30,43 @@ export function ruleForRoute(
   )
 }
 
+export function automaticPriceModels(
+  models: string[],
+  groups: string[],
+  draft?: ChannelProfitCost,
+  saved?: ChannelProfitCost
+) {
+  const settings = draft ?? saved
+  if (costMode(settings?.default_rule) !== 'auto') return []
+  const overrides = settings?.overrides ?? []
+  const shared = saved?.shared_rules ?? []
+  return models.filter((model) =>
+    groups.some(
+      (group) =>
+        !ruleForRoute(overrides, model, group) &&
+        !ruleForRoute(shared, model, group)
+    )
+  )
+}
+
 export function usesChannelRatio(rule?: ProfitChannelCostConfig) {
   return (
     rule?.pricing_mode === 'ratio' && !Object.hasOwn(rule, 'platform_value')
   )
+}
+
+export function fixedChannelPrices(
+  saved?: ChannelPriceList
+): ChannelPriceList | undefined {
+  const fixed = Object.entries(saved?.upstream_prices ?? {}).filter(
+    ([, price]) => price.pricing_mode !== 'ratio'
+  )
+  if (fixed.length || saved?.unsupported_models?.length) {
+    return {
+      upstream_prices: Object.fromEntries(fixed),
+      unsupported_models: saved?.unsupported_models ?? [],
+    }
+  }
 }
 
 export function validChannelCostRule(rule?: ProfitChannelCostConfig) {
@@ -73,22 +106,26 @@ export function validChannelCostRule(rule?: ProfitChannelCostConfig) {
 // Only an explicit unsupported result invalidates a previously usable price.
 export function changedChannelPrices(
   saved: ChannelPriceList | undefined,
-  discovered: FetchChannelUpstreamRatiosResponse['data']
+  discovered: FetchChannelUpstreamRatiosResponse['data'],
+  automaticModels: Set<string>
 ): ChannelPriceList | undefined {
   if (!discovered) return
   const incoming = discovered.model_prices ?? {}
   const unsupported = new Set(saved?.unsupported_models)
-  const prices = { ...saved?.upstream_prices, ...incoming }
+  const prices = { ...saved?.upstream_prices }
   let changed = false
   for (const [model, price] of Object.entries(incoming)) {
+    if (!automaticModels.has(model)) continue
     if (
       unsupported.delete(model) ||
       JSON.stringify(price) !== JSON.stringify(saved?.upstream_prices?.[model])
     ) {
       changed = true
+      prices[model] = price
     }
   }
   for (const model of discovered.unsupported_models ?? []) {
+    if (!automaticModels.has(model)) continue
     if (!unsupported.has(model) || Object.hasOwn(prices, model)) changed = true
     unsupported.add(model)
     delete prices[model]

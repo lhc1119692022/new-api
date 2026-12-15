@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { afterEach, beforeEach, expect, test } from 'vitest'
 
-import { CHART_COLORS, getChartSeriesColor } from '../colors'
+import { CHART_COLORS, getChartSeriesColor, stringToColor } from '../colors'
 import { THEME_PRESETS } from '../theme-customization'
 
 const styles = document.createElement('style')
@@ -66,6 +66,44 @@ test('the preset preview, SVG and canvas charts share the vivid series order', (
   ).toEqual(colors)
   expect(colors).toEqual(CHART_COLORS.slice(0, 5))
 })
+
+test('automatically colored group names use the accent palette without shifting existing colors', () => {
+  const colors = Array.from('abcdefghijklmno', stringToColor)
+  expect(colors).not.toContain('grey')
+  expect(stringToColor('GPT Pro「企业」')).toBe('lime')
+})
+
+test.each(['light', 'dark'])(
+  'the %s list accents use the saturated hues of the chart palette',
+  (mode) => {
+    document.documentElement.classList.toggle('dark', mode === 'dark')
+    const theme = getComputedStyle(document.documentElement)
+    const hue = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((start) =>
+        Number.parseInt(hex.slice(start, start + 2), 16)
+      )
+      return Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b)
+    }
+    for (const [token, series] of [
+      ['--chart-1', 0],
+      ['--chart-2', 9],
+      ['--chart-3', 1],
+      ['--chart-4', 3],
+      ['--chart-5', 8],
+      ['--info', 4],
+    ] as const) {
+      const color = themeColor(theme, token)
+      const rgb = [1, 3, 5].map((index) =>
+        Number.parseInt(color.slice(index, index + 2), 16)
+      )
+      expect(Math.max(...rgb) - Math.min(...rgb), token).toBeGreaterThan(115)
+      expect(
+        Math.cos(hue(color) - hue(CHART_COLORS[series])),
+        token
+      ).toBeGreaterThan(0.99)
+    }
+  }
+)
 
 test.each(['light', 'dark'])(
   'the %s theme uses the gateway green for positive figures and the third chart series',

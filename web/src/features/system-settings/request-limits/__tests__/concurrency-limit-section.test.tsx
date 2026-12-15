@@ -107,7 +107,10 @@ describe('ConcurrencyLimitSection', () => {
     ).toHaveValue(900)
     expect(screen.getByRole('button', { name: 'JSON Mode' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Add group' })).toBeVisible()
-    expect(screen.getByPlaceholderText('Search group names...')).toBeVisible()
+    const search = screen.getByPlaceholderText('Search group names...')
+    expect(search).toBeVisible()
+    expect(search.parentElement).toHaveClass('min-w-0')
+    expect(search.closest('[data-slot="form-item"]')).toHaveClass('grid-cols-1')
     expect(
       screen.getByText(
         'No group concurrency limits configured. Click "Add group" to get started.'

@@ -97,7 +97,10 @@ export function SidebarModuleControls(props: SidebarModuleControlsProps) {
     visibleEntries.some((entry) => entry.ref[0] === section)
   )
   return (
-    <div className='grid min-w-0 gap-4' data-settings-form-span='full'>
+    <div
+      className='@container/modules grid min-w-0 gap-4'
+      data-settings-form-span='full'
+    >
       <p className='text-muted-foreground text-sm'>
         {t('These switches control sidebar entries, not account permissions.')}
       </p>
@@ -109,7 +112,7 @@ export function SidebarModuleControls(props: SidebarModuleControlsProps) {
           className='bg-card space-y-0 px-4 py-3'
         >
           <h3 className='text-sm font-semibold'>{group.title}</h3>
-          <div className='grid min-w-0 gap-x-6 md:grid-cols-2'>
+          <div className='grid min-w-0 gap-x-6 @min-[28rem]/modules:grid-cols-2'>
             {group.entries.map(
               ({ ref: [section, module], title, detail, headerOff }) => (
                 <SettingsSwitchField
@@ -143,7 +146,7 @@ export function SidebarModuleControls(props: SidebarModuleControlsProps) {
           className='space-y-0 px-4 py-3'
         >
           <h3 className='text-sm font-semibold'>{t('Visibility groups')}</h3>
-          <div className='grid gap-x-6 md:grid-cols-2'>
+          <div className='grid min-w-0 gap-x-6 @min-[28rem]/modules:grid-cols-2'>
             {gates.map(([section, title]) => (
               <SettingsSwitchField
                 key={section}

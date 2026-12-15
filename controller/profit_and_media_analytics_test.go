@@ -1039,9 +1039,10 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 				"image": {PricingMode: "ratio", UpstreamModel: "image", UpstreamValue: 10, CompletionRatio: common.GetPointer(0.0), CacheRatio: &cacheRatio, ImageRatio: common.GetPointer(1.6), ImageOutputRatio: common.GetPointer(6.0), ImageCacheRatio: common.GetPointer(0.4)},
 				"clip":  {PricingMode: "per_request", UpstreamModel: "clip", UpstreamValue: 0.5},
 				"movie": {PricingMode: "per_second", UpstreamModel: "movie", UpstreamValue: 0.5},
+				"print": {PricingMode: "per_output", UpstreamModel: "print", UpstreamValue: 0.08},
 			}, UnsupportedModels: []string{"dynamic"}}
 			newChannels := []model.Channel{{
-				Name: "Costed", Key: "test-key", Type: 1, Models: "text,image,clip,video,dynamic,movie", Group: "vip,default",
+				Name: "Costed", Key: "test-key", Type: 1, Models: "text,image,clip,video,dynamic,movie,print", Group: "vip,default",
 				Setting: &channelSetting, Status: common.ChannelStatusEnabled,
 				ProfitCost: &model.ChannelProfitCost{ChannelPriceList: priceList},
 			}}
@@ -1064,10 +1065,10 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 			require.Len(t, edited.ProfitCost.Overrides, 1)
 			require.Equal(t, edited.Id, edited.ProfitCost.Overrides[0].ChannelID)
 			require.Len(t, edited.ProfitCost.SharedRules, 1)
-			require.Len(t, edited.ProfitCost.UpstreamPrices, 4)
+			require.Len(t, edited.ProfitCost.UpstreamPrices, 5)
 			require.NoError(t, chRelay.LoadProfitCost())
 			assert.Equal(t, "per_request", chRelay.ProfitCost.DefaultRule.PricingMode)
-			for _, pair := range [][2]string{{"text", "default"}, {"text", "vip"}, {"image", "vip"}, {"image", "default"}, {"clip", "default"}, {"clip", "vip"}, {"video", "vip"}, {"dynamic", "vip"}, {"movie", "vip"}} {
+			for _, pair := range [][2]string{{"text", "default"}, {"text", "vip"}, {"image", "vip"}, {"image", "default"}, {"clip", "default"}, {"clip", "vip"}, {"video", "vip"}, {"dynamic", "vip"}, {"movie", "vip"}, {"print", "default"}} {
 				require.NoError(t, db.Create(&model.QuotaData{
 					UserID: userA.Id, Username: userA.Username, CreatedAt: hourBucket, ChannelID: edited.Id, ModelName: pair[0], UseGroup: pair[1], Count: 1, Quota: 500000,
 				}).Error)
@@ -1086,6 +1087,7 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "text", PromptTokens: 1100000, CompletionTokens: 100000, Quota: 500000, Other: `{"cache_tokens":400000}`},
 				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "text", Quota: 100000, Other: `{"tool_surcharges":[{}]}`},
 				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "movie", Quota: 500000, Other: `{"usage_facts":{"seconds":3.5}}`},
+				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "default", ModelName: "print", Quota: 500000, Other: `{"output_count":3}`},
 				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "vip", ModelName: "image", PromptTokens: 1972, CompletionTokens: 2010, Other: `{"image_output":1508,"billing_tokens":{"img":1508,"img_o":2010}}`},
 				{UserId: userA.Id, CreatedAt: hourBucket, Type: model.LogTypeConsume, ChannelId: edited.Id, Group: "default", ModelName: "image", PromptTokens: 1972, CompletionTokens: 2010, Other: `{"image_output":1508}`},
 			}).Error)
@@ -1098,7 +1100,7 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 					routes[item.RouteModel+"/"+item.UseGroup] = item
 				}
 			}
-			require.Len(t, routes, 9)
+			require.Len(t, routes, 10)
 			// 600k uncached + 400k at 0.25x + 100k at 3x = 1M. $3/M × 0.08 × ¥7/$.
 			assert.InDelta(t, 1.68, routes["text/default"].EstimatedCost, 0.000001)
 			assert.Equal(t, "upstream", routes["text/default"].CostSource)
@@ -1106,12 +1108,14 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 			assert.InDelta(t, 1.4, routes["text/vip"].PendingBilled, 0.000001)
 			assert.InDelta(t, 0.528, routes["text/vip"].CostRatio, 0.000001)
 			assert.Equal(t, int64(1), routes["text/vip"].PendingRequests)
-			assert.InDelta(t, 0.98, routes["movie/vip"].EstimatedCost, 0.000001)
+			// USD unit prices only convert currencies. The 0.08 group ratio applies to tokens.
+			assert.InDelta(t, 3.5*0.5*7, routes["movie/vip"].EstimatedCost, 0.000001)
+			assert.InDelta(t, 3*0.08*7, routes["print/default"].EstimatedCost, 0.000001)
 			assert.InDelta(t, 1.4, routes["movie/vip"].PendingBilled, 0.000001)
 			assert.Equal(t, int64(1), routes["movie/vip"].PendingRequests)
 			assert.InDelta(t, (464*20+1508*32+2010*120)*0.08*7/1e6, routes["image/vip"].EstimatedCost, 0.000001)
 			assert.Equal(t, int64(1), routes["image/default"].PendingRequests)
-			assert.InDelta(t, 0.28, routes["clip/default"].EstimatedCost, 0.000001)
+			assert.InDelta(t, 0.5*7, routes["clip/default"].EstimatedCost, 0.000001)
 			assert.InDelta(t, 7.0*0.08/1.2, routes["clip/vip"].EstimatedCost, 0.000005)
 			assert.Equal(t, "override", routes["clip/vip"].CostSource)
 			assert.Equal(t, 100.0, routes["video/vip"].MarginRate)
@@ -1119,6 +1123,25 @@ func TestProfitAndMediaAnalyticsDatabaseMatrix(t *testing.T) {
 			overview, err = model.GetSiteOverviewBase(model.SiteOverviewOptions{Range: "24h", Now: now})
 			require.NoError(t, err)
 			assert.Equal(t, reportWithPrices.Summary.UpstreamVariableCost, overview.Finance.UpstreamVariableCost)
+			// A ratio-only edit can arrive before the next catalogue refresh.
+			// Keep independently priced items, but require a fresh token schedule.
+			edited.Setting = common.GetPointer(`{"upstream_group_ratio":0}`)
+			edited.ProfitCost = nil
+			require.NoError(t, edited.Update())
+			require.NoError(t, edited.LoadProfitCost())
+			require.Len(t, edited.ProfitCost.UpstreamPrices, 3)
+			assert.Equal(t, 0.08, edited.ProfitCost.UpstreamPrices["print"].UpstreamValue)
+			assert.Contains(t, edited.ProfitCost.UnsupportedModels, "dynamic")
+			zeroMultiplier, err := model.GetProfitAnalytics(hourBucket, nowUnix, period)
+			require.NoError(t, err)
+			require.Len(t, zeroMultiplier.Users, 1)
+			var printCost float64
+			for _, item := range zeroMultiplier.Users[0].TopChannels {
+				if item.ChannelId == edited.Id && item.RouteModel == "print" {
+					printCost = item.EstimatedCost
+				}
+			}
+			assert.InDelta(t, 3*0.08*7, printCost, 0.000001)
 			edited.BaseURL = common.GetPointer("https://changed.example")
 			require.NoError(t, edited.LoadProfitCost())
 			assert.Empty(t, edited.ProfitCost.UpstreamPrices)

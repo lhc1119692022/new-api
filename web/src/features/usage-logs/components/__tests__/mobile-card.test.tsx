@@ -199,6 +199,9 @@ it('hides sensitive names and disables full-text inspection when privacy is enab
   renderLogs()
   await user.click(screen.getByRole('button', { name: 'Hide sensitive data' }))
   expect(screen.queryByText('production-admin')).not.toBeInTheDocument()
+  expect(screen.queryByText('P')).not.toBeInTheDocument()
+  expect(screen.getByText('•')).toHaveClass('bg-muted', 'text-muted-foreground')
+  expect(screen.getByText('•')).not.toHaveClass('user-portrait')
   expect(
     screen.queryByRole('button', { name: /Channel:/ })
   ).not.toBeInTheDocument()
@@ -280,7 +283,7 @@ it.each([false, true])(
 
 it('retains the user avatar and model badge in the mobile summary', () => {
   renderLogs()
-  expect(screen.getByText('P')).toBeVisible()
+  expect(screen.getByText('P')).toHaveClass('user-portrait')
   const modelButton = screen.getByRole('button', { name: `Model: ${longName}` })
   expect(modelButton.querySelector('[data-slot="status-badge"]')).not.toBeNull()
 })

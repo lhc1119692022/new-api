@@ -61,6 +61,22 @@ For commercial licensing, please contact support@quantumnous.com
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
+  /* Keep the original fills for dots and charts. Text needs more contrast. */
+  --text-color-success: color-mix(
+    in srgb,
+    var(--success) var(--status-ink-share),
+    var(--foreground)
+  );
+  --text-color-warning: color-mix(
+    in srgb,
+    var(--warning) var(--status-ink-share),
+    var(--foreground)
+  );
+  --text-color-destructive: color-mix(
+    in srgb,
+    var(--destructive) 68%,
+    var(--foreground)
+  );
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
   --color-neutral: var(--neutral);
@@ -98,14 +114,14 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 :root {
-  --radius: 1rem;
+  --radius: 0.625rem;
   --app-header-height: 3rem;
   /* Static build-channel fallback consumed when JS hasn't booted yet. */
   --app-rev: '2k6e8r7p';
   --font-fallback:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --font-default-sans: 'Outfit Variable', var(--font-public-sans);
+  --font-default-sans: 'Inter Variable', var(--font-public-sans);
   --font-ui-sans: var(--font-default-sans);
   --font-mono:
     'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
@@ -131,6 +147,7 @@ For commercial licensing, please contact support@quantumnous.com
   --destructive-foreground: oklch(0.985 0 0);
   /* Share the gateway accent across existing light and dark emerald utilities. */
   --mint-green: #00bc7d;
+  --status-ink-share: 62%;
   --color-emerald-400: var(--mint-green);
   --color-emerald-500: var(--mint-green);
   --color-emerald-600: var(--mint-green);
@@ -138,18 +155,19 @@ For commercial licensing, please contact support@quantumnous.com
   --success-foreground: oklch(0.145 0 0);
   --warning: oklch(0.681 0.162 75.834);
   --warning-foreground: oklch(0.145 0 0);
-  --info: #386471;
+  --info: #006dcd;
   --info-foreground: oklch(0.985 0 0);
   --neutral: oklch(0.708 0 0);
   --neutral-foreground: oklch(0.145 0 0);
   --border: oklch(0.93 0 0);
   --input: oklch(0.93 0 0);
   --ring: oklch(0.708 0.16 249.003);
-  --chart-1: #aa4822;
-  --chart-2: #346f69;
-  --chart-3: #735d89;
-  --chart-4: #994e6b;
-  --chart-5: #7d604a;
+  /* Match the series hues, adjusting lightness for small text on cards. */
+  --chart-1: #cc3100;
+  --chart-2: #00788a;
+  --chart-3: #833cff;
+  --chart-4: #d9004f;
+  --chart-5: #4557ff;
   --chart-series-1: #ff4b12;
   --chart-series-2: #8d4bff;
   --chart-series-3: var(--mint-green);
@@ -199,6 +217,7 @@ For commercial licensing, please contact support@quantumnous.com
   /* Native controls follow the theme; Dark Reader also reads this to detect
      the built-in dark theme. */
   color-scheme: dark;
+  --status-ink-share: 84%;
   /* OpenAI-like dark mode with a crisp charcoal canvas. */
   --background: oklch(0.235 0 0);
   --foreground: oklch(0.965 0 0);
@@ -218,18 +237,18 @@ For commercial licensing, please contact support@quantumnous.com
   --destructive-foreground: oklch(0.985 0 0);
   --warning: oklch(0.769 0.188 70.08);
   --warning-foreground: oklch(0.145 0 0);
-  --info: #8fbebf;
+  --info: #299aff;
   --info-foreground: oklch(0.145 0 0);
   --neutral: oklch(0.76 0 0);
   --neutral-foreground: oklch(0.155 0 0);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 17%);
   --ring: oklch(0.554 0.148 250.726);
-  --chart-1: #ed936e;
-  --chart-2: #80b7ab;
-  --chart-3: #bea1d4;
-  --chart-4: #da8a9f;
-  --chart-5: #bda380;
+  --chart-1: #ff612f;
+  --chart-2: #00b2cc;
+  --chart-3: #aa78ff;
+  --chart-4: #ff508f;
+  --chart-5: #7885ff;
   --sidebar: oklch(0.225 0 0);
   --sidebar-foreground: oklch(0.95 0 0);
   --sidebar-primary: oklch(0.588 0.123 246.488);

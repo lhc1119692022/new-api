@@ -235,7 +235,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
               <div className='text-muted-foreground text-xs'>
                 {t('Enabled')}
               </div>
-              <div className='mt-0.5 text-base font-semibold text-emerald-600 tabular-nums dark:text-emerald-400'>
+              <div className='text-success mt-0.5 text-base font-semibold tabular-nums'>
                 {formatNumber(props.channels.enabled, locale)}
                 <span className='text-muted-foreground text-xs font-normal'>
                   {' '}
@@ -346,7 +346,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
               </div>
             </div>
           ) : (
-            <div className='bg-muted/30 flex items-center gap-2 rounded-md border px-3 py-2.5 text-xs text-emerald-600 dark:text-emerald-400'>
+            <div className='bg-muted/30 text-success flex items-center gap-2 rounded-md border px-3 py-2.5 text-xs'>
               <CheckCircle2 className='size-4 shrink-0' />
               <span>
                 {props.channels.total > 0

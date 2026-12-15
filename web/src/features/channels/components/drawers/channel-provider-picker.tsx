@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Puzzle } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { type RefObject, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -57,6 +57,7 @@ import {
 import { ChannelTypeLogo } from '../channel-type-badge'
 
 type ChannelProviderPickerProps = {
+  searchRef?: RefObject<HTMLInputElement | null>
   isCreating?: boolean
   plugins: TaskPluginOption[]
   currentProvider?: ChannelProviderTarget | null
@@ -250,7 +251,8 @@ export function ChannelProviderPicker(props: ChannelProviderPickerProps) {
           className='min-h-0 flex-1 bg-transparent p-0'
         >
           <CommandInput
-            autoFocus
+            ref={props.searchRef}
+            autoFocus={!props.searchRef || Boolean(props.currentProvider)}
             className='placeholder:text-muted-foreground'
             value={search}
             onValueChange={setSearch}

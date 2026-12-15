@@ -80,8 +80,8 @@ func loadProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, channels 
 	for i := range channels {
 		ch := &channels[i]
 		book.upstream[ch.Id] = parseChannelUpstreamRatio(ch.Setting, ch.Group)
-		if list, found := lists[ch.Id]; found && list.Origin == ch.priceOrigin() {
-			book.lists[ch.Id] = list.ChannelPriceList
+		if list, found := lists[ch.Id]; found {
+			book.lists[ch.Id] = list.forChannel(ch)
 		}
 	}
 	return book, nil
@@ -158,8 +158,16 @@ func (book profitPriceBook) resolve(route ProfitRoute) (operation_setting.Profit
 		if slices.Contains(list.UnsupportedModels, route.ModelName) {
 			return rule, ProfitCostSourcePending
 		}
-		if price, ok := list.UpstreamPrices[route.ModelName]; ok && upstream != nil {
-			value := price.UpstreamValue * *upstream * book.currencyRate
+		if price, ok := list.UpstreamPrices[route.ModelName]; ok {
+			// Published fixed unit prices already represent the purchase price.
+			// Only token schedules use the manually configured group multiplier.
+			value := price.UpstreamValue * book.currencyRate
+			if price.PricingMode == operation_setting.ProfitPricingModeRatio {
+				if upstream == nil {
+					return rule, ProfitCostSourcePending
+				}
+				value *= *upstream
+			}
 			rule.PricingMode = price.PricingMode
 			rule.UpstreamValue = &value
 			return rule, ProfitCostSourceUpstream

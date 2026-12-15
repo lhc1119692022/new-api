@@ -383,6 +383,20 @@ describe('API key expiry across editing sessions', () => {
     }
   )
 
+  test('expiration with seconds keeps its full time field when the date controls wrap', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer()
+    fireEvent.click(screen.getByRole('button', { name: '1 Month' }))
+    const time = screen.getByLabelText('Time')
+    expect(time).toBeEnabled()
+    expect(time).toHaveAttribute('step', '1')
+    expect(time.parentElement).toHaveClass(
+      'flex-wrap',
+      '[&_input[type=time]]:shrink-0'
+    )
+    expect(time.parentElement).not.toHaveClass('[&_input[type=time]]:w-24')
+  })
+
   test.each(['Never', 'Clear'])(
     'submits a non-expiring key when its date is cleared with %s',
     async (action) => {

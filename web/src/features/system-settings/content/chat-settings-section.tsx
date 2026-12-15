@@ -151,7 +151,7 @@ export function ChatSettingsSection({
                 control={form.control}
                 name='Chats'
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className='grid-cols-1'>
                     <FormControl>
                       <ChatSettingsVisualEditor
                         value={field.value}

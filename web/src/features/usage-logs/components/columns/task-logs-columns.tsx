@@ -24,11 +24,9 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
+import { UserAvatar } from '@/components/user-avatar'
 import { formatQuota, formatTimestampToDate } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
-import { cn } from '@/lib/utils'
 
 import { mapTaskStatusToTone } from '../../lib/editorial'
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
@@ -144,23 +142,12 @@ export function useTaskLogsColumns(
                   setUserInfoDialogOpen(true)
                 }}
               >
-                <Avatar className='ring-border/60 size-6 ring-1 max-sm:hidden'>
-                  <AvatarFallback
-                    className={cn(
-                      'text-[11px] font-semibold',
-                      !sensitiveVisible && 'bg-muted text-muted-foreground'
-                    )}
-                    style={
-                      sensitiveVisible
-                        ? getUserAvatarStyle(displayName)
-                        : undefined
-                    }
-                  >
-                    {sensitiveVisible
-                      ? getUserAvatarFallback(displayName)
-                      : '•'}
-                  </AvatarFallback>
-                </Avatar>
+                <UserAvatar
+                  name={displayName}
+                  size='sm'
+                  masked={!sensitiveVisible}
+                  className='ring-border/60 ring-1 max-sm:hidden'
+                />
                 <span className='text-muted-foreground truncate text-sm hover:underline'>
                   {sensitiveVisible ? displayName : '••••'}
                 </span>

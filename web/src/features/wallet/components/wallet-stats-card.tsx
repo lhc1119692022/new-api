@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, CircleDollarSign } from 'lucide-react'
+import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
@@ -38,7 +39,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
         <div className='billing-balance-main'>
           <Skeleton className='h-4 w-32' />
           <Skeleton className='h-11 w-44' />
-          <Skeleton className='h-4 w-72' />
+          <Skeleton className='h-4 w-72 max-w-full' />
         </div>
         <div className='billing-rate-side'>
           <Skeleton className='h-8 w-44 rounded-full' />
@@ -48,14 +49,18 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
     )
   }
 
+  const balance = formatQuota(props.user?.quota ?? 0)
   return (
     <div className='billing-balance-hero'>
       <div className='billing-balance-main'>
         <span className='billing-balance-kicker'>
           {t('Current Available Balance')}
         </span>
-        <div className='billing-balance-big tabular-nums'>
-          {formatQuota(props.user?.quota ?? 0)}
+        <div
+          className='billing-balance-big tabular-nums'
+          style={{ '--balance-length': balance.length } as CSSProperties}
+        >
+          {balance}
         </div>
         <div className='billing-balance-sub'>
           <span>{t('Never expires · Failed calls free')}</span>

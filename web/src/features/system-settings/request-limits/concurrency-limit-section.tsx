@@ -356,8 +356,8 @@ export function ConcurrencyLimitSection(props: ConcurrencyLimitSectionProps) {
             control={form.control}
             name='UserConcurrencyLimitGroup'
             render={(fieldProps) => (
-              <FormItem data-settings-form-span='full'>
-                <div className='flex items-center justify-between'>
+              <FormItem data-settings-form-span='full' className='grid-cols-1'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
                   <FormLabel>{t('Group concurrency limits')}</FormLabel>
                   <Button
                     type='button'

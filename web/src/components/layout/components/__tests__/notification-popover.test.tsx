@@ -128,6 +128,16 @@ async function renderHeader() {
   return { trigger, user: userEvent.setup() }
 }
 
+test('Escape from a notification tab restores focus to the bell', async () => {
+  const { trigger, user } = await renderHeader()
+  await user.click(trigger)
+  const dialog = await screen.findByRole('dialog', { name: 'Notifications' })
+  await user.click(within(dialog).getByRole('tab', { name: /Notifications/ }))
+  await user.keyboard('{Escape}')
+  expect(dialog).not.toBeInTheDocument()
+  expect(trigger).toHaveFocus()
+})
+
 test('notification cards have symmetric horizontal and vertical insets matching the popover header', async () => {
   const { trigger, user } = await renderHeader()
   await user.click(trigger)

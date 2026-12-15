@@ -14,6 +14,7 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { AffiliateRewardsCard } from '../components/affiliate-rewards-card'
 import { BillingHistoryCard } from '../components/billing-history-card'
 import { RechargeFormCard } from '../components/recharge-form-card'
 import { SubscriptionPlansCard } from '../components/subscription-plans-card'
@@ -23,6 +24,22 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.setUser(null)
+})
+
+test('the referral link and copy action fit a narrow card inside a wide viewport', () => {
+  const link = `https://example.org/?ref=${'a'.repeat(80)}`
+  render(
+    <AffiliateRewardsCard
+      user={null}
+      affiliateLink={link}
+      onTransfer={vi.fn()}
+    />
+  )
+  const input = screen.getByDisplayValue(link)
+  expect(input.closest('section')).toHaveClass('@container')
+  const copy = screen.getByRole('button', { name: 'Copy referral link' })
+  expect(copy.parentElement).toHaveClass('min-w-0', 'flex-wrap')
+  expect(copy.parentElement).toContainElement(input)
 })
 
 test('keyboard selection identifies the new top-up preset without starting payment', async () => {

@@ -10,11 +10,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { UserAvatar } from '@/components/user-avatar'
 
 interface HeaderAccountMenuProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  initials: string
   displayName: string
   secondaryText?: string
   formattedBalance: string
@@ -38,22 +38,7 @@ export function HeaderAccountMenu(props: HeaderAccountMenuProps) {
           title={t('Account menu')}
           aria-label={t('Account menu')}
         >
-          <span className='nav-user-avatar'>{props.initials}</span>
-          <span className='hidden sm:inline'>{props.displayName}</span>
-          <svg
-            className='nav-user-chevron'
-            width='13'
-            height='13'
-            viewBox='0 0 24 24'
-            fill='none'
-            stroke='currentColor'
-            strokeWidth='2'
-            strokeLinecap='round'
-            strokeLinejoin='round'
-            aria-hidden='true'
-          >
-            <path d='m6 9 6 6 6-6' />
-          </svg>
+          <UserAvatar name={props.displayName} size='nav' />
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align='end'
@@ -62,11 +47,20 @@ export function HeaderAccountMenu(props: HeaderAccountMenuProps) {
           aria-label={t('Account menu')}
         >
           <div className='nav-account-header'>
-            <div className='nav-account-name'>{props.displayName}</div>
-            {props.secondaryText &&
-              props.secondaryText !== props.displayName && (
-                <div className='nav-account-email'>{props.secondaryText}</div>
-              )}
+            <div className='flex items-center gap-2.5 px-3 py-2.5'>
+              <UserAvatar name={props.displayName} />
+              <div className='min-w-0'>
+                <div className='nav-account-name wrap-anywhere'>
+                  {props.displayName}
+                </div>
+                {props.secondaryText &&
+                  props.secondaryText !== props.displayName && (
+                    <div className='nav-account-email wrap-anywhere'>
+                      {props.secondaryText}
+                    </div>
+                  )}
+              </div>
+            </div>
             <DropdownMenuGroup
               className='nav-account-bal account-balance-card'
               aria-labelledby={balanceLabel}

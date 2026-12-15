@@ -892,7 +892,7 @@ export function ApiKeysMutateDrawer({
                             field.onChange(date ?? null)
                           }}
                           placeholder={t('Never expires')}
-                          className='kform-expire-picker min-w-0 [&_input[type=time]]:w-24 sm:[&_input[type=time]]:w-32'
+                          className='kform-expire-picker min-w-0 flex-wrap [&_input[type=time]]:shrink-0'
                         />
                       </FormControl>
                       <div className='kform-expire-quick-row'>

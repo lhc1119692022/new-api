@@ -926,7 +926,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
             </Tooltip>
           ) : null}
           {weightBasisHint ? (
-            <span className='text-muted-foreground/80 hidden xl:inline'>
+            <span className='text-muted-foreground hidden xl:inline'>
               · {weightBasisHint}
             </span>
           ) : null}

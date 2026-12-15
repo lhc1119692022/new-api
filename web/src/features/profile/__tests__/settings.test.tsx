@@ -268,6 +268,13 @@ describe('notifications a user receives', () => {
     }
   )
 
+  it('keeps the full notification method name readable in a narrow settings panel', () => {
+    renderNotificationTab(ROLE.USER, { notify_type: 'email' })
+    const label = screen.getByText('Webhook')
+    expect(label).toHaveClass('wrap-anywhere')
+    expect(label).not.toHaveClass('truncate')
+  })
+
   it('a user on a site with reminders off sees one line instead of notification settings', () => {
     renderNotificationTab(ROLE.USER, { notify_type: 'email' }, false)
     expect(

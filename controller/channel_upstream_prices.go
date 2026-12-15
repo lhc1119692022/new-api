@@ -17,8 +17,8 @@ import (
 	"github.com/expr-lang/expr/parser"
 )
 
-// Prices are the upstream's public base prices. The selected upstream group
-// multiplier is applied once, when attributing usage to a channel.
+// Public token rates are scaled when attributing usage to the channel.
+// Fixed unit prices are independent of that multiplier.
 type upstreamPricingItem struct {
 	ModelName            string                  `json:"model_name"`
 	EnableGroups         []string                `json:"enable_groups"`
@@ -83,6 +83,11 @@ func (catalog *upstreamPricingCatalog) indexModelPrices(data common.RawMessage) 
 	return false
 }
 
+func (item upstreamPricingItem) supportsGroup(group string) bool {
+	return group == "" || len(item.EnableGroups) == 0 ||
+		slices.Contains(item.EnableGroups, group) || slices.Contains(item.EnableGroups, "all")
+}
+
 // The second return value means a record exists; invalid or ambiguous
 // records are kept distinct from lookup misses for the operator to review.
 func (catalog upstreamPricingCatalog) item(name, group string) (upstreamPricingItem, bool) {
@@ -115,8 +120,7 @@ func (catalog upstreamPricingCatalog) item(name, group string) (upstreamPricingI
 		if common.Unmarshal(raw, &candidate) != nil {
 			return upstreamPricingItem{}, true
 		}
-		groups := candidate.EnableGroups
-		if group != "" && len(groups) > 0 && !slices.Contains(groups, group) && !slices.Contains(groups, "all") {
+		if !candidate.supportsGroup(group) {
 			continue
 		}
 		if found {
@@ -161,6 +165,22 @@ func (catalog upstreamPricingCatalog) lookupPrice(name, group string, ratio *flo
 		return catalog.plazaPrice(name, group, ratio)
 	}
 	item, found := catalog.item(name, group)
+	if found && group == "" && ratio != nil && (len(item.GroupBillingExprs) > 0 || len(item.BillingGroupExpr) > 0) {
+		// A matching multiplier can identify a metered tier. It cannot
+		// disambiguate purchase prices billed by request, output or second.
+		var matched string
+		for _, option := range catalog.groups {
+			if !nearlyEqual(option.Ratio, *ratio) || !item.supportsGroup(option.Group) {
+				continue
+			}
+			if matched != "" {
+				return operation_setting.UpstreamModelPrice{}, true, false
+			}
+			matched = option.Group
+		}
+		price, valid := item.price(matched)
+		return price, true, valid && price.PricingMode == operation_setting.ProfitPricingModeRatio
+	}
 	price, valid := item.price(group)
 	return price, found, valid
 }

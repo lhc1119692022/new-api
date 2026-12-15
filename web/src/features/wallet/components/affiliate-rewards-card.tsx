@@ -42,8 +42,8 @@ export function AffiliateRewardsCard({
   const { t } = useTranslation()
   if (loading) {
     return (
-      <div className='el-console-card'>
-        <div className='grid gap-4 lg:grid-cols-[minmax(220px,1fr)_minmax(220px,0.72fr)_minmax(320px,1.15fr)] lg:items-center'>
+      <div className='el-console-card @container'>
+        <div className='grid grid-cols-1 gap-4 @min-[44rem]:grid-cols-[1fr_0.72fr_1.15fr] @min-[44rem]:items-center'>
           <div>
             <Skeleton className='h-5 w-32' />
             <Skeleton className='mt-2 h-4 w-48' />
@@ -58,8 +58,8 @@ export function AffiliateRewardsCard({
   const hasRewards = (user?.aff_quota ?? 0) > 0
 
   return (
-    <section className='el-console-card'>
-      <div className='grid gap-3 sm:gap-4 lg:grid-cols-[minmax(200px,1fr)_minmax(180px,0.65fr)_minmax(280px,1fr)] lg:items-center'>
+    <section className='el-console-card @container'>
+      <div className='grid grid-cols-1 gap-3 sm:gap-4 @min-[44rem]:grid-cols-[minmax(200px,1fr)_minmax(180px,0.65fr)_minmax(280px,1fr)] @min-[44rem]:items-center'>
         <div className='min-w-0'>
           <h3 className='el-console-card-title truncate'>
             {t('Referral Program')}
@@ -88,7 +88,7 @@ export function AffiliateRewardsCard({
           ))}
         </div>
 
-        <div className='flex items-center gap-2'>
+        <div className='flex min-w-0 flex-wrap items-center gap-2'>
           <div className='billing-input-box h-9 min-w-0'>
             <input value={affiliateLink} readOnly className='text-xs' />
           </div>
@@ -112,7 +112,7 @@ export function AffiliateRewardsCard({
           )}
         </div>
         {!complianceConfirmed ? (
-          <p className='text-muted-foreground text-xs lg:col-span-3'>
+          <p className='text-muted-foreground col-span-full text-xs'>
             {t(
               'Referral reward transfer is disabled until the administrator confirms compliance terms.'
             )}

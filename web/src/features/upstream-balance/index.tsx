@@ -455,7 +455,7 @@ export function UpstreamBalance() {
               <span className='font-medium'>
                 {t('Email delivery not configured')}
               </span>
-              <span className='text-amber-700/85 dark:text-amber-300/85'>
+              <span className='text-warning'>
                 {t(
                   'Configure SMTP or Resend email settings before low-balance email alerts can be delivered.'
                 )}

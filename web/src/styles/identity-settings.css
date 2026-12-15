@@ -16,10 +16,6 @@
   gap: 24px;
 }
 
-.identity-settings[data-surface] .identity-stack button[data-slot='button'] {
-  border-radius: 9999px;
-}
-
 @media (min-width: 1024px) {
   .identity-settings .identity-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -33,10 +29,13 @@
   padding: 0;
 }
 
-.identity-settings .identity-stack > .identity-hero {
-  --ink-muted: var(--card-muted);
-  background: var(--card-surface);
-  box-shadow: var(--card-shadow);
+.identity-settings
+  [data-slot='card-header']
+  [data-slot='icon-badge']:not([data-tone='destructive']) {
+  background: var(--card);
+  color: var(--ink-body);
+  border-radius: var(--radius);
+  box-shadow: var(--control-shadow);
 }
 
 .identity-settings .identity-stack > [data-action='delete'] {
@@ -91,15 +90,15 @@
   :is([data-slot='card-title'], .identity-action-title) {
   margin: 0;
   color: var(--ink-strong);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: var(--font-title-ui);
   line-height: 1.4;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
 }
 
 .identity-settings[data-surface]
   :is([data-slot='card-description'], .identity-action-description) {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   color: var(--ink-muted);
 }
@@ -132,9 +131,10 @@
 }
 
 .identity-hero-body {
-  justify-content: space-between;
-  gap: 20px 32px;
-  padding: 24px 28px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 24px;
+  padding: 24px;
 }
 
 .identity-hero-person,
@@ -147,17 +147,17 @@
 
 .identity-hero-person {
   max-width: 100%;
-  gap: 18px;
+  gap: 14px;
 }
 
 .identity-name {
   min-width: 0;
   color: var(--ink-strong);
   overflow-wrap: anywhere;
-  font-size: 22px;
+  font-size: 20px;
   font-weight: var(--font-title-ui);
   line-height: 1.25;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.012em;
 }
 
 .identity-meta {
@@ -165,31 +165,34 @@
   flex-wrap: wrap;
   gap: 4px 12px;
   color: var(--ink-muted);
-  font-size: 13.5px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
 .identity-metrics {
   margin: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(116px, auto));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: stretch;
   gap: 16px 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
 }
 
 .identity-metrics > div {
   min-width: 0;
   padding-inline: clamp(16px, 2cqi, 28px);
-  border-left: 1px solid color-mix(in srgb, var(--ink-strong) 10%, transparent);
+  border-inline-start: 1px solid var(--border);
+  overflow-wrap: anywhere;
 }
 
 .identity-metrics > div:first-child {
-  padding-left: 0;
-  border-left: none;
+  padding-inline-start: 0;
+  border-inline-start: none;
 }
 
 .identity-metrics > div:last-child {
-  padding-right: 0;
+  padding-inline-end: 0;
 }
 
 .identity-metrics dd {
@@ -199,10 +202,9 @@
 .identity-metrics dt {
   display: block;
   color: var(--ink-muted);
-  font-size: 12.5px;
-  font-weight: var(--font-medium-ui);
+  font-size: 13px;
+  font-weight: 400;
   line-height: 1.4;
-  white-space: nowrap;
 }
 
 .identity-metrics small {
@@ -210,38 +212,20 @@
   color: var(--ink-subtle);
   font-size: 12px;
   line-height: 1.45;
-  white-space: nowrap;
 }
 
 .identity-metrics strong {
   display: block;
-  margin-top: 6px;
-  margin-bottom: 4px;
+  margin-block: 6px 4px;
   color: var(--ink-strong);
-  font-size: 24px;
-  font-weight: var(--font-title-ui);
+  font-size: clamp(18px, 3.2cqi, 26px);
+  font-weight: 400;
   line-height: 1.2;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
-@container identity-panel (max-width: 960px) {
-  .identity-hero-body {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 20px;
-  }
-
-  .identity-metrics {
-    width: 100%;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    padding-top: 18px;
-    border-top: 1px solid color-mix(in srgb, var(--ink-strong) 8%, transparent);
-  }
-}
-
-@container identity-panel (max-width: 560px) {
+@container identity-panel (max-width: 650px) {
   .identity-hero-body {
     padding: 20px;
   }
@@ -253,7 +237,7 @@
 
   .identity-metrics > div {
     padding-inline: 0;
-    border-left: none;
+    border-inline-start: none;
   }
 }
 

@@ -810,6 +810,14 @@ it('keeps all columns while collapsing tags and connection counts', async () => 
   expect(screen.getByText('Vision')).toBeVisible()
 })
 
+it('uses an accent for the other model category alongside generated media labels', async () => {
+  await renderList([{ ...metadata, tags: '@mr:catalog:v1=other' }])
+  const badge = screen
+    .getByText('Other models')
+    .closest('[data-slot="status-badge"]')
+  expect(badge).toHaveClass('text-info')
+})
+
 it('displays manual, automatic, and cleared capability labels in the Capability labels column', async () => {
   await renderList([
     {

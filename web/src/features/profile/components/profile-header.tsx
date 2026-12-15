@@ -20,13 +20,12 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { UserAvatar } from '@/components/user-avatar'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { toIntlLocale } from '@/i18n/languages'
-import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import {
   formatDateStr,
   formatDateTimeStr,
@@ -132,7 +131,7 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
       <Card data-card-hover='false' className='identity-hero' aria-busy='true'>
         <div className='identity-hero-body'>
           <div className='identity-hero-person'>
-            <Skeleton className='size-[64px] shrink-0 rounded-full' />
+            <Skeleton className='size-14 shrink-0 rounded-full' />
             <div className='space-y-2'>
               <Skeleton className='h-6 w-36' />
               <Skeleton className='h-4 w-24' />
@@ -151,9 +150,6 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
   if (!profile) return null
 
   const displayName = getDisplayName(profile)
-  const avatarName = profile.username || displayName
-  const avatarFallback = getUserAvatarFallback(avatarName)
-  const avatarFallbackStyle = getUserAvatarStyle(avatarName)
   const roleLabel = getRoleLabel(profile.role)
   const stats = [
     {
@@ -176,14 +172,7 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
     <Card data-card-hover='false' className='identity-hero'>
       <div className='identity-hero-body'>
         <div className='identity-hero-person'>
-          <Avatar className='size-[64px] shrink-0 rounded-full'>
-            <AvatarFallback
-              className='rounded-full text-2xl font-semibold text-white'
-              style={avatarFallbackStyle}
-            >
-              {avatarFallback}
-            </AvatarFallback>
-          </Avatar>
+          <UserAvatar name={displayName} size='profile' />
 
           <div className='min-w-0'>
             <div className='flex flex-wrap items-center gap-2.5'>

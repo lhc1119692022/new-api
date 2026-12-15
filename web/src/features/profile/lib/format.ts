@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getUserAvatarFallback } from '@/lib/avatar'
+
 import type { UserProfile, UserSettings } from '../types'
 
 // ============================================================================
@@ -40,20 +42,12 @@ export function parseUserSettings(settingsJson?: string): UserSettings {
  */
 export function getDisplayName(user?: UserProfile): string {
   if (!user) return ''
-  return user.display_name || user.username
+  return user.display_name?.trim() || user.username?.trim() || ''
 }
 
 /**
  * Get user initials for avatar
  */
 export function getUserInitials(user?: UserProfile): string {
-  if (!user) return '?'
-  const name = getDisplayName(user)
-  if (!name) return '?'
-
-  const parts = name.trim().split(/\s+/)
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
-  }
-  return name.slice(0, 2).toUpperCase()
+  return getUserAvatarFallback(getDisplayName(user))
 }

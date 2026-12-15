@@ -266,6 +266,15 @@ func TestFetchChannelUpstreamPricesGroupOverrides(t *testing.T) {
 
 	group = "default"
 	assert.Equal(t, 0.08, catalog.discoverChannelPrices(req).UpstreamPrices["mixed"].UpstreamValue)
+
+	// A manually entered ratio may uniquely identify the token schedule, but
+	// can never choose between independent per-output prices.
+	group = ""
+	catalog.groups = []UpstreamGroupRatioOption{{Group: "官KEY渠道", Ratio: 3.2}, {Group: "WEB渠道", Ratio: 1}}
+	req.UpstreamGroupRatio = common.GetPointer(3.2)
+	assert.Equal(t, price, catalog.discoverChannelPrices(req).UpstreamPrices["mixed"])
+	req.UpstreamGroupRatio = common.GetPointer(1.0)
+	assert.Contains(t, catalog.discoverChannelPrices(req).UnsupportedModels, "mixed")
 }
 
 func TestFetchChannelUpstreamPricesTaskUnitsAndVariants(t *testing.T) {
@@ -397,6 +406,7 @@ func TestFetchChannelUpstreamPricesModelPlaza(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"code":0,"data":{"groups":[
 			{"name":"other","rate_multiplier":0.12,"models":[
+				{"name":"variable-fee","pricing":{"billing_mode":"per_request","per_request_price":0.16}},
 				{"name":"gpt","pricing":{"billing_mode":"token","input_price":0.000003,"output_price":0.000010}}
 			]},
 			{"name":"pro","rate_multiplier":0.08,"models":[
@@ -405,6 +415,7 @@ func TestFetchChannelUpstreamPricesModelPlaza(t *testing.T) {
 					{"min_tokens":272000,"max_tokens":null,"input_price":0.00002,"output_price":0.000075,"cache_read_price":0.000002}
 				]}},
 				{"name":"flat","pricing":{"billing_mode":"per_request","per_request_price":0.12}},
+				{"name":"variable-fee","pricing":{"billing_mode":"per_request","per_request_price":0.08}},
 				{"name":"pic","pricing":{"billing_mode":"image","per_request_price":0.03,"intervals":[{"tier_label":"1K","per_request_price":0.03},{"tier_label":"2K","per_request_price":0.03}]}},
 				{"name":"video","pricing":{"billing_mode":"video","per_request_price":0.05,"intervals":[{"per_request_price":0.05},{"per_request_price":0.2}]}},
 				{"name":"dupe","pricing":{"billing_mode":"token","input_price":0.000003,"output_price":0.000015}},
@@ -419,7 +430,7 @@ func TestFetchChannelUpstreamPricesModelPlaza(t *testing.T) {
 	defer server.Close()
 	req := fetchChannelUpstreamRatiosRequest{IncludeModelPrices: true}
 	source, err := req.resolveSource(&model.Channel{
-		BaseURL: &server.URL, Models: "local,flat,pic,video,dupe,bad,unavailable,missing",
+		BaseURL: &server.URL, Models: "local,flat,pic,video,dupe,bad,unavailable,missing,variable-fee",
 		Setting: common.GetPointer(`{"upstream_group_ratio":0.08}`), ModelMapping: common.GetPointer(`{"local":"gpt"}`),
 	})
 	require.NoError(t, err)
@@ -428,7 +439,7 @@ func TestFetchChannelUpstreamPricesModelPlaza(t *testing.T) {
 	require.Len(t, catalog.groups, 3)
 	list := catalog.discoverChannelPrices(req)
 	require.Len(t, list.UpstreamPrices, 3)
-	assert.Equal(t, []string{"bad", "dupe", "unavailable", "video"}, list.UnsupportedModels)
+	assert.Equal(t, []string{"bad", "dupe", "unavailable", "variable-fee", "video"}, list.UnsupportedModels)
 	assert.Equal(t, "per_output", list.UpstreamPrices["pic"].PricingMode)
 	assert.Equal(t, 0.12, list.UpstreamPrices["flat"].UpstreamValue)
 	base := list.UpstreamPrices["local"]
@@ -444,6 +455,7 @@ func TestFetchChannelUpstreamPricesModelPlaza(t *testing.T) {
 	assert.InDelta(t, 3.75, *base.LongContext.CompletionRatio, 1e-9)
 	req.UpstreamGroupName = common.GetPointer("pro")
 	assert.Equal(t, 1.5, catalog.discoverChannelPrices(req).UpstreamPrices["dupe"].UpstreamValue)
+	assert.Equal(t, 0.08, catalog.discoverChannelPrices(req).UpstreamPrices["variable-fee"].UpstreamValue)
 	req.UpstreamGroupName = common.GetPointer("other")
 	assert.Equal(t, 1.5, catalog.discoverChannelPrices(req).UpstreamPrices["local"].UpstreamValue)
 }

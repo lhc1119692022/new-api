@@ -168,7 +168,7 @@ async function openOpenAICreateForm(user: ReturnType<typeof userEvent.setup>) {
   await user.keyboard('{Escape}')
 }
 
-test('requires upstream group ratio before creating a channel and supports fetching upstream groups', async () => {
+test('an upstream quote never fills or selects a group, and the manually entered ratio is required', async () => {
   const user = userEvent.setup()
   const postSpy = vi
     .spyOn(api, 'post')
@@ -180,10 +180,14 @@ test('requires upstream group ratio before creating a channel and supports fetch
             data: {
               supported: true,
               source: 'https://relay.example/api/pricing',
-              groups: [
-                { group: 'default', ratio: 1, description: 'Default' },
-                { group: 'vip', ratio: 0.75, description: 'VIP' },
-              ],
+              groups: [{ group: 'trial', ratio: 0 }],
+              model_prices: {
+                'gpt-4o': {
+                  upstream_model: 'gpt-4o',
+                  pricing_mode: 'per_output',
+                  upstream_value: 0.35,
+                },
+              },
             },
           },
         }
@@ -199,7 +203,20 @@ test('requires upstream group ratio before creating a channel and supports fetch
     screen.getByLabelText(/Base URL/i),
     'https://relay.example/v1'
   )
-
+  expect(
+    await screen.findByText('$0.35 · Per output', {}, { timeout: 3000 })
+  ).toBeVisible()
+  const ratio = screen.getByLabelText('Upstream Group Ratio *')
+  expect(ratio).toHaveValue(null)
+  expect(
+    screen.queryByRole('button', { name: /trial.*0x/ })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Official 1x' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Fetch upstream prices' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   expect(
     await screen.findByText('Upstream group ratio is required')
@@ -210,11 +227,14 @@ test('requires upstream group ratio before creating a channel and supports fetch
     expect.anything()
   )
 
-  await user.click(
-    screen.getByRole('button', { name: 'Fetch upstream prices' })
-  )
-  const vipChip = await screen.findByRole('button', { name: /vip.*0\.75x/ })
-  await user.click(vipChip)
+  await user.type(ratio, '0.75')
+  expect(
+    await screen.findByText('$0.35 · Per output', {}, { timeout: 3000 })
+  ).toBeVisible()
+  expect(ratio).toHaveValue(0.75)
+  expect(postSpy.mock.calls.at(-1)?.[1]).toMatchObject({
+    upstream_group_ratio: 0.75,
+  })
 
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   await waitFor(() =>
@@ -228,23 +248,20 @@ test('requires upstream group ratio before creating a channel and supports fetch
   const payload = createCall?.[1] as { channel: { setting: string } }
   expect(JSON.parse(payload.channel.setting)).toMatchObject({
     upstream_group_ratio: 0.75,
-    upstream_group_name: 'vip',
+  })
+  expect(JSON.parse(payload.channel.setting)).not.toHaveProperty(
+    'upstream_group_name'
+  )
+  expect(payload.channel).toMatchObject({
+    profit_cost: { upstream_prices: { 'gpt-4o': { upstream_value: 0.35 } } },
   })
 })
 
-test('guides manual entry when upstream does not expose group ratios', async () => {
+test('a manually entered 1x group can be saved with the unresolved cost marked as pending', async () => {
   const user = userEvent.setup()
   const postSpy = vi
     .spyOn(api, 'post')
     .mockImplementation(async (url: string) => {
-      if (url === '/api/channel/fetch_upstream_ratios') {
-        return {
-          data: {
-            success: true,
-            data: { supported: false, groups: [] },
-          },
-        }
-      }
       if (url === '/api/channel') {
         return { data: { success: true, data: { ids: [102] } } }
       }
@@ -252,14 +269,7 @@ test('guides manual entry when upstream does not expose group ratios', async () 
     })
 
   await openOpenAICreateForm(user)
-  await user.click(
-    screen.getByRole('button', { name: 'Fetch upstream prices' })
-  )
-  expect(
-    await screen.findByText(/Upstream did not return public group ratios/)
-  ).toBeVisible()
-
-  await user.click(screen.getByRole('button', { name: 'Official 1x' }))
+  await user.type(screen.getByLabelText('Upstream Group Ratio *'), '1')
   expect(await screen.findByText(/Matching ratios in default/)).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
 
@@ -331,17 +341,28 @@ test('a linked channel discovers mapped prices and lets only one model override 
     expect.anything()
   )
   expect(screen.getByLabelText('Upstream Group Ratio *')).toHaveValue(0.08)
-  expect(screen.getByText(/enterprise · 0\.18x/)).toBeVisible()
+  expect(screen.queryByText(/enterprise · 0\.18x/)).not.toBeInTheDocument()
+  const billing = within(
+    screen.getByRole('radiogroup', { name: 'Upstream billing method' })
+  )
+  expect(
+    billing.getByRole('radio', { name: 'Auto', checked: true })
+  ).toBeVisible()
   expect(screen.getByText(/Input.*0\.096/)).toBeVisible()
   expect(screen.getByText(/128,?000.*0\.192/)).toBeVisible()
-  expect(screen.getByText(/0\.25.*0\.02.*Per request/)).toBeVisible()
+  expect(screen.getByText('$0.25 · Per request')).toBeVisible()
   expect(screen.getByText('Price pending')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Monthly fixed cost' }))
   expect(
     screen.getByRole('spinbutton', { name: 'Monthly fixed cost' })
   ).toHaveValue(9)
   expect(screen.getByLabelText('Note (optional)')).toHaveValue('pool')
-  await user.selectOptions(screen.getByLabelText('Channel cost mode'), 'ratio')
+  await user.click(billing.getByRole('radio', { name: 'By ratio' }))
+  expect(billing.getByRole('radio', { checked: true })).toHaveAccessibleName(
+    'By ratio'
+  )
+  expect(screen.queryByText(/model prices found/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/USD costs include/)).not.toBeInTheDocument()
   const model = screen.getByLabelText('video cost mode')
   expect(
     within(model).getByRole('option', { name: 'Inherit' })
@@ -367,43 +388,18 @@ test('a linked channel discovers mapped prices and lets only one model override 
               pricing_mode: 'free',
             }),
           ],
-          upstream_prices: {
-            voice: {
-              upstream_model: 'voice',
-              pricing_mode: 'per_request',
-              upstream_value: 0.25,
-            },
-            text: tieredPrice,
-          },
-          unsupported_models: ['video'],
         }),
       }),
       expect.anything()
     )
   )
+  expect(put.mock.calls[0][1]).not.toHaveProperty('profit_cost.upstream_prices')
+  expect(put.mock.calls[0][1]).not.toHaveProperty(
+    'profit_cost.unsupported_models'
+  )
 })
 
-test('autofilling a single upstream group triggers one follow-up lookup, including a zero ratio', async () => {
-  const user = userEvent.setup()
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: { supported: true, groups: [{ group: 'trial', ratio: 0 }] },
-    },
-  })
-  await openOpenAICreateForm(user)
-  await user.type(screen.getByLabelText(/Base URL/i), 'https://relay.example')
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(2), { timeout: 3000 })
-  expect(post.mock.calls[0][1]).not.toHaveProperty('upstream_group_ratio', 0)
-  expect(post.mock.calls[1][1]).toMatchObject({
-    upstream_group_name: 'trial',
-    upstream_group_ratio: 0,
-  })
-  expect(screen.getByLabelText('Upstream Group Ratio *')).toHaveValue(0)
-  expect(await screen.findByRole('button', { name: /trial.*0x/ })).toBeVisible()
-})
-
-test('many upstream groups use a compact picker and retrieve prices for the selected ratio', async () => {
+test('upstream group options stay hidden while the manual ratio selects token pricing', async () => {
   const user = userEvent.setup()
   const groups = Array.from({ length: 80 }, (_, index) => ({
     group: `group-${index}`,
@@ -420,7 +416,7 @@ test('many upstream groups use a compact picker and retrieve prices for the sele
           model_prices: {
             text: {
               upstream_model: 'provider-text',
-              pricing_mode: 'per_request',
+              pricing_mode: 'ratio',
               upstream_value: upstream_group_ratio === 0.25 ? 0.4 : 0.5,
             },
           },
@@ -429,32 +425,96 @@ test('many upstream groups use a compact picker and retrieve prices for the sele
     }
   })
   render(<DrawerHarness initialChannelId={18} />)
-  const picker = await screen.findByRole(
-    'combobox',
-    { name: /Select the upstream group/ },
-    { timeout: 3000 }
-  )
-  expect(within(picker).getAllByRole('option')).toHaveLength(81)
+  expect(
+    await screen.findByText(
+      /provider-text.*0\.5x.*0\.08/,
+      {},
+      { timeout: 3000 }
+    )
+  ).toBeVisible()
+  expect(
+    screen.queryByText(/Select the upstream group/)
+  ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: /group-25/ })
   ).not.toBeInTheDocument()
-  expect(screen.getByText(/provider-text.*0\.5.*0\.04/)).toBeVisible()
-  await user.selectOptions(picker, 'group-25')
-  expect(picker).toBeVisible()
-  expect(picker).toHaveValue('group-25')
+  const ratio = screen.getByLabelText('Upstream Group Ratio *')
+  await user.clear(ratio)
+  await user.type(ratio, '0.25')
   expect(screen.getByLabelText('Upstream Group Ratio *')).toHaveValue(0.25)
   expect(screen.queryByText(/provider-text.*0\.5/)).not.toBeInTheDocument()
-  expect(screen.queryByText(/0\.25.*Per request/)).not.toBeInTheDocument()
+  expect(screen.getByText('$0.25 · Per request')).toBeVisible()
   expect(
-    await screen.findByText(/provider-text.*0\.4.*0\.1/, {}, { timeout: 3000 })
+    await screen.findByText(/provider-text.*0\.4x.*0\.2/, {}, { timeout: 3000 })
   ).toBeVisible()
   expect(post.mock.calls[1]?.[1]).toMatchObject({
-    upstream_group_name: 'group-25',
+    upstream_group_name: '',
     upstream_group_ratio: 0.25,
   })
 })
 
-test('editing only the upstream ratio invalidates old quotes before a fast save', async () => {
+test('switching one model to manual pricing retains other automatic quotes and drops that model from the preview', async () => {
+  const user = userEvent.setup()
+  const quote = {
+    upstream_model: 'provider-text',
+    pricing_mode: 'ratio',
+    upstream_value: 0.6,
+    above_tokens: 128000,
+    long_context: {
+      upstream_model: 'provider-text',
+      pricing_mode: 'ratio',
+      upstream_value: 1.2,
+      cache_long_ratio: 1.3,
+    },
+  }
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        model_prices: {
+          text: quote,
+          video: {
+            upstream_model: 'video',
+            pricing_mode: 'per_second',
+            upstream_value: 0.5,
+          },
+        },
+        unsupported_models: ['voice'],
+      },
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<DrawerHarness initialChannelId={18} />)
+  expect(
+    await screen.findByText('$0.5 · Per second', {}, { timeout: 3000 })
+  ).toBeVisible()
+  await user.selectOptions(screen.getByLabelText('video cost mode'), 'free')
+  expect(screen.queryByText('$0.5 · Per second')).not.toBeInTheDocument()
+  expect(screen.getByText(/provider-text.*0\.6x/)).toBeVisible()
+  expect(
+    screen.queryByText('Checking upstream prices…')
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(put.mock.calls[0][1]).toMatchObject({
+    profit_cost: {
+      overrides: [{ model_name: 'video', pricing_mode: 'free' }],
+      upstream_prices: {
+        text: quote,
+        video: { pricing_mode: 'per_request', upstream_value: 0.24 },
+      },
+      unsupported_models: ['voice'],
+    },
+  })
+  expect(put.mock.calls[0][1]).not.toHaveProperty(
+    'profit_cost.upstream_prices.voice'
+  )
+})
+
+test('editing only the upstream ratio keeps saved fixed prices while discarding old token quotes before a fast save', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
@@ -465,7 +525,7 @@ test('editing only the upstream ratio invalidates old quotes before a fast save'
         model_prices: {
           text: {
             upstream_model: 'provider-text',
-            pricing_mode: 'per_output',
+            pricing_mode: 'ratio',
             upstream_value: 0.1,
           },
         },
@@ -477,18 +537,26 @@ test('editing only the upstream ratio invalidates old quotes before a fast save'
     .mockResolvedValue({ data: { success: true } })
   render(<DrawerHarness initialChannelId={18} />)
   expect(
-    await screen.findByText(/provider-text.*Per output/, {}, { timeout: 3000 })
+    await screen.findByText(/provider-text.*0\.1x/, {}, { timeout: 3000 })
   ).toBeVisible()
   const ratio = screen.getByLabelText('Upstream Group Ratio *')
   await user.clear(ratio)
   await user.type(ratio, '0')
-  expect(
-    screen.queryByText(/provider-text.*Per output/)
-  ).not.toBeInTheDocument()
-  expect(screen.queryByText(/0\.25.*Per request/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/provider-text.*0\.1x/)).not.toBeInTheDocument()
+  expect(screen.getByText('$0.25 · Per request')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
-  expect(put.mock.calls[0][1]).not.toHaveProperty('profit_cost')
+  expect(put.mock.calls[0][1]).toMatchObject({
+    profit_cost: {
+      upstream_prices: {
+        voice: { upstream_value: 0.25 },
+        video: { upstream_value: 0.24 },
+      },
+    },
+  })
+  expect(put.mock.calls[0][1]).not.toHaveProperty(
+    'profit_cost.upstream_prices.text'
+  )
   const payload = put.mock.calls[0][1] as { setting: string }
   expect(JSON.parse(payload.setting)).toMatchObject({ upstream_group_ratio: 0 })
 })
@@ -499,7 +567,7 @@ test('same-price confirmation overrides an unresolved 1x group without changing 
     .spyOn(api, 'post')
     .mockResolvedValue({ data: { success: true, data: { ids: [101] } } })
   await openOpenAICreateForm(user)
-  await user.click(screen.getByRole('button', { name: 'Official 1x' }))
+  await user.type(screen.getByLabelText('Upstream Group Ratio *'), '1')
   expect(screen.getByText('Price pending')).toBeVisible()
   await user.selectOptions(screen.getByLabelText('gpt-4o cost mode'), 'at_cost')
   expect(screen.queryByText('Price pending')).not.toBeInTheDocument()
@@ -539,7 +607,7 @@ test('an unsuccessful lookup preserves saved pricing on unrelated edits', async 
       { timeout: 5000 }
     )
   ).toBeVisible()
-  expect(screen.getByText(/0\.25.*0\.02.*Per request/)).toBeVisible()
+  expect(screen.getByText('$0.25 · Per request')).toBeVisible()
   expect(
     screen.getByText('No upstream price. Estimated from group ratios.')
   ).toBeVisible()
@@ -560,9 +628,7 @@ test('a failed lookup at a new upstream does not claim that the previous prices 
     await screen.findByText('Price lookup failed', {}, { timeout: 3000 })
   ).toBeVisible()
   expect(screen.queryByText(/Saved prices still apply/)).not.toBeInTheDocument()
-  expect(
-    screen.queryByText(/0\.25.*0\.02.*Per request/)
-  ).not.toBeInTheDocument()
+  expect(screen.queryByText('$0.25 · Per request')).not.toBeInTheDocument()
   expect(
     screen.getAllByText('No upstream price. Estimated from group ratios.')
   ).toHaveLength(3)
@@ -610,7 +676,7 @@ test('a group-specific model purchase price requires a value and preserves a zer
     .spyOn(api, 'post')
     .mockResolvedValue({ data: { success: true, data: { ids: [101] } } })
   await openOpenAICreateForm(user)
-  await user.click(screen.getByRole('button', { name: 'Official 1x' }))
+  await user.type(screen.getByLabelText('Upstream Group Ratio *'), '1')
   await user.selectOptions(
     screen.getByLabelText('Cost by selling group'),
     'default'
@@ -625,6 +691,10 @@ test('a group-specific model purchase price requires a value and preserves a zer
   ).toBeVisible()
   expect(post).not.toHaveBeenCalled()
   await user.type(screen.getByLabelText('gpt-4o Cost per output'), '0')
+  await user.selectOptions(screen.getByLabelText('Cost by selling group'), '')
+  expect(
+    screen.getByRole('button', { name: /default.*Per output.*\$0$/ })
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(

@@ -34,14 +34,17 @@ type ChannelPriceList struct {
 	UnsupportedModels []string                                        `json:"unsupported_models,omitempty"`
 }
 
+type priceOrigins struct {
+	Origin      string `json:"origin"`
+	FixedOrigin string `json:"fixed_origin,omitempty"`
+}
+
 type savedPriceList struct {
-	Origin string `json:"origin"`
+	priceOrigins
 	ChannelPriceList
 }
 
-func (ch *Channel) priceOrigin() string {
-	// Some providers publish different price schedules by group multiplier.
-	// A different provider, alias mapping or group must not inherit a quote.
+func (ch *Channel) priceOrigin() priceOrigins {
 	var group struct {
 		Name  string   `json:"upstream_group_name"`
 		Ratio *float64 `json:"upstream_group_ratio"`
@@ -53,7 +56,31 @@ func (ch *Channel) priceOrigin() string {
 	if group.Ratio != nil {
 		ratio = strconv.FormatFloat(*group.Ratio, 'g', -1, 64)
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s", ch.Type, ch.UpstreamSiteKey(), ch.GetModelMapping(), group.Name, ratio))))
+	source := fmt.Sprintf("%d\x00%s\x00%s\x00%s", ch.Type, ch.UpstreamSiteKey(), ch.GetModelMapping(), group.Name)
+	return priceOrigins{
+		// Keep the full fingerprint compatible with existing price caches.
+		Origin:      fmt.Sprintf("%x", sha256.Sum256([]byte(source+"\x00"+ratio))),
+		FixedOrigin: fmt.Sprintf("%x", sha256.Sum256([]byte(source))),
+	}
+}
+
+func (list savedPriceList) forChannel(ch *Channel) ChannelPriceList {
+	source := ch.priceOrigin()
+	if list.Origin == source.Origin {
+		return list.ChannelPriceList
+	}
+	if list.FixedOrigin != source.FixedOrigin {
+		return ChannelPriceList{}
+	}
+	// Changing only the multiplier invalidates the token schedule, while
+	// independent prices remain usable until the next successful lookup.
+	fixed := make(map[string]operation_setting.UpstreamModelPrice)
+	for name, price := range list.UpstreamPrices {
+		if price.PricingMode != operation_setting.ProfitPricingModeRatio {
+			fixed[name] = price
+		}
+	}
+	return ChannelPriceList{UpstreamPrices: fixed, UnsupportedModels: list.UnsupportedModels}
 }
 
 func (list ChannelPriceList) validate() error {
@@ -102,8 +129,8 @@ func (ch *Channel) LoadProfitCost() error {
 	if err != nil {
 		return err
 	}
-	if list, found := lists[ch.Id]; found && list.Origin == ch.priceOrigin() {
-		cost.ChannelPriceList = list.ChannelPriceList
+	if list, found := lists[ch.Id]; found {
+		cost.ChannelPriceList = list.forChannel(ch)
 	}
 	ch.ProfitCost = cost
 	return nil
@@ -160,16 +187,17 @@ func SaveDiscoveredPrices(ch *Channel, list ChannelPriceList) error {
 			return err
 		}
 		var old savedPriceList
-		if len(rows) > 0 && common.UnmarshalJsonStr(rows[0].Value, &old) == nil && old.Origin == ch.priceOrigin() {
+		if len(rows) > 0 && common.UnmarshalJsonStr(rows[0].Value, &old) == nil {
+			previous := old.forChannel(ch)
 			if list.UpstreamPrices == nil {
 				list.UpstreamPrices = make(map[string]operation_setting.UpstreamModelPrice)
 			}
-			for name, price := range old.UpstreamPrices {
+			for name, price := range previous.UpstreamPrices {
 				if _, found := list.UpstreamPrices[name]; !found && !slices.Contains(list.UnsupportedModels, name) {
 					list.UpstreamPrices[name] = price
 				}
 			}
-			for _, name := range old.UnsupportedModels {
+			for _, name := range previous.UnsupportedModels {
 				if _, found := list.UpstreamPrices[name]; !found && !slices.Contains(list.UnsupportedModels, name) {
 					list.UnsupportedModels = append(list.UnsupportedModels, name)
 				}

@@ -32,12 +32,35 @@ function getConcurrencyMetricContainer(): HTMLElement {
   return container
 }
 
+it.each([
+  ['林 Qing', 'alice', '林Q'],
+  ['   ', 'alice', 'A'],
+  ['', '', '?'],
+])(
+  'uses themed account initials for display name "%s" and username "%s"',
+  (displayName, username, initials) => {
+    render(
+      <ProfileHeader
+        loading={false}
+        profile={{ ...BASE_PROFILE, display_name: displayName, username }}
+      />
+    )
+    const avatar = screen.getByText(initials)
+    expect(avatar).toHaveClass('user-portrait')
+    expect(avatar.closest('[data-slot="avatar"]')).toHaveClass('size-14')
+    expect(avatar.style.backgroundColor).toBe('')
+  }
+)
+
 describe('ProfileHeader concurrency limit stat', () => {
   it('renders four metric skeletons while loading', () => {
     const { container } = render(<ProfileHeader profile={null} loading />)
     const metrics = container.querySelector('.identity-metrics')
     expect(metrics).not.toBeNull()
     expect(metrics?.children).toHaveLength(4)
+    expect(
+      container.querySelector('.identity-hero-person [data-slot="skeleton"]')
+    ).toHaveClass('size-14')
   })
 
   it('shows unlimited when concurrency limit is disabled', () => {

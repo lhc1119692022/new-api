@@ -65,7 +65,7 @@ const CAPABILITY_BADGE_VARIANT: Record<ModelCapabilityCategory, StatusVariant> =
     video: 'pink',
     audio: 'cyan',
     transcription: 'amber',
-    other: 'neutral',
+    other: 'info',
   }
 
 export function useModelsColumns(
@@ -352,7 +352,7 @@ export function useModelsColumns(
             expandable
             max={1}
             items={parseModelTags(row.original.tags ?? '').map((tag) => (
-              <StatusBadge key={tag} label={tag} variant='neutral' size='sm' />
+              <StatusBadge key={tag} label={tag} autoColor={tag} size='sm' />
             ))}
           />
         ),
@@ -448,7 +448,7 @@ export function useModelsColumns(
                 <StatusBadge
                   key={endpoint}
                   label={endpoint}
-                  variant='neutral'
+                  autoColor={endpoint}
                 />
               )
             )}

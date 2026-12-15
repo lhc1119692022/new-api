@@ -69,17 +69,21 @@ func (catalog *upstreamPricingCatalog) indexModelPlaza(body []byte) bool {
 	return true
 }
 
-// Prefer the selected group, then an exact multiplier. For a private rate
-// accept a base price only when every published offer for the model agrees.
+// Keep a previously selected group. A handwritten multiplier can identify
+// a token schedule, but fixed unit prices must agree across groups.
 func (catalog upstreamPricingCatalog) plazaPrice(name, group string, ratio *float64) (operation_setting.UpstreamModelPrice, bool, bool) {
 	var price operation_setting.UpstreamModelPrice
 	offers := catalog.plaza[name]
-	matchRatio := group == "" && ratio != nil && slices.ContainsFunc(offers, func(offer plazaOffer) bool {
-		return nearlyEqual(offer.ratio, *ratio)
+	matchTokenRate := group == "" && ratio != nil && slices.ContainsFunc(offers, func(offer plazaOffer) bool {
+		if !nearlyEqual(offer.ratio, *ratio) {
+			return false
+		}
+		candidate, ok := offer.price(name)
+		return ok && candidate.PricingMode == operation_setting.ProfitPricingModeRatio
 	})
 	found := false
 	for _, offer := range offers {
-		if group != "" && offer.group != group || matchRatio && !nearlyEqual(offer.ratio, *ratio) {
+		if group != "" && offer.group != group || matchTokenRate && !nearlyEqual(offer.ratio, *ratio) {
 			continue
 		}
 		candidate, ok := offer.price(name)

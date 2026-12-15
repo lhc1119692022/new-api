@@ -111,7 +111,7 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   const user = auth.user
   const isAuthenticated = Boolean(user)
-  const { displayName, secondaryText, initials } = useUserDisplay(user)
+  const { displayName, secondaryText } = useUserDisplay(user)
   const links =
     status?.HeaderNavModules !== undefined || dynamicLinks.length > 0
       ? dynamicLinks
@@ -137,6 +137,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   } | null>(null)
 
   const notifyMenuRef = useRef<HTMLDivElement>(null)
+  const notifyTriggerRef = useRef<HTMLButtonElement>(null)
   const mobileTriggerRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -166,7 +167,10 @@ export function PublicHeader(props: PublicHeaderProps) {
         event.preventDefault()
         closeAllMenus()
         setSearchOpen((prev) => !prev)
-      } else if (event.key === 'Escape') {
+      } else if (event.key === 'Escape' && !event.isComposing) {
+        if (notifyMenuRef.current?.contains(document.activeElement)) {
+          notifyTriggerRef.current?.focus()
+        }
         closeAllMenus()
       }
     }
@@ -428,6 +432,7 @@ export function PublicHeader(props: PublicHeaderProps) {
               {isAuthenticated && showNotifications && (
                 <div className='nav-popover-anchor' ref={notifyMenuRef}>
                   <button
+                    ref={notifyTriggerRef}
                     type='button'
                     className='nav-icon-btn'
                     aria-label={t('Notifications')}
@@ -656,7 +661,6 @@ export function PublicHeader(props: PublicHeaderProps) {
                     if (open) notifications.closePopover()
                     setAccountMenuOpen(open)
                   }}
-                  initials={initials}
                   displayName={displayName}
                   secondaryText={secondaryText}
                   formattedBalance={formattedBalance}
