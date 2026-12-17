@@ -94,3 +94,42 @@ func TestGeminiNanoBanana3NativeImageModelAndEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIAndAzureResponsesPreferredEndpointTypes(t *testing.T) {
+	for _, channelType := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAzure} {
+		for _, model := range []string{
+			"gpt-6-sol",
+			"gpt-6-astra",
+			"gpt-5.6-sol",
+			"o3-mini",
+			"codex-auto-review",
+			"grok-4.7",
+			"openai/gpt-6.2-sol",
+		} {
+			t.Run(model, func(t *testing.T) {
+				assert.Equal(t, []constant.EndpointType{
+					constant.EndpointTypeOpenAIResponse,
+					constant.EndpointTypeOpenAI,
+				}, common.GetEndpointTypesByChannelType(channelType, model))
+			})
+		}
+
+		assert.Equal(t, []constant.EndpointType{
+			constant.EndpointTypeOpenAIResponse,
+		}, common.GetEndpointTypesByChannelType(channelType, "o3-pro"))
+
+		for _, model := range []string{
+			"gpt-4o",
+			"gpt-4o-mini",
+			"text-embedding-3-large",
+			"gpt-5-realtime",
+			"gpt-6-audio",
+		} {
+			t.Run(model, func(t *testing.T) {
+				assert.Equal(t, []constant.EndpointType{
+					constant.EndpointTypeOpenAI,
+				}, common.GetEndpointTypesByChannelType(channelType, model))
+			})
+		}
+	}
+}

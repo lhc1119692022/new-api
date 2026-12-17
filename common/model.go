@@ -52,6 +52,51 @@ func IsOpenAIResponseOnlyModel(modelName string) bool {
 	return false
 }
 
+func baseModelNameForEndpoint(modelName string) string {
+	lower := strings.ToLower(strings.TrimSpace(modelName))
+	if idx := strings.LastIndex(lower, "/"); idx >= 0 && idx+1 < len(lower) {
+		lower = lower[idx+1:]
+	}
+	return lower
+}
+
+func hasModelFamilyPrefix(base string, prefixes ...string) bool {
+	for _, prefix := range prefixes {
+		if base == prefix || strings.HasPrefix(base, prefix+"-") || strings.HasPrefix(base, prefix+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonTextOpenAIModel(base string) bool {
+	if IsImageGenerationModel(base) {
+		return true
+	}
+	for _, marker := range []string{
+		"image", "video", "audio", "tts", "whisper",
+		"transcribe", "realtime", "embed", "rerank", "moderation",
+	} {
+		if strings.Contains(base, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOpenAIResponsesPreferredModel reports whether a text model should advertise
+// and prefer the OpenAI Responses API (/v1/responses) on OpenAI-compatible channels.
+func IsOpenAIResponsesPreferredModel(modelName string) bool {
+	base := baseModelNameForEndpoint(modelName)
+	if base == "" || isNonTextOpenAIModel(base) {
+		return false
+	}
+	if IsOpenAIResponseOnlyModel(base) || strings.Contains(base, "codex") {
+		return true
+	}
+	return hasModelFamilyPrefix(base, "o1", "o3", "o4", "gpt-5", "gpt-6", "gpt-7", "grok-4", "grok-5")
+}
+
 func SupportsImageEditsModel(modelName string) bool {
 	modelName = strings.ToLower(strings.TrimSpace(modelName))
 	for _, m := range ImageEditModels {

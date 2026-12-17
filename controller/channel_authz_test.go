@@ -94,6 +94,24 @@ func TestChannelHasSensitiveChanges(t *testing.T) {
 			"response_time": updated.ResponseTime,
 		}))
 	})
+
+	t.Run("profit cost change", func(t *testing.T) {
+		updated := PatchChannel{Channel: *origin}
+		updated.ProfitCost = &model.ChannelProfitCost{}
+
+		assert.True(t, channelHasSensitiveChanges(&updated, origin, map[string]any{
+			"profit_cost": map[string]any{},
+		}))
+	})
+
+	t.Run("nil profit cost is ignored", func(t *testing.T) {
+		updated := PatchChannel{Channel: *origin}
+		updated.ProfitCost = nil
+
+		assert.False(t, channelHasSensitiveChanges(&updated, origin, map[string]any{
+			"profit_cost": nil,
+		}))
+	})
 }
 
 func TestClearChannelReadOnlyFields(t *testing.T) {

@@ -74,20 +74,7 @@ func isOpenAIResponsesPreferredModel(modelName string) bool {
 	if base == "" || perfmetrics.IsRandomTestExcludedByDefault(base) {
 		return false
 	}
-	if common.IsOpenAIResponseOnlyModel(base) || strings.Contains(base, "codex") || dto.IsOpenAIReasoningOModel(base) {
-		return true
-	}
-	for _, prefix := range []string{"gpt-5", "gpt-6", "gpt-7"} {
-		if base == prefix || strings.HasPrefix(base, prefix+"-") || strings.HasPrefix(base, prefix+".") {
-			return true
-		}
-	}
-	for _, prefix := range []string{"grok-4", "grok-5"} {
-		if base == prefix || strings.HasPrefix(base, prefix+"-") || strings.HasPrefix(base, prefix+".") {
-			return true
-		}
-	}
-	return false
+	return common.IsOpenAIResponsesPreferredModel(base)
 }
 
 func isLegacyNonTextAutoDetectModel(channel *model.Channel, modelName string) bool {
