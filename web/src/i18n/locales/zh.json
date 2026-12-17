@@ -10246,7 +10246,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "相关项目",
     "footer.defaultCopyright": "版权所有。",
-    "footer.new\u0061pi.projectAttributionSuffix": "版权所有，由项目贡献者设计与开发。",
+    "footer.newapi.projectAttributionSuffix": "版权所有，由项目贡献者设计与开发。",
     "gpt-3.5-turbo": "gpt-3.5-turbo",
     "gpt-3.5-turbo-0125": "gpt-3.5-turbo-0125",
     "gpt-4": "gpt-4",
@@ -10823,6 +10823,11 @@
     "Search scenes, prompts, or models (e.g. Seedream, TTS)...": "搜索创作场景、提示词或模型，例如：商品、Seedream、配音...",
     "Open in Playground": "Playground 调试",
     "Open in Workspace": "前往工作台",
-    "View prompt": "查看提示词"
+    "View prompt": "查看提示词",
+    "By ratio diff": "按倍率差",
+    "Set upstream group ratio above to calculate by ratio difference": "请先在上方填写上游分组倍率，再按倍率差计算",
+    "Open full channel settings": "前往完整渠道设置",
+    "Failed to load channel configuration": "加载渠道配置失败",
+    "Channel cost configuration updated": "渠道成本配置已更新"
   }
 }

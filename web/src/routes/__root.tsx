@@ -42,6 +42,7 @@ import {
   clearAuthentication,
 } from '@/lib/auth-session'
 import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
+import { dismissBootSplash } from '@/lib/boot-splash'
 import { resolveLegacyRoute } from '@/lib/legacy-route'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
@@ -56,6 +57,10 @@ function RootComponent() {
   // while the service is asking us to wait.
   const statusError = queryClient.getQueryState(STATUS_QUERY_KEY)?.error
   useSystemConfig({ autoLoad: getServerErrorStatus(statusError) !== 429 })
+
+  useEffect(() => {
+    dismissBootSplash()
+  }, [])
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()

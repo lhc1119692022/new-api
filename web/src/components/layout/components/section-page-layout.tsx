@@ -59,7 +59,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
   const scrollWithDocument =
     !props.fixedContent && props.scrollWithDocument !== false
   let contentClass =
-    'console-page-inner min-h-0 flex-1 overflow-auto pt-1 pb-6 sm:pb-8'
+    'console-page-inner min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable] pt-1 pb-6 sm:pb-8'
   if (props.fixedContent) {
     contentClass = 'console-page-inner min-h-0 flex-1 overflow-hidden pb-4'
   }

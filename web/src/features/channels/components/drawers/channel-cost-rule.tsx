@@ -67,12 +67,15 @@ interface RuleProps {
 
 export function ChannelCostRule(props: RuleProps) {
   const { t } = useTranslation()
-  const mode = costMode(props.rule)
-  const invalid = props.showErrors && !validChannelCostRule(props.rule)
+  const mode = costMode(props.rule, props.isChannel)
+  const invalid =
+    props.showErrors && !validChannelCostRule(props.rule, props.isChannel)
   const rule = props.rule ?? { monthly_fixed_cost: 0, note: '' }
   const options: { value: CostMode; label: string }[] = [
-    { value: 'auto', label: props.isChannel ? t('Auto') : t('Inherit') },
-    { value: 'ratio', label: t('By ratio') },
+    ...(props.isChannel
+      ? []
+      : [{ value: 'inherit' as const, label: t('Inherit') }]),
+    { value: 'ratio', label: t('By ratio diff') },
     { value: 'per_request', label: t('Per request') },
     { value: 'per_output', label: t('Per output') },
     { value: 'per_second', label: t('Per second') },
@@ -89,13 +92,17 @@ export function ChannelCostRule(props: RuleProps) {
 
   function selectMode(next: CostMode) {
     if (next === mode) return
-    if (next === 'auto') {
+    if (next === 'inherit') {
       props.onChange(undefined)
       return
     }
     const base = {
       monthly_fixed_cost: rule.monthly_fixed_cost,
       note: rule.note,
+    }
+    if (next === 'ratio' && props.isChannel) {
+      props.onChange(base)
+      return
     }
     if (next === 'at_cost') {
       props.onChange({ ...base, cost_ratio: 1 })
@@ -156,7 +163,7 @@ export function ChannelCostRule(props: RuleProps) {
         )}
       </>
     )
-  } else if (mode === 'ratio' && !usesChannelRatio(rule)) {
+  } else if (mode === 'ratio' && !usesChannelRatio(rule, props.isChannel)) {
     inputs = (
       <>
         {input('upstream_value', t('Upstream ratio'))}

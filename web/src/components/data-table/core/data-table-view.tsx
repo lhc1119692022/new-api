@@ -139,7 +139,7 @@ function SplitHeaderTableView<TData>({
       <div
         data-slot='table-container'
         className={cn(
-          'min-h-0 flex-1 overflow-auto',
+          'min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]',
           '**:data-[slot=table-header]:[--table-header-bg:var(--table-header)]',
           '**:data-[slot=table-header]:bg-(--table-header-bg)',
           props.splitHeaderScrollClassName,

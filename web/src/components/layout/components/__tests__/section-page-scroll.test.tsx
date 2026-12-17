@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
@@ -26,6 +28,13 @@ function renderPage(
 }
 
 describe('console page scrolling', () => {
+  it('reserves a stable scrollbar gutter on the root document element', () => {
+    const css = readFileSync('src/styles/index.css', 'utf8')
+    expect(css).toMatch(
+      /html\s*\{[\s\S]*@apply[^;]*\bbg-background\b[\s\S]*scrollbar-gutter:\s*stable\b/
+    )
+  })
+
   it('puts the title, content and footer in the document flow by default', () => {
     const content = renderPage()
     const documentPage = screen
@@ -59,7 +68,7 @@ describe('console page scrolling', () => {
   it('retains the separately scrollable editor body when requested', () => {
     const content = renderPage({ scrollWithDocument: false })
     const viewport = content.closest('.console-page-inner')
-    expect(viewport).toHaveClass('overflow-auto')
+    expect(viewport).toHaveClass('overflow-auto', '[scrollbar-gutter:stable]')
     expect(viewport).not.toContainElement(screen.getByRole('heading'))
   })
 })

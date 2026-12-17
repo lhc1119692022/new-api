@@ -481,7 +481,11 @@ function renderMobile<TData>(
     }
   }
 
-  return <div className='min-h-0 flex-1 overflow-y-auto'>{mobileContent}</div>
+  return (
+    <div className='min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'>
+      {mobileContent}
+    </div>
+  )
 }
 
 function renderDesktop<TData>(
@@ -501,7 +505,8 @@ function renderDesktop<TData>(
     return (
       <div
         className={cn(
-          fixedHeight && 'min-h-0 flex-1 overflow-y-auto',
+          fixedHeight &&
+            'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]',
           'transition-opacity duration-150',
           isFetchingOnly && 'pointer-events-none opacity-60'
         )}

@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -142,13 +148,10 @@ it('separates usage profit after fixed costs from payment proceeds and opens the
   const channel = within(screen.getByRole('row', { name: /Retail relay/ }))
   expect(channel.getByText('Upstream price')).toBeVisible()
   expect(channel.queryByText('0.08 / 0.18')).not.toBeInTheDocument()
-  expect(channel.getByRole('link', { name: 'Edit cost' })).toHaveAttribute(
-    'href',
-    '/channels?channel_id=18'
-  )
+  expect(channel.getByRole('button', { name: 'Edit cost' })).toBeVisible()
 })
 
-it('keeps priced gross profit and trends visible alongside a direct link to the unpriced channel', async () => {
+it('opens inline channel cost dialog from unpriced channel and saves without leaving Profit Analytics', async () => {
   const user = userEvent.setup()
   renderReport(25)
   const cards = within(
@@ -162,10 +165,161 @@ it('keeps priced gross profit and trends visible alongside a direct link to the 
     screen.getByRole('region', { name: 'Missing purchase prices' })
   )
   expect(pending.getByText(/¥25.00 across 25 requests/)).toBeVisible()
-  expect(pending.getByRole('link', { name: /Video relay/ })).toHaveAttribute(
-    'href',
-    '/channels?channel_id=139'
+
+  const baseGet = vi.spyOn(api, 'get')
+  baseGet.mockImplementation(async (url: string) => {
+    if (url === '/api/channel/139') {
+      return {
+        data: {
+          success: true,
+          data: {
+            id: 139,
+            name: 'Video relay',
+            type: 1,
+            base_url: 'https://video.example/v1',
+            models: 'other-model,video-v2',
+            group: 'vip',
+            setting: JSON.stringify({
+              upstream_group_ratio: 1,
+              upstream_group_name: 'legacy',
+            }),
+            profit_cost: {
+              default_rule: { monthly_fixed_cost: 0, note: '' },
+              overrides: [],
+            },
+          },
+        },
+      }
+    }
+    if (url === '/api/group/') {
+      return {
+        data: {
+          success: true,
+          data: ['vip'],
+          group_ratio: { vip: 1.5 },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          currency: { symbol: '¥' },
+          cost_settings: { exclude_admin_users: true },
+          summary: {
+            pending_billed: 25,
+            pending_requests: 25,
+            billed_local: 100,
+            billed_gross_profit: 30,
+            billed_gross_margin: 40,
+            cash_revenue: 80,
+            total_requests: 100,
+            payment_fee_cost: 2,
+            net_cash_inflow: 78,
+            upstream_variable_cost: 45,
+            platform_fixed_cost: 3,
+            channel_fixed_cost: 1,
+            billed_net_profit: 26,
+          },
+          daily_trend: [
+            {
+              pending_billed: 25,
+              pending_requests: 25,
+              billed_local: 100,
+              billed_gross_profit: 30,
+              billed_gross_margin: 40,
+              cash_revenue: 80,
+              date: '2026-12-15 08:00',
+              upstream_cost: 45,
+            },
+          ],
+          channels: [
+            {
+              channel_id: 139,
+              channel_name: 'Video relay',
+              requests: 25,
+              pending_requests: 25,
+              pending_billed: 25,
+              billed_local: 25,
+              cost_source: 'pending',
+              pending_routes: [{ model_name: 'video-v2', use_group: 'vip' }],
+            },
+          ],
+        },
+      },
+    }
+  })
+  const putSpy = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, message: '' } })
+
+  await user.click(pending.getByRole('button', { name: /Video relay/ }))
+  const dialog = await screen.findByRole('dialog', { name: /Video relay/ })
+  expect(
+    within(dialog).getByRole('link', { name: 'Open full channel settings' })
+  ).toHaveAttribute('href', '/channels?channel_id=139')
+
+  const ratioInput = await within(dialog).findByLabelText(
+    'Upstream Group Ratio'
   )
+  expect(ratioInput).toHaveValue(1)
+  expect(
+    within(dialog).getAllByText(/By ratio diff · 1x \/ 1\.5x \(66\.67%\)/)
+      .length
+  ).toBeGreaterThan(0)
+
+  // Prioritized pending model appears first in the model list.
+  const firstModelSelect = within(dialog)
+    .getAllByRole('combobox')
+    .find((el) => el.getAttribute('aria-label')?.endsWith('cost mode'))
+  expect(firstModelSelect).toHaveAttribute('aria-label', 'video-v2 cost mode')
+
+  await user.clear(ratioInput)
+  await user.type(ratioInput, '0.75')
+  expect(
+    within(dialog).getAllByText(/By ratio diff · 0\.75x \/ 1\.5x \(50%\)/)
+      .length
+  ).toBeGreaterThan(0)
+
+  await user.selectOptions(
+    within(dialog).getByLabelText('video-v2 cost mode'),
+    'free'
+  )
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Save settings' })
+  )
+
+  await waitFor(() =>
+    expect(putSpy).toHaveBeenCalledWith(
+      '/api/channel/',
+      expect.objectContaining({
+        id: 139,
+        type: 1,
+        base_url: 'https://video.example/v1',
+        setting: JSON.stringify({ upstream_group_ratio: 0.75 }),
+        profit_cost: expect.objectContaining({
+          default_rule: { monthly_fixed_cost: 0, note: '' },
+          overrides: [
+            expect.objectContaining({
+              channel_id: 139,
+              model_name: 'video-v2',
+              pricing_mode: 'free',
+            }),
+          ],
+        }),
+      }),
+      expect.anything()
+    )
+  )
+  expect(putSpy.mock.calls[0][1]).not.toHaveProperty('key')
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: /Video relay/ })
+    ).not.toBeInTheDocument()
+  )
+  // User stays on the Profit Analytics page after saving.
+  expect(screen.getByRole('region', { name: 'Site total' })).toBeInTheDocument()
+
   expect(await screen.findByRole('img', { name: 'Trend chart' })).toBeVisible()
   await user.click(
     screen.getByRole('button', { name: 'Review affected channels' })
@@ -199,6 +353,11 @@ it('keeps receipts and spending visible without inventing a profit or granting e
   expect(cards.queryByText(/40%/)).not.toBeInTheDocument()
   expect(
     screen.queryByRole('link', { name: /Video relay|Edit cost/ })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', {
+      name: /Video relay|Edit cost|Supply purchase price/,
+    })
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Operating costs & fees' })
@@ -297,7 +456,7 @@ it('retains priced user metrics on partially priced routes and never treats requ
           top_models: [
             { ...partialUsage, model_name: 'model-X', estimated_cost: 14 },
           ],
-        } as ProfitUserBreakdown
+        } as unknown as ProfitUserBreakdown
       }
       onOpenChange={vi.fn()}
       symbol='¥'
@@ -318,4 +477,49 @@ it('retains priced user metrics on partially priced routes and never treats requ
   expect(missing).toHaveTextContent('Price pending')
   expect(missing).not.toHaveTextContent('3 × ¥0.125')
   expect(missing).not.toHaveTextContent('¥0.00')
+})
+
+it('invokes inline cost editor callback from user detail sheet when provided', async () => {
+  const user = userEvent.setup()
+  const onEditChannelCost = vi.fn()
+  render(
+    <ProfitUserDetailSheet
+      period='Today'
+      user={
+        {
+          user_id: 12,
+          username: 'viewer',
+          top_channels: [
+            {
+              channel_id: 18,
+              channel_name: 'Relay A',
+              route_model: 'gpt-4o',
+              use_group: 'default',
+              requests: 3,
+              billed_local: 10,
+              estimated_cost: 0,
+              pending_requests: 3,
+              pending_billed: 10,
+              cost_source: 'pending',
+            },
+          ],
+          top_models: [],
+        } as unknown as ProfitUserBreakdown
+      }
+      onOpenChange={vi.fn()}
+      onEditChannelCost={onEditChannelCost}
+      symbol='¥'
+      channels={[]}
+      orders={[]}
+      canEditCost
+    />
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Supply purchase price' })
+  )
+  expect(onEditChannelCost).toHaveBeenCalledWith({
+    id: 18,
+    name: 'Relay A',
+    pendingModels: ['gpt-4o'],
+  })
 })

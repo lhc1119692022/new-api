@@ -2,46 +2,40 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { FormItem, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { formatEditableDecimal } from '@/features/profit-analytics/lib/cost-calc'
+import { formatPercent } from '@/features/profit-analytics/lib/format'
 import type {
   ProfitChannelCostConfig,
   ProfitRouteCost,
 } from '@/features/profit-analytics/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotedAmount, getCurrencyDisplay } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
+import { getCurrencyDisplay } from '@/lib/currency'
 
 import {
   costMode,
   ruleForRoute,
+  usesChannelRatio,
   validChannelCostRule,
 } from '../../lib/channel-cost'
 import { formatChannelRatio } from '../../lib/channel-ratio'
-import type {
-  ChannelProfitCost,
-  ChannelPriceList,
-  UpstreamModelPrice,
-} from '../../types'
+import type { ChannelProfitCost } from '../../types'
 import { ChannelCostInput, ChannelCostRule } from './channel-cost-rule'
 
 interface Props {
   channelId: number | null
   saved?: ChannelProfitCost
   draft?: ChannelProfitCost
-  prices?: ChannelPriceList
-  priceStatus: 'idle' | 'loading' | 'success' | 'error'
   models: string[]
+  prioritizedModels?: string[]
   groups: string[]
   sellingRatios?: Record<string, number>
   channelRatio?: number
@@ -69,8 +63,6 @@ export function ChannelCosts(props: Props) {
     props.saved?.default_rule ?? { monthly_fixed_cost: 0, note: '' }
   const overrides = props.draft?.overrides ?? props.saved?.overrides ?? []
   const shared = props.saved?.shared_rules ?? []
-  const prices = props.prices?.upstream_prices ?? {}
-  const unsupported = new Set(props.prices?.unsupported_models)
   const groups = [
     ...new Set([
       ...props.groups,
@@ -79,13 +71,21 @@ export function ChannelCosts(props: Props) {
   ]
   const group = groups.includes(selectedGroup) ? selectedGroup : ''
   const currentGroups = group ? [group] : props.groups
-  const models = [
+  const effectiveGroups = currentGroups.length ? currentGroups : ['default']
+  const allModels = [
     ...new Set([
       ...props.models,
       ...overrides.map((item) => item.model_name).filter(Boolean),
     ]),
   ]
-  const automatic = costMode(rule) === 'auto'
+  const priority = new Set(props.prioritizedModels ?? [])
+  const models = priority.size
+    ? [
+        ...allModels.filter((model) => priority.has(model)),
+        ...allModels.filter((model) => !priority.has(model)),
+      ]
+    : allModels
+  const byRatio = usesChannelRatio(rule, true)
 
   const invalid =
     props.showErrors && overrides.find((item) => !validChannelCostRule(item))
@@ -115,38 +115,46 @@ export function ChannelCosts(props: Props) {
     }
     props.onChange({ default_rule: rule, overrides: updated })
   }
-  function usd(value: number) {
-    return formatQuotedAmount(value, 'USD', {
-      locale,
-      digitsSmall: 6,
-      digitsLarge: 6,
-    })
+  function ratioDiffPending(name: string) {
+    if (props.channelRatio == null) return true
+    if (!props.sellingRatios) return false
+    const selling = props.sellingRatios[name]
+    return !selling || selling <= 0 || props.channelRatio > selling * 10
   }
-  function tokenPrice(price: UpstreamModelPrice, multiplier: number) {
-    // Upstream model ratios are quoted against USD 2 per million input tokens.
-    const input = price.upstream_value * multiplier * 2
-    const output =
-      price.completion_ratio == null ? '—' : usd(input * price.completion_ratio)
-    return t('Input {{input}} · Output {{output}} / 1M tokens', {
-      input: usd(input),
-      output,
+  function ratioDiffText(targetGroups: string[]) {
+    const channelRatio = props.channelRatio
+    if (channelRatio == null) return ''
+    const upstreamLabel = formatChannelRatio(channelRatio, locale)
+    if (!props.sellingRatios) return `${t('By ratio diff')} · ${upstreamLabel}`
+    const entries = targetGroups.flatMap((name) => {
+      const selling = props.sellingRatios?.[name]
+      if (!selling || selling <= 0 || channelRatio > selling * 10) {
+        return []
+      }
+      const pct = formatPercent((channelRatio / selling) * 100, locale)
+      return [
+        {
+          name,
+          text: `${upstreamLabel} / ${formatChannelRatio(selling, locale)} (${pct}%)`,
+        },
+      ]
     })
-  }
-  function priceText(price: UpstreamModelPrice) {
-    const multiplier = props.channelRatio
-    const value = price.upstream_value
-    if (price.pricing_mode === 'ratio') {
-      const base = formatChannelRatio(value, locale)
-      if (multiplier == null) return base
-      const rate = `${base} · ${tokenPrice(price, multiplier)}`
-      if (!price.long_context || !price.above_tokens) return rate
-      return `${rate}\n${t('Above {{count}} tokens', { count: formatNumber(price.above_tokens, locale) })} · ${tokenPrice(price.long_context, multiplier)}`
+    if (!entries.length) return ''
+    if (
+      entries.length === 1 ||
+      entries.every((item) => item.text === entries[0].text)
+    ) {
+      return `${t('By ratio diff')} · ${entries[0].text}`
     }
-    return `${usd(value)} · ${unitLabels[price.pricing_mode]}`
+    const visible = entries
+      .slice(0, 3)
+      .map((item) => `${item.name}: ${item.text}`)
+      .join(' · ')
+    return entries.length > 3 ? `${visible} · +${entries.length - 3}` : visible
   }
-  function ruleText(applied: ProfitChannelCostConfig) {
-    const mode = costMode(applied)
-    if (!validChannelCostRule(applied)) return t('Price pending')
+  function ruleText(applied: ProfitChannelCostConfig, isChannel = false) {
+    const mode = costMode(applied, isChannel)
+    if (!validChannelCostRule(applied, isChannel)) return t('Price pending')
     switch (mode) {
       case 'free':
         return t('No upstream cost')
@@ -155,7 +163,7 @@ export function ChannelCosts(props: Props) {
       case 'ratio': {
         const buy = formatChannelRatio(applied.upstream_value, locale)
         const sell = formatChannelRatio(applied.platform_value, locale)
-        return `${t('By ratio')} · ${sell ? `${buy} / ${sell}` : buy}`
+        return `${t('By ratio diff')} · ${sell ? `${buy} / ${sell}` : buy}`
       }
       case 'per_request':
       case 'per_output':
@@ -170,7 +178,7 @@ export function ChannelCosts(props: Props) {
       case 'percent':
         return `${formatEditableDecimal((applied.cost_ratio ?? 0) * 100)}%`
       default:
-        return t('Auto')
+        return t('By ratio diff')
     }
   }
 
@@ -241,38 +249,25 @@ export function ChannelCosts(props: Props) {
   }
 
   const rows = models.map((model) => {
-    const routes = currentGroups.map((name) => ({
+    const routes = effectiveGroups.map((name) => ({
       name,
       rule: appliedRule(model, name),
     }))
-    const automaticGroups = routes.filter((route) => automatic && !route.rule)
-    const price =
-      automaticGroups.length && Object.hasOwn(prices, model)
-        ? prices[model]
-        : undefined
-    const pending = automaticGroups.some(({ name }) => {
-      if (unsupported.has(model)) return true
-      if (price) {
-        return price.pricing_mode === 'ratio' && props.channelRatio == null
-      }
-      const sellingRatio = props.sellingRatios?.[name]
-      return (
-        props.channelRatio == null ||
-        !sellingRatio ||
-        props.channelRatio === sellingRatio ||
-        props.channelRatio > sellingRatio * 10
-      )
-    })
+    const inheritedGroups = routes
+      .filter((route) => byRatio && !route.rule)
+      .map((route) => route.name)
+    const pending = inheritedGroups.some((name) => ratioDiffPending(name))
     return {
       model,
       pending,
-      price,
-      automaticGroups,
-      specificGroups: routes.filter((route) => route.rule?.use_group).length,
+      inheritedGroups,
+      specificGroups: currentGroups.length
+        ? routes.filter((route) => route.rule?.use_group).length
+        : 0,
     }
   })
   function basePrice(row: (typeof rows)[number]) {
-    const { model, price, pending } = row
+    const { model, pending, inheritedGroups } = row
     const local = ruleForRoute(overrides, model, group)
     if (local) {
       return local === override(model)
@@ -282,12 +277,9 @@ export function ChannelCosts(props: Props) {
     const inherited = ruleForRoute(shared, model, group)
     if (inherited) return `${t('Shared rule')} · ${ruleText(inherited)}`
     if (pending) return t('Price pending')
-    if (!automatic) return ruleText(rule)
-    if (!row.automaticGroups.length) return ''
-    if (!price) return t('No upstream price. Estimated from group ratios.')
-    const alias =
-      price.upstream_model === model ? '' : `${price.upstream_model} · `
-    return `${alias}${priceText(price)}`
+    if (!byRatio) return ruleText(rule, true)
+    if (!inheritedGroups.length) return ''
+    return ratioDiffText(inheritedGroups) || t('By ratio diff')
   }
   function sourceFor(row: (typeof rows)[number]) {
     if (group || !row.specificGroups) return basePrice(row)
@@ -295,29 +287,25 @@ export function ChannelCosts(props: Props) {
     const price = basePrice(row)
     return price ? `${t('Other groups')} · ${price}` : ''
   }
+  let channelSource: string | undefined
+  if (byRatio) {
+    channelSource =
+      props.channelRatio == null
+        ? t('Set upstream group ratio above to calculate by ratio difference')
+        : ratioDiffText(effectiveGroups) || t('Price pending')
+  }
   const pendingCount = rows.filter((row) => row.pending).length
-  const foundCount = rows.filter((row) => row.price).length
-  const showDiscovery = rows.some((row) => row.automaticGroups.length)
-  const matching = currentGroups.filter(
-    (name) =>
-      props.channelRatio != null &&
-      props.sellingRatios?.[name] === props.channelRatio &&
-      rows.some(
-        (row) =>
-          row.pending &&
-          row.automaticGroups.some((route) => route.name === name)
-      )
-  )
   const filtered = rows.filter(
     (row) =>
       (!pendingFilter || pendingFilter.has(row.model)) &&
       row.model.toLowerCase().includes(search.trim().toLowerCase())
   )
   return (
-    <FormItem className='min-w-0 gap-3 border-t pt-3'>
+    <div className='min-w-0 space-y-3 border-t pt-3'>
       <fieldset className='min-w-0 space-y-3' disabled={props.disabled}>
         <ChannelCostRule
           scope={t('Upstream billing method')}
+          source={channelSource}
           isChannel
           rule={rule}
           showErrors={props.showErrors}
@@ -372,11 +360,6 @@ export function ChannelCosts(props: Props) {
               groupPrices('')
             )}
             <div className='flex flex-wrap items-center gap-1.5 empty:hidden'>
-              {foundCount > 0 && (
-                <Badge variant='secondary'>
-                  {t('{{count}} model prices found', { count: foundCount })}
-                </Badge>
-              )}
               {(pendingCount > 0 || pendingFilter) && (
                 <Button
                   type='button'
@@ -410,32 +393,6 @@ export function ChannelCosts(props: Props) {
                 />
               )}
             </div>
-            {showDiscovery && props.priceStatus === 'loading' && (
-              <p role='status' className='text-muted-foreground text-xs'>
-                {t('Checking upstream prices…')}
-              </p>
-            )}
-            {showDiscovery && props.priceStatus === 'error' && (
-              <p
-                role='status'
-                className='text-xs text-amber-700 dark:text-amber-400'
-              >
-                {foundCount
-                  ? t('Price lookup failed. Saved prices still apply.')
-                  : t('Price lookup failed')}
-              </p>
-            )}
-            {pendingCount > 0 && matching.length > 0 && (
-              <p
-                role='status'
-                className='text-xs text-amber-700 dark:text-amber-400'
-              >
-                {t(
-                  'Matching ratios in {{groups}}. Confirm the price below if the upstream price is missing.',
-                  { groups: matching.join(', ') }
-                )}
-              </p>
-            )}
             <div className='max-h-80 divide-y overflow-y-auto rounded-lg border px-2'>
               {filtered.slice(0, limit).map((row) => (
                 <div key={row.model} className='space-y-1.5 py-2'>
@@ -520,7 +477,6 @@ export function ChannelCosts(props: Props) {
           </CollapsibleContent>
         </Collapsible>
       </fieldset>
-      <FormMessage />
-    </FormItem>
+    </div>
   )
 }

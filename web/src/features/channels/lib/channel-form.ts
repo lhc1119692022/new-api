@@ -40,7 +40,7 @@ import {
   stringifyAdvancedCustomConfig,
   validateAdvancedCustomConfig,
 } from './advanced-custom'
-import { usesChannelRatio, validChannelCostRule } from './channel-cost'
+import { validChannelCostRule } from './channel-cost'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
@@ -302,9 +302,8 @@ export const channelFormSchema = z
       .refine(
         (cost) =>
           !cost ||
-          ((usesChannelRatio(cost.default_rule) ||
-            validChannelCostRule(cost.default_rule)) &&
-            cost.overrides.every(validChannelCostRule)),
+          (validChannelCostRule(cost.default_rule, true) &&
+            cost.overrides.every((item) => validChannelCostRule(item))),
         'Complete the highlighted purchase price.'
       ),
     // Type-specific settings (stored in settings JSON)

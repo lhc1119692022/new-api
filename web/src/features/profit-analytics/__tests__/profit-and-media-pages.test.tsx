@@ -657,7 +657,7 @@ describe('ProfitAnalytics page', () => {
     const model = detail.getByRole('row', { name: /gpt-4o/ })
     expect(within(model).getByText('+¥28.00')).toBeVisible()
     expect(within(model).getByText('40%')).toBeVisible()
-    const costButton = detail.getByRole('link', { name: '60% · Custom' })
+    const costButton = detail.getByRole('button', { name: '60% · Custom' })
     expect(costButton).toBeVisible()
     expect(screen.getByText('TOPUP-1')).toBeInTheDocument()
     costButton.focus()
@@ -1488,7 +1488,7 @@ describe('MediaTraffic page', () => {
     expect((await screen.findAllByText('Auto Channel')).length).toBeGreaterThan(
       0
     )
-    expect(screen.getByText('Auto from channel')).toBeInTheDocument()
+    expect(screen.getByText('By ratio diff')).toBeInTheDocument()
     expect(screen.getByText('0.6 / 1.5')).toBeInTheDocument()
 
     await user.click(

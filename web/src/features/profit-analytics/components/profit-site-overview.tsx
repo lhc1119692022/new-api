@@ -29,6 +29,11 @@ interface ProfitSiteOverviewProps {
   report: ProfitAnalyticsReport
   isRoot: boolean
   onReviewChannels: () => void
+  onEditChannelCost?: (target: {
+    id: number
+    name?: string
+    pendingModels?: string[]
+  }) => void
 }
 
 export function ProfitSiteOverview(props: ProfitSiteOverviewProps) {
@@ -284,11 +289,46 @@ export function ProfitSiteOverview(props: ProfitSiteOverviewProps) {
                       </span>
                     </>
                   )
+                  const pendingModels = [
+                    ...new Set(
+                      (channel.pending_routes ?? [])
+                        .map((route) => route.model_name)
+                        .filter(Boolean)
+                    ),
+                  ]
                   const className = cn(
                     'bg-muted/50 flex min-w-0 flex-wrap items-center justify-between gap-1 rounded-md px-3 py-2 text-sm font-medium',
                     editable && 'hover:bg-muted'
                   )
-                  return editable ? (
+                  if (!editable) {
+                    return (
+                      <div key={channel.channel_id} className={className}>
+                        {content}
+                      </div>
+                    )
+                  }
+                  if (props.onEditChannelCost) {
+                    return (
+                      <button
+                        key={channel.channel_id}
+                        type='button'
+                        className={cn(
+                          className,
+                          'w-full cursor-pointer text-left'
+                        )}
+                        onClick={() =>
+                          props.onEditChannelCost?.({
+                            id: channel.channel_id,
+                            name: channel.channel_name,
+                            pendingModels,
+                          })
+                        }
+                      >
+                        {content}
+                      </button>
+                    )
+                  }
+                  return (
                     <Link
                       key={channel.channel_id}
                       className={className}
@@ -297,10 +337,6 @@ export function ProfitSiteOverview(props: ProfitSiteOverviewProps) {
                     >
                       {content}
                     </Link>
-                  ) : (
-                    <div key={channel.channel_id} className={className}>
-                      {content}
-                    </div>
                   )
                 })}
             </div>

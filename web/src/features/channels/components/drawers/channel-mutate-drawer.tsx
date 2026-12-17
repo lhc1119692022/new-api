@@ -165,7 +165,6 @@ import {
   type ChannelModelDiscoveryRequest,
 } from '../../hooks/use-channel-model-discovery'
 import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
-import { useChannelPriceDiscovery } from '../../hooks/use-channel-price-discovery'
 import {
   REDIRECT_PANEL_MIN_VIEWPORT,
   useRedirectPanelPlacement,
@@ -177,7 +176,6 @@ import {
   channelsQueryKeys,
   getAdvancedCustomStats,
   MAX_UPSTREAM_GROUP_RATIO,
-  normalizeBaseUrl,
   transformChannelToFormDefaults,
   type ChannelFormValues,
   deduplicateKeys,
@@ -199,13 +197,7 @@ import {
   type ChannelConfigurationSection,
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
-import {
-  automaticPriceModels,
-  changedChannelPrices,
-  channelCostPayload,
-  fixedChannelPrices,
-  usesChannelRatio,
-} from '../../lib/channel-cost'
+import { channelCostPayload } from '../../lib/channel-cost'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -1780,82 +1772,10 @@ export function ChannelMutateDrawer({
 
   const isSubmitting = channelMutation.isPending || form.formState.isSubmitting
 
-  const priceSource = channelData?.data
   const currentUpstreamGroupName = formValues.upstream_group_name || ''
   const currentUpstreamRatio = formValues.upstream_group_ratio?.trim()
     ? Number(formValues.upstream_group_ratio)
     : undefined
-  const automaticModels = useMemo(
-    () =>
-      automaticPriceModels(
-        currentModelsArray,
-        formValues.group,
-        formValues.profit_cost,
-        priceSource?.profit_cost
-      ),
-    [
-      currentModelsArray,
-      formValues.group,
-      formValues.profit_cost,
-      priceSource?.profit_cost,
-    ]
-  )
-  const priceRequest = useMemo(
-    () => ({
-      channel_id: channelId ?? undefined,
-      type: currentType,
-      base_url: normalizeBaseUrl(currentBaseUrl),
-      proxy: currentProxy?.trim() ?? '',
-      include_model_prices: true,
-      model_mapping: Object.fromEntries(
-        modelMappingGuardrail.entries.map((item) => [item.source, item.target])
-      ),
-      upstream_group_name: currentUpstreamGroupName,
-      upstream_group_ratio: currentUpstreamRatio,
-    }),
-    [
-      channelId,
-      currentType,
-      currentBaseUrl,
-      currentProxy,
-      modelMappingGuardrail.entries,
-      currentUpstreamGroupName,
-      currentUpstreamRatio,
-    ]
-  )
-  const prices = useChannelPriceDiscovery(
-    open &&
-      !showProviderPicker &&
-      canEditCosts &&
-      !modelMappingGuardrail.invalidJson &&
-      (!isEditing || Boolean(channelData?.data)),
-    priceRequest,
-    automaticModels
-  )
-  const priceSettings = parseSettingsRecord(priceSource?.setting ?? '')
-  const sameSource =
-    priceSource?.type === currentType &&
-    normalizeBaseUrl(priceSource.base_url ?? '') === priceRequest.base_url &&
-    (priceSource.model_mapping ?? '') === (currentModelMapping ?? '') &&
-    (priceSettings.upstream_group_name ?? '') === currentUpstreamGroupName
-  const ratioChanged =
-    (priceSettings.upstream_group_ratio ?? undefined) !== currentUpstreamRatio
-  const savedPrices = useMemo(() => {
-    if (!sameSource) return
-    return ratioChanged
-      ? fixedChannelPrices(priceSource?.profit_cost)
-      : priceSource?.profit_cost
-  }, [sameSource, ratioChanged, priceSource?.profit_cost])
-  const fetchedPrices = useMemo(() => {
-    if (!automaticModels.length) return
-    return (
-      changedChannelPrices(
-        savedPrices,
-        prices.data,
-        new Set(automaticModels)
-      ) ?? (ratioChanged ? savedPrices : undefined)
-    )
-  }, [savedPrices, prices.data, automaticModels, ratioChanged])
 
   useEffect(() => {
     if (
@@ -1892,10 +1812,7 @@ export function ChannelMutateDrawer({
         return
       }
 
-      if (
-        !sensitiveLocked &&
-        (!pluginLogin || usesChannelRatio(data.profit_cost?.default_rule))
-      ) {
+      if (!sensitiveLocked && !pluginLogin) {
         const rawUpstreamRatio = data.upstream_group_ratio?.trim() ?? ''
         if (!rawUpstreamRatio) {
           form.setError('upstream_group_ratio', {
@@ -2050,12 +1967,7 @@ export function ChannelMutateDrawer({
 
       try {
         const profitCost = canEditCosts
-          ? channelCostPayload(
-              data.profit_cost,
-              channelData?.data?.profit_cost,
-              fetchedPrices,
-              data.upstream_group_ratio
-            )
+          ? channelCostPayload(data.profit_cost, channelData?.data?.profit_cost)
           : undefined
         const result = await channelMutation.mutateAsync({
           ...data,
@@ -2086,7 +1998,6 @@ export function ChannelMutateDrawer({
       confirmStatusCodeRisk,
       channelMutation,
       canEditCosts,
-      fetchedPrices,
       t,
     ]
   )
@@ -3995,21 +3906,22 @@ export function ChannelMutateDrawer({
                 control={form.control}
                 name='profit_cost'
                 render={({ field, fieldState }) => (
-                  <ChannelCosts
-                    key={channelId ?? 'new'}
-                    channelId={channelId}
-                    saved={channelData?.data?.profit_cost}
-                    draft={field.value}
-                    prices={fetchedPrices ?? savedPrices}
-                    priceStatus={prices.status}
-                    groups={formValues.group}
-                    sellingRatios={groupsData?.group_ratio}
-                    channelRatio={currentUpstreamRatio}
-                    models={currentModelsArray}
-                    showErrors={fieldState.invalid}
-                    disabled={isSubmitting}
-                    onChange={field.onChange}
-                  />
+                  <FormItem className='min-w-0'>
+                    <ChannelCosts
+                      key={channelId ?? 'new'}
+                      channelId={channelId}
+                      saved={channelData?.data?.profit_cost}
+                      draft={field.value}
+                      groups={formValues.group}
+                      sellingRatios={groupsData?.group_ratio}
+                      channelRatio={currentUpstreamRatio}
+                      models={currentModelsArray}
+                      showErrors={fieldState.invalid}
+                      disabled={isSubmitting}
+                      onChange={field.onChange}
+                    />
+                    <FormMessage />
+                  </FormItem>
                 )}
               />
             )}

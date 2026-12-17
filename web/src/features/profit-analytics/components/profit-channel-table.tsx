@@ -57,7 +57,7 @@ function ChannelPricing(props: {
   }
   return (
     <>
-      {item.cost_source === 'channel' && <span>{t('Auto from channel')}</span>}
+      {item.cost_source === 'channel' && <span>{t('By ratio diff')}</span>}
       {item.pricing_mode === 'exchange_rate' && (
         <span>{t('Exchange rate')}</span>
       )}
@@ -76,6 +76,11 @@ interface ProfitChannelTableProps {
   symbol: string
   isRoot: boolean
   pendingOnly: boolean
+  onEditChannelCost?: (target: {
+    id: number
+    name?: string
+    pendingModels?: string[]
+  }) => void
 }
 
 export function ProfitChannelTable(props: ProfitChannelTableProps) {
@@ -220,17 +225,41 @@ export function ProfitChannelTable(props: ProfitChannelTableProps) {
               </TableCell>
               {props.isRoot && (
                 <TableCell className='text-right'>
-                  {item.channel_id > 0 && !item.channel_deleted && (
-                    <Link
-                      className='text-primary hover:underline'
-                      to='/channels'
-                      search={{ channel_id: item.channel_id }}
-                    >
-                      {pending || missingRoutes.length
-                        ? t('Supply purchase price')
-                        : t('Edit cost')}
-                    </Link>
-                  )}
+                  {item.channel_id > 0 &&
+                    !item.channel_deleted &&
+                    (props.onEditChannelCost ? (
+                      <button
+                        type='button'
+                        className='text-primary cursor-pointer hover:underline'
+                        onClick={() =>
+                          props.onEditChannelCost?.({
+                            id: item.channel_id,
+                            name: item.channel_name,
+                            pendingModels: [
+                              ...new Set(
+                                missingRoutes
+                                  .map((route) => route.model_name)
+                                  .filter(Boolean)
+                              ),
+                            ],
+                          })
+                        }
+                      >
+                        {pending || missingRoutes.length
+                          ? t('Supply purchase price')
+                          : t('Edit cost')}
+                      </button>
+                    ) : (
+                      <Link
+                        className='text-primary hover:underline'
+                        to='/channels'
+                        search={{ channel_id: item.channel_id }}
+                      >
+                        {pending || missingRoutes.length
+                          ? t('Supply purchase price')
+                          : t('Edit cost')}
+                      </Link>
+                    ))}
                 </TableCell>
               )}
             </TableRow>

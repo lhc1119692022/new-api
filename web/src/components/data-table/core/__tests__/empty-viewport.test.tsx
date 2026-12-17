@@ -80,6 +80,9 @@ test.each([false, true])(
     const viewport = cell.closest('[data-slot="table-container"]')
     if (!viewport) throw new Error('Expected an ordinary table scroll port')
     expect(getComputedStyle(viewport).containerType).not.toBe('inline-size')
+    if (splitHeader) {
+      expect(viewport).toHaveClass('[scrollbar-gutter:stable]')
+    }
     expect(screen.getByRole('cell', { name: 'Ready' })).toBeVisible()
     expect(
       screen.queryByRole('button', { name: 'Change filters' })

@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -47,6 +47,11 @@ interface ProfitUserDetailSheetProps {
   onOpenChange: (open: boolean) => void
   symbol: string
   orders: ProfitRecentOrderItem[]
+  onEditChannelCost?: (target: {
+    id: number
+    name?: string
+    pendingModels?: string[]
+  }) => void
 }
 
 type Attribution = ProfitUserChannelItem | ProfitUserModelItem
@@ -57,6 +62,11 @@ function ProfitAttributionTable(props: {
   symbol: string
   channels?: ProfitChannelBreakdown[]
   canEditCost?: boolean
+  onEditChannelCost?: (target: {
+    id: number
+    name?: string
+    pendingModels?: string[]
+  }) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -125,6 +135,43 @@ function ProfitAttributionTable(props: {
             const channel = 'channel_id' in item ? item : undefined
             const name =
               'model_name' in item ? item.model_name : item.channel_name
+            const canEdit =
+              Boolean(props.canEditCost) &&
+              channel != null &&
+              channel.channel_id > 0 &&
+              !channels.get(channel.channel_id)?.channel_deleted
+            let costAction: ReactNode = channel ? sourceLabel(channel) : null
+            if (channel && canEdit && props.onEditChannelCost) {
+              costAction = (
+                <button
+                  type='button'
+                  className='text-primary cursor-pointer font-medium hover:underline'
+                  title={t('Edit cost')}
+                  onClick={() =>
+                    props.onEditChannelCost?.({
+                      id: channel.channel_id,
+                      name: channel.channel_name,
+                      pendingModels: channel.route_model
+                        ? [channel.route_model]
+                        : undefined,
+                    })
+                  }
+                >
+                  {sourceLabel(channel)}
+                </button>
+              )
+            } else if (channel && canEdit) {
+              costAction = (
+                <Link
+                  className='text-primary font-medium hover:underline'
+                  title={t('Edit cost')}
+                  to='/channels'
+                  search={{ channel_id: channel.channel_id }}
+                >
+                  {sourceLabel(channel)}
+                </Link>
+              )
+            }
             return (
               <TableRow
                 key={
@@ -156,20 +203,7 @@ function ProfitAttributionTable(props: {
                 <ProfitUsageCells item={item} symbol={props.symbol} />
                 {channel && (
                   <TableCell className='text-right'>
-                    {props.canEditCost &&
-                    channel.channel_id > 0 &&
-                    !channels.get(channel.channel_id)?.channel_deleted ? (
-                      <Link
-                        className='text-primary font-medium hover:underline'
-                        title={t('Edit cost')}
-                        to='/channels'
-                        search={{ channel_id: channel.channel_id }}
-                      >
-                        {sourceLabel(channel)}
-                      </Link>
-                    ) : (
-                      sourceLabel(channel)
-                    )}
+                    {costAction}
                     {!!channel.fallback_units && (
                       <div
                         data-table-text='secondary'
@@ -256,6 +290,7 @@ export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
                     symbol={props.symbol}
                     channels={props.channels}
                     canEditCost={props.canEditCost}
+                    onEditChannelCost={props.onEditChannelCost}
                   />
                   <p className='text-muted-foreground text-xs leading-relaxed'>
                     {t(

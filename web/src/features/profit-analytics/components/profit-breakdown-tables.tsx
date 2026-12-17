@@ -65,6 +65,11 @@ interface ProfitBreakdownTablesProps {
   onPendingOnlyChange: (pending: boolean) => void
   onSelectUser: (user: ProfitUserBreakdown) => void
   onCleanupDeletedUser: (userId: number) => void
+  onEditChannelCost?: (target: {
+    id: number
+    name?: string
+    pendingModels?: string[]
+  }) => void
 }
 
 export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
@@ -252,6 +257,7 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
               symbol={props.symbol}
               isRoot={props.isRoot}
               pendingOnly={props.pendingOnly}
+              onEditChannelCost={props.onEditChannelCost}
             />
           </TabsContent>
 

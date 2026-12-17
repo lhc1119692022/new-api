@@ -17,14 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate, useRouter } from '@tanstack/react-router'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { dismissBootSplash } from '@/lib/boot-splash'
 
 export function NotFoundError() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { history } = useRouter()
+  useEffect(() => {
+    dismissBootSplash()
+  }, [])
   return (
     <div className='bg-background text-foreground h-svh px-4'>
       <div className='m-auto flex h-full w-full max-w-md flex-col items-center justify-center gap-2 text-center'>

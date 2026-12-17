@@ -1548,43 +1548,17 @@ test('editing legacy channels retains the full provider list and saves the origi
   expect(JSON.parse(payload.setting)).not.toHaveProperty('task_plugin_key')
 })
 
-test('a task plugin previews the independent per-second quote without multiplying by the group ratio', async () => {
+test('a task plugin does not trigger automatic upstream price lookups', async () => {
   editingChannel = {
     ...editingChannel,
     type: 61,
     setting: '{"task_plugin_key":"video-a","upstream_group_ratio":0.5}',
   }
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        supported: false,
-        groups: [],
-        model_prices: {
-          'custom-model': {
-            upstream_model: 'custom-model',
-            pricing_mode: 'per_second',
-            upstream_value: 0.12,
-          },
-        },
-      },
-    },
-  })
+  const post = vi.spyOn(api, 'post')
   render(<ConfigurationHarness currentRow={editingChannel} />)
-  expect(
-    await screen.findByText('$0.12 · Per second', {}, { timeout: 3000 })
-  ).toBeVisible()
-  expect(post).toHaveBeenCalledTimes(1)
-  const [path, body] = post.mock.calls[0]
-  expect(path).toBe('/api/channel/fetch_upstream_ratios')
-  expect(body).toMatchObject({
-    type: 61,
-    base_url: 'https://saved.example',
-    include_model_prices: true,
-    upstream_group_ratio: 0.5,
-    models: ['custom-model'],
-  })
-  expect(body).not.toHaveProperty('key')
+  expect(await screen.findByDisplayValue('0.5')).toBeVisible()
+  expect(screen.getAllByText(/By ratio diff · 0\.5x/).length).toBeGreaterThan(0)
+  expect(post).not.toHaveBeenCalled()
 })
 
 test('the preview skips manual models, respects selling groups and keeps a legacy group name on unrelated edits', async () => {
@@ -1623,35 +1597,16 @@ test('the preview skips manual models, respects selling groups and keeps a legac
       ],
     },
   }
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        supported: false,
-        groups: [],
-        model_prices: {
-          unpriced: {
-            upstream_model: 'unpriced',
-            pricing_mode: 'per_output',
-            upstream_value: 0.8,
-          },
-        },
-      },
-    },
-  })
+  const post = vi.spyOn(api, 'post')
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   expect(
-    await screen.findByText('$0.8 · Per output', {}, { timeout: 3000 })
+    await screen.findByText(/Shared rule · No upstream cost/)
   ).toBeVisible()
-  expect(post.mock.calls[0][1]).toMatchObject({
-    models: ['unpriced'],
-    upstream_group_ratio: 5,
-    upstream_group_name: 'legacy-group',
-  })
+  expect(post).not.toHaveBeenCalled()
   expect(screen.queryByText(/legacy-group/)).not.toBeInTheDocument()
   await user.selectOptions(
     screen.getByLabelText('Cost by selling group'),
@@ -1665,12 +1620,7 @@ test('the preview skips manual models, respects selling groups and keeps a legac
     upstream_group_name: 'legacy-group',
     upstream_group_ratio: 5,
   })
-  expect(payload).toMatchObject({
-    profit_cost: {
-      overrides: editingChannel.profit_cost?.overrides,
-      upstream_prices: { unpriced: { upstream_value: 0.8 } },
-    },
-  })
+  expect(payload).not.toHaveProperty('profit_cost')
 })
 
 test('clearing an existing percentage and typing a fractional percent keeps the percentage editor active', async () => {
@@ -1692,7 +1642,7 @@ test('clearing an existing percentage and typing a fractional percent keeps the 
   expect(percent).toHaveValue(0.05)
 })
 
-test('a channel with a manual default keeps a zero multiplier and only looks up prices after switching to automatic', async () => {
+test('a channel with a manual default keeps a zero multiplier and switches cleanly to By ratio diff', async () => {
   editingChannel = {
     ...editingChannel,
     setting: '{"upstream_group_ratio":0}',
@@ -1706,7 +1656,7 @@ test('a channel with a manual default keeps a zero multiplier and only looks up 
       overrides: [],
     },
   }
-  const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('Unavailable'))
+  const post = vi.spyOn(api, 'post')
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   expect(
@@ -1716,9 +1666,6 @@ test('a channel with a manual default keeps a zero multiplier and only looks up 
   expect(
     screen.getByText('Applies only to token and ratio-based costs.')
   ).toBeVisible()
-  expect(
-    screen.queryByText('Checking upstream prices…')
-  ).not.toBeInTheDocument()
   expect(post).not.toHaveBeenCalled()
   const methods = within(
     screen.getByRole('radiogroup', { name: 'Upstream billing method' })
@@ -1733,13 +1680,11 @@ test('a channel with a manual default keeps a zero multiplier and only looks up 
   ).toHaveValue(0.15)
   await user.keyboard('{ArrowRight}')
   expect(methods.getByRole('radio', { name: 'Exchange rate' })).toBeChecked()
-  await user.click(methods.getByRole('radio', { name: 'Auto' }))
-  expect(
-    await screen.findByText('Price lookup failed', {}, { timeout: 3000 })
-  ).toBeVisible()
-  expect(post.mock.calls[0][1]).toMatchObject({ upstream_group_ratio: 0 })
+  await user.click(methods.getByRole('radio', { name: 'By ratio diff' }))
+  expect(screen.getAllByText(/By ratio diff · 0x/).length).toBeGreaterThan(0)
+  expect(post).not.toHaveBeenCalled()
   await user.click(methods.getByRole('radio', { name: 'No upstream cost' }))
-  expect(screen.queryByText('Price lookup failed')).not.toBeInTheDocument()
+  expect(screen.queryByText(/By ratio diff · 0x/)).not.toBeInTheDocument()
 })
 
 test('all groups shows group defaults and effective model exceptions, including draft edits and removals', async () => {
@@ -1826,7 +1771,7 @@ test('all groups shows group defaults and effective model exceptions, including 
   const price = screen.getByLabelText('photo Cost per output')
   expect(price).toHaveValue(0.04)
   fireEvent.change(price, { target: { value: '0.07' } })
-  await user.selectOptions(screen.getByLabelText('text cost mode'), 'auto')
+  await user.selectOptions(screen.getByLabelText('text cost mode'), 'inherit')
   await user.selectOptions(select, '')
   expect(
     screen.getByRole('button', { name: /default.*Per output.*\$0\.07/ })
@@ -1842,86 +1787,38 @@ test('all groups shows group defaults and effective model exceptions, including 
   expect(screen.getByLabelText('photo cost mode')).toHaveValue('free')
 })
 
-test('changing only the ratio keeps fixed quotes and replaces only token prices after discovery', async () => {
-  const fixed = {
-    request: {
-      upstream_model: 'request',
-      pricing_mode: 'per_request',
-      upstream_value: 0.31,
-    },
-    output: {
-      upstream_model: 'output',
-      pricing_mode: 'per_output',
-      upstream_value: 0.42,
-    },
-    duration: {
-      upstream_model: 'duration',
-      pricing_mode: 'per_second',
-      upstream_value: 0.53,
-    },
-  } as const
+test('changing only the ratio updates the live ratio-diff preview cleanly', async () => {
   editingChannel = {
     ...editingChannel,
-    models: 'text,request,output,duration,ambiguous',
+    models: 'text,request',
+    setting: '{"upstream_group_ratio":0.5}',
     profit_cost: {
       default_rule: { monthly_fixed_cost: 0, note: '' },
       overrides: [],
-      unsupported_models: ['ambiguous'],
-      upstream_prices: {
-        ...fixed,
-        text: {
-          upstream_model: 'text',
-          pricing_mode: 'ratio',
-          upstream_value: 3,
-        },
-      },
     },
   }
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
-      data: {
-        supported: false,
-        groups: [],
-        model_prices: {
-          text: {
-            upstream_model: 'text',
-            pricing_mode: 'ratio',
-            upstream_value: 2,
-          },
-        },
-      },
-    },
-  })
+  const post = vi.spyOn(api, 'post')
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
-  expect(await screen.findByText(/3x.*Input/)).toBeVisible()
-  fireEvent.change(screen.getByLabelText('Upstream Group Ratio *'), {
-    target: { value: '5' },
-  })
-  expect(screen.queryByText(/3x.*Input/)).not.toBeInTheDocument()
-  expect(screen.getByText('$0.31 · Per request')).toBeVisible()
-  expect(screen.getByText('$0.42 · Per output')).toBeVisible()
-  expect(screen.getByText('$0.53 · Per second')).toBeVisible()
   expect(
-    await screen.findByText(/2x.*Input.*20/, {}, { timeout: 3000 })
+    (await screen.findAllByText(/By ratio diff · 0\.5x/, { selector: 'p' }))[0]
   ).toBeVisible()
-  expect(screen.getByText('Price pending')).toBeVisible()
-  expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ upstream_group_ratio: 5 })
+  fireEvent.change(screen.getByLabelText('Upstream Group Ratio *'), {
+    target: { value: '2' },
+  })
+  expect(
+    screen.getAllByText(/By ratio diff · 2x/, { selector: 'p' })[0]
+  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
-  expect(put.mock.calls[0][1]).toMatchObject({
-    profit_cost: {
-      upstream_prices: { ...fixed, text: { upstream_value: 2 } },
-      unsupported_models: ['ambiguous'],
-    },
-  })
+  expect(put.mock.calls[0][1]).not.toHaveProperty('profit_cost.upstream_prices')
 })
 
-test('a manual ratio change clears a legacy group name and its associated fixed quotes', async () => {
+test('a manual ratio change clears a legacy group name without sending upstream prices', async () => {
   editingChannel = {
     ...editingChannel,
     setting:
@@ -1929,28 +1826,17 @@ test('a manual ratio change clears a legacy group name and its associated fixed 
     profit_cost: {
       default_rule: { monthly_fixed_cost: 0, note: '' },
       overrides: [],
-      upstream_prices: {
-        'custom-model': {
-          upstream_model: 'custom-model',
-          pricing_mode: 'per_output',
-          upstream_value: 0.25,
-        },
-      },
     },
   }
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { supported: false, groups: [] } },
-  })
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
-  expect(await screen.findByText('$0.25 · Per output')).toBeVisible()
+  expect(await screen.findByDisplayValue('0.5')).toBeVisible()
   fireEvent.change(screen.getByLabelText('Upstream Group Ratio *'), {
     target: { value: '0.7' },
   })
-  expect(screen.queryByText('$0.25 · Per output')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
   const payload = put.mock.calls[0][1] as { setting: string }
@@ -1968,9 +1854,6 @@ test('a non-HTTP plugin address cannot initiate a price lookup', async () => {
   const post = vi.spyOn(api, 'post')
   render(<ConfigurationHarness currentRow={editingChannel} />)
   expect(await screen.findByDisplayValue('plugin://video-a')).toBeVisible()
-  expect(
-    screen.queryByText('Checking upstream prices…')
-  ).not.toBeInTheDocument()
   expect(post).not.toHaveBeenCalled()
 })
 

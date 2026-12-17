@@ -44,6 +44,10 @@ import {
   type ProfitBreakdownTab,
 } from './components/profit-breakdown-tables'
 import { ProfitCashConsumptionOverview } from './components/profit-cash-consumption-overview'
+import {
+  ProfitChannelCostDialog,
+  type ProfitChannelCostTarget,
+} from './components/profit-channel-cost-dialog'
 import { ProfitCostSettingsDialog } from './components/profit-cost-settings-dialog'
 import { ProfitDeletedUserCleanupDialog } from './components/profit-deleted-user-cleanup-dialog'
 import { ProfitSiteOverview } from './components/profit-site-overview'
@@ -83,6 +87,8 @@ export function ProfitAnalytics({
     initialUserId ? 'users' : 'channels'
   )
   const [pendingOnly, setPendingOnly] = useState(false)
+  const [editingChannel, setEditingChannel] =
+    useState<ProfitChannelCostTarget | null>(null)
   const [keyword, setKeyword] = useState(
     initialUserId ? `#${initialUserId}` : ''
   )
@@ -292,6 +298,7 @@ export function ProfitAnalytics({
                 report={report}
                 isRoot={isRoot}
                 onReviewChannels={() => showBreakdown('channels', '', true)}
+                onEditChannelCost={isRoot ? setEditingChannel : undefined}
               />
             ) : (
               <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
@@ -487,6 +494,7 @@ export function ProfitAnalytics({
                 onCleanupDeletedUser={(userId) =>
                   openDeletedUserCleanup(userId)
                 }
+                onEditChannelCost={isRoot ? setEditingChannel : undefined}
               />
             </div>
           </div>
@@ -506,7 +514,20 @@ export function ProfitAnalytics({
           }}
           symbol={symbol}
           orders={report?.recent_orders ?? []}
+          onEditChannelCost={isRoot ? setEditingChannel : undefined}
         />
+
+        {isRoot && (
+          <ProfitChannelCostDialog
+            open={editingChannel !== null}
+            onOpenChange={(open) => {
+              if (!open) setEditingChannel(null)
+            }}
+            channelId={editingChannel?.id ?? null}
+            channelName={editingChannel?.name}
+            pendingModels={editingChannel?.pendingModels}
+          />
+        )}
 
         {isRoot && (
           <ProfitCostSettingsDialog

@@ -1,7 +1,6 @@
 package model
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 
@@ -53,7 +52,6 @@ func sameCostValue(left, right *float64) bool {
 }
 
 type profitPriceBook struct {
-	lists        map[int]ChannelPriceList
 	currencyRate float64
 	settings     operation_setting.ProfitAnalyticsSetting
 	upstream     map[int]channelUpstreamRatioInfo
@@ -70,19 +68,11 @@ func newProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, upstream m
 }
 
 func loadProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, channels []Channel, pricing ProfitPricingReference, currencyRate float64) (profitPriceBook, error) {
-	lists, err := loadPriceLists(0)
-	if err != nil {
-		return profitPriceBook{}, err
-	}
 	book := newProfitPriceBook(cfg, make(map[int]channelUpstreamRatioInfo, len(channels)), pricing)
 	book.currencyRate = currencyRate
-	book.lists = make(map[int]ChannelPriceList, len(lists))
 	for i := range channels {
 		ch := &channels[i]
 		book.upstream[ch.Id] = parseChannelUpstreamRatio(ch.Setting, ch.Group)
-		if list, found := lists[ch.Id]; found {
-			book.lists[ch.Id] = list.forChannel(ch)
-		}
 	}
 	return book, nil
 }
@@ -154,33 +144,17 @@ func (book profitPriceBook) resolve(route ProfitRoute) (operation_setting.Profit
 	if explicitRatio {
 		upstream = rule.UpstreamValue
 		source = ProfitCostSourceOverride
-	} else if list, found := book.lists[route.ChannelID]; found && route.ModelName != "" {
-		if slices.Contains(list.UnsupportedModels, route.ModelName) {
-			return rule, ProfitCostSourcePending
-		}
-		if price, ok := list.UpstreamPrices[route.ModelName]; ok {
-			// Published fixed unit prices already represent the purchase price.
-			// Only token schedules use the manually configured group multiplier.
-			value := price.UpstreamValue * book.currencyRate
-			if price.PricingMode == operation_setting.ProfitPricingModeRatio {
-				if upstream == nil {
-					return rule, ProfitCostSourcePending
-				}
-				value *= *upstream
-			}
-			rule.PricingMode = price.PricingMode
-			rule.UpstreamValue = &value
-			return rule, ProfitCostSourceUpstream
-		}
 	}
 	if upstream != nil {
 		platform := book.pricing.GroupRatios[route.UseGroup]
 		if route.UseGroup == "" {
 			platform = resolveGroupRatioForChannel("", info.GroupCSV, book.pricing.GroupRatios, book.pricing.DefaultGroupRatio)
 		}
-		if platform > 0 && (explicitRatio || *upstream != platform) && *upstream <= operation_setting.MaxProfitCostRatio*platform {
+		if platform > 0 && *upstream <= operation_setting.MaxProfitCostRatio*platform {
 			ratio := roundRatio6(*upstream / platform)
+			rule.PricingMode = operation_setting.ProfitPricingModeRatio
 			rule.CostRatio = &ratio
+			rule.UpstreamValue = upstream
 			rule.PlatformValue = &platform
 			return rule, source
 		}
@@ -241,85 +215,8 @@ func (d LogUsageDetail) Tokens(log *Log) (*dto.Usage, int) {
 	return usage, input
 }
 
-// Use the same input/cache normalization as relay settlement. Pick the
-// upstream tier on each request, never on the hourly aggregate.
-func upstreamTokenCost(log *Log, price operation_setting.UpstreamModelPrice, multiplier float64) (float64, bool) {
-	var detail struct {
-		LogUsageDetail
-		BillingTokens *struct {
-			Image       int  `json:"img"`
-			CachedImage int  `json:"img_cr"`
-			ImageOut    *int `json:"img_o"`
-			AudioIn     int  `json:"ai"`
-			AudioOut    int  `json:"ao"`
-		} `json:"billing_tokens"`
-	}
-	if log.Other != "" && common.UnmarshalJsonStr(log.Other, &detail) != nil {
-		return 0, false
-	}
-	if detail.Actual != nil {
-		return 0, true
-	}
-	usage, input := detail.Tokens(log)
-	if input+usage.CompletionTokens == 0 || detail.AudioInput > 0 || len(detail.Surcharges) > 0 {
-		return 0, false
-	}
-	if price.LongContext != nil && input > price.AboveTokens {
-		price = *price.LongContext
-	}
-	if tokens := detail.BillingTokens; tokens != nil {
-		if tokens.AudioIn > 0 || tokens.AudioOut > 0 {
-			return 0, false
-		}
-		if detail.ImageInput == 0 {
-			usage.PromptTokensDetails.ImageTokens = tokens.Image + tokens.CachedImage
-		}
-		if tokens.ImageOut != nil {
-			if *tokens.ImageOut < 0 || *tokens.ImageOut > usage.CompletionTokens {
-				return 0, false
-			}
-			usage.CompletionTokenDetails.ImageTokens = *tokens.ImageOut
-		}
-	}
-	if price.ImageOutputRatio != nil && usage.CompletionTokens > 0 && (detail.BillingTokens == nil || detail.BillingTokens.ImageOut == nil) {
-		return 0, false
-	}
-	if price.ImageCacheRatio != nil && usage.PromptTokensDetails.ImageTokens > 0 && detail.Read > 0 && detail.CachedImage == nil {
-		return 0, false
-	}
-	vars := map[string]bool{"cr": true, "cc": true, "cc1h": price.CacheHourRatio != nil, "cc12h": price.CacheLongRatio != nil, "img": price.ImageRatio != nil, "img_cr": price.ImageCacheRatio != nil, "img_o": price.ImageOutputRatio != nil}
-	t := billingexpr.BuildTieredTokenParams(usage, usage.UsageSemantic == "anthropic", vars)
-	units := t.P
-	for _, part := range []struct {
-		count  float64
-		factor *float64
-	}{
-		{t.C, price.CompletionRatio}, {t.CR, price.CacheRatio}, {t.CC, price.CacheCreationRatio},
-		{t.CC1h, price.CacheHourRatio}, {t.CC12h, price.CacheLongRatio},
-	} {
-		if part.count == 0 {
-			continue
-		}
-		if part.factor == nil {
-			return 0, false
-		}
-		units += part.count * *part.factor
-	}
-	if price.ImageRatio != nil {
-		units += t.Img * *price.ImageRatio
-	}
-	if price.ImageCacheRatio != nil {
-		units += t.ImgCR * *price.ImageCacheRatio
-	}
-	if price.ImageOutputRatio != nil {
-		units += t.ImgO * *price.ImageOutputRatio
-	}
-	return units * price.UpstreamValue * multiplier * 2 / 1e6, true
-}
-
 type profitQuantity struct {
 	mode        string
-	logCost     float64
 	pricedQuota int64
 	pricedLogs  int64
 	seconds     float64
@@ -409,13 +306,9 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 	needsDetails := make(map[int]bool)
 	var byRequest, detailed []int
 	for _, row := range usage {
-		rule, source := book.resolve(row.route())
+		rule, _ := book.resolve(row.route())
 		quantity := profitQuantity{mode: rule.PricingMode}
 		switch rule.PricingMode {
-		case operation_setting.ProfitPricingModeRatio:
-			if source != ProfitCostSourceUpstream {
-				continue
-			}
 		case operation_setting.ProfitPricingModeSecond:
 			// Missing duration stays pending. A request count cannot estimate seconds.
 		case operation_setting.ProfitPricingModeOutput:
@@ -472,14 +365,6 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 			log.Other = *other
 		}
 		switch quantity.mode {
-		case operation_setting.ProfitPricingModeRatio:
-			price := book.lists[key.ChannelID].UpstreamPrices[strings.TrimSpace(key.ModelName)]
-			multiplier := *book.upstream[key.ChannelID].Ratio * book.currencyRate
-			cost, known := upstreamTokenCost(&log, price, multiplier)
-			if !known {
-				continue
-			}
-			quantity.logCost += cost
 		case operation_setting.ProfitPricingModeSecond:
 			seconds, known := profitLogSeconds(log.Other)
 			if !known {
@@ -505,7 +390,7 @@ func (row profitUsageRow) upstreamCost(book profitPriceBook, billed float64, qua
 	rule, source := book.resolve(row.route())
 	quantity := quantities[row.ProfitUsageKey]
 	switch quantity.mode {
-	case operation_setting.ProfitPricingModeRatio, operation_setting.ProfitPricingModeSecond:
+	case operation_setting.ProfitPricingModeSecond:
 		var pending ProfitCoverage
 		if quantity.pricedLogs < row.Count {
 			if quantity.pricedQuota < 0 || quantity.pricedQuota > row.Quota {
@@ -516,10 +401,7 @@ func (row profitUsageRow) upstreamCost(book profitPriceBook, billed float64, qua
 				pending.PendingBilled = billed * float64(row.Quota-quantity.pricedQuota) / float64(row.Quota)
 			}
 		}
-		if quantity.mode == operation_setting.ProfitPricingModeSecond {
-			return quantity.seconds * *rule.UpstreamValue, pending
-		}
-		return quantity.logCost, pending
+		return quantity.seconds * *rule.UpstreamValue, pending
 	case operation_setting.ProfitPricingModeRequest, operation_setting.ProfitPricingModeOutput:
 		return float64(quantity.units) * *rule.UpstreamValue, ProfitCoverage{}
 	}
