@@ -13,6 +13,7 @@ import {
 } from '@/stores/system-config-store'
 
 import { ModelDetailsContent } from '../components/model-details'
+import { ModelPriceCell } from '../components/model-price-cell'
 import { ZmModelCardGrid } from '../components/zm-model-card-grid'
 import { formatFixedPrice, formatRequestPrice } from '../lib/price'
 import type { PricingModel } from '../types'
@@ -374,4 +375,104 @@ test('displays the lowest group starting price for token and tiered models, and 
 
   expect(within(officialCards[3]).getByText('$0.04')).toBeVisible()
   expect(within(officialCards[3]).getByText('/call')).toBeVisible()
+})
+
+test('official price mode shows CNY symbol and caption for domestic models and USD for overseas models', () => {
+  const zhipuEntry: PricingModel = {
+    ...model,
+    id: 21,
+    model_name: 'glm-5.3',
+    vendor_name: '智谱',
+    quota_type: 0,
+    billing_mode: 'tiered_expr',
+    billing_expr: 'tier("standard", p * 8 + c * 28)',
+    enable_groups: ['default'],
+    group_ratio: { default: 0.12 },
+  }
+  const alibabaEntry: PricingModel = {
+    ...model,
+    id: 22,
+    model_name: 'qwen3.8-max',
+    vendor_name: 'Alibaba',
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 3,
+    enable_groups: ['default'],
+    group_ratio: { default: 0.5 },
+  }
+  const seedanceEntry: PricingModel = {
+    ...model,
+    id: 23,
+    model_name: 'doubao-seedance-2-5',
+    vendor_name: '字节跳动',
+    quota_type: 0,
+    billing_mode: 'tiered_expr',
+    billing_expr: 'tier("base", u("seconds") * 0.8)',
+    billing_usage_schema: {
+      seconds: { type: 'number', unit: 'second' },
+    },
+    enable_groups: ['default'],
+    group_ratio: { default: 0.5 },
+  }
+  const overseasEntry: PricingModel = {
+    ...model,
+    id: 24,
+    model_name: 'gpt-6.2-sol',
+    vendor_name: 'OpenAI',
+    quota_type: 0,
+    billing_mode: 'tiered_expr',
+    billing_expr: 'tier("standard", p * 2 + c * 10)',
+    enable_groups: ['default'],
+    group_ratio: { default: 0.07 },
+  }
+
+  render(
+    <QueryClientProvider client={client}>
+      <ZmModelCardGrid
+        models={[zhipuEntry, alibabaEntry, seedanceEntry, overseasEntry]}
+        onModelClick={vi.fn()}
+        tokenUnit='M'
+        priceRate={1}
+        priceMode='official'
+      />
+      <div data-testid='domestic-cell'>
+        <ModelPriceCell
+          model={zhipuEntry}
+          options={{ tokenUnit: 'M', priceRate: 1, priceMode: 'official' }}
+        />
+      </div>
+      <div data-testid='overseas-cell'>
+        <ModelPriceCell
+          model={overseasEntry}
+          options={{ tokenUnit: 'M', priceRate: 1, priceMode: 'official' }}
+        />
+      </div>
+    </QueryClientProvider>
+  )
+
+  const cards = screen.getAllByRole('article')
+  expect(cards).toHaveLength(4)
+
+  expect(within(cards[0]).getByText('Input').parentElement).toHaveTextContent(
+    'Input¥8'
+  )
+  expect(within(cards[0]).getByText('Output').parentElement).toHaveTextContent(
+    'Output¥28'
+  )
+  expect(within(cards[1]).getByText('Input').parentElement).toHaveTextContent(
+    'Input¥2'
+  )
+  expect(within(cards[1]).getByText('Output').parentElement).toHaveTextContent(
+    'Output¥6'
+  )
+  expect(within(cards[2]).getByText('¥0.8')).toBeVisible()
+  expect(within(cards[3]).getByText('Input').parentElement).toHaveTextContent(
+    'Input$2'
+  )
+  expect(within(cards[3]).getByText('Output').parentElement).toHaveTextContent(
+    'Output$10'
+  )
+
+  expect(screen.getByTestId('domestic-cell')).toHaveTextContent('CNY')
+  expect(screen.getByTestId('overseas-cell')).toHaveTextContent('USD')
 })

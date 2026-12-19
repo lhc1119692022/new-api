@@ -247,7 +247,16 @@ describe('Image Playground Studio', () => {
       autoSelectKey: false,
     })
 
-    const selectKeyBtn = screen.getByRole('button', { name: 'Select API key' })
+    const keyPicker = screen.getByRole('combobox', { name: 'API Key' })
+    await waitFor(() => expect(keyPicker).toHaveTextContent('Studio key'))
+    await user.click(keyPicker)
+    await user.click(
+      await screen.findByRole('option', { name: 'Clear selection' })
+    )
+
+    const selectKeyBtn = await screen.findByRole('button', {
+      name: 'Select API key',
+    })
     expect(selectKeyBtn).toBeEnabled()
     expect(screen.queryByRole('button', { name: /^Generate/ })).toBeNull()
 

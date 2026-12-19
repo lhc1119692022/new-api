@@ -3,13 +3,21 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
-import { EXCLUDED_GROUPS, FILTER_ALL } from '@/features/pricing/constants'
-import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
 import {
-  isTokenBasedModel,
-  resolveDisplayGroup,
-} from '@/features/pricing/lib/model-helpers'
-import { formatPrice, formatRequestPrice } from '@/features/pricing/lib/price'
+  DEFAULT_TOKEN_UNIT,
+  EXCLUDED_GROUPS,
+  FILTER_ALL,
+  PRICE_MODES,
+} from '@/features/pricing/constants'
+import { resolveCatalogPriceDisplay } from '@/features/pricing/lib/catalog-display'
+import {
+  getDynamicPricingSummary,
+  type DynamicPriceOptions,
+} from '@/features/pricing/lib/dynamic-price'
+import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
+import { withGroupPricing } from '@/features/pricing/lib/group-pricing'
+import { resolveDisplayGroup } from '@/features/pricing/lib/model-helpers'
+import { withBasePricing } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
@@ -116,45 +124,8 @@ function pickFeaturedModels(models: PricingModel[]): PricingModel[] {
   return picked.slice(0, 4)
 }
 
-function buildPriceSummary(
-  model: PricingModel,
-  priceRate: number,
-  usdExchangeRate: number,
-  selectedGroup?: string
-): string {
-  if (isTokenBasedModel(model)) {
-    const inputText = formatPrice(
-      model,
-      'input',
-      'M',
-      false,
-      priceRate,
-      usdExchangeRate,
-      selectedGroup
-    )
-    const outputText = formatPrice(
-      model,
-      'output',
-      'M',
-      false,
-      priceRate,
-      usdExchangeRate,
-      selectedGroup
-    )
-    return `输入 ${inputText} · 输出 ${outputText} / 1M`
-  }
-  const reqText = formatRequestPrice(
-    model,
-    false,
-    priceRate,
-    usdExchangeRate,
-    selectedGroup
-  )
-  return `${reqText} / 次`
-}
-
 export function ModelsSection(props: ModelsSectionProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const modeLabels = {
     chat: t('Text Chat'),
     image: t('Image Generation'),
@@ -212,12 +183,45 @@ export function ModelsSection(props: ModelsSectionProps) {
                 const descText =
                   model.description?.trim() ||
                   `${model.vendor_name || '旗舰'} 稳定直连节点，支持统一密钥路由与实时按量计费。`
-                const priceSummary = buildPriceSummary(
-                  modelWithRatios,
-                  props.priceRate,
-                  props.usdExchangeRate,
+                const baseModel = withBasePricing(modelWithRatios)
+                const displayGroup = resolveDisplayGroup(
+                  baseModel,
                   hotGroup.name
                 )
+                const pricedModel = withGroupPricing(
+                  baseModel,
+                  displayGroup.group
+                )
+                const dynamicPriceOptions: DynamicPriceOptions = {
+                  tokenUnit: DEFAULT_TOKEN_UNIT,
+                  priceMode: PRICE_MODES.YOURS,
+                  showRechargePrice: true,
+                  priceRate: props.priceRate,
+                  usdExchangeRate: props.usdExchangeRate,
+                  groupRatioMultiplier: displayGroup.ratio,
+                }
+                const dynamicSummary = getDynamicPricingSummary(
+                  pricedModel,
+                  dynamicPriceOptions
+                )
+                const priceDisplay = resolveCatalogPriceDisplay({
+                  baseModel: pricedModel,
+                  displayGroup,
+                  dynamicSummary,
+                  dynamicPriceOptions,
+                  tokenUnit: DEFAULT_TOKEN_UNIT,
+                  priceMode: PRICE_MODES.YOURS,
+                  showRechargePrice: true,
+                  priceRate: props.priceRate,
+                  usdExchangeRate: props.usdExchangeRate,
+                  selectedGroup: hotGroup.name,
+                  language: i18n.language,
+                  t,
+                })
+                const priceSummary =
+                  priceDisplay.primary === '-'
+                    ? t('Unset price')
+                    : `${priceDisplay.primary}${priceDisplay.suffix}`
 
                 return (
                   <article
@@ -256,7 +260,10 @@ export function ModelsSection(props: ModelsSectionProps) {
                       </div>
                     )}
 
-                    <div className='hot-price-line tabular-nums'>
+                    <div
+                      className='hot-price-line tabular-nums'
+                      title={priceDisplay.tooltip}
+                    >
                       {priceSummary}
                     </div>
 

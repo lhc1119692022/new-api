@@ -46,6 +46,7 @@ const (
 )
 
 var DefaultViolationTrackedPlugins = []string{
+	"security-guard",
 	"request-filter",
 	"content-moderation",
 	"llm-security-guard",

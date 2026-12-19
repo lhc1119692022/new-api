@@ -36,6 +36,7 @@ type Instance struct {
 	ExcludeGroups []string        `json:"exclude_groups"`
 	Models        []string        `json:"models"`
 	ExcludeModels []string        `json:"exclude_models"`
+	TaskTypes     []string        `json:"task_types,omitempty"`
 	Config        json.RawMessage `json:"config"`
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
 	// an instance placed by hand.
@@ -73,6 +74,9 @@ func (list *Instances) UnmarshalJSON(data []byte) error {
 		}
 		if decoded[index].ExcludeModels == nil {
 			decoded[index].ExcludeModels = []string{}
+		}
+		if decoded[index].TaskTypes == nil {
+			decoded[index].TaskTypes = []string{}
 		}
 	}
 	instancesMu.Lock()

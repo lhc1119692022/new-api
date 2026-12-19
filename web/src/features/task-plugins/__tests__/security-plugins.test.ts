@@ -12,7 +12,12 @@ type PluginModule = {
     }
   }
   ingress: (
-    ctx: { format: string; path: string; config: Record<string, unknown> },
+    ctx: {
+      format: string
+      path: string
+      taskType?: string
+      config: Record<string, unknown>
+    },
     req: { body: Record<string, unknown> }
   ) => Record<string, unknown>
   reply?: (
@@ -217,10 +222,90 @@ describe('llm-security-guard plugin', () => {
       action: 'reject',
       code: 'security_guard.blocked',
       ruleId: 'cyber_abuse',
+      status: 451,
       message: '触发网安风控策略',
       findings: [{ rule: 'cyber_abuse', category: 'cyber_abuse', count: 1 }],
     })
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes timeoutMs, reasoningEffort and taskType-aware prompts', () => {
+    const fetchSpy = installPluginUtils({
+      keywords: { triggerKeywords: defaultTriggers },
+      fetch: () => ({
+        status: 200,
+        body: {
+          output: [
+            {
+              type: 'message',
+              content: [
+                {
+                  type: 'output_text',
+                  text: '{"action":"allow","category":"other","confidence":10,"reason":"ok"}',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    })
+    securityGuard.ingress(
+      {
+        format: 'openai_image',
+        path: '/v1/images/generations',
+        taskType: 'image',
+        config: makeConfig({
+          url: 'https://api.deepseek.com/v1/responses',
+          mode: 'always',
+          reasoningEffort: 'none',
+          timeoutSeconds: 6,
+        }),
+      },
+      { body: { model: 'gpt-image-1', prompt: 'neon city skyline' } }
+    )
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const call = fetchSpy.mock.calls[0][0] as {
+      timeoutMs?: number
+      body: string
+    }
+    expect(call.timeoutMs).toBe(6000)
+    const payload = JSON.parse(call.body) as {
+      reasoning?: { effort?: string }
+      instructions?: string
+    }
+    expect(payload.reasoning).toEqual({ effort: 'none' })
+    expect(payload.instructions).toContain('生图/生视频')
+
+    // Gemini thinkingBudget mapping and text taskType relaxation.
+    securityGuard.ingress(
+      {
+        format: 'openai',
+        path: '/v1/chat/completions',
+        taskType: 'text',
+        config: makeConfig({
+          url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+          model: '',
+          mode: 'always',
+          reasoningEffort: 'none',
+        }),
+      },
+      {
+        body: {
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'Discuss history neutrally' }],
+        },
+      }
+    )
+    const gemPayload = JSON.parse(
+      (fetchSpy.mock.calls[1][0] as { body: string }).body
+    ) as {
+      generationConfig?: { thinkingConfig?: { thinkingBudget?: number } }
+      systemInstruction?: { parts?: Array<{ text?: string }> }
+    }
+    expect(gemPayload.generationConfig?.thinkingConfig?.thinkingBudget).toBe(0)
+    expect(gemPayload.systemInstruction?.parts?.[0]?.text).toContain(
+      '文本推理对话'
+    )
   })
 
   it('respects confidence threshold and category filter', () => {
@@ -570,5 +655,76 @@ describe('content-moderation plugin hardening', () => {
         }
       )
     ).toThrow('HTTP 429')
+  })
+
+  it('passes timeoutMs and supports HTTP 451 status', () => {
+    const fetchSpy = installPluginUtils({
+      fetch: () => ({
+        status: 200,
+        body: {
+          results: [{ flagged: true, categories: { violence: true } }],
+        },
+      }),
+    })
+    const blocked = contentModeration.ingress(
+      {
+        format: 'openai',
+        path: '/v1/chat/completions',
+        config: {
+          url: 'https://api.openai.com/v1/moderations',
+          model: 'omni-moderation-latest',
+          scope: 'last_user',
+          images: false,
+          categories: [],
+          replies: false,
+          maxTextChars: 1500,
+          timeoutSeconds: 7,
+          rejectStatus: 451,
+        },
+      },
+      {
+        body: {
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'flagged sample' }],
+        },
+      }
+    )
+    expect(blocked.status).toBe(451)
+    expect((fetchSpy.mock.calls[0][0] as { timeoutMs?: number }).timeoutMs).toBe(
+      7000
+    )
+  })
+})
+
+describe('request-filter plugin v1.2.0', () => {
+  it('normalizes obfuscated text and returns HTTP 451 when configured', async () => {
+    const requestFilter = await loadPlugin('request-filter')
+    installPluginUtils({
+      keywords: { keywords: ['blockedterm'] },
+    })
+    const res = requestFilter.ingress(
+      {
+        format: 'openai',
+        path: '/v1/chat/completions',
+        config: {
+          keywords: { count: 1, longest: 11 },
+          rules: [],
+          scope: 'last_user',
+          normalizeText: true,
+          rejectStatus: 451,
+        },
+      },
+      {
+        body: {
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'ｂｌｏ\u200bｃｋｅｄｔｅｒｍ' }],
+        },
+      }
+    )
+    expect(res).toMatchObject({
+      action: 'reject',
+      code: 'request_filtered',
+      status: 451,
+    })
   })
 })

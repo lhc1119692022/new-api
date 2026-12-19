@@ -6,7 +6,7 @@ export const meta = {
     en: "Rejects requests whose text matches a keyword or regular expression",
     zh: "拒绝文本命中关键词或正则表达式的请求",
   },
-  version: "1.1.0",
+  version: "1.2.0",
   author: { name: "QuantumNous" },
   configSchema: {
     type: "object",
@@ -105,6 +105,29 @@ export const meta = {
           zh: "忽略 system/developer 指令与 tools 工具定义，避免误杀 Agent 系统提示词",
         },
         default: false,
+      },
+      normalizeText: {
+        type: "boolean",
+        title: { en: "Normalize obfuscated text", zh: "归一化混淆字符" },
+        description: {
+          en: "Strip zero-width separators and fold full-width ASCII before matching",
+          zh: "匹配前移除零宽字符并将全角 ASCII 折叠为半角",
+        },
+        default: true,
+      },
+      rejectStatus: {
+        type: "integer",
+        title: { en: "Reject HTTP status", zh: "拦截状态码" },
+        description: {
+          en: "HTTP status code returned when a rule matches",
+          zh: "命中规则时返回的 HTTP 状态码",
+        },
+        enum: [400, 451],
+        enumTitles: [
+          { en: "400 Bad Request", zh: "400 请求错误" },
+          { en: "451 Policy Blocked", zh: "451 合规拦截" },
+        ],
+        default: 400,
       },
     },
   },
@@ -367,19 +390,34 @@ function hasKeywords(config) {
 
 // firstMatch returns the id of the first rule that matches one of texts,
 // "keywords" when only the keyword list does, or "".
+function normalizeText(text) {
+  let out = "";
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 0x00ad || code === 0x200b || code === 0x200c || code === 0x200d || code === 0x2060 || code === 0xfeff) {
+      continue;
+    }
+    if (code === 0x3000) out += " ";
+    else if (code >= 0xff01 && code <= 0xff5e) out += String.fromCharCode(code - 0xfee0);
+    else out += text.charAt(index);
+  }
+  return out;
+}
+
 function firstMatch(config, rules, texts) {
+  const prepared = config.normalizeText === false ? texts : texts.map(normalizeText);
   if (rules.length > 0) {
-    const lowered = texts.map((text) => text.toLowerCase());
+    const lowered = prepared.map((text) => text.toLowerCase());
     for (const rule of rules) {
-      for (let i = 0; i < texts.length; i++) {
-        if (matches(rule, texts[i], lowered[i])) return rule.id;
+      for (let i = 0; i < prepared.length; i++) {
+        if (matches(rule, prepared[i], lowered[i])) return rule.id;
       }
     }
   }
   // A keyword is one line, so joining the texts by line breaks finds no
   // keyword that none of them holds.
-  if (hasKeywords(config) && texts.length > 0) {
-    const found = utils.keywords("keywords", texts.join("\n"), { caseSensitive: config.keywordsCaseSensitive === true });
+  if (hasKeywords(config) && prepared.length > 0) {
+    const found = utils.keywords("keywords", prepared.join("\n"), { caseSensitive: config.keywordsCaseSensitive === true });
     if (found.length > 0) return "keywords";
   }
   return "";
@@ -409,6 +447,7 @@ function check(ctx, req, attachments) {
   if (ruleId === "" && attachments) ruleId = firstMatch(config, rules, attachmentTexts());
   if (ruleId === "") return { action: "continue" };
   const result = { action: "reject", code: "request_filtered", ruleId: ruleId };
+  if (config.rejectStatus === 451) result.status = 451;
   if (config.message) result.message = config.message;
   return result;
 }

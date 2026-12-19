@@ -295,13 +295,24 @@ function DryRunResult(props: {
     </p>
   )
   if (props.result.rejected) {
+    const status = props.result.rejected.status
     outcome = (
       <p role='status' className='text-destructive text-sm break-words'>
-        {t('Refused by {{name}}: {{message}} (code: {{code}})', {
-          name: props.instanceName(props.result.rejected.instance),
-          message: props.result.rejected.message,
-          code: props.result.rejected.code,
-        })}
+        {status
+          ? t(
+              'Refused by {{name}} ({{status}}): {{message}} (code: {{code}})',
+              {
+                name: props.instanceName(props.result.rejected.instance),
+                status: `HTTP ${status}`,
+                message: props.result.rejected.message,
+                code: props.result.rejected.code,
+              }
+            )
+          : t('Refused by {{name}}: {{message}} (code: {{code}})', {
+              name: props.instanceName(props.result.rejected.instance),
+              message: props.result.rejected.message,
+              code: props.result.rejected.code,
+            })}
       </p>
     )
   } else if (props.result.failed) {

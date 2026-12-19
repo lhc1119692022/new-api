@@ -38,12 +38,18 @@ const (
 // decodes again. The plan stays on c for the later stages, the reply check
 // and the report.
 func SocketIngress(c *gin.Context, format types.RelayFormat) (bool, []relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
+	model := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	guardSteps, guardRecord, guardErr := runIngressSecurityGuard(c, format, model)
+	if guardErr != nil {
+		return false, guardSteps, guardRecord, guardErr
+	}
 	plan := NewPlan()
 	if plan == nil {
-		return false, nil, nil, nil
+		return false, guardSteps, guardRecord, nil
 	}
 	plan.socket = true
-	return plan.ingress(c, format, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	changed, steps, record, apiErr := plan.ingress(c, format, model)
+	return changed, append(guardSteps, steps...), append(guardRecord, record...), apiErr
 }
 
 // SocketResponse is the reply check and the report capture of one response

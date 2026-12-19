@@ -15,7 +15,7 @@ export const DOCS_STATIC_GROUPS = [
 ] as const
 
 export type DocsStaticGroupName = (typeof DOCS_STATIC_GROUPS)[number]
-export type DocsConfigModality = 'text' | 'image' | 'video' | 'audio'
+export type DocsConfigModality = 'text' | 'image' | 'video' | 'audio' | 'other'
 export type DocsConfigMethod = 'POST' | 'GET' | 'DELETE'
 
 export interface DocsExampleModels {
@@ -88,6 +88,8 @@ export interface DocsEntryEndpoint {
   label: string
   url: string
   scene: string
+  color?: string
+  isDefault?: boolean
 }
 
 export interface DocsMarkdownSection {
@@ -97,7 +99,13 @@ export interface DocsMarkdownSection {
 }
 
 const VALID_GROUPS = new Set<string>(DOCS_STATIC_GROUPS)
-const VALID_MODALITIES = new Set<string>(['text', 'image', 'video', 'audio'])
+const VALID_MODALITIES = new Set<string>([
+  'text',
+  'image',
+  'video',
+  'audio',
+  'other',
+])
 const VALID_METHODS = new Set<string>(['POST', 'GET', 'DELETE'])
 const ARTICLE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/
 
@@ -294,7 +302,35 @@ export function inferCatalogModality(model: {
   tags?: string
   supported_endpoint_types?: string[]
 }): DocsConfigModality {
-  const lower = `${model.model_name} ${model.tags ?? ''}`.toLowerCase()
+  const tags = model.tags ?? ''
+  const explicitCatalog =
+    /@mr:catalog:v1=(text|image|video|audio|other)\b/i.exec(tags)
+  if (explicitCatalog) {
+    return explicitCatalog[1].toLowerCase() as DocsConfigModality
+  }
+  const lower = `${model.model_name} ${tags}`.toLowerCase()
+  if (
+    /(?:^|[\s/.:])(?:kivo-)?(?:erase-subtitles|video-upscale|video-edit|video-extend)(?:$|[\s-_.:])/.test(
+      lower
+    ) ||
+    lower.includes('relayvsr') ||
+    lower.includes('kivo-')
+  ) {
+    return 'other'
+  }
+  if (
+    lower.includes('tts') ||
+    lower.includes('whisper') ||
+    lower.includes('audio') ||
+    lower.includes('speech') ||
+    lower.includes('suno') ||
+    lower.includes('seed-audio') ||
+    lower.includes('seed-tts') ||
+    lower.includes('minimax-speech') ||
+    lower.includes('moss-tts')
+  ) {
+    return 'audio'
+  }
   if (
     lower.includes('video') ||
     lower.includes('seedance') ||
@@ -302,6 +338,11 @@ export function inferCatalogModality(model: {
     lower.includes('veo') ||
     lower.includes('sora') ||
     lower.includes('hailuo') ||
+    lower.includes('pixverse') ||
+    lower.includes('happywan') ||
+    lower.includes('wan-3') ||
+    lower.includes('minimax-h3') ||
+    lower.includes('gemini-omni') ||
     /(?:^|[\s/.:])magi(?:$|[\s-_.:0-9])/.test(lower) ||
     /(?:^|[\s/.:])muse(?:$|[\s-_.:0-9])/.test(lower)
   ) {
@@ -313,26 +354,19 @@ export function inferCatalogModality(model: {
     lower.includes('seedream') ||
     lower.includes('banana') ||
     lower.includes('midjourney') ||
+    lower.includes('moss-image') ||
     lower.includes('dall')
   ) {
     return 'image'
   }
-  if (
-    lower.includes('tts') ||
-    lower.includes('whisper') ||
-    lower.includes('audio') ||
-    lower.includes('speech')
-  ) {
-    return 'audio'
-  }
   const endpoints = (model.supported_endpoint_types ?? [])
     .join(' ')
     .toLowerCase()
-  if (endpoints.includes('image')) return 'image'
-  if (endpoints.includes('video')) return 'video'
   if (endpoints.includes('audio') || endpoints.includes('speech')) {
     return 'audio'
   }
+  if (endpoints.includes('video')) return 'video'
+  if (endpoints.includes('image')) return 'image'
   return 'text'
 }
 
@@ -424,38 +458,43 @@ export function normalizeDocsApiEntries(
   apiInfoItems: ApiInfoItem[],
   baseUrl: string
 ): DocsEntryEndpoint[] {
-  const root = baseUrl.replace(/\/+$/, '')
+  const root = baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '')
+  const normalizedRoot = root.toLowerCase()
   const entries: DocsEntryEndpoint[] = []
   const seen = new Set<string>()
 
   for (const item of apiInfoItems) {
     const rawUrl = item.url?.trim()
     if (!rawUrl) continue
-    let displayUrl = rawUrl.replace(/\/+$/, '')
-    try {
-      const parsed = new URL(rawUrl)
-      if (!parsed.pathname || parsed.pathname === '/') {
-        displayUrl = `${parsed.origin}/v1`
-      }
-    } catch {
-      /* keep trimmed URL */
-    }
-    if (seen.has(displayUrl)) continue
-    seen.add(displayUrl)
+    const displayUrl = rawUrl.replace(/\/+$/, '').replace(/\/v1$/i, '')
+    const dedupeKey = displayUrl.toLowerCase()
+    if (!displayUrl || seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
     entries.push({
-      label: item.route?.trim() || 'API 入口',
+      label: item.route?.trim() || '官方域名',
       url: displayUrl,
-      scene:
-        item.description?.trim() || '兼容 OpenAI、Anthropic 与 Gemini 协议',
+      scene: item.description?.trim() || '通用接入域名，适合常规网络环境',
+      color: item.color?.trim() || undefined,
     })
   }
 
-  if (entries.length > 0) return entries
+  if (entries.length > 0) {
+    const matchedIndex = entries.findIndex(
+      (entry) => entry.url.toLowerCase() === normalizedRoot
+    )
+    const defaultIndex = matchedIndex >= 0 ? matchedIndex : 0
+    return entries.map((entry, index) => ({
+      ...entry,
+      isDefault: index === defaultIndex,
+    }))
+  }
+
   return [
     {
-      label: '主站入口',
-      url: `${root}/v1`,
-      scene: '默认主力入口，全协议兼容',
+      label: '主站默认域名',
+      url: root,
+      scene: '默认通用入口，支持全部模型与主流协议',
+      isDefault: true,
     },
   ]
 }

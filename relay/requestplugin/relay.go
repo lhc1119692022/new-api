@@ -45,13 +45,121 @@ func planOf(c *gin.Context) *Plan {
 // for RelayInfo.SetRequestPluginIngress. When an instance in scope may report
 // the request, it starts capturing the response for Report; Reply starts it
 // for those a channel attempt brings.
-func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
-	plan := NewPlan()
-	if plan == nil {
+func runIngressSecurityGuard(c *gin.Context, format types.RelayFormat, model string) ([]relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
+	if !service.IsSecurityGuardActive() {
 		return nil, nil, nil
 	}
-	_, steps, record, apiErr := plan.ingress(c, format, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
-	return steps, record, apiErr
+	read := readStageBody(c)
+	if len(read.body) == 0 {
+		return nil, nil, nil
+	}
+	user, token := requester(c)
+	requestID := c.GetString(common.RequestIdKey)
+	outcome := service.EvaluateSecurityGuard(c.Request.Context(), service.SecurityGuardInput{
+		Format:    string(format),
+		Path:      c.Request.URL.Path,
+		Model:     model,
+		Body:      read.body,
+		RequestID: requestID,
+		UserID:    user.ID,
+		Username:  user.Username,
+	})
+	if !outcome.Checked {
+		return nil, nil, nil
+	}
+	instanceID := "security-guard-prefilter"
+	instanceName := "前置分类词库"
+	if outcome.AIReviewed {
+		instanceID = "security-guard-ai_review"
+		instanceName = "AI 语义防绕过"
+	}
+	step := relaycommon.RequestPluginStep{
+		Instance:   instanceID,
+		Name:       instanceName,
+		Plugin:     "security-guard",
+		Stage:      StageIngress,
+		DurationMS: outcome.LatencyMS,
+	}
+	entry := relaycommon.RequestPluginRecord{
+		Plugin: "security-guard",
+		Name:   map[string]string{"en": "Layered security guard", "zh": "多层内容安全防线"},
+		Stage:  StageIngress,
+	}
+	if outcome.FailOpen {
+		step.Action = "continue"
+		step.Findings = []relaycommon.RequestPluginFinding{{Rule: "fail_open", Category: "ai_error", Count: 1}}
+		entry.Findings = []relaycommon.RequestPluginCount{{Category: "ai_error", Count: 1}}
+		return []relaycommon.RequestPluginStep{step}, []relaycommon.RequestPluginRecord{entry}, nil
+	}
+	if !outcome.Blocked {
+		return nil, nil, nil
+	}
+	step.Action = "reject"
+	step.RuleID = outcome.RuleID
+	if outcome.Category != "" {
+		step.Findings = []relaycommon.RequestPluginFinding{{Rule: outcome.RuleID, Category: outcome.Category, Count: 1}}
+		entry.Findings = []relaycommon.RequestPluginCount{{Category: outcome.Category, Count: 1}}
+	}
+	entry.Rejected = &relaycommon.RequestPluginRejected{Code: outcome.Code}
+
+	tokenID := 0
+	if token != nil {
+		tokenID = token.ID
+	}
+	service.CaptureViolationRejection(service.ViolationCaptureInput{
+		UserId:       user.ID,
+		Username:     user.Username,
+		TokenId:      tokenID,
+		RequestId:    requestID,
+		Model:        model,
+		Route:        c.Request.URL.Path,
+		Ip:           c.ClientIP(),
+		Format:       string(format),
+		Plugin:       "security-guard",
+		Instance:     instanceID,
+		InstanceName: instanceName,
+		Stage:        StageIngress,
+		Code:         outcome.Code,
+		RuleId:       outcome.RuleID,
+		Category:     outcome.Category,
+		Message:      outcome.Message,
+		RawBody:      read.body,
+	})
+	service.RequestPolicy(c).AddEvent(service.PolicyEvent{
+		ErrorCode:   string(types.ErrorCodeRequestRejected),
+		ErrorSource: "local",
+		Decision:    service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "plugin"},
+		Health:      "unchanged",
+	})
+	statusCode := outcome.StatusCode
+	if statusCode == 0 {
+		statusCode = http.StatusBadRequest
+	}
+	message := outcome.Message
+	if message == "" {
+		message = i18n.T(c, i18n.MsgRelayRequestRejected)
+	}
+	apiErr := types.NewErrorWithStatusCode(
+		fmt.Errorf("%s (code: %s)", message, outcome.Code),
+		types.ErrorCodeRequestRejected,
+		statusCode,
+		types.ErrOptionWithSkipRetry(),
+	)
+	return []relaycommon.RequestPluginStep{step}, []relaycommon.RequestPluginRecord{entry}, apiErr
+}
+
+func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
+	model := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	guardSteps, guardRecord, guardErr := runIngressSecurityGuard(c, format, model)
+	if guardErr != nil {
+		return guardSteps, guardRecord, guardErr
+	}
+	plan := NewPlan()
+	if plan == nil {
+		return guardSteps, guardRecord, nil
+	}
+	_, steps, record, apiErr := plan.ingress(c, format, model)
+	return append(guardSteps, steps...), append(guardRecord, record...), apiErr
 }
 
 // SubmitIngress takes the execution plan of a task or Midjourney submission
@@ -63,17 +171,23 @@ func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPlu
 // again. It returns the audit steps and the public record for
 // RelayInfo.SetRequestPluginIngress.
 func SubmitIngress(c *gin.Context, format types.RelayFormat, model string) (bool, []relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
+	guardSteps, guardRecord, guardErr := runIngressSecurityGuard(c, format, model)
+	if guardErr != nil {
+		return false, guardSteps, guardRecord, guardErr
+	}
 	plan := NewPlan()
 	if plan == nil {
-		return false, nil, nil, nil
+		return false, guardSteps, guardRecord, nil
 	}
 	plan.submission = &submission{format: string(format)}
-	return plan.ingress(c, format, model)
+	changed, steps, record, apiErr := plan.ingress(c, format, model)
+	return changed, append(guardSteps, steps...), append(guardRecord, record...), apiErr
 }
 
 func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (bool, []relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
 	c.Set(planContextKey, p)
 	group := requestGroup(c)
+	p.taskType = service.ResolveRequestTaskType(string(format), c.Request.URL.Path, model)
 	p.capture(c, group, model, 0, nil)
 	if len(p.scope(StageIngress, group, model, 0, nil)) == 0 {
 		return false, nil, nil, nil
@@ -81,15 +195,16 @@ func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (
 	read := readStageBody(c)
 	user, token := requester(c)
 	outcome := p.Run(c.Request.Context(), Call{
-		Stage:  StageIngress,
-		Format: string(format),
-		Path:   c.Request.URL.Path,
-		Model:  model,
-		Group:  group,
-		User:   user,
-		Token:  token,
-		Body:   read.body,
-		form:   read.form,
+		Stage:    StageIngress,
+		Format:   string(format),
+		Path:     c.Request.URL.Path,
+		Model:    model,
+		TaskType: p.taskType,
+		Group:    group,
+		User:     user,
+		Token:    token,
+		Body:     read.body,
+		form:     read.form,
 	})
 	steps := auditSteps(outcome)
 	if apiErr := settle(c, outcome); apiErr != nil {
@@ -428,8 +543,14 @@ func attemptCall(c *gin.Context, info *relaycommon.RelayInfo) Call {
 		Group:   requestGroup(c),
 		Attempt: info.RetryIndex,
 	}
-	if plan := planOf(c); plan != nil && plan.submission != nil {
-		call.Format = plan.submission.format
+	if plan := planOf(c); plan != nil {
+		if plan.submission != nil {
+			call.Format = plan.submission.format
+		}
+		call.TaskType = plan.taskType
+	}
+	if call.TaskType == "" {
+		call.TaskType = service.ResolveRequestTaskType(call.Format, call.Path, call.Model)
 	}
 	call.User, call.Token = requester(c)
 	if info.ChannelMeta != nil {
@@ -498,7 +619,11 @@ func settle(c *gin.Context, outcome Outcome) *types.NewAPIError {
 		if message == "" {
 			message = i18n.T(c, i18n.MsgRelayRequestRejected)
 		}
-		return types.NewErrorWithStatusCode(fmt.Errorf("%s (code: %s)", message, rejected.Code), types.ErrorCodeRequestRejected, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		statusCode := rejected.Status
+		if statusCode == 0 {
+			statusCode = http.StatusBadRequest
+		}
+		return types.NewErrorWithStatusCode(fmt.Errorf("%s (code: %s)", message, rejected.Code), types.ErrorCodeRequestRejected, statusCode, types.ErrOptionWithSkipRetry())
 	}
 	if outcome.Failed != nil {
 		if outcome.Failed.tooLarge {
@@ -650,17 +775,81 @@ func DryRun(ctx context.Context, input DryRunInput) DryRunResult {
 	if input.Reply != nil {
 		result.Reply, _ = common.Marshal(DryRunReply{Text: *input.Reply})
 	}
+	taskType := service.ResolveRequestTaskType(input.Format, input.Path, input.Model)
+	if input.Instance == nil && service.IsSecurityGuardActive() {
+		guard := service.EvaluateSecurityGuard(ctx, service.SecurityGuardInput{
+			Format:   input.Format,
+			Path:     input.Path,
+			Model:    input.Model,
+			Body:     input.Body,
+			UserID:   input.User.ID,
+			Username: input.User.Username,
+			DryRun:   true,
+		})
+		if guard.Checked {
+			instanceID := "security-guard-prefilter"
+			instanceName := "前置分类词库"
+			if guard.AIReviewed {
+				instanceID = "security-guard-ai_review"
+				instanceName = "AI 语义防绕过"
+			}
+			step := Step{
+				RequestPluginStep: relaycommon.RequestPluginStep{
+					Instance:   instanceID,
+					Name:       instanceName,
+					Plugin:     "security-guard",
+					Stage:      StageIngress,
+					Action:     "continue",
+					RuleID:     guard.RuleID,
+					DurationMS: guard.LatencyMS,
+				},
+			}
+			entry := relaycommon.RequestPluginRecord{
+				Plugin: "security-guard",
+				Name:   map[string]string{"en": "Layered security guard", "zh": "多层内容安全防线"},
+				Stage:  StageIngress,
+			}
+			if guard.FailOpen {
+				step.Findings = []relaycommon.RequestPluginFinding{{Rule: "fail_open", Category: "ai_error", Count: 1}}
+				entry.Findings = []relaycommon.RequestPluginCount{{Category: "ai_error", Count: 1}}
+				step.Detail = guard.AIError
+				result.Steps = append(result.Steps, step)
+				result.Record = append(result.Record, entry)
+			} else if guard.Blocked {
+				step.Action = "reject"
+				if guard.Category != "" {
+					step.Findings = []relaycommon.RequestPluginFinding{{Rule: guard.RuleID, Category: guard.Category, Count: 1}}
+					entry.Findings = []relaycommon.RequestPluginCount{{Category: guard.Category, Count: 1}}
+				}
+				entry.Rejected = &relaycommon.RequestPluginRejected{Code: guard.Code}
+				result.Steps = append(result.Steps, step)
+				result.Record = append(result.Record, entry)
+				result.Rejected = &Rejection{
+					Instance: instanceID,
+					Code:     guard.Code,
+					Message:  guard.Message,
+					Status:   guard.StatusCode,
+				}
+				result.Record = relaycommon.CapRequestPluginRecord(result.Record)
+				return result
+			} else {
+				result.Steps = append(result.Steps, step)
+			}
+		}
+	}
 	plan := NewPlan()
 	if input.Instance != nil {
 		instance := *input.Instance
 		// An unsaved instance runs on every model and channel.
-		instance.Enabled, instance.Global, instance.Groups, instance.ExcludeGroups, instance.Models, instance.ExcludeModels, instance.PluginScope = true, true, nil, nil, nil, nil, nil
+		instance.Enabled, instance.Global, instance.Groups, instance.ExcludeGroups, instance.Models, instance.ExcludeModels, instance.TaskTypes, instance.PluginScope = true, true, nil, nil, nil, nil, nil, nil
 		plan = newPlanOf([]request_plugin_setting.Instance{instance})
 	}
 	if plan == nil {
+		result.Record = relaycommon.CapRequestPluginRecord(result.Record)
 		return result
 	}
-	call := Call{Format: input.Format, Path: input.Path, Model: input.Model, UpstreamModel: input.Model, Group: input.Group, User: input.User, Body: input.Body}
+	plan.taskType = taskType
+	call := Call{Format: input.Format, Path: input.Path, Model: input.Model, UpstreamModel: input.Model, TaskType: taskType, DryRun: true, Group: input.Group, User: input.User, Body: input.Body}
 	stages := append([]struct {
 		stage string
 		late  bool

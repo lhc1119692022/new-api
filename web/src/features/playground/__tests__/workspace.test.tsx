@@ -699,7 +699,11 @@ it('opening a scene prefills an editable prompt without revealing a key or start
   expect(
     await screen.findByDisplayValue('Keep my supplied background untouched.')
   ).toBeVisible()
-  expect(screen.getByRole('combobox', { name: 'Select model' })).toBeDisabled()
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Alternative key'
+    )
+  )
   await chooseWorkspaceOption(userEvent.setup(), 'API Key', 'Test key')
   expect(await screen.findByRole('button', { name: '2 image(s)' })).toHaveClass(
     'is-active'
@@ -927,7 +931,7 @@ it.each([
   }
 )
 
-it('opens the requested catalog model and uses the owner-approved key only on explicit generation', async () => {
+it('opens the requested catalog model with an auto-selected key and uses the owner-approved key only on explicit generation', async () => {
   const user = userEvent.setup()
   const reveal = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { key: 'fixture-generation-value' } },
@@ -937,17 +941,22 @@ it('opens the requested catalog model and uses the owner-approved key only on ex
     .mockResolvedValue(new Response(JSON.stringify({ data: [] })))
   vi.stubGlobal('fetch', gateway)
   await renderPlayground('selected-catalog-entry')
-  expect(
-    await screen.findByRole('combobox', { name: 'Select model' })
-  ).toBeDisabled()
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Alternative key'
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(
+      'selected-catalog-entry'
+    )
+  )
   expect(reveal).not.toHaveBeenCalled()
-  expect(screen.getByRole('button', { name: 'Select API key' })).toBeEnabled()
+  expect(gateway).not.toHaveBeenCalled()
   expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
   expect(screen.queryByText(/^~\$/)).toBeNull()
   await user.type(screen.getByRole('textbox'), 'My opt-in test prompt.')
-  await user.click(screen.getByRole('button', { name: 'Select API key' }))
-  expect(await screen.findByRole('option', { name: 'VIP key' })).toBeVisible()
-  await user.click(screen.getByRole('option', { name: 'Test key' }))
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
   expect(reveal).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: /Generate/ }))
   await waitFor(() =>
@@ -964,6 +973,40 @@ it('opens the requested catalog model and uses the owner-approved key only on ex
     )
   )
   expect(reveal).toHaveBeenCalledWith('/api/token/42/key')
+})
+
+it('auto-selects the most recently used compatible key without revealing it and respects manual clearing', async () => {
+  const user = userEvent.setup()
+  const reveal = vi.spyOn(api, 'post')
+  useAuthStore.getState().auth.setUser({
+    id: 37,
+    username: 'recent-user',
+    role: 1,
+    group: 'default',
+  })
+  localStorage.setItem(
+    'playground.recentBillingKeys:37',
+    JSON.stringify({ 42: 9999 })
+  )
+  await renderPlayground('selected-catalog-entry')
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Test key'
+    )
+  )
+  expect(reveal).not.toHaveBeenCalled()
+
+  await user.click(screen.getByRole('combobox', { name: 'API Key' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Clear selection' })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Select an API key'
+    )
+  )
+  expect(screen.getByRole('combobox', { name: 'Select model' })).toBeDisabled()
+  expect(reveal).not.toHaveBeenCalled()
 })
 
 it('does not submit a generation when the owner key lookup is rejected', async () => {
@@ -1078,7 +1121,11 @@ it('excludes non-reasoning-generation models from chat model selectors and block
     'chat'
   )
   const model = screen.getByRole('combobox', { name: 'Select model' })
-  expect(model).toBeDisabled()
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Alternative key'
+    )
+  )
   await chooseWorkspaceOption(user, 'API Key', 'Test key')
   expect(
     await screen.findByText(
@@ -1372,7 +1419,6 @@ it.each([true, false])(
 )
 
 it('prefills a published chat prompt as an editable draft, selects its exact model, and does not send it', async () => {
-  const user = userEvent.setup()
   const post = vi.spyOn(api, 'post')
   const preset: CreationPreset = {
     id: 'editor',
@@ -1383,16 +1429,14 @@ it('prefills a published chat prompt as an editable draft, selects its exact mod
     parameters: { temperature: 0.4, max_tokens: 30 },
   }
   await renderPlayground(preset.model, preset, ['other', preset.model])
-  expect(
-    await screen.findByText(
-      'Select an API key to load available models and start chatting.'
-    )
-  ).toBeVisible()
-  expect(screen.queryByRole('textbox', { name: 'Ask anything' })).toBeNull()
-  await user.click(screen.getByRole('button', { name: /Test key/ }))
   expect(await screen.findByDisplayValue(preset.prompt)).toBeVisible()
   await waitFor(() =>
     expect(screen.getByDisplayValue(preset.prompt)).toBeEnabled()
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Alternative key'
+    )
   )
   expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(
     preset.model

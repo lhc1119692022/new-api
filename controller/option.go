@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/QuantumNous/new-api/setting/security_guard_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -86,7 +87,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == model.ViolationAuditOptionKey ||
+		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == model.ViolationAuditOptionKey || k == security_guard_setting.ConfigOption ||
 			strings.HasPrefix(k, operation_setting.UpstreamBalanceOptionPrefix) ||
 			k == operation_setting.UpstreamBalanceStateOptionKey {
 			continue
@@ -556,6 +557,10 @@ func UpdateOption(c *gin.Context) {
 		// The request plugin API validates each instance config.
 		if option.Key == request_plugin_setting.InstancesOption {
 			common.ApiErrorT(c, "Request plugin instances cannot be changed through the general settings API")
+			return
+		}
+		if option.Key == security_guard_setting.ConfigOption {
+			common.ApiErrorT(c, "Security guard settings cannot be changed through the general settings API")
 			return
 		}
 	}

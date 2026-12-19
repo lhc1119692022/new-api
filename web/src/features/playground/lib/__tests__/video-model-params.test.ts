@@ -1155,3 +1155,276 @@ describe('video-model-params profiles', () => {
     )
   })
 })
+
+describe('Stage 2/2.5 unified relay-video and video-tool contracts', () => {
+  it('emits flat top-level /v1/videos payloads with integer duration and zero nesting', () => {
+    const cases = [
+      makeModel('doubao-seedance-2-6', {
+        billing_usage_schema: {
+          has_reference_video: { enum: ['none', 'video'] },
+          resolution: { enum: ['720p', '1080p', '4k'] },
+          seconds: { type: 'number' },
+        },
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v+ref2v;r:720p+1080p+4k;d:4-30;ri:20;rv:10;ra:10',
+      }),
+      makeModel('doubao-seedance-2-5-call-novideo', {
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v;r:720p;d:4-30;ri:10;rv:0;ra:5',
+      }),
+      makeModel('happywan', {
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v+ref2v;r:480p+720p+1080p;d:2-45;ri:20;rv:10;ra:10',
+      }),
+      makeModel('pixverse-v7', {
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v+ref2v;r:480p+720p+1080p+2k;d:4-60;ri:20;rv:5;ra:5',
+      }),
+      makeModel('kling-4.5', {
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v;r:1080p;d:4-45;ri:2;rv:0;ra:0',
+      }),
+      makeModel('MiniMax-H3', {
+        billing_plugin_variants: [
+          {
+            plugin_key: 'hailuo',
+            plugin_name: 'Hailuo',
+            billing_expr: '',
+            billing_usage_schema: {},
+          },
+          {
+            plugin_key: 'relay-kazang',
+            plugin_name: 'Kazang Relay Video',
+            billing_expr: '',
+            billing_usage_schema: {},
+          },
+        ],
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v+ref2v;r:480p+768p+1080p+2k+4k;d:4-15;ri:9;rv:3;ra:3',
+      }),
+      makeModel('wan-3.0', {
+        billing_plugin_variants: [
+          {
+            plugin_key: 'relay-808',
+            plugin_name: '808 Relay Video',
+            billing_expr: '',
+            billing_usage_schema: {},
+          },
+          {
+            plugin_key: 'relay-chipan',
+            plugin_name: 'Chipan Relay Video',
+            billing_expr: '',
+            billing_usage_schema: {},
+          },
+        ],
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v+ref2v;r:480p+720p+1080p;d:2-30;ri:10;rv:5;ra:5',
+      }),
+      makeModel('grok-imagine-video-1.5-lite', {
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v;r:480p+720p+1080p;d:4-15;ri:14;rv:0;ra:0',
+      }),
+    ]
+
+    for (const model of cases) {
+      const profile = resolveVideoModelProfile(model)
+      expect(profile.protocol).toBe('relay-video')
+      const params = createDefaultVideoParams(profile)
+      const payload = buildVideoRequestPayload({
+        model: model.model_name,
+        prompt: 'A quiet harbor at sunrise',
+        profile,
+        params,
+        media: [],
+      })
+      expect(typeof payload.duration).toBe('number')
+      expect(Number.isInteger(payload.duration)).toBe(true)
+      expect('seconds' in payload).toBe(false)
+      expect('metadata' in payload).toBe(false)
+      expect('request' in payload).toBe(false)
+      expect(payload.resolution).toBe(String(payload.resolution).toLowerCase())
+    }
+
+    const noVideoProfile = resolveVideoModelProfile(
+      makeModel('doubao-seedance-2-5-call-novideo', {
+        tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v+i2v;r:720p;d:4-30;ri:10;rv:0;ra:5',
+      })
+    )
+    expect(noVideoProfile.mediaCaps.refVideos).toBe(0)
+  })
+
+  it('supports video tool models with 3600s bounds, engine/mode/fps reconciliation, and JSON sync', () => {
+    const upscale = resolveVideoModelProfile(
+      makeModel('video-upscale', {
+        tags: '@mr:catalog:v1=other,@mr:vcap:v1=m:ref2v;r:720p+1080p+2k+4k;d:5-3600;ri:0;rv:1;ra:0',
+      })
+    )
+    expect(upscale.protocol).toBe('video-tool')
+    expect(upscale.displayName).toBe('视频超分')
+    expect(upscale.maxDuration).toBe(3600)
+    expect(upscale.hideDurationControl).toBe(true)
+
+    const pazParams = reconcileVideoParams(
+      {
+        ...createDefaultVideoParams(upscale),
+        upscaleMode: 'paz',
+        resolution: '720p',
+        upscaleFps: 60,
+      },
+      upscale
+    )
+    expect(pazParams.resolution).toBe('2k')
+    expect(pazParams.upscaleFps).toBe(0)
+
+    const upscalePayload = buildVideoRequestPayload({
+      model: 'video-upscale',
+      prompt: '',
+      profile: upscale,
+      params: pazParams,
+      media: [
+        {
+          id: 'vid-1',
+          role: 'reference_video',
+          url: 'https://cdn.example.com/src.mp4',
+        },
+      ],
+    })
+    expect(upscalePayload).toEqual({
+      model: 'video-upscale',
+      video_url: 'https://cdn.example.com/src.mp4',
+      resolution: '2k',
+      mode: 'paz',
+      fps: 0,
+    })
+
+    const editProfile = resolveVideoModelProfile('video-edit')
+    expect(editProfile.displayName).toBe('视频编辑')
+    const editParams = reconcileVideoParams(
+      {
+        ...createDefaultVideoParams(editProfile),
+        toolEngine: 'seedance-2.5-flash',
+        resolution: '4k',
+      },
+      editProfile
+    )
+    expect(editParams.resolution).toBe('720p')
+    const editPayload = buildVideoRequestPayload({
+      model: 'video-edit',
+      prompt: 'Shift lighting to golden hour',
+      profile: editProfile,
+      params: editParams,
+      media: [
+        {
+          id: 'vid-1',
+          role: 'reference_video',
+          url: 'https://cdn.example.com/src.mp4',
+        },
+      ],
+    })
+    expect(editPayload).toEqual({
+      model: 'video-edit',
+      prompt: 'Shift lighting to golden hour',
+      video_url: 'https://cdn.example.com/src.mp4',
+      resolution: '720p',
+      engine: 'seedance-2.5-flash',
+    })
+    const syncedEdit = syncVideoParamsFromJson(
+      {
+        model: 'video-edit',
+        video_url: 'https://cdn.example.com/src.mp4',
+        resolution: '1080p',
+        engine: 'happywan-prime',
+      },
+      editProfile,
+      createDefaultVideoParams(editProfile)
+    )
+    expect(syncedEdit.toolEngine).toBe('happywan-prime')
+    expect(syncedEdit.resolution).toBe('1080p')
+    expect(
+      extractVideoMediaFromPayload(editPayload, editProfile)[0]?.role
+    ).toBe('reference_video')
+    expect(
+      validateVideoParams({
+        profile: editProfile,
+        params: editParams,
+        prompt: 'Edit scene',
+        media: [],
+      }).valid
+    ).toBe(false)
+
+    const motionProfile = resolveVideoModelProfile('MiniMax-H3-motion')
+    expect(motionProfile.protocol).toBe('video-tool')
+    expect(
+      validateVideoParams({
+        profile: motionProfile,
+        params: createDefaultVideoParams(motionProfile),
+        prompt: '',
+        media: [
+          {
+            id: 'vid-1',
+            role: 'reference_video',
+            url: 'https://cdn.example.com/drive.mp4',
+          },
+        ],
+      }).valid
+    ).toBe(false)
+  })
+
+  it('resolves renamed Chinese-suffix relay video models accurately', () => {
+    const s26 = resolveVideoModelProfile('seedance-2-6')
+    expect(s26.protocol).toBe('relay-video')
+    expect(s26.resolutions).toEqual(['720p', '1080p', '4k'])
+    expect(s26.mediaCaps.refVideos).toBe(10)
+
+    const s25Limited = resolveVideoModelProfile('seedance-2-5-按条-受限')
+    expect(s25Limited.protocol).toBe('relay-video')
+    expect(s25Limited.resolutions).toEqual(['720p', '1080p'])
+    expect(s25Limited.mediaCaps.refVideos).toBe(0)
+    expect(s25Limited.mediaCaps.firstFrame).toBe(1)
+
+    const s25FaceFvLimited = resolveVideoModelProfile(
+      'seedance-2-5-face-视参免费-受限'
+    )
+    expect(s25FaceFvLimited.minDuration).toBe(5)
+    expect(s25FaceFvLimited.mediaCaps.firstFrame).toBe(1)
+    expect(s25FaceFvLimited.mediaCaps.refVideos).toBe(10)
+
+    const s25FaceCall = resolveVideoModelProfile(
+      'seedance-2-5-face-按条-视参免费-受限'
+    )
+    expect(s25FaceCall.minDuration).toBe(4)
+    expect(s25FaceCall.resolutions).toEqual(['720p', '1080p'])
+    expect(s25FaceCall.mediaCaps.firstFrame).toBe(0)
+    expect(s25FaceCall.mediaCaps.lastFrame).toBe(0)
+    expect(s25FaceCall.mediaCaps.refVideos).toBe(10)
+
+    const pixverse = resolveVideoModelProfile('pixverse-v7-受限')
+    expect(pixverse.protocol).toBe('relay-video')
+    expect(pixverse.mediaCaps.lastFrame).toBe(0)
+    expect(pixverse.mediaCaps.refVideos).toBe(5)
+
+    const magiFree = resolveVideoModelProfile('magi-2-视参免费-受限')
+    expect(magiFree.protocol).toBe('relay-video')
+    expect(magiFree.mediaCaps.firstFrame).toBe(0)
+    expect(magiFree.mediaCaps.lastFrame).toBe(0)
+    expect(magiFree.mediaCaps.refVideos).toBe(5)
+    expect(magiFree.mediaCaps.refAudios).toBe(5)
+
+    const magiCall = resolveVideoModelProfile('magi-2-按条-受限')
+    expect(magiCall.protocol).toBe('relay-video')
+    expect(magiCall.mediaCaps.firstFrame).toBe(1)
+    expect(magiCall.mediaCaps.lastFrame).toBe(0)
+    expect(magiCall.mediaCaps.refVideos).toBe(0)
+    expect(magiCall.mediaCaps.refAudios).toBe(0)
+
+    const h3Call = resolveVideoModelProfile('MiniMax-H3-按条-视参免费')
+    expect(h3Call.protocol).toBe('relay-video')
+    expect(h3Call.resolutions).toEqual(['768p'])
+    expect(h3Call.minDuration).toBe(2)
+    expect(h3Call.maxDuration).toBe(30)
+    expect(h3Call.mediaCaps.refVideos).toBe(3)
+
+    const h3Lite = resolveVideoModelProfile('MiniMax-H3-lite-受限')
+    expect(h3Lite.protocol).toBe('relay-video')
+    expect(h3Lite.resolutions).toEqual(['480p', '768p'])
+    expect(h3Lite.mediaCaps.refVideos).toBe(0)
+    expect(h3Lite.mediaCaps.refAudios).toBe(0)
+
+    const omni = resolveVideoModelProfile('gemini-omni-1.2-flash-受限')
+    expect(omni.protocol).toBe('relay-video')
+    expect(omni.mediaCaps.lastFrame).toBe(0)
+    expect(omni.mediaCaps.refAudios).toBe(0)
+  })
+})

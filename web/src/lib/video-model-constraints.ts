@@ -57,7 +57,7 @@ function parseNonNegativeInt(raw: string): number | undefined {
 function parsePositiveDuration(raw: string): number | undefined {
   if (!/^\d+$/.test(raw)) return undefined
   const value = Number.parseInt(raw, 10)
-  return Number.isFinite(value) && value >= 1 && value <= 300
+  return Number.isFinite(value) && value >= 1 && value <= 3600
     ? value
     : undefined
 }
@@ -145,21 +145,21 @@ function parseVideoConstraintBody(
       }
       case 'ri': {
         const count = parseNonNegativeInt(value)
-        if (count === undefined || count > 20) return undefined
+        if (count === undefined || count > 50) return undefined
         parsed.maxRefImages = count
         recognizedAny = true
         break
       }
       case 'rv': {
         const count = parseNonNegativeInt(value)
-        if (count === undefined || count > 20) return undefined
+        if (count === undefined || count > 50) return undefined
         parsed.maxRefVideos = count
         recognizedAny = true
         break
       }
       case 'ra': {
         const count = parseNonNegativeInt(value)
-        if (count === undefined || count > 20) return undefined
+        if (count === undefined || count > 50) return undefined
         parsed.maxRefAudios = count
         recognizedAny = true
         break
@@ -231,12 +231,12 @@ export function normalizeVideoConstraints(
   let minDuration =
     typeof constraints.minDuration === 'number' &&
     Number.isFinite(constraints.minDuration)
-      ? Math.min(300, Math.max(1, Math.round(constraints.minDuration)))
+      ? Math.min(3600, Math.max(1, Math.round(constraints.minDuration)))
       : undefined
   let maxDuration =
     typeof constraints.maxDuration === 'number' &&
     Number.isFinite(constraints.maxDuration)
-      ? Math.min(300, Math.max(1, Math.round(constraints.maxDuration)))
+      ? Math.min(3600, Math.max(1, Math.round(constraints.maxDuration)))
       : undefined
   if (
     minDuration !== undefined &&
@@ -255,7 +255,7 @@ export function normalizeVideoConstraints(
     Number.isFinite(constraints.maxRefImages)
   ) {
     normalized.maxRefImages = Math.min(
-      20,
+      50,
       Math.max(0, Math.round(constraints.maxRefImages))
     )
   }
@@ -264,7 +264,7 @@ export function normalizeVideoConstraints(
     Number.isFinite(constraints.maxRefVideos)
   ) {
     normalized.maxRefVideos = Math.min(
-      20,
+      50,
       Math.max(0, Math.round(constraints.maxRefVideos))
     )
   }
@@ -273,7 +273,7 @@ export function normalizeVideoConstraints(
     Number.isFinite(constraints.maxRefAudios)
   ) {
     normalized.maxRefAudios = Math.min(
-      20,
+      50,
       Math.max(0, Math.round(constraints.maxRefAudios))
     )
   }

@@ -108,6 +108,9 @@ export function RoutesSection(props: RoutesSectionProps) {
     [rows]
   )
 
+  const isPureDomesticGroup = activeGroup?.officialCurrency === 'CNY'
+  const isMixedGroup = activeGroup?.officialCurrency === 'mixed'
+
   const activeGroupDiscount = useMemo(() => {
     if (!activeGroup) return null
     return computeEffectiveDiscount({
@@ -115,8 +118,9 @@ export function RoutesSection(props: RoutesSectionProps) {
       officialUsd: 1,
       priceRate,
       referenceUsdRate,
+      officialCurrency: isPureDomesticGroup ? 'CNY' : 'USD',
     })
-  }, [activeGroup, priceRate, referenceUsdRate])
+  }, [activeGroup, isPureDomesticGroup, priceRate, referenceUsdRate])
 
   const rowDiscounts = useMemo(
     () =>
@@ -126,6 +130,7 @@ export function RoutesSection(props: RoutesSectionProps) {
           officialUsd: row.officialInputUsd,
           priceRate,
           referenceUsdRate,
+          officialCurrency: row.officialCurrency,
         })
       ),
     [priceRate, referenceUsdRate, rows]
@@ -190,6 +195,20 @@ export function RoutesSection(props: RoutesSectionProps) {
   const isYourPrice = priceView === 'yours'
   const rateText = formatRateValue(referenceUsdRate)
   const priceRateText = formatRateValue(priceRate)
+  let officialSummaryText = hasAnyPublisherOfficial
+    ? `官方真实美元参考价（假如 1 USD ≈ ¥${rateText}）`
+    : `1× 基准美元参考价（假如 1 USD ≈ ¥${rateText}）`
+  if (isPureDomesticGroup) {
+    officialSummaryText = '国产模型官方人民币参考价（无需美元汇率换算）'
+  } else if (isMixedGroup) {
+    officialSummaryText = `官方参考价（海外美元按 1 USD ≈ ¥${rateText} 估算，国产按人民币直算）`
+  }
+  let savingsColumnHeader = '对比状态'
+  if (isYourPrice) {
+    savingsColumnHeader = isPureDomesticGroup
+      ? '实际优惠（按官方人民币价）'
+      : `实际优惠（汇率 ${rateText}）`
+  }
   const bestSavingsLabel = bestRowDiscount?.savingsLabel ?? null
   const totalGroupPages = Math.max(1, Math.ceil(groups.length / groupsPerPage))
   const safeGroupPage = Math.min(Math.max(groupPage, 0), totalGroupPages - 1)
@@ -292,9 +311,7 @@ export function RoutesSection(props: RoutesSectionProps) {
                       aria-hidden='true'
                     />
                     <span className='billing-summary-text'>
-                      {hasAnyPublisherOfficial
-                        ? `官方真实美元参考价（假如 1 USD ≈ ¥${rateText}）`
-                        : `1× 基准美元参考价（假如 1 USD ≈ ¥${rateText}）`}
+                      {officialSummaryText}
                     </span>
                   </>
                 )}
@@ -333,91 +350,135 @@ export function RoutesSection(props: RoutesSectionProps) {
               className='billing-conversion-panel'
               aria-label='汇率与优惠换算明细'
             >
-              <div className='billing-calc-bar'>
-                <div className='billing-calc-example'>
-                  <div className='billing-calc-example-row'>
-                    <span className='billing-example-tag'>汇率试算示例</span>
-                    <span className='billing-calc-lead'>
-                      <strong className='billing-calc-if'>假如</strong>
-                      官方直连按
-                    </span>
-                    <label className='billing-rate-inline tabular-nums'>
-                      <span className='billing-rate-prefix'>$1 ≈ ¥</span>
-                      <input
-                        type='number'
-                        step='0.1'
-                        min='0.1'
-                        max='100'
-                        aria-label='参考美元汇率'
-                        className='billing-rate-input tabular-nums'
-                        value={rateInput}
-                        onChange={(event) => {
-                          const raw = event.target.value
-                          setRateInput(raw)
-                          const parsed = Number.parseFloat(raw)
-                          if (Number.isFinite(parsed) && parsed > 0) {
-                            setReferenceUsdRate(
-                              Math.min(Math.max(parsed, 0.1), 100)
-                            )
-                          }
-                        }}
-                        onBlur={() =>
-                          setRateInput(formatRateValue(referenceUsdRate))
-                        }
-                      />
-                    </label>
-                    <span className='billing-calc-copy'>估算</span>
-                    <div
-                      className='billing-rate-presets'
-                      role='group'
-                      aria-label='常用美元汇率'
-                    >
-                      {REFERENCE_USD_CNY_PRESETS.map((preset) => {
-                        const active =
-                          Math.abs(referenceUsdRate - preset) < 0.0001
-                        return (
-                          <button
-                            key={preset}
-                            type='button'
-                            aria-pressed={active}
-                            className={`billing-rate-chip tabular-nums${active ? ' is-active' : ''}`}
-                            onClick={() => applyReferenceRate(preset)}
-                          >
-                            {preset}
-                          </button>
-                        )
-                      })}
+              {isPureDomesticGroup ? (
+                <div className='billing-calc-bar'>
+                  <div className='billing-calc-example'>
+                    <div className='billing-calc-example-row'>
+                      <span className='billing-example-tag'>人民币直算</span>
+                      <span className='billing-calc-lead'>
+                        当前分组模型均以国内官方人民币定价，按倍率{' '}
+                        {activeGroup.ratio}× 直接折算实付优惠
+                      </span>
                     </div>
+                    <p className='billing-conversion-sub'>
+                      无需美元汇率换算 · 本站固定{' '}
+                      <span className='billing-site-rule-pill tabular-nums'>
+                        充 ¥{priceRateText} = 1 站内额度
+                      </span>
+                    </p>
                   </div>
-                  <p className='billing-conversion-sub'>
-                    仅用于对比官方美元成本，非本站充值汇率 · 本站固定{' '}
-                    <span className='billing-site-rule-pill tabular-nums'>
-                      充 ¥{priceRateText} = $1 站内额度
-                    </span>
-                  </p>
-                </div>
 
-                <div className='billing-calc-result tabular-nums'>
-                  <div className='billing-calc-result-top'>
-                    <strong className='billing-conversion-zhe'>
-                      {activeGroupDiscount.zheLabel}
-                    </strong>
-                    {activeGroupDiscount.savingsLabel ? (
-                      <span className='billing-conversion-save'>
-                        综合立省 {activeGroupDiscount.savingsLabel}
-                      </span>
-                    ) : (
-                      <span className='billing-conversion-save is-neutral'>
-                        按实付汇率结算
-                      </span>
-                    )}
+                  <div className='billing-calc-result tabular-nums'>
+                    <div className='billing-calc-result-top'>
+                      <strong className='billing-conversion-zhe'>
+                        {activeGroupDiscount.zheLabel}
+                      </strong>
+                      {activeGroupDiscount.savingsLabel ? (
+                        <span className='billing-conversion-save'>
+                          综合立省 {activeGroupDiscount.savingsLabel}
+                        </span>
+                      ) : (
+                        <span className='billing-conversion-save is-neutral'>
+                          按实付汇率结算
+                        </span>
+                      )}
+                    </div>
+                    <span className='billing-calc-equation'>
+                      官方 ¥1 → 本站实付{' '}
+                      <strong>{cny.format(activeGroupDiscount.yourCny)}</strong>
+                    </span>
                   </div>
-                  <span className='billing-calc-equation'>
-                    官方 $1（约 {cny.format(referenceUsdRate)}）→ 本站实付{' '}
-                    <strong>{cny.format(activeGroupDiscount.yourCny)}</strong>
-                  </span>
                 </div>
-              </div>
+              ) : (
+                <div className='billing-calc-bar'>
+                  <div className='billing-calc-example'>
+                    <div className='billing-calc-example-row'>
+                      <span className='billing-example-tag'>汇率试算示例</span>
+                      <span className='billing-calc-lead'>
+                        <strong className='billing-calc-if'>假如</strong>
+                        官方直连按
+                      </span>
+                      <label className='billing-rate-inline tabular-nums'>
+                        <span className='billing-rate-prefix'>$1 ≈ ¥</span>
+                        <input
+                          type='number'
+                          step='0.1'
+                          min='0.1'
+                          max='100'
+                          aria-label='参考美元汇率'
+                          className='billing-rate-input tabular-nums'
+                          value={rateInput}
+                          onChange={(event) => {
+                            const raw = event.target.value
+                            setRateInput(raw)
+                            const parsed = Number.parseFloat(raw)
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                              setReferenceUsdRate(
+                                Math.min(Math.max(parsed, 0.1), 100)
+                              )
+                            }
+                          }}
+                          onBlur={() =>
+                            setRateInput(formatRateValue(referenceUsdRate))
+                          }
+                        />
+                      </label>
+                      <span className='billing-calc-copy'>估算</span>
+                      <div
+                        className='billing-rate-presets'
+                        role='group'
+                        aria-label='常用美元汇率'
+                      >
+                        {REFERENCE_USD_CNY_PRESETS.map((preset) => {
+                          const active =
+                            Math.abs(referenceUsdRate - preset) < 0.0001
+                          return (
+                            <button
+                              key={preset}
+                              type='button'
+                              aria-pressed={active}
+                              className={`billing-rate-chip tabular-nums${active ? ' is-active' : ''}`}
+                              onClick={() => applyReferenceRate(preset)}
+                            >
+                              {preset}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                    <p className='billing-conversion-sub'>
+                      仅用于对比官方美元成本，非本站充值汇率 · 本站固定{' '}
+                      <span className='billing-site-rule-pill tabular-nums'>
+                        充 ¥{priceRateText} = $1 站内额度
+                      </span>
+                      {isMixedGroup
+                        ? ' · 国产模型按人民币官方价直算，不乘美元汇率'
+                        : ''}
+                    </p>
+                  </div>
+
+                  <div className='billing-calc-result tabular-nums'>
+                    <div className='billing-calc-result-top'>
+                      <strong className='billing-conversion-zhe'>
+                        {activeGroupDiscount.zheLabel}
+                      </strong>
+                      {activeGroupDiscount.savingsLabel ? (
+                        <span className='billing-conversion-save'>
+                          综合立省 {activeGroupDiscount.savingsLabel}
+                        </span>
+                      ) : (
+                        <span className='billing-conversion-save is-neutral'>
+                          按实付汇率结算
+                        </span>
+                      )}
+                    </div>
+                    <span className='billing-calc-equation'>
+                      官方 $1（约 {cny.format(referenceUsdRate)}）→ 本站实付{' '}
+                      <strong>{cny.format(activeGroupDiscount.yourCny)}</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {groups.length > 1 && (
@@ -457,6 +518,8 @@ export function RoutesSection(props: RoutesSectionProps) {
                       officialUsd: 1,
                       priceRate,
                       referenceUsdRate,
+                      officialCurrency:
+                        group.officialCurrency === 'CNY' ? 'CNY' : 'USD',
                     })
                     const metaText = `${formatRatioText(group.ratio)}${
                       groupDiscount.savingsLabel
@@ -537,39 +600,66 @@ export function RoutesSection(props: RoutesSectionProps) {
                       </th>
                     )}
                     <th scope='col' className='billing-savings-col text-right'>
-                      {isYourPrice
-                        ? `实际优惠（汇率 ${rateText}）`
-                        : '对比状态'}
+                      {savingsColumnHeader}
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((row, rowIndex) => {
                     const rowDiscount = rowDiscounts[rowIndex]
+                    const isDomesticRow = row.officialCurrency === 'CNY'
+                    const formatNative = (amount: number) =>
+                      isDomesticRow ? cny.format(amount) : usd.format(amount)
                     const yourInputCny = row.yourInputUsd * priceRate
                     const yourOutputCny = row.yourOutputUsd * priceRate
                     const yourCacheCny =
                       row.yourCacheUsd !== null
                         ? row.yourCacheUsd * priceRate
                         : null
-                    const officialInputCny =
-                      row.officialInputUsd * referenceUsdRate
-                    const officialOutputCny =
-                      row.officialOutputUsd * referenceUsdRate
-                    const officialCacheCny =
-                      row.officialCacheUsd !== null
-                        ? row.officialCacheUsd * referenceUsdRate
-                        : null
+                    const officialInputCny = isDomesticRow
+                      ? row.officialInputUsd
+                      : row.officialInputUsd * referenceUsdRate
+                    const officialOutputCny = isDomesticRow
+                      ? row.officialOutputUsd
+                      : row.officialOutputUsd * referenceUsdRate
+                    let officialCacheCny: number | null = null
+                    if (row.officialCacheUsd !== null) {
+                      officialCacheCny = isDomesticRow
+                        ? row.officialCacheUsd
+                        : row.officialCacheUsd * referenceUsdRate
+                    }
                     const showInputStrike =
                       isYourPrice && officialInputCny > yourInputCny
                     const showOutputStrike =
                       isYourPrice && officialOutputCny > yourOutputCny
                     let cacheSubline: string | null = null
                     if (isYourPrice && row.yourCacheUsd !== null) {
-                      cacheSubline = `扣 ${usd.format(row.yourCacheUsd)} 额度`
-                    } else if (officialCacheCny !== null) {
+                      cacheSubline = `扣 ${formatNative(row.yourCacheUsd)} 额度`
+                    } else if (!isDomesticRow && officialCacheCny !== null) {
                       cacheSubline = `≈ ${cny.format(officialCacheCny)}`
                     }
+                    const inputMainText = isYourPrice
+                      ? cny.format(yourInputCny)
+                      : formatNative(row.officialInputUsd)
+                    const outputMainText = isYourPrice
+                      ? cny.format(yourOutputCny)
+                      : formatNative(row.officialOutputUsd)
+                    const cacheMainText =
+                      isYourPrice && yourCacheCny !== null
+                        ? cny.format(yourCacheCny)
+                        : formatNative(row.officialCacheUsd ?? 0)
+                    const inputStrikeText = isDomesticRow
+                      ? `官方 ${cny.format(row.officialInputUsd)}`
+                      : `官方 ${usd.format(row.officialInputUsd)}（≈ ${cny.format(officialInputCny)}）`
+                    const outputStrikeText = isDomesticRow
+                      ? `官方 ${cny.format(row.officialOutputUsd)}`
+                      : `官方 ${usd.format(row.officialOutputUsd)}（≈ ${cny.format(officialOutputCny)}）`
+                    const inputOfficialSubline = isDomesticRow
+                      ? '国内官方人民币价'
+                      : `≈ ${cny.format(officialInputCny)} / 1M`
+                    const outputOfficialSubline = isDomesticRow
+                      ? '国内官方人民币价'
+                      : `≈ ${cny.format(officialOutputCny)} / 1M`
 
                     let savingsBadge = (
                       <span className='billing-savings-badge is-official'>
@@ -625,28 +715,23 @@ export function RoutesSection(props: RoutesSectionProps) {
                             <span
                               className={`billing-price-main${isYourPrice ? ' is-yours' : ''}`}
                             >
-                              {isYourPrice
-                                ? cny.format(yourInputCny)
-                                : usd.format(row.officialInputUsd)}
+                              {inputMainText}
                               <small> / 1M</small>
                             </span>
                             <span className='billing-price-subline'>
                               {isYourPrice ? (
                                 <>
                                   <span>
-                                    扣 {usd.format(row.yourInputUsd)} 额度
+                                    扣 {formatNative(row.yourInputUsd)} 额度
                                   </span>
                                   {showInputStrike && (
                                     <del className='billing-price-strike'>
-                                      官方 {usd.format(row.officialInputUsd)}（≈{' '}
-                                      {cny.format(officialInputCny)}）
+                                      {inputStrikeText}
                                     </del>
                                   )}
                                 </>
                               ) : (
-                                <span>
-                                  ≈ {cny.format(officialInputCny)} / 1M
-                                </span>
+                                <span>{inputOfficialSubline}</span>
                               )}
                             </span>
                           </div>
@@ -656,28 +741,23 @@ export function RoutesSection(props: RoutesSectionProps) {
                             <span
                               className={`billing-price-main${isYourPrice ? ' is-yours' : ''}`}
                             >
-                              {isYourPrice
-                                ? cny.format(yourOutputCny)
-                                : usd.format(row.officialOutputUsd)}
+                              {outputMainText}
                               <small> / 1M</small>
                             </span>
                             <span className='billing-price-subline'>
                               {isYourPrice ? (
                                 <>
                                   <span>
-                                    扣 {usd.format(row.yourOutputUsd)} 额度
+                                    扣 {formatNative(row.yourOutputUsd)} 额度
                                   </span>
                                   {showOutputStrike && (
                                     <del className='billing-price-strike'>
-                                      官方 {usd.format(row.officialOutputUsd)}
-                                      （≈ {cny.format(officialOutputCny)}）
+                                      {outputStrikeText}
                                     </del>
                                   )}
                                 </>
                               ) : (
-                                <span>
-                                  ≈ {cny.format(officialOutputCny)} / 1M
-                                </span>
+                                <span>{outputOfficialSubline}</span>
                               )}
                             </span>
                           </div>
@@ -689,14 +769,14 @@ export function RoutesSection(props: RoutesSectionProps) {
                               : row.officialCacheUsd) !== null ? (
                               <div className='billing-price-cell'>
                                 <span className='billing-price-sub'>
-                                  {isYourPrice && yourCacheCny !== null
-                                    ? cny.format(yourCacheCny)
-                                    : usd.format(row.officialCacheUsd ?? 0)}
+                                  {cacheMainText}
                                   <small> / 1M</small>
                                 </span>
-                                <span className='billing-price-subline'>
-                                  {cacheSubline}
-                                </span>
+                                {cacheSubline && (
+                                  <span className='billing-price-subline'>
+                                    {cacheSubline}
+                                  </span>
+                                )}
                               </div>
                             ) : (
                               <span className='billing-price-empty'>—</span>

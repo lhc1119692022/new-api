@@ -18,7 +18,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import { CreationCenter } from '..'
-import { BUILTIN_CREATION_PRESETS } from '../builtin-presets'
+import {
+  BUILTIN_CREATION_PRESETS,
+  CREATION_TOOL_PRESETS,
+} from '../builtin-presets'
 import { PresetWorkspace } from '../preset-workspace'
 
 const preset = {
@@ -82,16 +85,16 @@ async function renderPage(
         },
         {
           model_name: 'gpt-image-2.6-sunburst',
-          supported_endpoint_types: ['image-generation'],
+          supported_endpoint_types: ['image-generation', 'image-edit'],
           output_modalities: ['image'],
-          input_modalities: ['text'],
+          input_modalities: ['text', 'image'],
           enable_groups: ['studio'],
         },
         {
           model_name: 'seedance-2.5',
           supported_endpoint_types: ['openai-video'],
           output_modalities: ['video'],
-          input_modalities: ['text'],
+          input_modalities: ['text', 'image'],
           enable_groups: ['studio'],
         },
         {
@@ -126,100 +129,215 @@ afterEach(() => {
 })
 
 function expectHubFrame() {
-  expect(screen.getByRole('searchbox', { name: 'Search scenes' })).toBeVisible()
-  expect(screen.getByRole('group', { name: 'Mode' })).toBeVisible()
-  expect(screen.getByRole('group', { name: 'All categories' })).toBeVisible()
+  const header = screen.getByRole('banner')
+  const search = screen.getByRole('searchbox', { name: 'Search scenes' })
+  expect(header).toContainElement(search)
+  expect(within(header).queryByRole('group', { name: 'Mode' })).toBeNull()
   expect(
-    screen.getByRole('region', { name: 'Featured inspiration' })
-  ).toBeVisible()
-  expect(screen.getByRole('region', { name: 'Scene presets' })).toBeVisible()
+    within(header).queryByRole('group', { name: 'All categories' })
+  ).toBeNull()
+
+  const toolsRegion = screen.getByRole('region', { name: 'Creation tools' })
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
+  })
+  const modeGroup = screen.getByRole('group', { name: 'Mode' })
+  const categoryGroup = screen.getByRole('group', { name: 'All categories' })
+
+  expect(toolsRegion).toBeVisible()
+  expect(scenesRegion).toBeVisible()
+  expect(scenesRegion).toContainElement(modeGroup)
+  expect(scenesRegion).toContainElement(categoryGroup)
+  expect(
+    toolsRegion.compareDocumentPosition(modeGroup) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
 }
 
-it('renders built-in 4-modality scenarios and dual launch entries when admin presets are empty', async () => {
+it('renders hero search, 4 creation tool cards, sticky filters below tools, and unified hover button order', async () => {
   await renderPage(CreationCenter, [], true)
   expectHubFrame()
-  const modeGroup = screen.getByRole('group', { name: 'Mode' })
-  const modeButtons = within(modeGroup).getAllByRole('button')
-  expect(
-    modeButtons.map((btn) => btn.textContent?.replace(/\d+$/, '').trim())
-  ).toEqual(['All', 'Image', 'Video', 'Text Chat', 'Audio'])
-  expect(
-    within(modeGroup).getByRole('button', { name: /Text Chat/ })
-  ).toBeEnabled()
-  expect(within(modeGroup).getByRole('button', { name: /Image/ })).toBeEnabled()
-  expect(within(modeGroup).getByRole('button', { name: /Video/ })).toBeEnabled()
-  expect(within(modeGroup).getByRole('button', { name: /Audio/ })).toBeEnabled()
-  expect(screen.queryByRole('definition')).toBeNull()
-  expect(screen.queryByLabelText('Catalog summary')).toBeNull()
 
-  const firstFeatured = BUILTIN_CREATION_PRESETS.find((item) => item.featured)
-  if (!firstFeatured) throw new Error('Expected featured built-in preset')
-  const playgroundLinks = await screen.findAllByRole('link', {
-    name: `Try in Playground: ${firstFeatured.title}`,
+  const toolsRegion = screen.getByRole('region', { name: 'Creation tools' })
+  const toolArticles = within(toolsRegion).getAllByRole('article')
+  expect(toolArticles).toHaveLength(4)
+  expect(
+    toolArticles.map((card) => within(card).getByRole('heading').textContent)
+  ).toEqual(['文档问答', '图片编辑', '首帧生成视频', '语音合成'])
+
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
   })
-  expect(playgroundLinks[0]).toHaveAttribute(
+  const modeGroup = within(scenesRegion).getByRole('group', { name: 'Mode' })
+  const modeButtons = within(modeGroup).getAllByRole('button')
+  expect(modeButtons.map((btn) => btn.textContent?.trim())).toEqual([
+    'All',
+    'Image',
+    'Video',
+  ])
+  for (const label of ['Image', 'Video']) {
+    expect(within(modeGroup).getByRole('button', { name: label })).toBeEnabled()
+  }
+  expect(
+    within(modeGroup).queryByRole('button', { name: 'Text Chat' })
+  ).toBeNull()
+  expect(within(modeGroup).queryByRole('button', { name: 'Audio' })).toBeNull()
+
+  // Wait for pricing/models queries to resolve so launch links are enabled.
+  const tool = CREATION_TOOL_PRESETS[0]
+  const toolPlaygroundLinks = await within(toolsRegion).findAllByRole('link', {
+    name: `Try in Playground: ${tool.title}`,
+  })
+  expect(toolPlaygroundLinks[0]).toHaveAttribute(
     'href',
-    `/playground?preset=${firstFeatured.id}&group=studio`
+    `/playground?preset=${tool.id}&group=studio`
   )
-  const workspaceLinks = screen.getAllByRole('link', {
-    name: `Continue in Workspace: ${firstFeatured.title}`,
+  const toolCard = toolPlaygroundLinks[0].closest('article')
+  if (!toolCard) throw new Error('Expected creation tool card')
+  const toolLinks = within(toolCard).getAllByRole('link')
+  expect(toolLinks[0]).toHaveAccessibleName(`Try in Playground: ${tool.title}`)
+  expect(toolLinks[1]).toHaveAccessibleName(
+    `Continue in Workspace: ${tool.title}`
+  )
+  expect(toolLinks[0].className).toBe('creation-hover-pill')
+  expect(toolLinks[1].className).toBe('creation-hover-pill')
+  expect(toolCard.querySelector('.creation-hover-arrow')).toBeNull()
+
+  const firstScene = BUILTIN_CREATION_PRESETS[0]
+  const scenePlaygroundLink = await within(scenesRegion).findByRole('link', {
+    name: `Try in Playground: ${firstScene.title}`,
   })
-  expect(workspaceLinks[0].getAttribute('href')).toContain(
+  const sceneCard = scenePlaygroundLink.closest('article')
+  if (!sceneCard) throw new Error('Expected creation scene card')
+  const sceneLinks = within(sceneCard).getAllByRole('link')
+  expect(sceneLinks[0]).toHaveAccessibleName(
+    `Try in Playground: ${firstScene.title}`
+  )
+  expect(sceneLinks[1]).toHaveAccessibleName(
+    `Continue in Workspace: ${firstScene.title}`
+  )
+  expect(sceneLinks[0].className).toBe('creation-hover-pill')
+  expect(sceneLinks[1].className).toBe('creation-hover-pill')
+  expect(sceneLinks[1].getAttribute('href')).toContain(
     'https://workspace.example.test/#/agent?'
   )
-  expect(workspaceLinks[0].getAttribute('href')).toContain(
-    `mode=${firstFeatured.mode}`
+  expect(sceneLinks[1].getAttribute('href')).toContain(
+    `mode=${firstScene.mode}`
   )
-  const featuredRegion = screen.getByRole('region', {
-    name: 'Featured inspiration',
+  expect(sceneCard.querySelector('.creation-hover-pill-primary')).toBeNull()
+  expect(sceneCard.querySelector('.creation-hover-pill-secondary')).toBeNull()
+  expect(sceneCard.querySelector('.creation-hover-arrow')).toBeNull()
+  expect(sceneCard.querySelector('.creation-scene-overlay-copy')).not.toBeNull()
+  expect(sceneCard.querySelector('.creation-scene-meta')).toBeNull()
+  expect(sceneCard).toHaveTextContent(/\d+ models/)
+})
+
+it('excludes chat and audio admin presets from Creation scenarios', async () => {
+  await renderPage(
+    CreationCenter,
+    [
+      {
+        id: 'admin-chat-scene',
+        title: 'Admin text scene',
+        model: 'gpt-6.2-sol',
+        mode: 'chat',
+        prompt: 'Summarize this text.',
+      },
+      {
+        id: 'admin-audio-scene',
+        title: 'Admin audio scene',
+        model: 'gpt-4o-mini-tts',
+        mode: 'audio',
+        prompt: 'Read this aloud.',
+      },
+      preset,
+    ],
+    true
+  )
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
   })
-  expect(featuredRegion.querySelector('.creation-bento')).not.toBeNull()
-  expect(within(featuredRegion).getAllByRole('article')).toHaveLength(6)
-  const featuredCard = playgroundLinks[0].closest('article')
-  if (!featuredCard) throw new Error('Expected featured card')
-  const cardLinks = within(featuredCard).getAllByRole('link')
-  expect(cardLinks[0]).toHaveAccessibleName(
-    `Continue in Workspace: ${firstFeatured.title}`
-  )
-  expect(cardLinks[1]).toHaveAccessibleName(
-    `Try in Playground: ${firstFeatured.title}`
-  )
-  expect(featuredCard).toHaveTextContent(/\d+ models/)
-  expect(screen.queryByText('Hover to launch')).toBeNull()
   expect(
-    within(featuredCard).queryByRole('button', {
-      name: /View & copy prompt|View prompt/i,
-    })
+    await within(scenesRegion).findByRole('heading', { name: preset.title })
+  ).toBeVisible()
+  expect(within(scenesRegion).queryByText('Admin text scene')).toBeNull()
+  expect(within(scenesRegion).queryByText('Admin audio scene')).toBeNull()
+})
+
+it('paginates scenarios at 20 cards per page and expands via Show more', async () => {
+  const user = userEvent.setup()
+  await renderPage(CreationCenter, [], true)
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
+  })
+  expect(within(scenesRegion).getAllByRole('article')).toHaveLength(20)
+  const loadMore = within(scenesRegion).getByRole('button', {
+    name: /Show more/,
+  })
+  expect(loadMore).toHaveTextContent(`20 / ${BUILTIN_CREATION_PRESETS.length}`)
+
+  await user.click(loadMore)
+  expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
+    BUILTIN_CREATION_PRESETS.length
+  )
+  expect(
+    within(scenesRegion).queryByRole('button', { name: /Show more/ })
   ).toBeNull()
 })
 
-it('filters by audio mode and builds Workspace handoff links without prompt modal button', async () => {
+it('filters by video mode, disables empty categories, and builds Workspace handoff links', async () => {
   const user = userEvent.setup()
   await renderPage(CreationCenter, [], true)
-  const modeGroup = screen.getByRole('group', { name: 'Mode' })
-  await user.click(within(modeGroup).getByRole('button', { name: /Audio/ }))
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
+  })
+  const modeGroup = within(scenesRegion).getByRole('group', { name: 'Mode' })
+  await user.click(within(modeGroup).getByRole('button', { name: 'Video' }))
 
-  const audioPreset = BUILTIN_CREATION_PRESETS.find(
-    (item) => item.mode === 'audio' && item.featured
-  )
-  if (!audioPreset) throw new Error('Expected featured audio built-in preset')
-  const results = screen.getByRole('region', { name: 'Scene presets' })
-  const audioCard = within(results)
-    .getByRole('heading', { name: audioPreset.title })
-    .closest('article')
-  if (!audioCard) throw new Error('Expected audio card')
+  const categoryGroup = within(scenesRegion).getByRole('group', {
+    name: 'All categories',
+  })
   expect(
-    within(audioCard).queryByRole('button', {
-      name: /View & copy prompt|View prompt/i,
-    })
-  ).toBeNull()
+    within(categoryGroup).getByRole('button', { name: /图片编辑/ })
+  ).toBeDisabled()
+  expect(
+    within(categoryGroup).getByRole('button', { name: /影视创作/ })
+  ).toBeEnabled()
 
-  const workspaceLaunch = within(audioCard).getByRole('link', {
-    name: `Continue in Workspace: ${audioPreset.title}`,
+  const videoPreset = BUILTIN_CREATION_PRESETS.find(
+    (item) => item.mode === 'video' && item.featured
+  )
+  if (!videoPreset) throw new Error('Expected featured video built-in preset')
+  const videoCard = within(scenesRegion)
+    .getByRole('heading', { name: videoPreset.title })
+    .closest('article')
+  if (!videoCard) throw new Error('Expected video card')
+
+  const workspaceLaunch = within(videoCard).getByRole('link', {
+    name: `Continue in Workspace: ${videoPreset.title}`,
   })
   expect(new URL(workspaceLaunch.getAttribute('href') ?? '').hash).toContain(
-    'mode=audio'
+    'mode=video'
   )
+})
+
+it('resets pagination when switching filters after loading more cards', async () => {
+  const user = userEvent.setup()
+  await renderPage(CreationCenter, [], true)
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
+  })
+  await user.click(
+    within(scenesRegion).getByRole('button', { name: /Show more/ })
+  )
+  expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
+    BUILTIN_CREATION_PRESETS.length
+  )
+
+  const modeGroup = within(scenesRegion).getByRole('group', { name: 'Mode' })
+  await user.click(within(modeGroup).getByRole('button', { name: 'Image' }))
+  await user.click(within(modeGroup).getByRole('button', { name: 'All' }))
+  expect(within(scenesRegion).getAllByRole('article')).toHaveLength(20)
 })
 
 it('keeps the hub frame visible while loading and if the endpoint fails', async () => {
@@ -245,7 +363,11 @@ it('lets visitors clear a search with no matches', async () => {
   const search = screen.getByRole('searchbox')
   await userEvent.type(search, 'definitely-missing-scene-xyz')
   expectHubFrame()
-  const results = screen.getByRole('region', { name: 'Scene presets' })
+  const toolsRegion = screen.getByRole('region', { name: 'Creation tools' })
+  expect(
+    within(toolsRegion).getByText('No matching tools found.')
+  ).toBeVisible()
+  const results = screen.getByRole('region', { name: 'Creation scenarios' })
   expect(within(results).getByText('No results found')).toBeVisible()
   await userEvent.click(
     within(results).getByRole('button', { name: 'Clear filters' })
@@ -274,7 +396,7 @@ it('finds a published preset by tag without including private drafts', async () 
   )
   await screen.findByRole('heading', { name: 'Cover design' })
   await userEvent.type(screen.getByRole('searchbox'), 'EDITORIAL')
-  const results = screen.getByRole('region', { name: 'Scene presets' })
+  const results = screen.getByRole('region', { name: 'Creation scenarios' })
   const card = within(results)
     .getByRole('heading', { name: 'Cover design' })
     .closest('article')
@@ -316,7 +438,7 @@ it('opens only the published target when the sidebar entry is hidden and falls b
 
 it('does not substitute an available model for an inaccessible admin preset', async () => {
   await renderPage(CreationCenter, [preset], false)
-  const results = screen.getByRole('region', { name: 'Scene presets' })
+  const results = screen.getByRole('region', { name: 'Creation scenarios' })
   const card = (
     await within(results).findByRole('heading', { name: preset.title })
   ).closest('article')
@@ -349,15 +471,11 @@ it('rechecks the exact group on opening an admin preset without substituting a m
   expect(writes).not.toHaveBeenCalled()
 })
 
-it('resolves built-in presets in PresetWorkspace and passes optional model override', async () => {
+it('resolves text tool presets in PresetWorkspace and passes optional model override', async () => {
   const writes = vi.spyOn(api, 'post')
   await renderPage(
     () => (
-      <PresetWorkspace
-        id='builtin-deep-reasoning-arch'
-        group='studio'
-        model='gpt-6.2-sol'
-      />
+      <PresetWorkspace id='tool-doc-qa' group='studio' model='gpt-6.2-sol' />
     ),
     [],
     true
@@ -367,11 +485,31 @@ it('resolves built-in presets in PresetWorkspace and passes optional model overr
   })
   expect(createKeyLinks[0]).toHaveAttribute(
     'href',
-    '/keys?action=create&playground=%7B%22preset%22%3A%22builtin-deep-reasoning-arch%22%2C%22group%22%3A%22studio%22%7D'
+    '/keys?action=create&playground=%7B%22preset%22%3A%22tool-doc-qa%22%2C%22group%22%3A%22studio%22%7D'
   )
   expect(screen.getByRole('button', { name: 'Text Chat' })).toHaveAttribute(
     'aria-pressed',
     'true'
   )
+  expect(writes).not.toHaveBeenCalled()
+})
+
+it('resolves creation tool presets in PresetWorkspace', async () => {
+  const writes = vi.spyOn(api, 'post')
+  await renderPage(
+    () => <PresetWorkspace id='tool-image-edit' group='studio' />,
+    [],
+    true
+  )
+  const createKeyLinks = await screen.findAllByRole('link', {
+    name: 'Create an API key',
+  })
+  expect(createKeyLinks[0]).toHaveAttribute(
+    'href',
+    '/keys?action=create&playground=%7B%22preset%22%3A%22tool-image-edit%22%2C%22group%22%3A%22studio%22%7D'
+  )
+  expect(
+    screen.getByRole('button', { name: 'Image Generation' })
+  ).toHaveAttribute('aria-pressed', 'true')
   expect(writes).not.toHaveBeenCalled()
 })

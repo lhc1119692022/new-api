@@ -510,12 +510,24 @@ export const REQUEST_PLUGIN_DRY_RUN_FORMATS = [
   },
   { value: 'claude', label: 'Claude Messages', model: 'claude-sonnet-4-5' },
   { value: 'gemini', label: 'Gemini', model: 'gemini-2.5-flash' },
+  {
+    value: 'openai_image',
+    label: 'Image generation',
+    model: 'gpt-image-1',
+  },
+  {
+    value: 'task',
+    label: 'Video generation (Task)',
+    model: 'sora-2',
+  },
 ] as const
 
 export function requestPluginDryRunPath(format: string, model: string) {
   if (format === 'openai_responses') return '/v1/responses'
   if (format === 'claude') return '/v1/messages'
   if (format === 'gemini') return `/v1beta/models/${model}:generateContent`
+  if (format === 'openai_image') return '/v1/images/generations'
+  if (format === 'task') return '/v1/video/generations'
   return '/v1/chat/completions'
 }
 
@@ -524,6 +536,19 @@ const EXAMPLE_PROMPT =
 
 /** A realistic request in each format, for the dry run body. */
 export function requestPluginDryRunExample(format: string, model: string) {
+  if (format === 'openai_image') {
+    return {
+      model,
+      prompt: 'A sunlit minimalist ceramic studio on a warm stone table',
+    }
+  }
+  if (format === 'task') {
+    return {
+      model,
+      prompt: 'A golden retriever running along a misty coastal beach at dawn',
+      seconds: 5,
+    }
+  }
   if (format === 'openai_responses') {
     return {
       model,

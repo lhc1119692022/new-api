@@ -18,7 +18,7 @@ var defaultVendorRules = map[string]string{
 	"kimi":     "Moonshot",
 	"chatglm":  "智谱",
 	"glm-":     "智谱",
-	"qwen":     "阿里巴巴",
+	"qwen":     "Alibaba",
 	"deepseek": "DeepSeek",
 	"abab":     "MiniMax",
 	"minimax":  "MiniMax",
@@ -53,7 +53,7 @@ var defaultVendorIcons = map[string]string{
 	"Google":     "Gemini.Color",
 	"Moonshot":   "Moonshot",
 	"智谱":         "Zhipu.Color",
-	"阿里巴巴":       "Qwen.Color",
+	"Alibaba":    "Qwen.Color",
 	"DeepSeek":   "DeepSeek.Color",
 	"MiniMax":    "Minimax.Color",
 	"百度":         "Wenxin.Color",
@@ -163,7 +163,7 @@ var defaultVendorDisplayIDs = map[string]int{
 	"百度":         -1019,
 	"腾讯":         -1020,
 	"讯飞":         -1021,
-	"阿里巴巴":       -1022,
+	"Alibaba":    -1022,
 	"零一万物":       -1023,
 }
 

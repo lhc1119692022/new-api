@@ -7,7 +7,7 @@ import { Playground } from '@/features/playground'
 import { getUserModels } from '@/features/playground/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { BUILTIN_CREATION_PRESETS } from './builtin-presets'
+import { findBuiltinCreationPreset } from './builtin-presets'
 import {
   getCreationPresetsErrorMessage,
   getPresetGroups,
@@ -28,7 +28,7 @@ export function PresetWorkspace(props: {
   const adminPreset = published.data?.find((item) => item.id === props.id)
   const builtinPreset = adminPreset
     ? undefined
-    : BUILTIN_CREATION_PRESETS.find((item) => item.id === props.id)
+    : findBuiltinCreationPreset(props.id)
   const activeItem = adminPreset ?? builtinPreset
   const models = useCreationModels(!!activeItem)
 

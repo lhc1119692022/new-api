@@ -1712,3 +1712,131 @@ describe('lossless PNG defaults and image delivery mode', () => {
     expect(syncedUpscaleJpeg.outputFormat).toBe('jpeg')
   })
 })
+
+describe('Midjourney, FLUX, and MOSS Image profiles', () => {
+  it('resolves profiles, builds exact flat payloads, and round-trips JSON cleanly', () => {
+    const mj9 = resolveImageModelProfile('midjourney-v9')
+    expect(mj9.protocol).toBe('midjourney')
+    expect(mj9.referenceRoutingMode).toBe('always-generations')
+    expect(mj9.maxReferences).toBe(5)
+    expect(mj9.resolutionTiers).toEqual([])
+    expect(
+      buildImageRequestPayload({
+        model: 'midjourney-v9',
+        prompt: 'Minimalist concrete courtyard',
+        references: ['https://cdn.example.com/ref.png'],
+        profile: mj9,
+        params: { ...createDefaultImageParams(mj9), aspectRatio: '16:9' },
+      })
+    ).toEqual({
+      model: 'midjourney-v9',
+      prompt: 'Minimalist concrete courtyard',
+      aspect_ratio: '16:9',
+      n: 1,
+      images: ['https://cdn.example.com/ref.png'],
+      response_format: 'url',
+    })
+
+    const mj94k = resolveImageModelProfile('midjourney-v9-4k')
+    expect(mj94k.resolutionTiers).toEqual(['4k'])
+    const mj94kPayload = buildImageRequestPayload({
+      model: 'midjourney-v9-4k',
+      prompt: 'Alpine ridge at dawn',
+      references: [],
+      profile: mj94k,
+      params: createDefaultImageParams(mj94k),
+    })
+    expect(mj94kPayload).toMatchObject({
+      model: 'midjourney-v9-4k',
+      resolution: '4k',
+      n: 1,
+    })
+
+    const flux3 = resolveImageModelProfile('flux-3-image')
+    expect(flux3.protocol).toBe('flux')
+    expect(flux3.maxReferences).toBe(0)
+    const flux3Params = {
+      ...createDefaultImageParams(flux3),
+      sizeTier: '2k',
+      aspectRatio: '16:9' as const,
+    }
+    const flux3Payload = buildImageRequestPayload({
+      model: 'flux-3-image',
+      prompt: 'Ceramic vase product shot',
+      references: [],
+      profile: flux3,
+      params: flux3Params,
+    })
+    expect(flux3Payload).toEqual({
+      model: 'flux-3-image',
+      prompt: 'Ceramic vase product shot',
+      resolution: '2k',
+      aspect_ratio: '16:9',
+      n: 1,
+      response_format: 'url',
+    })
+    expect('size' in flux3Payload).toBe(false)
+    const syncedFlux3 = syncImageParamsFromJson(
+      { resolution: '4k', aspect_ratio: '9:16' },
+      flux3,
+      createDefaultImageParams(flux3)
+    )
+    expect(syncedFlux3.sizeTier).toBe('4k')
+    expect(syncedFlux3.aspectRatio).toBe('9:16')
+
+    const flux2 = resolveImageModelProfile('flux-2-pro')
+    expect(flux2.referenceRoutingMode).toBe('always-generations')
+    expect(flux2.maxReferences).toBe(6)
+    const flux2Payload = buildImageRequestPayload({
+      model: 'flux-2-pro',
+      prompt: 'Glass bottle on travertine',
+      references: ['https://cdn.example.com/bottle.png'],
+      profile: flux2,
+      params: { ...createDefaultImageParams(flux2), aspectRatio: '4:3' },
+    })
+    expect(flux2Payload).toEqual({
+      model: 'flux-2-pro',
+      prompt: 'Glass bottle on travertine',
+      size: '4:3',
+      n: 1,
+      image: 'https://cdn.example.com/bottle.png',
+      response_format: 'url',
+    })
+    const syncedFlux2 = syncImageParamsFromJson(
+      { size: '16:9' },
+      flux2,
+      createDefaultImageParams(flux2)
+    )
+    expect(syncedFlux2.aspectRatio).toBe('16:9')
+
+    const moss = resolveImageModelProfile('moss-image-sft-1.0')
+    expect(moss.protocol).toBe('moss-image')
+    expect(moss.supportsPromptEnhance).toBe(true)
+    expect(moss.supportsResponseFormat).toBe(false)
+    const mossPayload = buildImageRequestPayload({
+      model: 'moss-image-sft-1.0',
+      prompt: 'Editorial Chinese poster typography',
+      references: [],
+      profile: moss,
+      params: {
+        ...createDefaultImageParams(moss),
+        pixelSize: '2048x1152',
+        promptEnhance: true,
+      },
+    })
+    expect(mossPayload).toEqual({
+      model: 'moss-image-sft-1.0',
+      prompt: 'Editorial Chinese poster typography',
+      size: '2048x1152',
+      n: 1,
+      prompt_enhance: true,
+    })
+    const syncedMoss = syncImageParamsFromJson(
+      { size: '1024x768', prompt_enhance: true },
+      moss,
+      createDefaultImageParams(moss)
+    )
+    expect(syncedMoss.pixelSize).toBe('1024x768')
+    expect(syncedMoss.promptEnhance).toBe(true)
+  })
+})

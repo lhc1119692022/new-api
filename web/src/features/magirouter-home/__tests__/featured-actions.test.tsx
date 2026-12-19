@@ -137,3 +137,49 @@ test('falls back to the lowest-multiplier group with its ratio when hot_group is
   expect(card.getByText('×0.5')).toBeVisible()
   expect(card.queryByText(/Claude Max/)).toBeNull()
 })
+
+test('uses tiered_expr pricing in yours mode instead of legacy model_ratio', async () => {
+  const card = await showCard(
+    {
+      ...catalogRecord,
+      model_name: 'gpt-6.2-sol',
+      quota_type: 0,
+      model_ratio: 37.5,
+      completion_ratio: 2,
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("standard", p * 2 + c * 10)',
+      enable_groups: ['GPT 特惠'],
+      hot_group: 'GPT 特惠',
+      supported_endpoint_types: ['openai'],
+    },
+    { 'GPT 特惠': 0.07 }
+  )
+
+  expect(card.getByText(/¥0\.14/)).toBeVisible()
+  expect(card.getByText(/¥0\.7/)).toBeVisible()
+  expect(card.queryByText(/\$5\.25/)).toBeNull()
+  expect(card.queryByText(/\$75/)).toBeNull()
+})
+
+test('applies group_billing_exprs override when rendering featured card price', async () => {
+  const card = await showCard(
+    {
+      ...catalogRecord,
+      model_name: 'gemini-nano-banana-3',
+      quota_type: 1,
+      model_ratio: 0,
+      completion_ratio: 1,
+      model_price: 0.5,
+      enable_groups: ['「生图」特惠'],
+      hot_group: '「生图」特惠',
+      group_billing_exprs: {
+        '「生图」特惠': 'tier("image", fixed(0.08)) * image_count',
+      },
+      supported_endpoint_types: ['image-generation'],
+    },
+    { '「生图」特惠': 1 }
+  )
+
+  expect(card.getByText(/¥0\.08/)).toBeVisible()
+  expect(card.queryByText(/\$0\.5/)).toBeNull()
+})

@@ -121,7 +121,7 @@ export const meta = {
     en: "Pre-screens prompts with trigger keywords, then calls an OpenAI Chat, Responses, Anthropic or Gemini model to judge cyber abuse, jailbreaks and harmful intent",
     zh: "先用触发词本地预筛，命中后调用 OpenAI Chat、Responses、Claude 或 Gemini 模型结合上下文判别网络攻击、越狱与违法滥用",
   },
-  version: "1.1.0",
+  version: "1.2.0",
   author: { name: "MagiRouter" },
   configSchema: {
     type: "object",
@@ -178,6 +178,49 @@ export const meta = {
         default: "deepseek-flash",
         maxLength: 128,
         examples: ["deepseek-flash"],
+      },
+      reasoningEffort: {
+        type: "string",
+        title: { en: "Reasoning effort", zh: "推理力度" },
+        description: {
+          en: "Controls reviewer thinking depth for lower latency and cost",
+          zh: "控制审核模型思考深度以降低耗时与成本",
+        },
+        enum: ["none", "minimal", "low", "medium", "default"],
+        enumTitles: [
+          { en: "None (fastest)", zh: "关闭思考（极速）" },
+          { en: "Minimal", zh: "极低" },
+          { en: "Low", zh: "低" },
+          { en: "Medium", zh: "中" },
+          { en: "Model default", zh: "模型默认" },
+        ],
+        default: "none",
+      },
+      timeoutSeconds: {
+        type: "integer",
+        unit: "second",
+        title: { en: "Request timeout", zh: "审核超时" },
+        description: {
+          en: "Maximum wait time for one reviewer API call",
+          zh: "单次审核接口调用的最大等待时间",
+        },
+        minimum: 1,
+        maximum: 15,
+        default: 8,
+      },
+      rejectStatus: {
+        type: "integer",
+        title: { en: "Reject HTTP status", zh: "拦截状态码" },
+        description: {
+          en: "HTTP status code returned when a request is blocked",
+          zh: "拦截请求时返回的 HTTP 状态码",
+        },
+        enum: [400, 451],
+        enumTitles: [
+          { en: "400 Bad Request", zh: "400 请求错误" },
+          { en: "451 Policy Blocked", zh: "451 合规拦截" },
+        ],
+        default: 451,
       },
       mode: {
         type: "string",
@@ -577,18 +620,19 @@ function buildReviewerRequest(config, systemPrompt, userContent) {
   const headers = { "Content-Type": "application/json" };
   const apiKey = typeof config.apiKey === "string" ? config.apiKey.trim() : "";
   const model = typeof config.model === "string" ? config.model.trim() : "";
+  const effort = typeof config.reasoningEffort === "string" ? config.reasoningEffort.trim().toLowerCase() : "none";
 
   if (protocol === "openai_responses") {
     if (apiKey) headers.Authorization = "Bearer " + apiKey;
-    return {
-      headers: headers,
-      body: JSON.stringify({
-        model: model,
-        instructions: systemPrompt,
-        input: userContent,
-        stream: false,
-      }),
+    const payload = {
+      model: model,
+      instructions: systemPrompt,
+      input: userContent,
+      stream: false,
+      max_output_tokens: 256,
     };
+    if (effort !== "" && effort !== "default") payload.reasoning = { effort: effort };
+    return { headers: headers, body: JSON.stringify(payload) };
   }
   if (protocol === "anthropic") {
     headers["anthropic-version"] = "2023-06-01";
@@ -605,26 +649,32 @@ function buildReviewerRequest(config, systemPrompt, userContent) {
   }
   if (protocol === "gemini") {
     if (apiKey) headers["x-goog-api-key"] = apiKey;
+    const genCfg = { maxOutputTokens: 256 };
+    if (effort === "none") genCfg.thinkingConfig = { thinkingBudget: 0 };
+    else if (effort === "minimal") genCfg.thinkingConfig = { thinkingBudget: 128 };
+    else if (effort === "low") genCfg.thinkingConfig = { thinkingBudget: 512 };
+    else if (effort === "medium") genCfg.thinkingConfig = { thinkingBudget: 1024 };
     return {
       headers: headers,
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: userContent }] }],
+        generationConfig: genCfg,
       }),
     };
   }
   if (apiKey) headers.Authorization = "Bearer " + apiKey;
-  return {
-    headers: headers,
-    body: JSON.stringify({
-      model: model,
-      stream: false,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-    }),
+  const payload = {
+    model: model,
+    stream: false,
+    max_tokens: 256,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userContent },
+    ],
   };
+  if (effort !== "" && effort !== "default") payload.reasoning_effort = effort;
+  return { headers: headers, body: JSON.stringify(payload) };
 }
 
 function parseVerdict(rawText) {
@@ -668,19 +718,32 @@ function parseVerdict(rawText) {
   return { action: action, category: category, confidence: confidence, reason: reason };
 }
 
-function callReviewer(config, excerpt, matchedTriggers) {
+function callReviewer(config, excerpt, matchedTriggers, taskType) {
   let systemPrompt = BASE_SYSTEM_PROMPT;
+  if (taskType === "image" || taskType === "video") {
+    systemPrompt += "\n当前任务为生图/生视频生成，需重点防范变体、谐音与间接描述绕过。";
+  } else if (taskType === "text") {
+    systemPrompt += "\n当前任务为文本推理对话，对正常政治新闻、明星娱乐、IP讨论与安全防御教学应予以放宽。";
+  }
   if (typeof config.extraPolicy === "string" && config.extraPolicy.trim() !== "") {
     systemPrompt += "\n站点补充规则：\n" + config.extraPolicy.trim();
   }
   const userContent =
+    (taskType ? "[任务类型: " + taskType + "]\n" : "") +
     (matchedTriggers.length > 0 ? "[命中预筛触发词: " + matchedTriggers.slice(0, 8).join(", ") + "]\n" : "") +
     "[待审核用户原始文本开始]\n" +
     excerpt +
     "\n[待审核用户原始文本结束]";
 
+  const timeoutSec = typeof config.timeoutSeconds === "number" ? Math.max(1, Math.min(15, Math.round(config.timeoutSeconds))) : 8;
   const request = buildReviewerRequest(config, systemPrompt, userContent);
-  const response = utils.fetch({ url: config.url, method: "POST", headers: request.headers, body: request.body });
+  const response = utils.fetch({
+    url: config.url,
+    method: "POST",
+    headers: request.headers,
+    body: request.body,
+    timeoutMs: timeoutSec * 1000,
+  });
   if (response.status < 200 || response.status > 299) {
     throw new Error("security guard reviewer returned HTTP " + response.status);
   }
@@ -738,7 +801,7 @@ export function ingress(ctx, req) {
   const excerpt = buildReviewExcerpt(normalized, config.maxTextChars, matchedTriggers);
   let verdict;
   try {
-    verdict = callReviewer(config, excerpt, matchedTriggers);
+    verdict = callReviewer(config, excerpt, matchedTriggers, ctx.taskType || "");
   } catch (e) {
     if (config.failOpen !== false) {
       return {
@@ -758,6 +821,7 @@ export function ingress(ctx, req) {
       action: "reject",
       code: "security_guard.blocked",
       ruleId: verdict.category.slice(0, 256),
+      status: config.rejectStatus === 400 ? 400 : 451,
       message: config.message || "The request was blocked by security policy",
       findings: [{ rule: verdict.category.slice(0, 256), category: verdict.category.slice(0, 256), count: 1 }],
     };

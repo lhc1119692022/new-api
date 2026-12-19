@@ -19,6 +19,12 @@ export type ImageModelFamily =
   | 'grok-imagine-image-2.0'
   | 'grok-imagine-image'
   | 'grok-2-image'
+  | 'midjourney-v8.2'
+  | 'midjourney-v9'
+  | 'midjourney-v9-4k'
+  | 'flux-3-image'
+  | 'flux-2-pro'
+  | 'moss-image-sft-1.0'
   | 'openai-dall-e-3'
   | 'openai'
 
@@ -27,6 +33,9 @@ export type ImageModelProtocol =
   | 'gpt-image'
   | 'gemini-image'
   | 'xai-image'
+  | 'midjourney'
+  | 'flux'
+  | 'moss-image'
   | 'openai-legacy'
 export type ImageSizeMode = 'tier' | 'pixels'
 export type ImageSizeStrategy =
@@ -127,7 +136,7 @@ export interface ImageModelProfile {
   isXaiImage: boolean
   maxPromptLength: number
   maxReferences: number
-  referenceRoutingMode: 'auto' | 'always-edits'
+  referenceRoutingMode: 'auto' | 'always-edits' | 'always-generations'
   supportsLayerDecomposition: boolean
   maxLayers: number
   supportsLayerDecompositionOptions: boolean
@@ -166,6 +175,7 @@ export interface ImageModelProfile {
   supportsGifOptions: boolean
   supportsSvgOutput: boolean
   supportsWatermark: boolean
+  supportsPromptEnhance?: boolean
   supportsSafetyIdentifier: boolean
   supportsWebSearch: boolean
   supportsImageSearch: boolean
@@ -207,6 +217,7 @@ export interface ImageStudioParams {
   frameCount: number
   frameDurationMs: number
   watermark: boolean
+  promptEnhance: boolean
   safetyIdentifier: string
   webSearch: boolean
   imageSearch: boolean
@@ -1968,6 +1979,401 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     supportsWatermark: false,
     supportsSafetyIdentifier: false,
   },
+  'midjourney-v8.2': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'midjourney-v8.2',
+    protocol: 'midjourney',
+    isSeedream: false,
+    isGptImage: false,
+    maxPromptLength: 4000,
+    maxReferences: 5,
+    referenceRoutingMode: 'always-generations',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: {
+      strategy: 'tier_and_ratio',
+      resolutionTiers: [],
+      defaultTier: '',
+      aspectRatios: [
+        'auto',
+        '1:1',
+        '3:2',
+        '2:3',
+        '4:3',
+        '3:4',
+        '5:4',
+        '4:5',
+        '16:9',
+        '9:16',
+        '21:9',
+      ],
+      defaultAspectRatio: '1:1',
+      sizePresets: [],
+      supportsCustomPixels: false,
+    },
+    resolutionTiers: [],
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: '',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '',
+    defaultLayerSizeTier: '',
+    sizePresets: [],
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: true,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsSafetyIdentifier: false,
+  },
+  'midjourney-v9': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'midjourney-v9',
+    protocol: 'midjourney',
+    isSeedream: false,
+    isGptImage: false,
+    maxPromptLength: 4000,
+    maxReferences: 5,
+    referenceRoutingMode: 'always-generations',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: {
+      strategy: 'tier_and_ratio',
+      resolutionTiers: [],
+      defaultTier: '',
+      aspectRatios: [
+        'auto',
+        '1:1',
+        '3:2',
+        '2:3',
+        '4:3',
+        '3:4',
+        '5:4',
+        '4:5',
+        '16:9',
+        '9:16',
+        '21:9',
+      ],
+      defaultAspectRatio: '1:1',
+      sizePresets: [],
+      supportsCustomPixels: false,
+    },
+    resolutionTiers: [],
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: '',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '',
+    defaultLayerSizeTier: '',
+    sizePresets: [],
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: true,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsSafetyIdentifier: false,
+  },
+  'midjourney-v9-4k': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'midjourney-v9-4k',
+    protocol: 'midjourney',
+    isSeedream: false,
+    isGptImage: false,
+    maxPromptLength: 4000,
+    maxReferences: 5,
+    referenceRoutingMode: 'always-generations',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: {
+      strategy: 'tier_and_ratio',
+      resolutionTiers: ['4k'],
+      defaultTier: '4k',
+      aspectRatios: [
+        'auto',
+        '1:1',
+        '3:2',
+        '2:3',
+        '4:3',
+        '3:4',
+        '5:4',
+        '4:5',
+        '16:9',
+        '9:16',
+        '21:9',
+      ],
+      defaultAspectRatio: '1:1',
+      sizePresets: [],
+      supportsCustomPixels: false,
+    },
+    resolutionTiers: ['4k'],
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: '4k',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '',
+    defaultLayerSizeTier: '',
+    sizePresets: [],
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: true,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsSafetyIdentifier: false,
+  },
+  'flux-3-image': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'flux-3-image',
+    protocol: 'flux',
+    isSeedream: false,
+    isGptImage: false,
+    maxPromptLength: 3500,
+    maxReferences: 0,
+    referenceRoutingMode: 'always-generations',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: {
+      strategy: 'tier_and_ratio',
+      resolutionTiers: ['768', '1k', '2k', '4k'],
+      defaultTier: '1k',
+      aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
+      defaultAspectRatio: '1:1',
+      sizePresets: [],
+      supportsCustomPixels: false,
+    },
+    resolutionTiers: ['768', '1k', '2k', '4k'],
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: '1k',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '',
+    defaultLayerSizeTier: '',
+    sizePresets: [],
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: true,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsSafetyIdentifier: false,
+  },
+  'flux-2-pro': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'flux-2-pro',
+    protocol: 'flux',
+    isSeedream: false,
+    isGptImage: false,
+    maxPromptLength: 3500,
+    maxReferences: 6,
+    referenceRoutingMode: 'always-generations',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: {
+      strategy: 'tier_and_ratio',
+      resolutionTiers: [],
+      defaultTier: '',
+      aspectRatios: ['1:1', '4:3', '3:4', '16:9', '9:16'],
+      defaultAspectRatio: '1:1',
+      sizePresets: [],
+      supportsCustomPixels: false,
+    },
+    resolutionTiers: [],
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: '',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '',
+    defaultLayerSizeTier: '',
+    sizePresets: [],
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: true,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsSafetyIdentifier: false,
+  },
+  'moss-image-sft-1.0': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'moss-image-sft-1.0',
+    protocol: 'moss-image',
+    isSeedream: false,
+    isGptImage: false,
+    maxPromptLength: 4000,
+    maxReferences: 0,
+    referenceRoutingMode: 'always-generations',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: {
+      strategy: 'discrete_presets',
+      resolutionTiers: [],
+      defaultTier: '',
+      aspectRatios: [],
+      defaultAspectRatio: '1:1',
+      sizePresets: [
+        { value: '1024x1024', ratioLabel: '1:1' },
+        { value: '1024x768', ratioLabel: '4:3' },
+        { value: '768x1024', ratioLabel: '3:4' },
+        { value: '1024x576', ratioLabel: '16:9' },
+        { value: '576x1024', ratioLabel: '9:16' },
+        { value: '2048x2048', ratioLabel: '1:1 HD' },
+        { value: '2048x1536', ratioLabel: '4:3 HD' },
+        { value: '1536x2048', ratioLabel: '3:4 HD' },
+        { value: '2048x1152', ratioLabel: '16:9 HD' },
+        { value: '1152x2048', ratioLabel: '9:16 HD' },
+      ],
+      supportsCustomPixels: false,
+    },
+    resolutionTiers: [],
+    layerResolutionTiers: [],
+    defaultSizeMode: 'pixels',
+    defaultSizeTier: '',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '1024x1024',
+    defaultLayerSizeTier: '',
+    sizePresets: [
+      { value: '1024x1024', ratioLabel: '1:1' },
+      { value: '1024x768', ratioLabel: '4:3' },
+      { value: '768x1024', ratioLabel: '3:4' },
+      { value: '1024x576', ratioLabel: '16:9' },
+      { value: '576x1024', ratioLabel: '9:16' },
+      { value: '2048x2048', ratioLabel: '1:1 HD' },
+      { value: '2048x1536', ratioLabel: '4:3 HD' },
+      { value: '1536x2048', ratioLabel: '3:4 HD' },
+      { value: '2048x1152', ratioLabel: '16:9 HD' },
+      { value: '1152x2048', ratioLabel: '9:16 HD' },
+    ],
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: [],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: [],
+    supportsResponseFormat: false,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: false,
+    supportsPromptEnhance: true,
+    supportsSafetyIdentifier: false,
+  },
 }
 
 export function resolveImageModelProfile(
@@ -2037,6 +2443,24 @@ export function resolveImageModelProfile(
   }
   if (/grok[-_.\s]*2[-_.\s]*image/.test(normalized)) {
     return PROFILES['grok-2-image']
+  }
+  if (/midjourney[-_.\s]*v?9[-_.\s]*4k/.test(normalized)) {
+    return PROFILES['midjourney-v9-4k']
+  }
+  if (/midjourney[-_.\s]*v?9(?:$|[-_.\s])/.test(normalized)) {
+    return PROFILES['midjourney-v9']
+  }
+  if (/midjourney|mj[-_.\s]*v?8/.test(normalized)) {
+    return PROFILES['midjourney-v8.2']
+  }
+  if (/flux[-_.\s]*3[-_.\s]*image/.test(normalized)) {
+    return PROFILES['flux-3-image']
+  }
+  if (/flux[-_.\s]*2[-_.\s]*pro/.test(normalized)) {
+    return PROFILES['flux-2-pro']
+  }
+  if (/moss[-_.\s]*image/.test(normalized)) {
+    return PROFILES['moss-image-sft-1.0']
   }
   if (/dall-e-3/.test(normalized)) {
     return PROFILES['openai-dall-e-3']
@@ -2202,6 +2626,7 @@ export function createDefaultImageParams(
     frameCount: 9,
     frameDurationMs: 200,
     watermark: false,
+    promptEnhance: false,
     safetyIdentifier: '',
     webSearch: false,
     imageSearch: false,
@@ -2675,6 +3100,87 @@ export function buildImageRequestPayload(options: {
     }
 
     return payload
+  }
+
+  if (profile.protocol === 'midjourney') {
+    const cleanedRefs = references.map((item) => item.trim()).filter(Boolean)
+    const safeRatio = profile.sizeSpec.aspectRatios.includes(params.aspectRatio)
+      ? params.aspectRatio
+      : profile.defaultAspectRatio
+    const payload: Record<string, unknown> = {
+      model,
+      prompt: trimmedPrompt,
+      n: 1,
+    }
+    if (safeRatio !== 'auto') {
+      payload.aspect_ratio = safeRatio
+    }
+    if (profile.resolutionTiers.length > 0) {
+      payload.resolution = profile.resolutionTiers.includes(params.sizeTier)
+        ? params.sizeTier
+        : profile.defaultSizeTier
+    }
+    if (cleanedRefs.length > 0) {
+      payload.images = cleanedRefs
+    }
+    if (profile.supportsResponseFormat) {
+      payload.response_format = params.responseFormat
+    }
+    if (params.asyncTask) {
+      payload.async = true
+    }
+    return payload
+  }
+
+  if (profile.protocol === 'flux') {
+    const cleanedRefs = references.map((item) => item.trim()).filter(Boolean)
+    const safeRatio = profile.sizeSpec.aspectRatios.includes(params.aspectRatio)
+      ? params.aspectRatio
+      : profile.defaultAspectRatio
+    if (profile.family === 'flux-3-image') {
+      const safeTier = profile.resolutionTiers.includes(params.sizeTier)
+        ? params.sizeTier
+        : profile.defaultSizeTier
+      return {
+        model,
+        prompt: trimmedPrompt,
+        resolution: safeTier,
+        aspect_ratio: safeRatio,
+        n: 1,
+        ...(profile.supportsResponseFormat
+          ? { response_format: params.responseFormat }
+          : {}),
+        ...(params.asyncTask ? { async: true } : {}),
+      }
+    }
+    const payload: Record<string, unknown> = {
+      model,
+      prompt: trimmedPrompt,
+      size: safeRatio,
+      n: 1,
+    }
+    if (cleanedRefs.length === 1) {
+      payload.image = cleanedRefs[0]
+    } else if (cleanedRefs.length > 1) {
+      payload.images = cleanedRefs
+    }
+    if (profile.supportsResponseFormat) {
+      payload.response_format = params.responseFormat
+    }
+    if (params.asyncTask) {
+      payload.async = true
+    }
+    return payload
+  }
+
+  if (profile.protocol === 'moss-image') {
+    return {
+      model,
+      prompt: trimmedPrompt,
+      size: getActiveImageSize(profile, params),
+      n: 1,
+      prompt_enhance: params.promptEnhance,
+    }
   }
 
   if (profile.protocol === 'xai-image') {
@@ -3214,9 +3720,17 @@ export function syncImageParamsFromJson(
     }
   }
 
-  if (profile.protocol === 'xai-image') {
-    if (typeof payload.resolution === 'string' && payload.resolution.trim()) {
-      const normalizedRes = payload.resolution.trim().toLowerCase()
+  if (
+    profile.protocol === 'xai-image' ||
+    profile.protocol === 'midjourney' ||
+    profile.protocol === 'flux'
+  ) {
+    if (
+      profile.resolutionTiers.length > 0 &&
+      (typeof payload.resolution === 'string' ||
+        typeof payload.resolution === 'number')
+    ) {
+      const normalizedRes = String(payload.resolution).trim().toLowerCase()
       const matchedTier = profile.resolutionTiers.find(
         (tier) => tier.toLowerCase() === normalizedRes
       )
@@ -3232,9 +3746,25 @@ export function syncImageParamsFromJson(
       )
     ) {
       next.aspectRatio = payload.aspect_ratio as ImageAspectRatio
-    } else if (!('aspect_ratio' in payload)) {
+    } else if (
+      profile.family === 'flux-2-pro' &&
+      typeof payload.size === 'string' &&
+      profile.sizeSpec.aspectRatios.includes(payload.size as ImageAspectRatio)
+    ) {
+      next.aspectRatio = payload.size as ImageAspectRatio
+    } else if (
+      profile.protocol === 'xai-image' &&
+      !('aspect_ratio' in payload)
+    ) {
       next.aspectRatio = 'auto'
     }
+  }
+
+  if (
+    profile.supportsPromptEnhance &&
+    typeof payload.prompt_enhance === 'boolean'
+  ) {
+    next.promptEnhance = payload.prompt_enhance
   }
 
   if (typeof payload.size === 'string' && payload.size.trim()) {

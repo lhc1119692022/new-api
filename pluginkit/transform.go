@@ -162,6 +162,8 @@ type TransformContext struct {
 	Path          string `json:"path"`
 	Model         string `json:"model"`
 	UpstreamModel string `json:"upstreamModel,omitempty"`
+	// TaskType identifies the request task category (text, image, video, audio, other).
+	TaskType string `json:"taskType,omitempty"`
 	// Group and User are left zero by a host without user groups or users,
 	// and hooks then receive no ctx.group or ctx.user.
 	Group   string            `json:"group,omitempty"`
@@ -227,6 +229,9 @@ type TransformResult struct {
 	Code     string
 	Message  string
 	RuleID   string
+	// Status optionally selects the HTTP status returned for a rejection
+	// (400, 403, 422, 429, or 451); 0 keeps the host default (400).
+	Status int
 	// Notice is the plugin's plain explanation of what it did, which the host
 	// shows users in the log; nil when absent.
 	Notice LocalizedText
@@ -394,6 +399,9 @@ func (p *LoadedPlugin) transformHookContext(tctx *TransformContext) map[string]a
 	if tctx.UpstreamModel != "" {
 		hookCtx["upstreamModel"] = tctx.UpstreamModel
 	}
+	if tctx.TaskType != "" {
+		hookCtx["taskType"] = tctx.TaskType
+	}
 	if tctx.Channel != nil {
 		hookCtx["channel"] = map[string]any{"id": tctx.Channel.ID, "type": tctx.Channel.Type}
 	}
@@ -443,7 +451,7 @@ func decodeTransformResult(result any, effects json.RawMessage) (TransformResult
 			decoded.Effects = effects
 		}
 	case "reject":
-		if err := allowMembers(object, "", "action", "code", "message", "ruleId", "findings", "notice"); err != nil {
+		if err := allowMembers(object, "", "action", "code", "message", "ruleId", "status", "findings", "notice"); err != nil {
 			return TransformResult{}, err.Error()
 		}
 		code, err := optionalString(object, "code", "")
@@ -451,6 +459,13 @@ func decodeTransformResult(result any, effects json.RawMessage) (TransformResult
 			return TransformResult{}, "code must match " + transformCodePattern.String()
 		}
 		decoded.Code = code
+		if object["status"] != nil {
+			status, isInteger := integerValue(object["status"])
+			if !isInteger || !slices.Contains([]int64{400, 403, 422, 429, 451}, status) {
+				return TransformResult{}, "status must be one of 400, 403, 422, 429, 451"
+			}
+			decoded.Status = int(status)
+		}
 		for _, member := range []struct {
 			name   string
 			target *string

@@ -2,6 +2,10 @@ import { EXCLUDED_GROUPS } from '@/features/pricing/constants'
 import { getDynamicPricingSummary } from '@/features/pricing/lib/dynamic-price'
 import { withGroupPricing } from '@/features/pricing/lib/group-pricing'
 import { isTokenBasedModel } from '@/features/pricing/lib/model-helpers'
+import {
+  getOfficialPriceCurrency,
+  type OfficialPriceCurrency,
+} from '@/features/pricing/lib/official-price'
 import { calculateTokenPrice } from '@/features/pricing/lib/price'
 import type { PricingModel } from '@/features/pricing/types'
 
@@ -18,6 +22,7 @@ export interface BillingCompareGroup {
   desc: string
   ratio: number
   modelCount: number
+  officialCurrency: OfficialPriceCurrency | 'mixed'
 }
 
 export interface BillingCompareRow {
@@ -30,6 +35,7 @@ export interface BillingCompareRow {
   officialInputUsd: number
   officialOutputUsd: number
   officialCacheUsd: number | null
+  officialCurrency: OfficialPriceCurrency
   usesPublisherOfficialPrice: boolean
   officialSourceUrl?: string
   savingsPercent: number | null
@@ -89,6 +95,7 @@ export function computeEffectiveDiscount(params: {
   officialUsd: number
   priceRate: number
   referenceUsdRate: number
+  officialCurrency?: OfficialPriceCurrency
 }): EffectiveDiscountSummary {
   const safePriceRate =
     Number.isFinite(params.priceRate) && params.priceRate > 0
@@ -99,7 +106,10 @@ export function computeEffectiveDiscount(params: {
       ? params.referenceUsdRate
       : DEFAULT_REFERENCE_USD_CNY_RATE
   const yourCny = params.yourUsd * safePriceRate
-  const officialCny = params.officialUsd * safeRefRate
+  const officialCny =
+    params.officialCurrency === 'CNY'
+      ? params.officialUsd
+      : params.officialUsd * safeRefRate
   const effectiveFactor = officialCny > 0 ? yourCny / officialCny : null
   const rawSavings =
     effectiveFactor !== null && effectiveFactor < 1
@@ -315,6 +325,7 @@ export function buildBillingComparisonData(
         desc,
         ratio: resolvedRatios.get(name) ?? 1,
         modelCount: groupModels.length,
+        officialCurrency: 'USD' as const,
       }
     })
     .sort((a, b) => a.ratio - b.ratio || a.name.localeCompare(b.name, 'en'))
@@ -342,6 +353,9 @@ export function buildBillingComparisonData(
       const pubInput = model.official_price?.input_usd_per_million
       const pubOutput = model.official_price?.output_usd_per_million
       const usesPublisherOfficialPrice = isFiniteNonNegative(pubInput)
+      const officialCurrency: OfficialPriceCurrency = usesPublisherOfficialPrice
+        ? 'USD'
+        : getOfficialPriceCurrency(model)
       const officialInputUsd = usesPublisherOfficialPrice
         ? pubInput
         : baseInputUsd
@@ -369,11 +383,25 @@ export function buildBillingComparisonData(
           ? officialOutputUsd
           : 0,
         officialCacheUsd,
+        officialCurrency,
         usesPublisherOfficialPrice,
         officialSourceUrl: model.official_price?.source_url,
         savingsPercent,
       }
     })
+    let hasCny = false
+    let hasUsd = false
+    for (const row of rowsByGroup[group.name]) {
+      if (row.officialCurrency === 'CNY') hasCny = true
+      else hasUsd = true
+    }
+    if (hasCny && hasUsd) {
+      group.officialCurrency = 'mixed'
+    } else if (hasCny) {
+      group.officialCurrency = 'CNY'
+    } else {
+      group.officialCurrency = 'USD'
+    }
   }
 
   return { groups, rowsByGroup }

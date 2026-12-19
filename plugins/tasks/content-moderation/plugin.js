@@ -23,7 +23,7 @@ export const meta = {
     en: "Checks user text with an OpenAI-compatible moderation API and rejects flagged requests",
     zh: "使用 OpenAI 兼容的审核接口检查用户文本，拒绝被标记的请求",
   },
-  version: "1.1.0",
+  version: "1.2.0",
   author: { name: "QuantumNous" },
   configSchema: {
     type: "object",
@@ -129,6 +129,32 @@ export const meta = {
           zh: "审核接口超时、触发限流（429）或网络异常时放行请求，避免影响正常用户",
         },
         default: false,
+      },
+      timeoutSeconds: {
+        type: "integer",
+        unit: "second",
+        title: { en: "Request timeout", zh: "审核超时" },
+        description: {
+          en: "Maximum wait time for one moderation API call",
+          zh: "单次审核接口调用的最大等待时间",
+        },
+        minimum: 1,
+        maximum: 15,
+        default: 8,
+      },
+      rejectStatus: {
+        type: "integer",
+        title: { en: "Reject HTTP status", zh: "拦截状态码" },
+        description: {
+          en: "HTTP status code returned when a request is flagged",
+          zh: "审核拦截时返回的 HTTP 状态码",
+        },
+        enum: [400, 451],
+        enumTitles: [
+          { en: "400 Bad Request", zh: "400 请求错误" },
+          { en: "451 Policy Blocked", zh: "451 合规拦截" },
+        ],
+        default: 400,
       },
     },
   },
@@ -274,7 +300,14 @@ function blockingCategories(results, listed) {
 function moderate(config, input) {
   const headers = { "Content-Type": "application/json" };
   if (config.apiKey) headers.Authorization = "Bearer " + config.apiKey;
-  const response = utils.fetch({ url: config.url, method: "POST", headers, body: requestBody(config, input) });
+  const timeoutSec = typeof config.timeoutSeconds === "number" ? Math.max(1, Math.min(15, Math.round(config.timeoutSeconds))) : 8;
+  const response = utils.fetch({
+    url: config.url,
+    method: "POST",
+    headers,
+    body: requestBody(config, input),
+    timeoutMs: timeoutSec * 1000,
+  });
   if (response.status < 200 || response.status > 299) {
     throw new Error("moderation API returned HTTP " + response.status);
   }
@@ -447,13 +480,15 @@ export function ingress(ctx, req) {
     }
     return { action: "continue" };
   }
-  return {
+  const result = {
     action: "reject",
     code: "moderation.flagged",
     ruleId: blocking[0].name.slice(0, 256),
     message: "The request was flagged by content moderation",
     findings: findingsOf(blocking),
   };
+  if (config.rejectStatus === 451) result.status = 451;
+  return result;
 }
 
 // A stream reaches the client in parts of about this many characters: each

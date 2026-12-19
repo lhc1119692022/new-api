@@ -139,11 +139,22 @@ describe('Lobe icons', () => {
       expect(svg).toHaveAttribute('viewBox', '0 0 320 320')
       rendered.unmount()
     }
+    for (const iconKey of ['MOSS', 'MOSS.Color', 'moss', 'openmoss']) {
+      const rendered = render(getLobeIcon(iconKey, 20))
+      const svg = rendered.container.querySelector('svg')
+      expect(svg).toHaveAttribute('width', '20')
+      expect(svg).toHaveAttribute('height', '20')
+      expect(svg).toHaveAttribute('viewBox', '0 0 128 128')
+      rendered.unmount()
+    }
     expect(getLobeIconNames()).toEqual(
       expect.arrayContaining([
         'OpenAI',
         'Claude.Color',
         'SGLang',
+        'MOSS',
+        'PixVerse.Color',
+        'ComfyUI.Color',
         'SandAI',
         'Sub2API',
         'Wan',

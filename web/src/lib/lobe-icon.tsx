@@ -35,6 +35,7 @@ import {
 } from 'react'
 
 import sglangLogo from '@/assets/brand-icons/sglang.svg'
+import { IconMoss } from '@/assets/custom/icon-moss'
 import { IconSandai } from '@/assets/custom/icon-sandai'
 import { IconSub2api } from '@/assets/custom/icon-sub2api'
 import { IconWan } from '@/assets/custom/icon-wan'
@@ -50,12 +51,15 @@ const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
       className='object-contain'
     />
   ),
+  MOSS: IconMoss,
   SandAI: IconSandai,
   Sub2API: IconSub2api,
   Wan: IconWan,
 }
 
 const CUSTOM_ICON_ALIASES: Record<string, ComponentType<{ size?: number }>> = {
+  moss: IconMoss,
+  openmoss: IconMoss,
   sandai: IconSandai,
   'sand.ai': IconSandai,
   'sand-ai': IconSandai,

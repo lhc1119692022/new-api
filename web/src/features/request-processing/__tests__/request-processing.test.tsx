@@ -37,6 +37,20 @@ import { api } from '@/lib/api'
 import { RequestProcessing } from '..'
 
 vi.mock('@/lib/lobe-icon', () => ({ getLobeIcon: () => null }))
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    children,
+    ...rest
+  }: {
+    to: string
+    children: React.ReactNode
+  }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}))
 
 const filterPlugin: TaskPluginOption = {
   key: 'request-filter',
@@ -105,10 +119,80 @@ const taskPlugin: TaskPluginOption = {
   provider: false,
 }
 
+const mockSecurityState = {
+  config: {
+    prefilter: {
+      enabled: false,
+      skip_system_and_tools: true,
+      normalize_unicode: true,
+      default_reject_message: 'Blocked',
+      categories: [],
+    },
+    task_policies: [],
+    ai_review: {
+      enabled: false,
+      protocol: 'auto',
+      endpoint: 'https://api.deepseek.com/v1/responses',
+      model: 'deepseek-flash',
+      reasoning_effort: 'none',
+      risk_threshold: 70,
+      timeout_seconds: 8,
+      failure_strategy: 'fail_open',
+      has_api_key: false,
+      extra_policy: '',
+      cache_ttl_seconds: 900,
+      cache_max_entries: 2048,
+      max_text_chars: 2000,
+      scope: 'last_user',
+    },
+    lexicon_sync: { version: '', synced_word_count: 0, synced_at: 0 },
+  },
+  categories: [],
+  lexicon: {
+    version: 'abc123def456',
+    total_words: 580,
+    active_words: 580,
+    custom_words: 0,
+    disabled_words: 0,
+    needs_sync: true,
+  },
+  stats: {
+    prefilter_checks: 0,
+    prefilter_blocks: 0,
+    category_blocks: {},
+    ai_reviews: 0,
+    ai_blocks: 0,
+    builtin_bypass_saved: 0,
+    result_cache_hits: 0,
+    result_cache_entries: 0,
+    ai_api_calls: 0,
+    average_latency_ms: 0,
+    prompt_input_tokens: 0,
+    prompt_cached_tokens: 0,
+    prompt_cache_rate: 0,
+    ai_error_count: 0,
+    recent_block_count: 0,
+    recent_all_count: 0,
+  },
+}
+
+let mockStats: Record<
+  string,
+  {
+    total_runs: number
+    rejected_count: number
+    fail_open_count: number
+    error_count: number
+    total_duration_ms: number
+    avg_duration_ms: number
+  }
+> = {}
+
 let instances: RequestPluginInstance[]
 let client: QueryClient
 
 beforeEach(() => {
+  mockStats = {}
   instances = [
     {
       id: 'rp_aaaa1111',
@@ -156,6 +240,20 @@ beforeEach(() => {
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default', 'vip', 'svip'] } }
     }
+    if (url === '/api/request_plugin/security') {
+      return { data: { success: true, data: mockSecurityState } }
+    }
+    if (url === '/api/request_plugin/security/records') {
+      return {
+        data: {
+          success: true,
+          data: { items: [], block_count: 0, all_count: 0 },
+        },
+      }
+    }
+    if (url === '/api/request_plugin/stats') {
+      return { data: { success: true, data: { stats: mockStats } } }
+    }
     if (url === '/api/channel/models_enabled') {
       return {
         data: {
@@ -191,20 +289,26 @@ function mockSave() {
   })
 }
 
-function renderInstances(language?: ReturnType<typeof createInstance>) {
+async function renderInstances(
+  language?: ReturnType<typeof createInstance>,
+  user = userEvent.setup()
+) {
   const view = (
     <QueryClientProvider client={client}>
       <RequestProcessing />
     </QueryClientProvider>
   )
-  return render(
+  const rendered = render(
     language ? <I18nextProvider i18n={language}>{view}</I18nextProvider> : view
   )
+  const tab = await screen.findByRole('tab', { name: /Plugin pipeline/ })
+  await user.click(tab)
+  return rendered
 }
 
 async function openNewInstance() {
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Block secrets')
   await user.click(screen.getByRole('button', { name: 'Add' }))
   const picker = await screen.findByRole('dialog', {
@@ -217,7 +321,7 @@ async function openNewInstance() {
 }
 
 test('the page shows its title and each instance in order with its scope and plugin', async () => {
-  renderInstances()
+  await renderInstances()
   await screen.findByText('Block secrets')
 
   expect(
@@ -242,7 +346,7 @@ test('the page shows its title and each instance in order with its scope and plu
 test('moving an instance down saves the whole list in the new order', async () => {
   const put = mockSave()
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Block secrets')
 
   expect(
@@ -268,7 +372,7 @@ test('moving an instance down saves the whole list in the new order', async () =
 test('deleting an instance after confirmation saves the list without it', async () => {
   const put = mockSave()
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Block secrets')
 
   await user.click(screen.getByRole('button', { name: 'Delete VIP filter' }))
@@ -285,7 +389,7 @@ test('deleting an instance after confirmation saves the list without it', async 
 
 test('adding an instance starts from the plugin cards and can go back to them', async () => {
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Block secrets')
   await user.click(screen.getByRole('button', { name: 'Add' }))
   const picker = await screen.findByRole('dialog', {
@@ -403,6 +507,7 @@ test('scope and config values reach the saved list', async () => {
     exclude_groups: [],
     models: [],
     exclude_models: [],
+    task_types: [],
     config: {
       message: 'Custom refusal',
       mode: 'reject',
@@ -438,7 +543,7 @@ test('chosen groups need at least one group before the instance saves', async ()
 
 test('an instance for chosen groups opens with those groups picked', async () => {
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('VIP filter')
 
   await user.click(screen.getByRole('button', { name: 'Edit VIP filter' }))
@@ -493,7 +598,7 @@ test('switching back to all models saves an empty model list', async () => {
   instances[1] = { ...instances[1], config: { message: 'No' } }
   const put = mockSave()
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('VIP filter')
 
   await user.click(screen.getByRole('button', { name: 'Edit VIP filter' }))
@@ -635,7 +740,7 @@ test('plugin names follow the interface language when the plugin has one', async
     fallbackLng: 'en',
     resources: { zh: { translation: {} } },
   })
-  renderInstances(language)
+  await renderInstances(language)
   await screen.findByText('Block secrets')
 
   expect(screen.getAllByRole('row')[1]).toHaveTextContent('请求过滤')
@@ -644,7 +749,7 @@ test('plugin names follow the interface language when the plugin has one', async
 
 test('an instance whose plugin is disabled or removed is marked in the list', async () => {
   instances[2] = { ...instances[2], plugin: 'removed-plugin' }
-  renderInstances()
+  await renderInstances()
   await screen.findByText('Block secrets')
 
   const rows = screen.getAllByRole('row').slice(1)
@@ -677,7 +782,7 @@ test('a plugin with a suggested scope starts on it and saves the scope it shows'
   mockPluginsWithScope(scopedPlugin)
   const put = mockSave()
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Block secrets')
   await user.click(screen.getByRole('button', { name: 'Add' }))
   const picker = await screen.findByRole('dialog', {
@@ -719,7 +824,7 @@ test('choosing another place for a scoped plugin saves no plugin scope', async (
   mockPluginsWithScope(scopedPlugin)
   const put = mockSave()
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Block secrets')
   await user.click(screen.getByRole('button', { name: 'Add' }))
   const picker = await screen.findByRole('dialog', {
@@ -754,7 +859,7 @@ test('a plugin that changed its scope is marked and its review saves the new sco
   })
   const put = mockSave()
   const user = userEvent.setup()
-  renderInstances()
+  await renderInstances(undefined, user)
   await screen.findByText('Scoped')
 
   const rows = screen.getAllByRole('row').slice(1)
@@ -779,4 +884,27 @@ test('a plugin that changed its scope is marked and its review saves the new sco
     models: ['gpt-4o', 'claude-sonnet-4-5'],
     channel_types: [1, 14],
   })
+})
+
+test('pipeline shows task type scope summary and runtime stats column', async () => {
+  instances[0] = { ...instances[0], task_types: ['image', 'video'] }
+  mockStats = {
+    rp_aaaa1111: {
+      total_runs: 120,
+      rejected_count: 7,
+      fail_open_count: 1,
+      error_count: 0,
+      total_duration_ms: 420,
+      avg_duration_ms: 3.5,
+    },
+  }
+  await renderInstances()
+  await screen.findByText('Block secrets')
+
+  const row = screen.getAllByRole('row')[1]
+  expect(row).toHaveTextContent('Tasks: Image, Video')
+  expect(row).toHaveTextContent('120')
+  expect(row).toHaveTextContent('7 blocked')
+  expect(row).toHaveTextContent('3.5 ms')
+  expect(row).toHaveTextContent('err 1')
 })

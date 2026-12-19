@@ -24,6 +24,10 @@ import {
 import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
 import type { PriceMode, PricingModel, TokenUnit, PriceType } from '../types'
 import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
+import {
+  getOfficialPriceCurrency,
+  type OfficialPriceCurrency,
+} from './official-price'
 
 // ----------------------------------------------------------------------------
 // Price Calculation Utilities
@@ -147,11 +151,12 @@ export function formatPriceByMode(
   priceMode: PriceMode,
   priceRate = 1,
   showCurrencySymbol = true,
-  digitsSmall = 6
+  digitsSmall = 6,
+  officialCurrency: OfficialPriceCurrency = 'USD'
 ): string {
   if (!Number.isFinite(usdAmount) || usdAmount < 0) return '-'
   const amount = priceMode === 'yours' ? usdAmount * priceRate : usdAmount
-  const currencyCode = priceMode === 'yours' ? 'CNY' : 'USD'
+  const currencyCode = priceMode === 'yours' ? 'CNY' : officialCurrency
   return formatQuotedAmount(amount, currencyCode, {
     showSymbol: showCurrencySymbol,
     digitsLarge: 4,
@@ -187,7 +192,9 @@ export function formatPrice(
       priceInUSD,
       priceMode,
       priceRate,
-      showCurrencySymbol
+      showCurrencySymbol,
+      6,
+      getOfficialPriceCurrency(model)
     )
   }
 
@@ -307,7 +314,8 @@ export function formatRequestPrice(
       priceMode,
       priceRate,
       showCurrencySymbol,
-      6
+      6,
+      getOfficialPriceCurrency(model)
     )
   }
 

@@ -93,7 +93,18 @@ export function CreationNavigation({
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeTimerRef = useRef<number | undefined>(undefined)
+  const openedByHoverRef = useRef(false)
+  const hoverOpenedAtRef = useRef(0)
   const panelId = useId()
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== undefined) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = undefined
+    }
+  }
+  useEffect(() => () => clearCloseTimer(), [])
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
@@ -101,6 +112,8 @@ export function CreationNavigation({
         event.target instanceof Node &&
         !wrap.current?.contains(event.target)
       ) {
+        clearCloseTimer()
+        openedByHoverRef.current = false
         setOpen(false)
       }
     }
@@ -108,16 +121,12 @@ export function CreationNavigation({
     return () => document.removeEventListener('pointerdown', outside)
   }, [open])
   const navigate = () => {
+    clearCloseTimer()
+    openedByHoverRef.current = false
     setOpen(false)
     onNavigate?.()
   }
   const options = [
-    {
-      id: 'center',
-      title: t('AI Creation Center'),
-      description: t('Start with a scene preset'),
-      link,
-    },
     {
       id: 'workspace',
       title: t('Workspace'),
@@ -139,6 +148,12 @@ export function CreationNavigation({
       description: t('Link media and models in a flow'),
       link: destination(canvasUrl, 5173),
     },
+    {
+      id: 'center',
+      title: t('AI Creation Center'),
+      description: t('Start with a scene preset'),
+      link,
+    },
     ...(pricingLink
       ? [
           {
@@ -153,20 +168,46 @@ export function CreationNavigation({
   return (
     <div
       ref={wrap}
+      data-open={open || undefined}
       className={cn(
         'nav-dropdown-wrap creation-nav',
         mobile && 'creation-nav-mobile'
       )}
+      onPointerEnter={(event) => {
+        if (mobile || event.pointerType !== 'mouse' || link.disabled) return
+        clearCloseTimer()
+        if (!open) {
+          openedByHoverRef.current = true
+          hoverOpenedAtRef.current = Date.now()
+          setOpen(true)
+        }
+      }}
+      onPointerLeave={(event) => {
+        if (mobile || event.pointerType !== 'mouse') return
+        clearCloseTimer()
+        closeTimerRef.current = window.setTimeout(() => {
+          if (!panelRef.current?.contains(document.activeElement)) {
+            openedByHoverRef.current = false
+            setOpen(false)
+          }
+        }, 140)
+      }}
       onKeyDown={(event) => {
         if (open && event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
+          clearCloseTimer()
+          openedByHoverRef.current = false
           setOpen(false)
           trigger.current?.focus()
         }
       }}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          clearCloseTimer()
+          openedByHoverRef.current = false
+          setOpen(false)
+        }
       }}
     >
       <Button
@@ -181,7 +222,21 @@ export function CreationNavigation({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         disabled={link.disabled}
-        onClick={() => setOpen((previous) => !previous)}
+        onClick={(event) => {
+          clearCloseTimer()
+          if (
+            !mobile &&
+            event.detail > 0 &&
+            open &&
+            openedByHoverRef.current &&
+            Date.now() - hoverOpenedAtRef.current < 300
+          ) {
+            openedByHoverRef.current = false
+            return
+          }
+          openedByHoverRef.current = false
+          setOpen((previous) => !previous)
+        }}
       >
         <span>{link.title}</span>
         <svg
@@ -194,12 +249,17 @@ export function CreationNavigation({
           strokeLinecap='round'
           strokeLinejoin='round'
           aria-hidden='true'
+          className={cn(
+            'transition-transform duration-150',
+            open && 'rotate-180'
+          )}
         >
           <path d='m6 9 6 6 6-6' />
         </svg>
       </Button>
       {open && (
         <div
+          ref={panelRef}
           id={panelId}
           role='group'
           aria-label={t('AI Studio menu')}

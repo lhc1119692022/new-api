@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/QuantumNous/new-api/setting/security_guard_setting"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -54,6 +55,11 @@ func GetRequestPluginInstances(c *gin.Context) {
 		instances = bindable
 	}
 	common.ApiSuccess(c, gin.H{"instances": instances})
+}
+
+// GetRequestPluginStats returns in-memory runtime counters for request plugin instances.
+func GetRequestPluginStats(c *gin.Context) {
+	common.ApiSuccess(c, gin.H{"stats": requestplugin.GetInstanceRuntimeStats()})
 }
 
 // UpdateRequestPluginInstances replaces the instance list whole, in the order
@@ -155,6 +161,20 @@ func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance
 		if len(instance.Models) > 0 && len(instance.ExcludeModels) > 0 {
 			return nil, common.NewMessage("Request plugin instance {{name}} cannot both include and exclude models", map[string]any{"name": instance.Name})
 		}
+		taskTypes := make([]string, 0, len(instance.TaskTypes))
+		for _, tt := range instance.TaskTypes {
+			normalizedType := strings.TrimSpace(strings.ToLower(tt))
+			if normalizedType == "" {
+				continue
+			}
+			if !slices.Contains(security_guard_setting.ValidTaskTypes, normalizedType) {
+				return nil, common.NewMessage("Request plugin instance {{name}} has an invalid task type: {{type}}", map[string]any{"name": instance.Name, "type": tt})
+			}
+			if !slices.Contains(taskTypes, normalizedType) {
+				taskTypes = append(taskTypes, normalizedType)
+			}
+		}
+		instance.TaskTypes = taskTypes
 		if len(instance.Config) == 0 || string(instance.Config) == "null" {
 			instance.Config = json.RawMessage("{}")
 		}

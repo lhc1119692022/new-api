@@ -97,6 +97,9 @@ type Plan struct {
 	// for a plugin scope instance to run: the confirmed one and the one its
 	// plugin declares now.
 	scopes map[string][]*request_plugin_setting.Scope
+	// taskType is the resolved task category (text, image, video, audio, other)
+	// of the request owned by this plan.
+	taskType string
 }
 
 // NewPlan takes the plan of a new request: nil when no enabled instance has
@@ -203,9 +206,13 @@ func newPlanOf(instances []request_plugin_setting.Instance) *Plan {
 // run, nor one whose models leave out model or whose excluded models name
 // it. An unavailable plugin's instance is in scope at ingress only, where it
 // fails the request.
-func (p *Plan) scope(stage, group, model string, channelType int, bound []string) []*request_plugin_setting.Instance {
+func (p *Plan) scope(stage, group, model string, channelType int, bound []string, taskTypes ...string) []*request_plugin_setting.Instance {
 	if p == nil {
 		return nil
+	}
+	effectiveTaskType := p.taskType
+	if len(taskTypes) > 0 && taskTypes[0] != "" {
+		effectiveTaskType = taskTypes[0]
 	}
 	base := reasoning.ParseModelModifiers(model).Base
 	var scoped []*request_plugin_setting.Instance
@@ -220,6 +227,9 @@ func (p *Plan) scope(stage, group, model string, channelType int, bound []string
 		// name, and as written for a model whose real name has an @. Those
 		// of a plugin scope instance come from its scope alone.
 		if instance.PluginScope == nil {
+			if len(instance.TaskTypes) > 0 && effectiveTaskType != "" && !slices.Contains(instance.TaskTypes, effectiveTaskType) {
+				return
+			}
 			if len(instance.Models) > 0 && !slices.Contains(instance.Models, base) && !slices.Contains(instance.Models, model) {
 				return
 			}
@@ -291,6 +301,8 @@ type Call struct {
 	Path          string
 	Model         string
 	UpstreamModel string
+	TaskType      string
+	DryRun        bool
 	Group         string
 	Channel       *jsplugin.TransformChannel
 	// Bound are the channel's request_plugins ids; nil at the request's
@@ -331,6 +343,7 @@ type Rejection struct {
 	Instance string `json:"instance"`
 	Code     string `json:"code"`
 	Message  string `json:"message"`
+	Status   int    `json:"status,omitempty"`
 }
 
 type Failure struct {
@@ -366,7 +379,7 @@ type Outcome struct {
 // rejection or failure of an instance whose plugin is not optional.
 func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 	outcome := Outcome{Body: call.Body, Headers: call.Headers}
-	for _, instance := range p.scope(call.Stage, call.Group, call.Model, call.channelType(), call.Bound) {
+	for _, instance := range p.scope(call.Stage, call.Group, call.Model, call.channelType(), call.Bound, call.TaskType) {
 		if call.Stage == StageIngress {
 			if call.Late && p.ingressRan[instance.ID] {
 				continue
@@ -385,6 +398,9 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 				RequestPluginStep: relaycommon.RequestPluginStep{Instance: instance.ID, Name: instance.Name, Plugin: instance.Plugin, Stage: call.Stage, Action: "fail", Error: errorUnavailable},
 				Detail:            errorUnavailable + ": " + loadErr,
 			})
+			if !call.DryRun {
+				recordInstanceStep(instance.ID, outcome.Steps[len(outcome.Steps)-1])
+			}
 			outcome.Record = append(outcome.Record, relaycommon.RequestPluginRecord{Plugin: instance.Plugin, Name: map[string]string{"en": instance.Plugin}, Stage: call.Stage,
 				Rejected: &relaycommon.RequestPluginRejected{Code: string(types.ErrorCodeRequestPluginFailed)}})
 			outcome.Failed = &Failure{Instance: instance.ID, Class: errorUnavailable, Detail: errorUnavailable + ": " + loadErr}
@@ -411,6 +427,9 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 				step.Detail += ": " + transformErr.Thrown
 			}
 			outcome.Steps = append(outcome.Steps, step)
+			if !call.DryRun {
+				recordInstanceStep(instance.ID, step)
+			}
 			// The host cannot tell whether skipping the instance is safe;
 			// an optional plugin says it is.
 			if !plugin.Meta.Optional {
@@ -425,9 +444,12 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		if next.reject != nil {
 			step.Action, step.RuleID = "reject", next.reject.RuleID
 			outcome.Steps = append(outcome.Steps, step)
+			if !call.DryRun {
+				recordInstanceStep(instance.ID, step)
+			}
 			next.record.Rejected = &relaycommon.RequestPluginRejected{Code: next.reject.Code}
 			outcome.Record = append(outcome.Record, next.record)
-			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: next.reject.Message}
+			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: next.reject.Message, Status: next.reject.Status}
 			tokenID := 0
 			if call.Token != nil {
 				tokenID = call.Token.ID
@@ -457,6 +479,9 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		}
 		step.Action, step.Effects = "continue", next.effects
 		outcome.Steps = append(outcome.Steps, step)
+		if !call.DryRun {
+			recordInstanceStep(instance.ID, step)
+		}
 		if recorded(next.record) {
 			outcome.Record = append(outcome.Record, next.record)
 		}
@@ -511,6 +536,7 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		Path:          call.Path,
 		Model:         call.Model,
 		UpstreamModel: call.UpstreamModel,
+		TaskType:      call.TaskType,
 		Group:         call.Group,
 		Channel:       call.Channel,
 		Attempt:       call.Attempt,

@@ -24,6 +24,7 @@ import {
 import { getModelQuotaType, parseTags } from './filters'
 import { isTokenBasedModel, type DisplayGroupResolution } from './model-helpers'
 import type { HourlyMonitorSlotState } from './monitored-requests'
+import { getOfficialPriceCurrency } from './official-price'
 import { formatPrice, formatRequestPrice } from './price'
 import { taskUsageUnitLabel } from './task-price-display'
 
@@ -140,6 +141,12 @@ export function resolveCatalogPriceDisplay(
     t,
   } = params
   const isOfficialPrice = priceMode === PRICE_MODES.OFFICIAL
+  const resolvedDynamicOptions: DynamicPriceOptions = {
+    ...dynamicPriceOptions,
+    officialCurrency:
+      dynamicPriceOptions.officialCurrency ??
+      getOfficialPriceCurrency(baseModel),
+  }
   const isTokenBased = isTokenBasedModel(baseModel)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const groupPrefix =
@@ -155,7 +162,7 @@ export function resolveCatalogPriceDisplay(
         ? (getCurrentTimePricingTiers(
             splitBillingExprAndRequestRules(baseModel.billing_expr || '')
               .billingExpr,
-            dynamicPriceOptions.now ?? new Date()
+            resolvedDynamicOptions.now ?? new Date()
           ) ?? dynamicSummary.tiers)
         : dynamicSummary.tiers
 
@@ -201,7 +208,7 @@ export function resolveCatalogPriceDisplay(
       )
       const formatted = formatTaskUsageUnitPrice(
         bestRequest.price,
-        dynamicPriceOptions
+        resolvedDynamicOptions
       )
       let unitLabel = t('call')
       if (bestRequest.unit === 'image') unitLabel = t('image')
@@ -234,7 +241,10 @@ export function resolveCatalogPriceDisplay(
         unitKey ? t(unitKey) : tokenUnitLabel
       )
       const minValue = primary.minValue ?? primary.value
-      const formatted = formatTaskUsageUnitPrice(minValue, dynamicPriceOptions)
+      const formatted = formatTaskUsageUnitPrice(
+        minValue,
+        resolvedDynamicOptions
+      )
       const showStarting =
         !displayGroup.isSelectedGroup ||
         primary.formattedRange !== undefined ||
@@ -264,12 +274,12 @@ export function resolveCatalogPriceDisplay(
     if (bestTokenTier && Number.isFinite(bestInputPrice)) {
       const formattedInput = formatDynamicUnitPrice(
         bestInputPrice,
-        dynamicPriceOptions
+        resolvedDynamicOptions
       )
       const output = Number(bestTokenTier.outputPrice)
       const formattedOutput =
         Number.isFinite(output) && output >= 0
-          ? formatDynamicUnitPrice(output, dynamicPriceOptions)
+          ? formatDynamicUnitPrice(output, resolvedDynamicOptions)
           : null
       const showStarting =
         !displayGroup.isSelectedGroup ||
@@ -406,6 +416,12 @@ export function resolveCatalogTablePriceDisplay(
     t,
   } = params
   const isOfficialPrice = priceMode === PRICE_MODES.OFFICIAL
+  const resolvedDynamicOptions: DynamicPriceOptions = {
+    ...dynamicPriceOptions,
+    officialCurrency:
+      dynamicPriceOptions.officialCurrency ??
+      getOfficialPriceCurrency(baseModel),
+  }
   const isTokenBased = isTokenBasedModel(baseModel)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const groupPrefix =
@@ -429,7 +445,7 @@ export function resolveCatalogTablePriceDisplay(
       ? (getCurrentTimePricingTiers(
           splitBillingExprAndRequestRules(baseModel.billing_expr || '')
             .billingExpr,
-          dynamicPriceOptions.now ?? new Date()
+          resolvedDynamicOptions.now ?? new Date()
         ) ?? dynamicSummary.tiers)
       : dynamicSummary.tiers
 
@@ -489,12 +505,12 @@ export function resolveCatalogTablePriceDisplay(
     ): { rows: CatalogTablePriceRow[]; summary: string } => {
       const formattedInput = formatDynamicUnitPrice(
         Number(tier.inputPrice),
-        dynamicPriceOptions
+        resolvedDynamicOptions
       )
       const outputVal = Number(tier.outputPrice)
       const formattedOutput =
         Number.isFinite(outputVal) && outputVal >= 0
-          ? formatDynamicUnitPrice(outputVal, dynamicPriceOptions)
+          ? formatDynamicUnitPrice(outputVal, resolvedDynamicOptions)
           : null
 
       let cacheRaw = Number(tier.cacheReadPrice)
@@ -513,7 +529,7 @@ export function resolveCatalogTablePriceDisplay(
       }
       const formattedCache =
         Number.isFinite(cacheRaw) && cacheRaw >= 0
-          ? formatDynamicUnitPrice(cacheRaw, dynamicPriceOptions)
+          ? formatDynamicUnitPrice(cacheRaw, resolvedDynamicOptions)
           : null
 
       const rows: CatalogTablePriceRow[] = [
@@ -549,7 +565,7 @@ export function resolveCatalogTablePriceDisplay(
       )
       const formattedRequest = formatTaskUsageUnitPrice(
         bestRequest.price,
-        dynamicPriceOptions
+        resolvedDynamicOptions
       )
       let requestUnitLabel = t('call')
       if (bestRequest.unit === 'image') requestUnitLabel = t('image')

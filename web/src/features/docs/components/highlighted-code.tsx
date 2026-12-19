@@ -3,12 +3,22 @@ import type { ReactNode } from 'react'
 import { CopyButton } from '@/components/copy-button'
 import { cn } from '@/lib/utils'
 
-export type CodeLanguage = 'curl' | 'python' | 'node' | 'json' | 'bash'
+export type CodeLanguage =
+  | 'curl'
+  | 'python'
+  | 'node'
+  | 'json'
+  | 'bash'
+  | 'toml'
+  | 'powershell'
 
 const TOKEN_PATTERNS: Record<CodeLanguage, RegExp> = {
   json: /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)/g,
   curl: /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(curl|export|https?:\/\/[^\s'"]+)\b|(\s--?[a-zA-Z0-9-]+)/g,
   bash: /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(export|curl|npm|npx|pnpm|claude|codex)\b|(\s--?[a-zA-Z0-9-]+)/g,
+  toml: /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\[[^\n\]]+\])|\b([a-zA-Z_][a-zA-Z0-9_-]*)(?=\s*=)/g,
+  powershell:
+    /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(\$env:[a-zA-Z_][a-zA-Z0-9_]*|\$[a-zA-Z_][a-zA-Z0-9_]*)|\b(claude|codex|curl)\b/g,
   python:
     /(#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(import|from|as|def|return|const|await|async|True|False|None|print)\b|\b(\d+(?:\.\d+)?)\b/g,
   node: /(\/\/[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(import|from|const|let|var|await|async|new|return|true|false|null|console)\b|\b(\d+(?:\.\d+)?)\b/g,
@@ -36,6 +46,16 @@ function tokenizeLine(code: string, language: CodeLanguage): ReactNode[] {
       else if (match[2]) tokenClass = 'mr-tok-str tok-str'
       else if (match[3]) tokenClass = 'mr-tok-kw tok-kw'
       else if (match[4]) tokenClass = 'mr-tok-flag tok-flag'
+    } else if (language === 'toml') {
+      if (match[1]) tokenClass = 'mr-tok-com tok-com'
+      else if (match[2]) tokenClass = 'mr-tok-str tok-str'
+      else if (match[3]) tokenClass = 'mr-tok-kw tok-kw'
+      else if (match[4]) tokenClass = 'mr-tok-key tok-key'
+    } else if (language === 'powershell') {
+      if (match[1]) tokenClass = 'mr-tok-com tok-com'
+      else if (match[2]) tokenClass = 'mr-tok-str tok-str'
+      else if (match[3]) tokenClass = 'mr-tok-key tok-key'
+      else if (match[4]) tokenClass = 'mr-tok-kw tok-kw'
     } else {
       if (match[1]) tokenClass = 'mr-tok-com tok-com'
       else if (match[2]) tokenClass = 'mr-tok-str tok-str'
@@ -65,11 +85,43 @@ function tokenizeLine(code: string, language: CodeLanguage): ReactNode[] {
 export interface HighlightedCodeProps {
   code: string
   language: CodeLanguage
+  showLineNumbers?: boolean
   className?: string
 }
 
 export function HighlightedCode(props: HighlightedCodeProps) {
   const useCustomClass = Boolean(props.className)
+  if (props.showLineNumbers) {
+    const lines = props.code.split('\n')
+    const lineItems = lines.map((line, idx) => ({
+      id: `line-${idx + 1}`,
+      num: idx + 1,
+      text: line,
+    }))
+    return (
+      <pre
+        className={cn(
+          !useCustomClass &&
+            'mr-code-pre m-0 overflow-x-auto px-4 py-3.5 text-[12.5px] leading-[1.65] whitespace-pre-wrap break-words',
+          'is-numbered',
+          props.className
+        )}
+      >
+        <code>
+          {lineItems.map((item) => (
+            <span key={item.id} className='docs-code-line'>
+              <span className='docs-code-ln' aria-hidden='true'>
+                {item.num}
+              </span>
+              <span className='docs-code-text'>
+                {item.text ? tokenizeLine(item.text, props.language) : '\n'}
+              </span>
+            </span>
+          ))}
+        </code>
+      </pre>
+    )
+  }
   return (
     <pre
       className={cn(

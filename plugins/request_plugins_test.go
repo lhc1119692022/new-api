@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -1584,4 +1585,93 @@ func TestLLMSecurityGuardMultiProtocol(t *testing.T) {
 	require.Nil(t, result.Rejected)
 	assert.Equal(t, "gm-key", lastGeminiKey)
 	assert.True(t, gjson.Get(lastBody, "contents.0.parts.0.text").Exists())
+}
+
+func TestSecurityPluginsV120Features(t *testing.T) {
+	var lastBody string
+	var serverDelay time.Duration
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serverDelay > 0 {
+			time.Sleep(serverDelay)
+		}
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		lastBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			_, _ = w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"action\":\"block\",\"category\":\"cyber_abuse\",\"confidence\":92,\"reason\":\"bypass\"}"}]}]}`))
+		case strings.HasSuffix(r.URL.Path, "/moderations"):
+			_, _ = w.Write([]byte(`{"results":[{"flagged":true,"categories":{"violence":true}}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"action\":\"allow\",\"category\":\"other\",\"confidence\":5,\"reason\":\"ok\"}"}]}}]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	// llm-security-guard: reasoningEffort, taskType, and default HTTP 451 status.
+	res := dryRunBuiltInAs(t, "llm-security-guard", "openai_image", "/v1/images/generations", map[string]any{
+		"url":             server.URL + "/v1/responses",
+		"model":           "deepseek-flash",
+		"mode":            "always",
+		"reasoningEffort": "none",
+		"timeoutSeconds":  5,
+	}, `{"model":"gpt-image-1","prompt":"test image bypass"}`)
+	require.NotNil(t, res.Rejected)
+	assert.Equal(t, 451, res.Rejected.Status)
+	assert.Equal(t, "none", gjson.Get(lastBody, "reasoning.effort").String())
+	assert.Contains(t, gjson.Get(lastBody, "instructions").String(), "生图/生视频")
+
+	// llm-security-guard: explicit rejectStatus 400 and Gemini thinkingBudget.
+	res400 := dryRunBuiltInAs(t, "llm-security-guard", "openai", "/v1/chat/completions", map[string]any{
+		"url":             server.URL + "/v1/responses",
+		"model":           "deepseek-flash",
+		"mode":            "always",
+		"reasoningEffort": "low",
+		"rejectStatus":    400,
+	}, `{"model":"gpt-4o","messages":[{"role":"user","content":"test text"}]}`)
+	require.NotNil(t, res400.Rejected)
+	assert.Equal(t, 400, res400.Rejected.Status)
+	assert.Contains(t, gjson.Get(lastBody, "instructions").String(), "文本推理对话")
+
+	gemRes := dryRunBuiltIn(t, "llm-security-guard", map[string]any{
+		"url":             server.URL + "/v1beta/models/gemini-2.5-flash:generateContent",
+		"model":           "",
+		"mode":            "always",
+		"reasoningEffort": "none",
+	}, `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}`)
+	require.Nil(t, gemRes.Rejected)
+	assert.Equal(t, int64(0), gjson.Get(lastBody, "generationConfig.thinkingConfig.thinkingBudget").Int())
+
+	// llm-security-guard: timeoutMs aborts slow upstream and fails open.
+	serverDelay = 1500 * time.Millisecond
+	slowRes := dryRunBuiltIn(t, "llm-security-guard", map[string]any{
+		"url":            server.URL + "/v1/responses",
+		"model":          "deepseek-flash",
+		"mode":           "always",
+		"timeoutSeconds": 1,
+		"failOpen":       true,
+	}, `{"model":"gpt-4o","messages":[{"role":"user","content":"slow check"}]}`)
+	serverDelay = 0
+	require.Nil(t, slowRes.Rejected)
+	require.Nil(t, slowRes.Failed)
+	assert.Equal(t, "guard_error", slowRes.Record[0].Findings[0].Category)
+
+	// request-filter: normalizeText and rejectStatus 451.
+	rfRes := dryRunBuiltIn(t, "request-filter", map[string]any{
+		"keywords":      "secretword",
+		"normalizeText": true,
+		"rejectStatus":  451,
+	}, `{"model":"gpt-4o","messages":[{"role":"user","content":"se`+"\u200b"+`cretword"}]}`)
+	require.NotNil(t, rfRes.Rejected)
+	assert.Equal(t, 451, rfRes.Rejected.Status)
+
+	// content-moderation: timeoutMs and rejectStatus 451.
+	cmRes := dryRunBuiltIn(t, "content-moderation", map[string]any{
+		"url":            server.URL + "/v1/moderations",
+		"timeoutSeconds": 5,
+		"rejectStatus":   451,
+	}, `{"model":"gpt-4o","messages":[{"role":"user","content":"flagged text"}]}`)
+	require.NotNil(t, cmRes.Rejected)
+	assert.Equal(t, 451, cmRes.Rejected.Status)
 }

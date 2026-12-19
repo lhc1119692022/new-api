@@ -96,6 +96,40 @@ describe('resolveModelProvider', () => {
     })
   })
 
+  it('maps FLUX hyphenated models to Black Forest Labs', () => {
+    for (const model of ['flux-3-image', 'flux-2-pro']) {
+      expect(resolveModelProvider(model)).toMatchObject({
+        name: 'Black Forest Labs',
+        icon: 'Bfl',
+      })
+    }
+  })
+
+  it('maps MOSS, PixVerse, and ComfyUI tool models to their providers', () => {
+    for (const model of ['moss-image-sft-1.0', 'moss-tts-2.0-flash-preview']) {
+      expect(resolveModelProvider(model)).toMatchObject({
+        name: 'MOSS',
+        icon: 'MOSS',
+      })
+    }
+    expect(resolveModelProvider('pixverse-v7')).toMatchObject({
+      name: 'PixVerse',
+      icon: 'PixVerse.Color',
+    })
+    for (const model of [
+      'erase-subtitles',
+      'video-upscale',
+      'video-edit',
+      'video-extend',
+      'relayvsr-upscale',
+    ]) {
+      expect(resolveModelProvider(model)).toMatchObject({
+        name: 'ComfyUI',
+        icon: 'ComfyUI.Color',
+      })
+    }
+  })
+
   it('returns null for unknown models', () => {
     expect(resolveModelProvider('totally-unknown-model')).toBeNull()
   })

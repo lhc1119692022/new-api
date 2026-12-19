@@ -687,6 +687,26 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
 // Compact base price strip (used for non-tiered / simple models)
 // ----------------------------------------------------------------------------
 
+function ExchangeRateBadge(props: { priceRate: number }) {
+  const { t } = useTranslation()
+  if (!Number.isFinite(props.priceRate) || props.priceRate <= 0) {
+    return null
+  }
+  const rate = Number(props.priceRate.toFixed(4))
+  const isOneToOne = Math.abs(props.priceRate - 1) < 1e-6
+  const label = isOneToOne
+    ? t('Exchange rate 1:1')
+    : t('Exchange rate {{rate}}:1', { rate })
+  return (
+    <span
+      className='bg-primary/10 text-primary rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums'
+      title={t('Site recharge rate: ¥{{rate}} = 1 unit of credit', { rate })}
+    >
+      {label}
+    </span>
+  )
+}
+
 function CompactBasePriceStrip(props: {
   model: PricingModel
   priceRate: number
@@ -776,6 +796,7 @@ function CompactBasePriceStrip(props: {
             <span className='bg-foreground/10 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
               1x
             </span>
+            <ExchangeRateBadge priceRate={props.priceRate} />
             <span className='text-muted-foreground text-[11px]'>
               {t('Reference rate before group multiplier')}
             </span>
@@ -889,6 +910,7 @@ function CompactBasePriceStrip(props: {
             <span className='bg-foreground/10 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
               1x
             </span>
+            <ExchangeRateBadge priceRate={props.priceRate} />
             <span className='text-muted-foreground text-[11px]'>
               {t('Reference rate before group multiplier')}
             </span>
@@ -968,6 +990,7 @@ function CompactBasePriceStrip(props: {
           <span className='bg-foreground/10 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
             1x
           </span>
+          <ExchangeRateBadge priceRate={props.priceRate} />
           <span className='text-muted-foreground text-[11px]'>
             {t('Reference rate before group multiplier')}
           </span>
@@ -1751,6 +1774,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                       </span>
                     </>
                   )}
+                  <ExchangeRateBadge priceRate={props.priceRate} />
                 </div>
                 <span className='text-muted-foreground text-[11px]'>
                   {tierUnitHint}

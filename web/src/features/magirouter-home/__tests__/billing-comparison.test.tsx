@@ -379,3 +379,141 @@ test('supports single-tier tiered_expr token models alongside group discounts', 
     savingsPercent: 98,
   })
 })
+
+test('renders pure domestic group in RMB directly without multiplying by USD exchange rate', async () => {
+  const user = userEvent.setup()
+  const domesticModels: PricingModel[] = [
+    {
+      id: 20,
+      model_name: 'glm-5.3',
+      vendor_name: '智谱',
+      quota_type: 0,
+      model_ratio: 4,
+      completion_ratio: 3.5,
+      enable_groups: ['国模「特惠」'],
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("standard", p * 8 + c * 28)',
+    },
+  ]
+  const comparison = buildBillingComparisonData(
+    domesticModels,
+    { '国模「特惠」': { desc: '国内直连', ratio: 0.12 } },
+    { '国模「特惠」': 0.12 }
+  )
+  expect(comparison.groups[0].officialCurrency).toBe('CNY')
+  expect(comparison.rowsByGroup['国模「特惠」'][0].officialCurrency).toBe('CNY')
+
+  const root = createRootRoute()
+  const home = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => (
+      <RoutesSection
+        comparison={comparison}
+        loading={false}
+        failed={false}
+        priceRate={1}
+      />
+    ),
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([home]),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+  render(<RouterProvider router={router} />)
+
+  const panel = await screen.findByLabelText('汇率与优惠换算明细')
+  expect(panel).toHaveTextContent('人民币直算')
+  expect(within(panel).queryByLabelText('参考美元汇率')).not.toBeInTheDocument()
+  expect(panel).toHaveTextContent('1.2折')
+  expect(panel).toHaveTextContent('88%')
+
+  const table = screen.getByRole('table')
+  expect(table).toHaveTextContent('¥0.96')
+  expect(table).toHaveTextContent('¥3.36')
+  expect(table).toHaveTextContent('1.2折 · 省 88%')
+  expect(table).not.toHaveTextContent('$8')
+  expect(table).not.toHaveTextContent('¥53.6')
+
+  await user.click(screen.getByRole('button', { name: '官方价格' }))
+  expect(table).toHaveTextContent('¥8')
+  expect(table).toHaveTextContent('¥28')
+  expect(table).toHaveTextContent('国内官方人民币价')
+  expect(table).not.toHaveTextContent('$8')
+  expect(table).not.toHaveTextContent('¥53.6')
+})
+
+test('handles mixed domestic and overseas group rows with independent currencies and discounts', async () => {
+  const mixedModels: PricingModel[] = [
+    {
+      id: 30,
+      model_name: 'glm-5.3',
+      vendor_name: '智谱',
+      quota_type: 0,
+      model_ratio: 4,
+      completion_ratio: 3.5,
+      enable_groups: ['mix'],
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("standard", p * 8 + c * 28)',
+    },
+    {
+      id: 31,
+      model_name: 'gpt-6.2-sol',
+      vendor_name: 'OpenAI',
+      quota_type: 0,
+      model_ratio: 1,
+      completion_ratio: 5,
+      enable_groups: ['mix'],
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("standard", p * 2 + c * 10)',
+    },
+  ]
+  const comparison = buildBillingComparisonData(
+    mixedModels,
+    { mix: { desc: '混合分组', ratio: 0.5 } },
+    { mix: 0.5 }
+  )
+  expect(comparison.groups[0].officialCurrency).toBe('mixed')
+  const glmRow = comparison.rowsByGroup.mix.find(
+    (row) => row.modelName === 'glm-5.3'
+  )
+  const gptRow = comparison.rowsByGroup.mix.find(
+    (row) => row.modelName === 'gpt-6.2-sol'
+  )
+  expect(glmRow?.officialCurrency).toBe('CNY')
+  expect(gptRow?.officialCurrency).toBe('USD')
+
+  const root = createRootRoute()
+  const home = createRoute({
+    getParentRoute: () => root,
+    path: '/',
+    component: () => (
+      <RoutesSection
+        comparison={comparison}
+        loading={false}
+        failed={false}
+        priceRate={1}
+      />
+    ),
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([home]),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  await router.load()
+  render(<RouterProvider router={router} />)
+
+  const panel = await screen.findByLabelText('汇率与优惠换算明细')
+  expect(panel).toHaveTextContent('国产模型按人民币官方价直算，不乘美元汇率')
+
+  const tableRows = within(screen.getByRole('table')).getAllByRole('row')
+  const glmTr = tableRows.find((tr) => tr.textContent?.includes('glm-5.3'))
+  const gptTr = tableRows.find((tr) => tr.textContent?.includes('gpt-6.2-sol'))
+  expect(glmTr).toHaveTextContent('¥4')
+  expect(glmTr).toHaveTextContent('5折 · 省 50%')
+  expect(glmTr).not.toHaveTextContent('$8')
+  expect(gptTr).toHaveTextContent('¥1')
+  expect(gptTr).toHaveTextContent('0.75折 · 省 92.5%')
+  expect(gptTr).toHaveTextContent('官方 $2')
+})

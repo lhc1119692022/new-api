@@ -1227,6 +1227,8 @@ function MediaSession(
         layerDecomposition: layerDecompositionEnabled,
         alwaysUseEditsWithReferences:
           imageProfile.referenceRoutingMode === 'always-edits',
+        alwaysUseGenerationsWithReferences:
+          imageProfile.referenceRoutingMode === 'always-generations',
       }),
     [
       effectivePrompt,
@@ -1307,6 +1309,8 @@ function MediaSession(
         layerDecomposition: jsonLayerMode,
         alwaysUseEditsWithReferences:
           imageProfile.referenceRoutingMode === 'always-edits',
+        alwaysUseGenerationsWithReferences:
+          imageProfile.referenceRoutingMode === 'always-generations',
       })
     }
     return formImageRoute
@@ -2584,6 +2588,9 @@ function MediaSession(
   const imageStageBadge =
     imageProfile.isSeedream ||
     imageProfile.isGeminiImage ||
+    imageProfile.protocol === 'midjourney' ||
+    imageProfile.protocol === 'flux' ||
+    imageProfile.protocol === 'moss-image' ||
     (imageProfile.isXaiImage && imageProfile.qualityOptions.length === 0)
       ? `IMAGE · ${imageIntentLabel} · ${imageProfile.family}`
       : `IMAGE · ${imageIntentLabel} · ${imageParams.quality}`
@@ -2634,6 +2641,26 @@ function MediaSession(
         ? t('{{count}} image(s)', { count: imageParams.imageCount })
         : null,
       imageParams.responseFormat,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  } else if (
+    imageProfile.protocol === 'midjourney' ||
+    imageProfile.protocol === 'flux'
+  ) {
+    const ratioDisplay =
+      imageParams.aspectRatio === 'auto' ? t('Auto') : imageParams.aspectRatio
+    imageStageSpec = [
+      imageProfile.resolutionTiers.length > 0 ? imageParams.sizeTier : null,
+      imageProfile.sizeSpec.aspectRatios.length > 0 ? ratioDisplay : null,
+      imageParams.responseFormat,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  } else if (imageProfile.protocol === 'moss-image') {
+    imageStageSpec = [
+      activeImageSize,
+      imageParams.promptEnhance ? t('Prompt enhancement') : null,
     ]
       .filter(Boolean)
       .join(' · ')

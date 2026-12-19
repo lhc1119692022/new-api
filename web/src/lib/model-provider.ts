@@ -204,7 +204,7 @@ const MODEL_PROVIDER_RULES: readonly ModelProviderRule[] = [
   {
     name: 'Black Forest Labs',
     icon: 'Bfl',
-    keywords: ['black-forest-labs', 'flux.'],
+    keywords: ['black-forest-labs', 'flux.', 'flux-'],
   },
   {
     name: 'Microsoft',
@@ -243,6 +243,20 @@ const MODEL_PROVIDER_RULES: readonly ModelProviderRule[] = [
   },
   { name: 'Suno', icon: 'Suno', keywords: ['suno'] },
   { name: 'Jimeng', icon: 'Jimeng.Color', keywords: ['jimeng'] },
+  { name: 'MOSS', icon: 'MOSS', keywords: ['moss-'] },
+  { name: 'PixVerse', icon: 'PixVerse.Color', keywords: ['pixverse'] },
+  {
+    name: 'ComfyUI',
+    icon: 'ComfyUI.Color',
+    keywords: [
+      'comfyui',
+      'relayvsr',
+      'erase-subtitles',
+      'video-upscale',
+      'video-edit',
+      'video-extend',
+    ],
+  },
 ]
 
 export function resolveModelProvider(modelName: string): ModelProvider | null {

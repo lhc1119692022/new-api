@@ -300,3 +300,72 @@ test('renders light-tone default media assets across image, video, and audio tab
     '/showcase-media/audio-poster.webp?v=20261216c'
   )
 })
+
+test('applies slow zoom animation only to static image backgrounds on the image showcase tab', async () => {
+  const user = userEvent.setup()
+  const css = readFileSync('src/styles/elevenlabs-spec.css', 'utf8')
+  const { unmount } = await renderHero()
+  render(<style>{css}</style>)
+
+  await user.click(screen.getByRole('tab', { name: '图片生成' }))
+  const panel = screen.getByRole('tabpanel')
+  expect(panel).toHaveClass('showcase-stage-image')
+  expect(panel).toHaveAttribute('data-media', 'image')
+
+  const mediaLayer = panel.querySelector('.showcase-media-layer')
+  const scrim = panel.querySelector('.showcase-scrim')
+  const bgImage = panel.querySelector('img.showcase-media-bg')
+  expect(mediaLayer).not.toBeNull()
+  expect(scrim).not.toBeNull()
+  expect(bgImage).not.toBeNull()
+  if (!mediaLayer || !scrim || !bgImage) {
+    throw new Error('Expected image showcase media elements')
+  }
+
+  expect(getComputedStyle(mediaLayer).overflow).toBe('hidden')
+  expect(getComputedStyle(mediaLayer).borderRadius).toBe(
+    getComputedStyle(panel).borderRadius
+  )
+  expect(getComputedStyle(scrim).zIndex).toBe('1')
+  expect(bgImage).toHaveStyle({
+    transformOrigin: '68% 52%',
+    willChange: 'transform',
+  })
+  expect(getComputedStyle(bgImage).animation).toBe(
+    'showcaseImageZoom 5s linear forwards'
+  )
+  expect(css).toMatch(
+    /@keyframes\s+showcaseImageZoom\s*\{\s*from\s*\{\s*transform:\s*scale\(1\);?\s*\}\s*to\s*\{\s*transform:\s*scale\(1\.12\);?\s*\}\s*\}/
+  )
+  expect(css).toMatch(
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.showcase-stage-image\s+img\.showcase-media-bg\s*\{\s*animation:\s*none;\s*transform:\s*none;/
+  )
+
+  unmount()
+  cleanup()
+
+  const textView = await renderHero({
+    text: { media_url: 'https://cdn.example.test/hero-text.webp' },
+  })
+  render(<style>{css}</style>)
+  const textImage = document.querySelector('img.showcase-media-bg')
+  expect(textImage).not.toBeNull()
+  if (!textImage) throw new Error('Expected text tab image backdrop')
+  expect(getComputedStyle(textImage).animation).not.toContain(
+    'showcaseImageZoom'
+  )
+  textView.unmount()
+  cleanup()
+
+  await renderHero({
+    image: { media_url: 'https://cdn.example.test/image-reel.mp4' },
+  })
+  render(<style>{css}</style>)
+  await user.click(screen.getByRole('tab', { name: '图片生成' }))
+  const imageVideo = document.querySelector('video.showcase-media-bg')
+  expect(imageVideo).not.toBeNull()
+  if (!imageVideo) throw new Error('Expected image tab video backdrop')
+  expect(getComputedStyle(imageVideo).animation).not.toContain(
+    'showcaseImageZoom'
+  )
+})

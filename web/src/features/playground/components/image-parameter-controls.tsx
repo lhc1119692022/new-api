@@ -130,7 +130,11 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       props.params.outputFormat === 'webp')
   const showGifControls = props.profile.supportsGifOptions && isGifFormat
   const showDeliveryModeControl =
-    !isGeminiNative && !layerMode && !isGifFormat && !isSvgFormat
+    !isGeminiNative &&
+    !layerMode &&
+    !isGifFormat &&
+    !isSvgFormat &&
+    props.profile.protocol !== 'moss-image'
   let activeDeliveryMode: Exclude<ImageDeliveryMode, ''> = 'sync'
   if (props.params.asyncTask) {
     activeDeliveryMode = 'async'
@@ -1285,6 +1289,29 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 {fmt === 'url' ? 'URL' : 'Base64'}
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {props.profile.supportsPromptEnhance && (
+        <div className='pg-field'>
+          <div className='pg-toggle-grid'>
+            <div className='pg-toggle-item'>
+              <div className='pg-toggle-copy'>
+                <span className='pg-field-label'>
+                  {t('Prompt enhancement')}
+                </span>
+              </div>
+              <Switch
+                size='sm'
+                checked={props.params.promptEnhance}
+                disabled={props.disabled}
+                aria-label={t('Prompt enhancement')}
+                onCheckedChange={(checked) =>
+                  props.onChange({ promptEnhance: checked })
+                }
+              />
+            </div>
           </div>
         </div>
       )}

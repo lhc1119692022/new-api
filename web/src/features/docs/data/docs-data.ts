@@ -1,5 +1,7 @@
-import type { PricingModel } from '@/features/pricing/types'
+import { sortCatalogVendors } from '@/features/pricing/lib/filter-order-config'
+import type { PricingModel, PricingVendor } from '@/features/pricing/types'
 
+import type { CodeLanguage } from '../components/highlighted-code'
 import {
   applyDocsPlaceholders,
   inferCatalogModality,
@@ -18,7 +20,7 @@ export type DocsGroupName =
   | '任务环节'
   | '资源'
 
-export type DocsModality = 'text' | 'image' | 'video' | 'audio'
+export type DocsModality = 'text' | 'image' | 'video' | 'audio' | 'other'
 
 export interface DocsEndpoint {
   method: 'POST' | 'GET' | 'DELETE'
@@ -30,11 +32,25 @@ export interface DocsTable {
   rows: string[][]
 }
 
+export interface DocsCodeBlock {
+  title: string
+  language: CodeLanguage
+  code: string
+}
+
+export interface DocsSectionActionLink {
+  label: string
+  docId: string
+  sectionId?: string
+}
+
 export interface DocsSection {
   id: string
   title: string
   paragraphs: string[]
   table?: DocsTable
+  codeBlocks?: DocsCodeBlock[]
+  actionLink?: DocsSectionActionLink
 }
 
 export interface DocsSnippets {
@@ -44,9 +60,30 @@ export interface DocsSnippets {
   json: string
 }
 
+export type DocsCalloutTone = 'info' | 'warning' | 'success' | 'danger'
+
+export interface DocsCalloutItem {
+  id: string
+  tone: DocsCalloutTone
+  title: string
+  body: string
+}
+
+export interface DocsStepItem {
+  step: string
+  title: string
+  description: string
+  actionLabel?: string
+  actionTo?: string
+  actionDocId?: string
+}
+
+export type DocsWidgetId = 'quickstart-domains' | 'models-overview'
+
 export interface DocsArticle {
   id: string
   group: DocsGroupName
+  sidebarGroup?: '应用接入'
   cap?: DocsModality
   familyName?: string
   title: string
@@ -55,6 +92,10 @@ export interface DocsArticle {
   urlValue: string
   endpoints: DocsEndpoint[]
   sections: DocsSection[]
+  callouts?: DocsCalloutItem[]
+  steps?: DocsStepItem[]
+  widget?: DocsWidgetId
+  sidebarMethod?: 'POST' | 'GET' | 'DELETE'
   markdown?: string
   snippets: DocsSnippets
   responseTitle: string
@@ -71,16 +112,25 @@ export interface DocsModelFamily {
 export const DOCS_GROUP_ORDER: DocsGroupName[] = [
   '快速开始',
   '接口协议',
-  'API 概览',
   '任务环节',
   '资源',
+  'API 概览',
 ]
+
+export const DOCS_GROUP_DISPLAY_TITLES: Record<DocsGroupName, string> = {
+  快速开始: '开始使用',
+  接口协议: '接口协议',
+  任务环节: '场景与任务',
+  'API 概览': '模型目录',
+  资源: '账户与排查',
+}
 
 export const DOCS_MODALITY_ORDER: DocsModality[] = [
   'text',
   'image',
   'video',
   'audio',
+  'other',
 ]
 
 export const DOCS_MODALITY_TITLES: Record<DocsModality, string> = {
@@ -88,6 +138,7 @@ export const DOCS_MODALITY_TITLES: Record<DocsModality, string> = {
   image: '图像生成 API',
   video: '视频生成 API',
   audio: '语音音频 API',
+  other: '其他模型 API',
 }
 
 /**
@@ -112,7 +163,7 @@ const DOCS_FAMILY_RULES: Array<{
   },
   { test: /^(sora)/i, name: 'Sora 系列', vendor: 'OpenAI', cap: 'video' },
   {
-    test: /^(gpt|chatgpt|o[1-9])/i,
+    test: /^(gpt|chatgpt|codex|o[1-9])/i,
     name: 'GPT 系列',
     vendor: 'OpenAI',
     cap: 'text',
@@ -124,7 +175,25 @@ const DOCS_FAMILY_RULES: Array<{
     vendor: 'Google',
     cap: 'image',
   },
+  {
+    test: /^gemini.*tts/i,
+    name: 'Gemini TTS 系列',
+    vendor: 'Google',
+    cap: 'audio',
+  },
+  {
+    test: /^gemini[-.]?omni/i,
+    name: 'Gemini Omni 系列',
+    vendor: 'Google',
+    cap: 'video',
+  },
   { test: /^gemini/i, name: 'Gemini 系列', vendor: 'Google', cap: 'text' },
+  {
+    test: /^deepseek-(?:search|fetch)$/i,
+    name: 'DeepSeek 工具系列',
+    vendor: 'DeepSeek',
+    cap: 'other',
+  },
   {
     test: /^deepseek/i,
     name: 'DeepSeek 系列',
@@ -138,19 +207,86 @@ const DOCS_FAMILY_RULES: Array<{
     cap: 'text',
   },
   { test: /^(qwen|qwq)/i, name: 'Qwen 系列', vendor: 'Alibaba', cap: 'text' },
+  {
+    test: /^grok[-.]?imagine[-.]?image/i,
+    name: 'Grok Imagine Image 系列',
+    vendor: 'xAI',
+    cap: 'image',
+  },
+  {
+    test: /^grok[-.]?imagine[-.]?video/i,
+    name: 'Grok Imagine Video 系列',
+    vendor: 'xAI',
+    cap: 'video',
+  },
   { test: /^grok/i, name: 'Grok 系列', vendor: 'xAI', cap: 'text' },
   { test: /^(glm|chatglm)/i, name: 'GLM 系列', vendor: 'Zhipu', cap: 'text' },
   {
-    test: /^seedream/i,
+    test: /^midjourney|^mj-/i,
+    name: 'Midjourney 系列',
+    vendor: 'Midjourney',
+    cap: 'image',
+  },
+  {
+    test: /^flux/i,
+    name: 'FLUX 系列',
+    vendor: 'Black Forest Labs',
+    cap: 'image',
+  },
+  {
+    test: /^moss[-.]?image/i,
+    name: 'MOSS Image 系列',
+    vendor: 'MOSS',
+    cap: 'image',
+  },
+  {
+    test: /^moss[-.]?tts/i,
+    name: 'MOSS Audio 系列',
+    vendor: 'MOSS',
+    cap: 'audio',
+  },
+  {
+    test: /^(?:doubao-)?seedream/i,
     name: 'Seedream 系列',
     vendor: 'ByteDance',
     cap: 'image',
   },
   {
-    test: /^seedance/i,
+    test: /^(?:doubao-)?seedance/i,
     name: 'Seedance 系列',
     vendor: 'ByteDance',
     cap: 'video',
+  },
+  {
+    test: /^(?:doubao-)?seed[-.]?(?:audio|tts)/i,
+    name: 'Seed Audio / TTS 系列',
+    vendor: 'ByteDance',
+    cap: 'audio',
+  },
+  {
+    test: /^happywan/i,
+    name: 'HappyWan 系列',
+    vendor: 'Alibaba',
+    cap: 'video',
+  },
+  { test: /^wan[-.]?/i, name: 'Wan 系列', vendor: 'Alibaba', cap: 'video' },
+  {
+    test: /^pixverse/i,
+    name: 'PixVerse 系列',
+    vendor: 'PixVerse',
+    cap: 'video',
+  },
+  {
+    test: /^(?:kivo-)?(?:erase-subtitles|video-upscale|video-edit|video-extend)$/i,
+    name: '视频处理工具',
+    vendor: 'ComfyUI',
+    cap: 'other',
+  },
+  {
+    test: /^relayvsr/i,
+    name: 'RelayVSR 超分系列',
+    vendor: 'ComfyUI',
+    cap: 'other',
   },
   { test: /^kling/i, name: 'Kling 系列', vendor: 'Kuaishou', cap: 'video' },
   { test: /^veo/i, name: 'Veo 系列', vendor: 'Google', cap: 'video' },
@@ -167,17 +303,24 @@ const DOCS_FAMILY_RULES: Array<{
     cap: 'video',
   },
   {
-    test: /^(minimax|hailuo)/i,
-    name: 'MiniMax 系列',
+    test: /^minimax[-.]?speech/i,
+    name: 'MiniMax Speech 系列',
+    vendor: 'MiniMax',
+    cap: 'audio',
+  },
+  {
+    test: /^(?:minimax[-.]?h\d|hailuo)/i,
+    name: 'MiniMax H3 视频系列',
     vendor: 'MiniMax',
     cap: 'video',
   },
   {
-    test: /^flux/i,
-    name: 'FLUX 系列',
-    vendor: 'Black Forest Labs',
-    cap: 'image',
+    test: /^minimax/i,
+    name: 'MiniMax 系列',
+    vendor: 'MiniMax',
+    cap: 'text',
   },
+  { test: /^suno/i, name: 'Suno 音乐系列', vendor: 'Suno', cap: 'audio' },
   {
     test: /(tts|whisper|audio|speech)/i,
     name: 'OpenAI Audio 系列',
@@ -194,6 +337,62 @@ export function inferDocsModality(model: {
   return inferCatalogModality(model)
 }
 
+export interface BuildDocsModelFamiliesOptions {
+  vendors?: readonly PricingVendor[]
+  vendorOrder?: readonly string[]
+}
+
+const VENDOR_ORDER_ALIASES: Record<string, string[]> = {
+  bytedance: ['字节跳动'],
+  字节跳动: ['bytedance'],
+  zhipu: ['智谱'],
+  智谱: ['zhipu'],
+  moonshot: ['moonshot ai'],
+  'moonshot ai': ['moonshot'],
+  alibaba: ['阿里巴巴'],
+  阿里巴巴: ['alibaba'],
+  kuaishou: ['kling'],
+  kling: ['kuaishou'],
+  gemini: ['google'],
+}
+
+function lookupVendorNameRank(
+  rankByVendorName: Map<string, number>,
+  rawName: string | undefined
+): number | undefined {
+  const key = rawName?.trim().toLowerCase()
+  if (!key) return undefined
+  const direct = rankByVendorName.get(key)
+  if (direct !== undefined) return direct
+  const aliases = VENDOR_ORDER_ALIASES[key]
+  if (!aliases) return undefined
+  for (const alias of aliases) {
+    const aliasRank = rankByVendorName.get(alias)
+    if (aliasRank !== undefined) return aliasRank
+  }
+  return undefined
+}
+
+function resolveModelVendorRank(
+  model: PricingModel,
+  fallbackVendor: string,
+  rankByVendorId: Map<number, number>,
+  rankByVendorName: Map<string, number>
+): number {
+  if (model.vendor_id != null && model.vendor_id !== 0) {
+    const byId = rankByVendorId.get(model.vendor_id)
+    if (byId !== undefined) return byId
+  }
+  const byModelVendor = lookupVendorNameRank(
+    rankByVendorName,
+    model.vendor_name
+  )
+  if (byModelVendor !== undefined) return byModelVendor
+  const byFallback = lookupVendorNameRank(rankByVendorName, fallbackVendor)
+  if (byFallback !== undefined) return byFallback
+  return Number.POSITIVE_INFINITY
+}
+
 /**
  * Build the docs sidebar model tree from the live catalog.
  *
@@ -202,13 +401,45 @@ export function inferDocsModality(model: {
  */
 export function buildDocsModelFamilies(
   models: PricingModel[],
-  overrides?: DocsModelOverride[]
+  overrides?: DocsModelOverride[],
+  options?: BuildDocsModelFamiliesOptions
 ): DocsModelFamily[] {
   const families = new Map<string, DocsModelFamily>()
+  const familyRank = new Map<string, number>()
+  const familyOrderIndex = new Map<string, number>()
   const order: string[] = []
   const overrideMap = new Map(
     (overrides ?? []).map((item) => [item.model_id, item])
   )
+
+  const rankByVendorId = new Map<number, number>()
+  const rankByVendorName = new Map<string, number>()
+  const sortedVendors = sortCatalogVendors(
+    options?.vendors ?? [],
+    options?.vendorOrder
+  )
+  const manualOrder = options?.vendorOrder ?? []
+  const manualRankByName = new Map<string, number>()
+  for (const [index, name] of manualOrder.entries()) {
+    const lowerName = name.trim().toLowerCase()
+    if (lowerName && !manualRankByName.has(lowerName)) {
+      manualRankByName.set(lowerName, index)
+      rankByVendorName.set(lowerName, index)
+    }
+  }
+  const fallbackOffset = manualOrder.length
+  for (const [index, vendor] of sortedVendors.entries()) {
+    const lowerName = vendor.name.trim().toLowerCase()
+    const manualRank = lookupVendorNameRank(manualRankByName, lowerName)
+    const assignedRank =
+      manualRank !== undefined ? manualRank : fallbackOffset + index
+    if (!rankByVendorId.has(vendor.id)) {
+      rankByVendorId.set(vendor.id, assignedRank)
+    }
+    if (lowerName && !rankByVendorName.has(lowerName)) {
+      rankByVendorName.set(lowerName, assignedRank)
+    }
+  }
 
   for (const model of models) {
     const override = overrideMap.get(model.model_name)
@@ -223,10 +454,23 @@ export function buildDocsModelFamilies(
     const vendor = rule?.vendor ?? model.vendor_name ?? 'MagiRouter'
     const cap = override?.cap ?? rule?.cap ?? inferDocsModality(model)
     const key = `${cap}:${name}`
+    const vendorRank = resolveModelVendorRank(
+      model,
+      vendor,
+      rankByVendorId,
+      rankByVendorName
+    )
 
     if (!families.has(key)) {
       families.set(key, { name, cap, vendor, models: [] })
+      familyRank.set(key, vendorRank)
+      familyOrderIndex.set(key, order.length)
       order.push(key)
+    } else {
+      const prevRank = familyRank.get(key) ?? Number.POSITIVE_INFINITY
+      if (vendorRank < prevRank) {
+        familyRank.set(key, vendorRank)
+      }
     }
     families.get(key)?.models.push(model.model_name)
   }
@@ -238,13 +482,37 @@ export function buildDocsModelFamilies(
   }
 
   return order
-    .map((key) => families.get(key))
-    .filter((family): family is DocsModelFamily => Boolean(family))
-    .sort(
-      (left, right) =>
+    .sort((leftKey, rightKey) => {
+      const left = families.get(leftKey)
+      const right = families.get(rightKey)
+      if (!left || !right) return 0
+      const capDiff =
         DOCS_MODALITY_ORDER.indexOf(left.cap) -
         DOCS_MODALITY_ORDER.indexOf(right.cap)
-    )
+      if (capDiff !== 0) return capDiff
+
+      const leftRank = familyRank.get(leftKey) ?? Number.POSITIVE_INFINITY
+      const rightRank = familyRank.get(rightKey) ?? Number.POSITIVE_INFINITY
+      if (leftRank !== rightRank) return leftRank - rightRank
+
+      if (
+        leftRank === Number.POSITIVE_INFINITY &&
+        left.vendor !== right.vendor
+      ) {
+        const vendorDiff = left.vendor.localeCompare(right.vendor, 'en', {
+          sensitivity: 'base',
+          numeric: true,
+        })
+        if (vendorDiff !== 0) return vendorDiff
+      }
+
+      return (
+        (familyOrderIndex.get(leftKey) ?? 0) -
+        (familyOrderIndex.get(rightKey) ?? 0)
+      )
+    })
+    .map((key) => families.get(key))
+    .filter((family): family is DocsModelFamily => Boolean(family))
 }
 
 export interface BuildStaticDocsOptions {
@@ -257,7 +525,10 @@ export function buildStaticDocs(
   baseUrl: string,
   options?: BuildStaticDocsOptions
 ): DocsArticle[] {
-  const root = baseUrl.replace(/\/+$/, '')
+  const root = baseUrl
+    .replace(/\/+$/, '')
+    .replace(/\/v1$/i, '')
+    .replace(/\/v1$/i, '')
   const v1 = `${root}/v1`
   const models = options?.exampleModels ?? resolveDocsExampleModels([])
   const apiEntries: DocsEntryEndpoint[] =
@@ -265,13 +536,13 @@ export function buildStaticDocs(
       ? options.apiEntries
       : [
           {
-            label: '主站入口',
-            url: v1,
-            scene: '默认主力入口，全协议兼容',
+            label: '主站默认域名',
+            url: root,
+            scene: '默认通用入口，支持全部模型与主流协议',
+            isDefault: true,
           },
         ]
-  const primaryEntryUrl = apiEntries[0]?.url ?? v1
-  const secondaryEntry = apiEntries[1]
+  const primaryEntryUrl = apiEntries[0]?.url ?? root
   const vars = { baseUrl: root, v1Url: v1, model: models.openai }
 
   const defaults: DocsArticle[] = [
@@ -279,132 +550,713 @@ export function buildStaticDocs(
       id: 'quickstart',
       group: '快速开始',
       title: '快速开始',
-      summary:
-        '了解官方接入地址、鉴权请求头与四大原生协议，5 分钟完成首条生产级 API 调用。',
-      urlLabel: 'Base URL',
+      summary: '三步接入：准备余额、创建密钥，把域名和密钥填入软件即可调用。',
+      urlLabel: '默认域名',
       urlValue: primaryEntryUrl,
-      endpoints: [
-        { method: 'POST', path: '/v1/responses' },
-        { method: 'POST', path: '/v1/chat/completions' },
-        { method: 'POST', path: '/v1/messages' },
-        { method: 'POST', path: '/v1beta/models/{model}:generateContent' },
+      endpoints: [],
+      steps: [
+        {
+          step: '01',
+          title: '准备余额',
+          description: '按量扣费，失败不扣费。',
+          actionLabel: '前往钱包 →',
+          actionTo: '/wallet',
+        },
+        {
+          step: '02',
+          title: '创建密钥',
+          description: '生成 sk- 开头的 API Key。',
+          actionLabel: '创建密钥 →',
+          actionTo: '/keys',
+        },
+        {
+          step: '03',
+          title: '填入软件',
+          description: '复制下方域名和密钥，在软件中拉取模型即可。',
+          actionLabel: '查看接入指南 →',
+          actionDocId: 'client-cc-switch',
+        },
       ],
+      widget: 'quickstart-domains',
       sections: [
         {
-          id: 'qs-endpoint',
-          title: '1. 官方入口域名与鉴权头',
+          id: 'protocol-suffixes',
+          title: '按模型选择协议',
           paragraphs: [
-            apiEntries.length > 1
-              ? '以下入口共用同一套账户、密钥、余额与计费体系。在任意 SDK、CLI 或 Agent 工具中将 Base URL 替换为任一入口并填入控制台签发的 sk-... 密钥即可直接调用。'
-              : '在任意 SDK、CLI 或 Agent 工具中将 Base URL 指向下方官方入口，并填入控制台签发的 sk-... 密钥即可直接调用。',
+            '配置软件时先看要调用的模型，再对照下表选择对应协议；Base URL 统一填上方根域名即可，客户端会自动拼接括号里的路径：',
           ],
           table: {
-            headers: ['入口 / 鉴权方式', '地址或请求头格式', '适用场景'],
+            headers: ['协议（自动拼接路径）', '厂家', '常见模型'],
             rows: [
-              ...apiEntries.map((entry) => [
-                entry.label,
-                entry.url,
-                entry.scene,
-              ]),
               [
-                '鉴权请求头',
-                'Authorization: Bearer sk-... / x-api-key / x-goog-api-key',
-                'OpenAI、Anthropic 与 Gemini 原生客户端均免改代码支持',
+                'Responses 协议（/v1/responses）',
+                'OpenAI（首选）',
+                'GPT-6 / GPT-5 系列、Codex、o 系列、Grok 系列',
+              ],
+              [
+                'Chat 协议（/v1/chat/completions）',
+                '普适兼容',
+                'DeepSeek、GLM、Qwen、Kimi、MiniMax 及通用对话模型',
+              ],
+              [
+                'Messages 协议（/v1/messages）',
+                'Anthropic',
+                'Claude Opus / Sonnet / Haiku / Fable 全系列',
+              ],
+              [
+                'Gemini 原生协议（/v1beta/models/...）',
+                'Google',
+                'Gemini 4 / 2.5 系列、Nano Banana 图像、Gemini TTS',
+              ],
+              [
+                '图像 / 视频 / 语音接口（/v1/images/generations、/v1/videos、/v1/audio/speech）',
+                'OpenAI / 普适',
+                'GPT Image、FLUX、Midjourney、Seedream、Sora、Seedance、Kling、MOSS TTS 等',
               ],
             ],
           },
         },
         {
-          id: 'qs-protocol',
-          title: '2. 按任务选择协议端点',
+          id: 'auth',
+          title: '模型名称与连通测试',
           paragraphs: [
-            '新项目推荐优先使用 OpenAI Responses (/v1/responses) 或 Chat Completions (/v1/chat/completions)；Claude Code 与 Anthropic SDK 直接指向 /v1/messages；Gemini 多模态工作流可直连 /v1beta 原生路径。',
-          ],
-        },
-        {
-          id: 'qs-errors',
-          title: '3. 高可用重试与失败免扣',
-          paragraphs: [
-            '当上游返回 429 限流或 502/503 抖动时，网关会自动在同路由分组内故障转移到健康渠道。最终未能成功返回的请求不会扣减账户余额。',
+            '调用 OpenAI（GPT / o 系列）时优先选 Responses 协议，不要优先选旧版 Chat；Claude 和 Gemini 客户端会自动补全 /v1 或 /v1beta，直接填根域名即可（多写 /v1 会拼成 /v1/v1/... 导致 404）。',
+            `填入 Base URL 与 API Key 后，优先在软件中点「拉取模型」测试连通（免费）；手动填写时使用实际模型 ID（如 ${models.openai}、${models.anthropic}）。`,
+            '遇到 404、401、超时或生图/视频任务报错，请查看左侧「常见错误排查」。',
           ],
         },
       ],
-      snippets: {
-        curl: `curl ${primaryEntryUrl}/chat/completions \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${models.openai}",\n    "messages": [{"role": "user", "content": "用一句话介绍 MagiRouter"}]\n  }'`,
-        python: `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url="${primaryEntryUrl}",\n    api_key=os.environ["MAGIROUTER_API_KEY"],\n)\n\nres = client.chat.completions.create(\n    model="${models.openai}",\n    messages=[{"role": "user", "content": "用一句话介绍 MagiRouter"}],\n)\nprint(res.choices[0].message.content)`,
-        node: `import OpenAI from 'openai'\n\nconst client = new OpenAI({\n  baseURL: '${primaryEntryUrl}',\n  apiKey: process.env.MAGIROUTER_API_KEY,\n})\n\nconst res = await client.chat.completions.create({\n  model: '${models.openai}',\n  messages: [{ role: 'user', content: '用一句话介绍 MagiRouter' }],\n})\nconsole.log(res.choices[0].message.content)`,
-        json: `{\n  "model": "${models.openai}",\n  "messages": [\n    { "role": "user", "content": "用一句话介绍 MagiRouter" }\n  ],\n  "stream": false\n}`,
-      },
-      responseTitle: 'Response · 200 OK',
-      responseJson: `{\n  "id": "chatcmpl-mr01",\n  "object": "chat.completion",\n  "model": "${models.openai}",\n  "choices": [\n    {\n      "index": 0,\n      "message": {\n        "role": "assistant",\n        "content": "MagiRouter 是统一多协议 AI 模型网关，一个密钥即可按需调度全球主流模型。"\n      },\n      "finish_reason": "stop"\n    }\n  ],\n  "usage": { "prompt_tokens": 18, "completion_tokens": 26, "total_tokens": 44 }\n}`,
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
     },
     {
       id: 'overview',
       group: '快速开始',
-      title: '基础概览',
+      title: '模型总览',
       summary:
-        '一页读懂 MagiRouter 的四大模态能力、同步/异步调用范式、路由分组与 1:1 透明计费体系。',
-      urlLabel: 'API Root',
-      urlValue: root,
-      endpoints: [
-        { method: 'GET', path: '/v1/models' },
-        { method: 'POST', path: '/v1/chat/completions' },
-        { method: 'POST', path: '/v1/images/generations' },
-        { method: 'POST', path: '/v1/videos' },
-      ],
+        '实时同步当前站内所有在线可调用的模型，按文本、图像、视频、音频筛选，点击模型查看参数与调用示例。',
+      urlLabel: '接口根域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      widget: 'models-overview',
       sections: [
         {
           id: 'mt-matrix',
-          title: '1. 四大核心能力与计费模式',
+          title: '四大能力分类与计费说明',
           paragraphs: [
-            '平台原生聚合文本推理、图像生成、视频生成与语音音频四大模态，所有费用按真实用量与路由分组倍率透明结算，可在模型广场实时查询每个模型的最新单价。',
+            '同一把密钥可在模型广场查询每项模型的实时单价，费用按实际用量结算，失败不扣费。',
           ],
           table: {
-            headers: ['模态分类', '典型端点', '主流计费方式', '返回形式'],
+            headers: ['能力分类', '常见用途', '常见计费方式', '返回形式'],
             rows: [
               [
                 '文本推理',
-                '/v1/responses · /v1/chat/completions · /v1/messages',
-                '按百万输入/输出 Token',
-                '同步 JSON / SSE 流式',
+                '对话问答、写作翻译、代码辅助、视觉理解',
+                '按百万输入 / 输出 Token',
+                '实时逐字流式或完整回复',
               ],
               [
                 '图像生成',
-                '/v1/images/generations · /v1/images/edits',
+                '文生图、多图参考编辑、海报设计',
                 '按张或分辨率分档',
-                '同步直出 / SSE 流式保活 / 异步轮询（默认无损 PNG）',
+                '直接出图 / 流式保活 / 异步查询',
               ],
               [
                 '视频生成',
-                '/v1/videos · 任务端点',
+                '文生视频、图生视频、超分与字幕擦除',
                 '按次或按秒计费',
-                '异步任务提交 + 状态轮询',
+                '提交任务后轮询并拉取成片',
               ],
               [
                 '语音音频',
-                '/v1/audio/speech · /v1/audio/transcriptions',
-                '按字符 / 分钟计费',
-                '音频流或转写文本',
+                '语音合成、配音、语音转文字、音乐生成',
+                '按字符 / 分钟 / 次计费',
+                '音频文件或转写文字',
               ],
             ],
           },
         },
         {
           id: 'mt-diff',
-          title: '2. 同步流式与异步任务差异',
+          title: '同步返回与异步任务的区别',
           paragraphs: [
-            '文本与语音合成适合开启 stream: true 获得最低首字延迟（TTFT）；视频及批量离线任务建议采用异步任务提交并通过任务日志或轮询端点获取最终产物 URL。',
+            '文本对话和较快的出图请求发出去后直接等待返回；视频生成与高分辨率任务耗时较长，网关会先返回任务编号，后台完成后再按编号拉取结果，避免连接中断白等。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'error-codes',
+      group: '快速开始',
+      title: '常见错误排查',
+      summary:
+        '覆盖对话、生图、视频、音频及中转网络常见报错：按状态码与场景快速定位原因与解决办法。',
+      urlLabel: '',
+      urlValue: '',
+      endpoints: [{ method: 'GET', path: '/v1/models' }],
+      sections: [
+        {
+          id: 'ec-http',
+          title: '1. 认证、权限与请求参数状态码',
+          paragraphs: [
+            '先看报错里的三位数字 HTTP 状态码和 error.code，大多数配置问题都能在下面直接定位：',
+          ],
+          table: {
+            headers: ['状态码 / 错误码', '常见原因', '处理方式'],
+            rows: [
+              [
+                '400 invalid_request',
+                '请求体 JSON 格式错误、缺少必填字段、参数类型不对（如字符串传成数字）或当前模型不支持该参数',
+                '核对对应模型的参数表；检查是否将 Claude/Gemini 原生参数误发到了 Chat 协议',
+              ],
+              [
+                '401 invalid_api_key',
+                'API 密钥无效、已禁用、复制漏字、包含前后空格，或未传 Authorization / x-api-key 请求头',
+                '重新完整复制 sk- 密钥，在控制台「API 密钥」确认状态为启用且未过期',
+              ],
+              [
+                '403 access_denied',
+                '当前密钥无权访问该模型、未绑定对应分组，或请求来源 IP 不在白名单内',
+                '在「API 密钥」页检查分组、模型白名单和 IP 白名单设置',
+              ],
+              [
+                '404 model_not_found / 路径不存在',
+                '模型 ID 拼写错误、该分组未上线此模型；或 Claude / Gemini 客户端域名末尾多写了 /v1 拼成 /v1/v1/...',
+                '从「模型总览」复制准确模型 ID；确认 Base URL 只填根域名，且请求的是文档已开放路径（如 /v1/batches 暂未开放）',
+              ],
+              [
+                '413 Payload Too Large',
+                '请求体体积过大（常见于内联多张高清 Base64 图片或超大文件）',
+                '压缩图片或改为传公网 HTTPS 图片链接，避免直接塞入超大 Base64',
+              ],
+              [
+                '429 rate_limit_exceeded / insufficient_user_quota',
+                '触发每分钟/并发限流，或账户/令牌额度不足',
+                '降低并发并做指数退避重试；同时前往「钱包」与「API 密钥」核对剩余额度与上限',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'ec-relay',
+          title: '2. 中转网关、网络与对话流式常见报错',
+          paragraphs: [
+            '使用中转站时，以下错误多与网络线路、协议选错或长文本截断有关，一般不是密钥本身损坏：',
+          ],
+          table: {
+            headers: ['报错特征 / 错误码', '常见原因', '处理方式'],
+            rows: [
+              [
+                '502 / 503 get_channel_failed',
+                '上游渠道临时抖动、维护或当前分组暂无健康通道',
+                '网关会自动切换健康线路重试；若持续报错可稍后重试或在「API 密钥」切换分组，最终失败不扣费',
+              ],
+              [
+                '504 / channel:response_time_exceeded',
+                '长推理、思考模型或慢速代理导致等待上游响应超时',
+                '开启流式输出（stream: true）；检查本地代理是否稳定，或切换到延迟更低的亚太入口域名',
+              ],
+              [
+                '流式输出中断 / client_disconnected',
+                'VPN/代理节点闪断、浏览器标签页挂起、CDN 空闲超时或客户端提前取消请求',
+                '切换直连或更稳线路重试；长回复或耗时请求优先保持长连接稳定并启用自动重连',
+              ],
+              [
+                '协议不匹配报错',
+                '把 OpenAI Responses / Anthropic Messages / Gemini 原生模型强行走错端点或发了不兼容字段',
+                '回到「快速开始 → 按模型选择协议」核对：OpenAI 优先 Responses，Claude 用 Messages，Gemini 用 Gemini 原生',
+              ],
+              [
+                '上下文超限 / context_length_exceeded',
+                '对话历史、系统提示词或附件 Token 总数超出模型上下文窗口',
+                '清理早先无关对话、压缩附件内容，或切换到上下文窗口更大的模型',
+              ],
+              [
+                'sensitive_words_detected / prompt_blocked',
+                '输入提示词或输出内容触发网关/上游安全合规审核',
+                '调整提示词表述，去掉敏感、违规或可能触发误判的词汇后再试',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'ec-image',
+          title: '3. 图像生成与编辑常见报错',
+          paragraphs: [
+            '不同生图模型（GPT Image、FLUX、Midjourney、Seedream、Nano Banana）的参数体系和耗时差异较大：',
+          ],
+          table: {
+            headers: ['报错特征 / 错误码', '常见原因', '处理方式'],
+            rows: [
+              [
+                '参数报错（如不支持 size / resolution / quality）',
+                '混用了其他系列图像模型的参数（如给仅支持 resolution 的 FLUX 传了 size）',
+                '打开「模型目录」中对应模型的专属说明页，按该模型参数表传入字段',
+              ],
+              [
+                '同步生图超时 / 断开（504 / 空响应）',
+                '高清图或多张并发渲染耗时 20–60 秒以上，中间代理断开长连接',
+                '优先切到「生图专用」域名（https://api.magirouter.com），或在请求中加 "stream": true / "async": true 改为流式保活或异步轮询',
+              ],
+              [
+                '410 Gone（artifact_expired）',
+                '本地异步图像产物超过默认 72 小时保留期已被自动清理',
+                '重新发起生成，并在任务完成后及时下载转存到自有 OSS / S3 / R2',
+              ],
+              [
+                '429 media_daily_traffic_exceeded',
+                '当日媒体下载流量或临时存储空间超出账户默认配额',
+                '清理不再需要的临时文件或次日重试；长期存储请使用自有对象存储',
+              ],
+              [
+                '参考图下载失败 / 内容安全拒绝',
+                '传入的参考图 URL 需要鉴权、防盗链拦截或无法公网访问；或生成画面被上游审核拦截',
+                '确保参考图为公网可直连 HTTPS 链接（或改用有效文件）；审核拦截与失败任务会自动退还预扣额度',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'ec-video-audio',
+          title: '4. 视频生成、音频与异步任务常见报错',
+          paragraphs: [
+            '视频与部分语音模型走异步任务流转，报错通常发生在参数校验、轮询查询或成品拉取阶段：',
+          ],
+          table: {
+            headers: ['报错特征 / 状态', '常见原因', '处理方式'],
+            rows: [
+              [
+                '视频参数校验失败',
+                '外层嵌套了 request: {}、把 duration 写成了字符串 "5"，或同时双写了 duration 与 seconds',
+                '使用 POST /v1/videos 顶层扁平契约，duration 传整数秒（如 5），详见「场景与任务 → 异步任务机制」',
+              ],
+              [
+                '参考帧 / 参考视频超限',
+                '首尾帧 URL 不可公网访问、视频分辨率/时长/数量超出模型上限',
+                '核对模型专属参数上限，确保素材为可直连 HTTPS 链接且格式为标准 MP4 / PNG / JPG',
+              ],
+              [
+                '任务进入 FAILURE / Task timed out',
+                '上游渲染失败、提示词违反安全规则或超过最长执行等待时间',
+                '查看响应中的 fail_reason 或控制台「任务日志」；失败与超时任务会自动全额退还预扣额度',
+              ],
+              [
+                '/v1/videos/{id}/content 返回 400 / 410',
+                '任务尚未完成（400）或上游/本地临时成片链接已过期失效（410）',
+                '先轮询 GET /v1/videos/{id} 确认状态为 completed 再下载；过期需重新提交生成',
+              ],
+              [
+                '音频接口报错（voice_id / 端点错误）',
+                'TTS 模型未传有效 voice_id，或将异步音乐/语音模型（如 Seed Audio）误调到同步端点',
+                '在「模型目录」查看对应音频模型端点（/v1/audio/speech 或 /v1/audio/generations）及必填字段',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'ec-checklist',
+          title: '5. 快速自查 3 步与工单反馈信息',
+          paragraphs: [
+            '1. 先用最简单的 GET /v1/models（或软件内「拉取模型」，免费）验证域名和 sk- 密钥是否正常连通。',
+            '2. 打开控制台「使用日志」或「任务日志」，确认失败请求是否已经退费、具体命中的模型名称与报错码。',
+            '3. 若仍无法解决，联系支持时请一并提供报错返回中的 request id（或 task_id）、调用时间、模型 ID 与完整 HTTP 状态码，切勿在截图或群聊中暴露完整的 sk- 密钥。',
           ],
         },
       ],
       snippets: {
-        curl: `curl ${v1}/models \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY"`,
-        python: `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nmodels = client.models.list()\nprint([m.id for m in models.data[:10]])`,
-        node: `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\nconst list = await client.models.list()\nconsole.log(list.data.slice(0, 10).map((m) => m.id))`,
-        json: `{\n  "endpoint": "/v1/models",\n  "method": "GET"\n}`,
+        curl: `curl -i ${v1}/models -H "Authorization: Bearer $MAGIROUTER_API_KEY"`,
+        python: `# 捕获 429/5xx 并使用指数退避重试\n# OpenAI SDK 默认自带 max_retries=2`,
+        node: `// OpenAI Node SDK 默认自带 maxRetries: 2`,
+        json: `{\n  "error": {\n    "message": "Invalid API key provided",\n    "type": "invalid_request_error",\n    "code": "invalid_api_key"\n  }\n}`,
       },
-      responseTitle: 'Response · Model List',
-      responseJson: `{\n  "object": "list",\n  "data": [\n    { "id": "${models.openai}", "object": "model", "owned_by": "openai" },\n    { "id": "${models.anthropic}", "object": "model", "owned_by": "anthropic" },\n    { "id": "${models.gemini}", "object": "model", "owned_by": "google" }\n  ]\n}`,
+      responseTitle: 'Error Body Format',
+      responseJson: `{\n  "error": {\n    "message": "Upstream service is temporarily busy, please try again later (request id: 202612191234abcd)",\n    "type": "server_error",\n    "code": "rate_limit_exceeded"\n  }\n}`,
+    },
+    {
+      id: 'client-cc-switch',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'CC Switch',
+      summary:
+        '不想改配置文件时的首选工具：填入一次域名和密钥，即可同步到 Claude Code、Codex 与 Gemini CLI。',
+      urlLabel: '接口域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      sections: [
+        {
+          id: 'ccs-fields',
+          title: '核心填写项',
+          paragraphs: [
+            '控制台「概览」和「API 密钥」页面都提供一键导入按钮；手动添加供应商时按下面填入即可。',
+          ],
+          table: {
+            headers: ['字段', '填写值', '说明'],
+            rows: [
+              ['接口地址 / Endpoint', primaryEntryUrl, '填根域名即可'],
+              ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
+              ['Codex 模型示例', models.openai, '按当前密钥可用分组选择'],
+              [
+                'Claude Code 模型示例',
+                models.anthropic,
+                '按当前密钥可用分组选择',
+              ],
+              ['Gemini 模型示例', models.gemini, '按当前密钥可用分组选择'],
+            ],
+          },
+        },
+        {
+          id: 'ccs-steps',
+          title: '配置步骤',
+          paragraphs: [
+            '1. 安装并打开 CC Switch，或直接点击控制台的「填入 CC Switch」按钮完成自动填充。',
+            `2. 若手动添加：在顶部按目标模型选择对应客户端（OpenAI / Codex 优先用 Responses，Claude 用 Messages，Gemini 用 Gemini 原生），将接口地址填为 ${primaryEntryUrl}，填入 sk- 密钥与模型 ID。`,
+            '3. 保存并启用后，回到对应客户端发送一句「你好」，收到回复即表示连通成功。',
+          ],
+          actionLink: {
+            label: '前往「快速开始」确认按模型选择协议 →',
+            docId: 'quickstart',
+            sectionId: 'protocol-suffixes',
+          },
+        },
+        {
+          id: 'ccs-troubleshoot',
+          title: '常见排查',
+          paragraphs: [
+            '一键导入没有反应：确认本机已安装 CC Switch，且浏览器允许拉起外部应用。',
+            '启用后报 404：检查 Claude Code 或 Gemini 供应商的接口地址末尾是否多写了 /v1 或多余空格，因为这两个客户端会自动补全各自路径。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'client-magpie',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'Magpie',
+      summary:
+        'Magpie 是桌面端多协议客户端，支持为不同模型配置各自最合适的协议（Responses / Messages / Gemini / Chat）。',
+      urlLabel: '接口域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      sections: [
+        {
+          id: 'magpie-fields',
+          title: '核心填写项',
+          paragraphs: [
+            '在控制台「概览」可一键导入 Magpie；手动配置时请按目标模型选择对应协议，不要一律选旧版兼容协议：',
+          ],
+          table: {
+            headers: ['配置项', '填写值', '说明'],
+            rows: [
+              [
+                '协议类型',
+                '按目标模型选择',
+                'OpenAI 模型优先选 Responses（不要优先选 Chat）；Claude 选 Messages；Gemini 选 Gemini 原生；国产通用模型再选 Chat',
+              ],
+              ['Base URL', primaryEntryUrl, '所有协议共用同一根域名'],
+              ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
+            ],
+          },
+          actionLink: {
+            label: '前往「快速开始」确认按模型选择协议 →',
+            docId: 'quickstart',
+            sectionId: 'protocol-suffixes',
+          },
+        },
+        {
+          id: 'magpie-steps',
+          title: '配置步骤',
+          paragraphs: [
+            '1. 前往控制台「概览」，在接入卡片中点击 Magpie 一键导入（最省事）。',
+            '2. 若手动添加：打开 Magpie →「设置 → 模型供应商 → 添加供应商」，按你要用的模型选择对应协议（GPT 系列优先选 OpenAI Responses，Claude 选 Anthropic Messages，Gemini 选 Gemini 原生，其他通用模型再选 OpenAI Chat）。',
+            `3. 将 Base URL 填为 ${primaryEntryUrl}，将 API Key 填为你的 sk- 密钥。`,
+            '4. 保存后刷新模型列表，按需选择模型开始使用。',
+          ],
+        },
+        {
+          id: 'magpie-troubleshoot',
+          title: '常见排查',
+          paragraphs: [
+            '刷新不出模型：确认密钥处于启用状态、未受 IP 白名单限制，且绑定的分组下有可用模型。',
+            '偶发网络超时：回到「快速开始」测速，换成延迟更低的备用域名再试。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'client-codex',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'Codex',
+      summary:
+        'Codex 使用 OpenAI Responses 协议，可通过 CC Switch 一键写入，或手动编辑 ~/.codex/config.toml 接入。',
+      urlLabel: '接口域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      sections: [
+        {
+          id: 'codex-fields',
+          title: '核心填写项',
+          paragraphs: [
+            '服务端同时兼容根域名 /responses 与标准 /v1/responses，直接填写根域名即可。',
+          ],
+          table: {
+            headers: ['配置项', '填写值', '说明'],
+            rows: [
+              ['base_url', primaryEntryUrl, 'OpenAI Responses 协议入口'],
+              ['env_key', 'OPENAI_API_KEY', '环境变量名，存放 sk- 密钥'],
+              [
+                'wire_api',
+                'responses',
+                'OpenAI 优先协议，请勿切回旧版 Chat Completions',
+              ],
+              ['model', models.openai, '可替换为密钥分组内的其他模型'],
+            ],
+          },
+        },
+        {
+          id: 'codex-config',
+          title: '手动配置文件示例',
+          paragraphs: [
+            '推荐先用 CC Switch 一键导入；需要手动配置时，按操作系统复制以下内容到 ~/.codex/config.toml 并设置环境变量。',
+          ],
+          codeBlocks: [
+            {
+              title: 'macOS / Linux · ~/.codex/config.toml',
+              language: 'toml',
+              code: `# 1. 设置环境变量\nexport OPENAI_API_KEY="sk-你的密钥"\n\n# 2. 写入 ~/.codex/config.toml\nmodel_provider = "magirouter"\nmodel = "${models.openai}"\n\n[model_providers.magirouter]\nname = "MagiRouter"\nbase_url = "${primaryEntryUrl}"\nenv_key = "OPENAI_API_KEY"\nwire_api = "responses"`,
+            },
+            {
+              title: 'Windows (PowerShell) · ~/.codex/config.toml',
+              language: 'powershell',
+              code: `# 1. 临时设置环境变量（或写入系统环境变量）\n$env:OPENAI_API_KEY="sk-你的密钥"\n\n# 2. 写入 $HOME\\.codex\\config.toml\n# model_provider = "magirouter"\n# model = "${models.openai}"\n# [model_providers.magirouter]\n# name = "MagiRouter"\n# base_url = "${primaryEntryUrl}"\n# env_key = "OPENAI_API_KEY"\n# wire_api = "responses"`,
+            },
+          ],
+        },
+        {
+          id: 'codex-troubleshoot',
+          title: '常见排查',
+          paragraphs: [
+            '提示未找到 API Key：确认当前终端已执行 export（Windows 为 $env:OPENAI_API_KEY），或写入系统环境变量后新开终端窗口。',
+            `提示模型不可用：在控制台「API 密钥」确认密钥所属分组包含 ${models.openai}。`,
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'client-claude-code',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'Claude Code',
+      summary:
+        'Claude Code 使用 Anthropic Messages 原生协议，设置 ANTHROPIC_BASE_URL 与 ANTHROPIC_AUTH_TOKEN 即可接入。',
+      urlLabel: '接口域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      sections: [
+        {
+          id: 'cc-why-root',
+          title: '为什么填写根域名',
+          paragraphs: [
+            `Claude Code 发出请求时会自动在 ANTHROPIC_BASE_URL 后面拼接 /v1/messages。因此将 ANTHROPIC_BASE_URL 设为 ${primaryEntryUrl} 后，实际请求地址才是正确的 ${primaryEntryUrl}/v1/messages；如果多写了 /v1，请求路径会变成 ${primaryEntryUrl}/v1/v1/messages 并返回 404。`,
+          ],
+          table: {
+            headers: ['环境变量', '填写值', '说明'],
+            rows: [
+              [
+                'ANTHROPIC_BASE_URL',
+                primaryEntryUrl,
+                '客户端会自动拼接 /v1/messages',
+              ],
+              [
+                'ANTHROPIC_AUTH_TOKEN',
+                'sk-你的密钥',
+                '在控制台「API 密钥」页面创建',
+              ],
+              ['推荐模型', models.anthropic, '支持 Prompt Caching 命中计费'],
+            ],
+          },
+        },
+        {
+          id: 'cc-env',
+          title: '环境变量启动命令',
+          paragraphs: [
+            '新手也可通过 CC Switch 选择 Claude Code 一键写入；在终端直接启动时复制对应系统的命令即可。',
+          ],
+          codeBlocks: [
+            {
+              title: 'macOS / Linux',
+              language: 'bash',
+              code: `export ANTHROPIC_BASE_URL="${primaryEntryUrl}"\nexport ANTHROPIC_AUTH_TOKEN="sk-你的密钥"\nclaude`,
+            },
+            {
+              title: 'Windows (PowerShell)',
+              language: 'powershell',
+              code: `$env:ANTHROPIC_BASE_URL="${primaryEntryUrl}"\n$env:ANTHROPIC_AUTH_TOKEN="sk-你的密钥"\nclaude`,
+            },
+          ],
+        },
+        {
+          id: 'cc-troubleshoot',
+          title: '常见排查',
+          paragraphs: [
+            '报错 404 Not Found：检查 ANTHROPIC_BASE_URL 末尾是否多加了 /v1，只保留根域名重试。',
+            '报错 401：确认设置的是 ANTHROPIC_AUTH_TOKEN 而非官方旧登录态，且密钥处于启用状态。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'client-workbuddy',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'WorkBuddy',
+      summary:
+        '在 WorkBuddy 设置中添加自定义供应商，填入根域名和 sk- 密钥即可直接使用，无需命令行操作。',
+      urlLabel: '接口域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      sections: [
+        {
+          id: 'wb-fields',
+          title: '核心填写项',
+          paragraphs: [
+            '配置前先根据你要使用的模型选择协议：OpenAI 优先选 Responses（不要优先选 Chat），Claude 选 Messages，Gemini 选 Gemini 原生，国产通用对话模型再选 Chat。',
+          ],
+          table: {
+            headers: ['字段', '填写值', '说明'],
+            rows: [
+              ['供应商名称', 'MagiRouter', '方便识别即可'],
+              [
+                '协议类型',
+                '按目标模型选择',
+                'OpenAI 优先 Responses，不要一律选 Chat',
+              ],
+              ['Base URL / 接口地址', primaryEntryUrl, '统一填根域名即可'],
+              ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
+              ['模型 ID', models.openai, '也可点击获取模型列表后勾选'],
+            ],
+          },
+          actionLink: {
+            label: '前往「快速开始」确认按模型选择协议 →',
+            docId: 'quickstart',
+            sectionId: 'protocol-suffixes',
+          },
+        },
+        {
+          id: 'wb-steps',
+          title: '配置步骤',
+          paragraphs: [
+            '1. 打开 WorkBuddy 的「设置」，找到「模型 / 自定义供应商（API Provider）」。',
+            '2. 点击添加自定义供应商，名称填 MagiRouter。',
+            `3. 填入 Base URL（${primaryEntryUrl}）和 sk- 密钥，保存后点「获取模型列表」或手动填入模型 ID。`,
+            '4. 切换到该模型发送测试消息验证连通。',
+          ],
+        },
+        {
+          id: 'wb-troubleshoot',
+          title: '常见排查',
+          paragraphs: [
+            '测试连接报 404：检查接口地址末尾是否有额外斜杠、空格，若使用 Anthropic 模式则需保持为根域名。',
+            '仅在选用 OpenAI 兼容模式且旧版本软件强制校验地址格式时，再单独在该软件里补上 /v1。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'clients',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: '其他桌面软件',
+      summary:
+        'Cherry Studio、Cursor、ChatBox、Dify、豆包工作、ZCode、Qoder 等软件支持添加自定义供应商，按你要用的模型选择对应协议后填入根域名与密钥即可。',
+      urlLabel: '接口域名',
+      urlValue: primaryEntryUrl,
+      endpoints: [],
+      sections: [
+        {
+          id: 'other-fields',
+          title: '通用填写项',
+          paragraphs: [
+            '添加自定义供应商时先按模型选好协议：调用 OpenAI（GPT / o 系列）且软件支持时优先选 Responses（不要优先选旧版 Chat）；Claude 选 Messages；Gemini 选 Gemini 原生；仅在调用 DeepSeek / GLM / Qwen / Kimi 等通用模型或软件不支持原生协议时再选 OpenAI Chat。',
+          ],
+          table: {
+            headers: ['设置项', '填写值', '说明'],
+            rows: [
+              [
+                '协议类型',
+                '按目标模型选择',
+                'OpenAI 优先 Responses；仅通用模型或无原生选项时选 Chat',
+              ],
+              ['API Host / Base URL', primaryEntryUrl, '统一填根域名即可'],
+              ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
+              [
+                '模型 ID',
+                models.openai,
+                '优先点击「拉取模型」，或从模型总览复制',
+              ],
+            ],
+          },
+          actionLink: {
+            label: '前往「快速开始」确认按模型选择协议 →',
+            docId: 'quickstart',
+            sectionId: 'protocol-suffixes',
+          },
+        },
+        {
+          id: 'other-steps',
+          title: '通用步骤与补充说明',
+          paragraphs: [
+            '1. 打开「设置 → 模型服务 / 供应商」，添加自定义供应商并按模型选择对应协议。',
+            `2. 粘贴接口地址 ${primaryEntryUrl} 与 sk- 密钥，点击「拉取模型 / 刷新列表」。`,
+            '3. 勾选需要使用的模型并保存。个别较老的 OpenAI 兼容工具若在拉取时提示路径格式无效，仅在该工具的地址末尾手动补上 /v1 即可；使用 Anthropic 或 Gemini 协议时保持根域名，客户端会自动追加对应后缀。',
+          ],
+        },
+        {
+          id: 'other-apps-table',
+          title: '常见软件补充备注',
+          paragraphs: ['如遇到个别软件的特定提示，可按下方要点核对。'],
+          table: {
+            headers: ['软件', '注意事项'],
+            rows: [
+              [
+                'Cherry Studio / ChatBox',
+                '只填根域名即可，不要手动追加 /chat/completions；调用 GPT 系列若支持 Responses 建议优先开启。',
+              ],
+              [
+                'Cursor',
+                '自定义模型 ID 需与「模型总览」完全一致，区分大小写。',
+              ],
+              [
+                'Dify / 豆包工作 / ZCode / Qoder',
+                '按目标模型选择对应协议后粘贴域名和密钥，优先拉取模型验证连通。',
+              ],
+            ],
+          },
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
     },
     {
       id: 'proto-responses',
@@ -413,19 +1265,23 @@ export function buildStaticDocs(
       summary:
         '新一代统一推理与工具调用接口，原生支持深度思考、结构化输出与多轮状态续接。',
       urlLabel: 'Endpoint',
-      urlValue: `${v1}/responses`,
-      endpoints: [{ method: 'POST', path: '/v1/responses' }],
+      urlValue: `${root}/v1/responses`,
+      sidebarMethod: 'POST',
+      endpoints: [
+        { method: 'POST', path: '/v1/responses' },
+        { method: 'POST', path: '/responses' },
+      ],
       sections: [
         {
           id: 'pr-fields',
           title: '1. 核心请求字段',
           paragraphs: [
-            'OpenAI 官方 SDK（v4.80+ / Python v1.66+）已内置 client.responses.create()，将 base_url 指向 MagiRouter 即可无缝切换。',
+            `OpenAI 官方 SDK（Node v4.80+ / Python v1.66+）内置 client.responses.create()，base_url 填 ${primaryEntryUrl} 或 ${v1} 均可正常路由。`,
           ],
           table: {
             headers: ['字段', '类型', '说明'],
             rows: [
-              ['model', 'string', `目标模型名称，例如 ${models.openai}`],
+              ['model', 'string', `目标模型 ID，例如 ${models.openai}`],
               ['input', 'string | array', '用户输入文本或多模态消息数组'],
               [
                 'reasoning',
@@ -439,8 +1295,8 @@ export function buildStaticDocs(
       ],
       snippets: {
         curl: `curl ${v1}/responses \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${models.openai}",\n    "input": "设计一个高可用 API 网关的重试策略",\n    "reasoning": { "effort": "medium" }\n  }'`,
-        python: `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nresp = client.responses.create(\n    model="${models.openai}",\n    input="设计一个高可用 API 网关的重试策略",\n    reasoning={"effort": "medium"},\n)\nprint(resp.output_text)`,
-        node: `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\nconst resp = await client.responses.create({\n  model: '${models.openai}',\n  input: '设计一个高可用 API 网关的重试策略',\n  reasoning: { effort: 'medium' },\n})\nconsole.log(resp.output_text)`,
+        python: `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${primaryEntryUrl}", api_key=os.environ["MAGIROUTER_API_KEY"])\nresp = client.responses.create(\n    model="${models.openai}",\n    input="设计一个高可用 API 网关的重试策略",\n    reasoning={"effort": "medium"},\n)\nprint(resp.output_text)`,
+        node: `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${primaryEntryUrl}', apiKey: process.env.MAGIROUTER_API_KEY })\nconst resp = await client.responses.create({\n  model: '${models.openai}',\n  input: '设计一个高可用 API 网关的重试策略',\n  reasoning: { effort: 'medium' },\n})\nconsole.log(resp.output_text)`,
         json: `{\n  "model": "${models.openai}",\n  "input": "设计一个高可用 API 网关的重试策略",\n  "reasoning": { "effort": "medium" }\n}`,
       },
       responseTitle: 'Response · /v1/responses',
@@ -451,23 +1307,27 @@ export function buildStaticDocs(
       group: '接口协议',
       title: 'OpenAI Chat Completions',
       summary:
-        '生态最广泛的通用对话协议，一个端点即可调用 OpenAI、Claude、Gemini、DeepSeek 等全部文本与视觉模型。',
+        '生态最广泛的通用对话协议，一个端点即可调用 OpenAI、Claude、Gemini、DeepSeek 等文本与视觉模型。',
       urlLabel: 'Endpoint',
-      urlValue: `${v1}/chat/completions`,
-      endpoints: [{ method: 'POST', path: '/v1/chat/completions' }],
+      urlValue: `${root}/v1/chat/completions`,
+      sidebarMethod: 'POST',
+      endpoints: [
+        { method: 'POST', path: '/v1/chat/completions' },
+        { method: 'POST', path: '/chat/completions' },
+      ],
       sections: [
         {
           id: 'pc-compat',
           title: '1. 跨模型统一调用',
           paragraphs: [
-            '所有支持对话的厂商模型均可通过 /v1/chat/completions 调用，无需修改业务代码，仅需替换 model 字段即可横向切换模型或做 A/B 评测。',
+            `所有支持对话的模型均可通过 /v1/chat/completions（或 /chat/completions）调用。SDK 的 base_url 填 ${primaryEntryUrl} 或 ${v1} 均兼容，只需替换 model 字段即可切换模型。`,
           ],
         },
       ],
       snippets: {
         curl: `curl ${v1}/chat/completions \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${models.anthropic}",\n    "stream": true,\n    "messages": [\n      {"role": "system", "content": "你是资深架构师"},\n      {"role": "user", "content": "给出 3 条数据库分表建议"}\n    ]\n  }'`,
-        python: `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nstream = client.chat.completions.create(\n    model="${models.anthropic}",\n    stream=True,\n    messages=[{"role": "user", "content": "给出 3 条数据库分表建议"}],\n)\nfor chunk in stream:\n    print(chunk.choices[0].delta.content or "", end="")`,
-        node: `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\nconst res = await client.chat.completions.create({\n  model: '${models.anthropic}',\n  messages: [{ role: 'user', content: '给出 3 条数据库分表建议' }],\n})\nconsole.log(res.choices[0].message.content)`,
+        python: `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${primaryEntryUrl}", api_key=os.environ["MAGIROUTER_API_KEY"])\nstream = client.chat.completions.create(\n    model="${models.anthropic}",\n    stream=True,\n    messages=[{"role": "user", "content": "给出 3 条数据库分表建议"}],\n)\nfor chunk in stream:\n    print(chunk.choices[0].delta.content or "", end="")`,
+        node: `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${primaryEntryUrl}', apiKey: process.env.MAGIROUTER_API_KEY })\nconst res = await client.chat.completions.create({\n  model: '${models.anthropic}',\n  messages: [{ role: 'user', content: '给出 3 条数据库分表建议' }],\n})\nconsole.log(res.choices[0].message.content)`,
         json: `{\n  "model": "${models.anthropic}",\n  "stream": true,\n  "messages": [{ "role": "user", "content": "给出 3 条数据库分表建议" }]\n}`,
       },
       responseTitle: 'Response · /v1/chat/completions',
@@ -479,22 +1339,24 @@ export function buildStaticDocs(
       title: 'Anthropic Messages API',
       summary:
         '原生兼容 Anthropic SDK 与 Claude Code，完整透传 Prompt Caching、Extended Thinking 与工具调用。',
-      urlLabel: 'Endpoint',
-      urlValue: `${v1}/messages`,
+      urlLabel: 'Base URL',
+      urlValue: primaryEntryUrl,
+      sidebarMethod: 'POST',
       endpoints: [{ method: 'POST', path: '/v1/messages' }],
       sections: [
         {
           id: 'pa-cache',
-          title: '1. 原生请求头与缓存控制',
+          title: '1. 路径拼接与原生请求头',
           paragraphs: [
-            '支持标准 x-api-key 与 anthropic-version 请求头。设置 ANTHROPIC_BASE_URL 为本站根地址（不带 /v1 后缀）后，Claude Code 与 Anthropic 官方 SDK 均可原生使用 Prompt Cache 命中计费优惠。',
+            `Anthropic SDK 与 Claude Code 会自动在 Base URL 后拼接 /v1/messages，因此直接填根域名 ${primaryEntryUrl} 即可（若末尾多写 /v1 会拼成 /v1/v1/messages 返回 404）。`,
+            '支持标准 x-api-key 与 anthropic-version 请求头，并原生支持 Prompt Cache 命中计费优惠。',
           ],
         },
       ],
       snippets: {
-        curl: `curl ${v1}/messages \\\n  -H "x-api-key: $MAGIROUTER_API_KEY" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${models.anthropic}",\n    "max_tokens": 1024,\n    "messages": [{"role": "user", "content": "解释一下 Prompt Caching 的收益"}]\n  }'`,
-        python: `import os\nimport anthropic\n\nclient = anthropic.Anthropic(\n    base_url="${root}",\n    api_key=os.environ["MAGIROUTER_API_KEY"],\n)\nmsg = client.messages.create(\n    model="${models.anthropic}",\n    max_tokens=1024,\n    messages=[{"role": "user", "content": "解释一下 Prompt Caching 的收益"}],\n)\nprint(msg.content[0].text)`,
-        node: `import Anthropic from '@anthropic-ai/sdk'\n\nconst client = new Anthropic({\n  baseURL: '${root}',\n  apiKey: process.env.MAGIROUTER_API_KEY,\n})\nconst msg = await client.messages.create({\n  model: '${models.anthropic}',\n  max_tokens: 1024,\n  messages: [{ role: 'user', content: '解释一下 Prompt Caching 的收益' }],\n})\nconsole.log(msg.content)`,
+        curl: `curl ${primaryEntryUrl}/v1/messages \\\n  -H "x-api-key: $MAGIROUTER_API_KEY" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${models.anthropic}",\n    "max_tokens": 1024,\n    "messages": [{"role": "user", "content": "解释一下 Prompt Caching 的收益"}]\n  }'`,
+        python: `import os\nimport anthropic\n\nclient = anthropic.Anthropic(\n    base_url="${primaryEntryUrl}",\n    api_key=os.environ["MAGIROUTER_API_KEY"],\n)\nmsg = client.messages.create(\n    model="${models.anthropic}",\n    max_tokens=1024,\n    messages=[{"role": "user", "content": "解释一下 Prompt Caching 的收益"}],\n)\nprint(msg.content[0].text)`,
+        node: `import Anthropic from '@anthropic-ai/sdk'\n\nconst client = new Anthropic({\n  baseURL: '${primaryEntryUrl}',\n  apiKey: process.env.MAGIROUTER_API_KEY,\n})\nconst msg = await client.messages.create({\n  model: '${models.anthropic}',\n  max_tokens: 1024,\n  messages: [{ role: 'user', content: '解释一下 Prompt Caching 的收益' }],\n})\nconsole.log(msg.content)`,
         json: `{\n  "model": "${models.anthropic}",\n  "max_tokens": 1024,\n  "messages": [{ "role": "user", "content": "解释一下 Prompt Caching 的收益" }]\n}`,
       },
       responseTitle: 'Response · /v1/messages',
@@ -506,8 +1368,9 @@ export function buildStaticDocs(
       title: 'Gemini 原生 API',
       summary:
         '兼容 Google GenAI SDK 与 /v1beta 原生路径，支持多模态图片/音频/视频理解、联网搜索与思考预算配置。',
-      urlLabel: 'Endpoint',
-      urlValue: `${root}/v1beta/models/${models.gemini}:generateContent`,
+      urlLabel: 'Base URL',
+      urlValue: primaryEntryUrl,
+      sidebarMethod: 'POST',
       endpoints: [
         { method: 'POST', path: '/v1beta/models/{model}:generateContent' },
         {
@@ -518,16 +1381,17 @@ export function buildStaticDocs(
       sections: [
         {
           id: 'pg-native',
-          title: '1. 原生鉴权与多模态输入',
+          title: '1. 路径拼接与原生鉴权',
           paragraphs: [
-            '可通过 x-goog-api-key 请求头或查询参数 key 传递 MagiRouter API 密钥，原生支持 inlineData、fileData 以及 Google Search Grounding。',
+            `Google GenAI SDK 与 Gemini CLI 会自动在 Base URL 后拼接 /v1beta/models/...，因此将 base_url 设为根域名 ${primaryEntryUrl} 即可。`,
+            '可通过 x-goog-api-key 请求头或查询参数 ?key= 传递 API 密钥，原生支持 inlineData、fileData 与 Google Search Grounding。',
           ],
         },
       ],
       snippets: {
-        curl: `curl "${root}/v1beta/models/${models.gemini}:generateContent" \\\n  -H "x-goog-api-key: $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "contents": [{ "parts": [{ "text": "总结多模态模型选型要点" }] }]\n  }'`,
-        python: `import os\nfrom google import genai\n\nclient = genai.Client(\n    api_key=os.environ["MAGIROUTER_API_KEY"],\n    http_options={"base_url": "${root}"},\n)\nres = client.models.generate_content(\n    model="${models.gemini}",\n    contents="总结多模态模型选型要点",\n)\nprint(res.text)`,
-        node: `const res = await fetch('${root}/v1beta/models/${models.gemini}:generateContent', {\n  method: 'POST',\n  headers: {\n    'x-goog-api-key': process.env.MAGIROUTER_API_KEY!,\n    'Content-Type': 'application/json',\n  },\n  body: JSON.stringify({\n    contents: [{ parts: [{ text: '总结多模态模型选型要点' }] }],\n  }),\n})\nconsole.log(await res.json())`,
+        curl: `curl "${primaryEntryUrl}/v1beta/models/${models.gemini}:generateContent" \\\n  -H "x-goog-api-key: $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "contents": [{ "parts": [{ "text": "总结多模态模型选型要点" }] }]\n  }'`,
+        python: `import os\nfrom google import genai\n\nclient = genai.Client(\n    api_key=os.environ["MAGIROUTER_API_KEY"],\n    http_options={"base_url": "${primaryEntryUrl}"},\n)\nres = client.models.generate_content(\n    model="${models.gemini}",\n    contents="总结多模态模型选型要点",\n)\nprint(res.text)`,
+        node: `const res = await fetch('${primaryEntryUrl}/v1beta/models/${models.gemini}:generateContent', {\n  method: 'POST',\n  headers: {\n    'x-goog-api-key': process.env.MAGIROUTER_API_KEY!,\n    'Content-Type': 'application/json',\n  },\n  body: JSON.stringify({\n    contents: [{ parts: [{ text: '总结多模态模型选型要点' }] }],\n  }),\n})\nconsole.log(await res.json())`,
         json: `{\n  "contents": [\n    { "parts": [{ "text": "总结多模态模型选型要点" }] }\n  ]\n}`,
       },
       responseTitle: 'Response · Gemini Native',
@@ -536,28 +1400,38 @@ export function buildStaticDocs(
     {
       id: 'response-stream',
       group: '任务环节',
-      title: '同步与流式 (SSE)',
+      title: '同步与流式输出',
       summary:
-        '实时逐段接收生成内容，支持标准 Server-Sent Events 透传与完整 Token 用量回传。',
+        '了解「等完整写完再返回」和「边写边逐字推送（SSE）」的区别、用量统计字段与日志监控。',
       urlLabel: 'Header',
       urlValue: 'Accept: text/event-stream',
       endpoints: [
         { method: 'POST', path: '/v1/responses' },
         { method: 'POST', path: '/v1/chat/completions' },
+        { method: 'POST', path: '/v1/messages' },
       ],
       sections: [
         {
-          id: 'rs-sse',
-          title: '1. 流式事件透传与用量汇总',
+          id: 'rs-plain',
+          title: '1. 通俗理解：同步 vs 流式',
           paragraphs: [
-            '将请求参数 stream 设为 true 后，网关会第一时间将上游生成的增量 chunk 透传给客户端。建议同时设置 stream_options.include_usage = true 以便在尾包拿到精确 Token 统计。',
+            '同步调用像发邮件：等模型把整段答案写完再一次性交给你，长回答期间屏幕会一直转圈。',
+            '流式输出（SSE）像打字机：模型每吐出一小段就立刻推给你，首字等待短、用户体验好，也能避免长连接被代理误判超时。',
+          ],
+        },
+        {
+          id: 'rs-sse',
+          title: '2. 开启方式与精确 Token 统计',
+          paragraphs: [
+            '在 /v1/chat/completions、/v1/responses 或 /v1/messages 请求体中设置 "stream": true 即可开启（Gemini 原生接口使用 :streamGenerateContent?alt=sse）。',
+            'OpenAI Chat 接口建议同时传 stream_options.include_usage = true，网关会在流末尾额外返回一条含完整 prompt_tokens / completion_tokens 的汇总包。',
           ],
         },
         {
           id: 'rs-telemetry',
-          title: '2. 首字延迟与吞吐监控',
+          title: '3. 耗时统计与失败免扣',
           paragraphs: [
-            '每一次流式调用都会在控制台「使用日志」中自动记录首字时间（TTFT）、总耗时、渠道分组与本次扣费明细。',
+            '每次流式调用都会在控制台「使用日志」记录首字延迟（TTFT）、总耗时、命中的渠道分组与实际扣费。上游异常导致的最终失败调用不会扣费。',
           ],
         },
       ],
@@ -571,51 +1445,172 @@ export function buildStaticDocs(
       responseJson: `{\n  "id": "chatcmpl-stream",\n  "choices": [{ "delta": { "content": "你好！" }, "finish_reason": null }],\n  "usage": { "prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13 }\n}`,
     },
     {
-      id: 'response-async',
+      id: 'task-media-ops',
       group: '任务环节',
-      title: '异步任务机制',
+      title: '图像生成、编辑与交付模式',
       summary:
-        '适用于视频生成、高分辨率多图任务等长耗时推理，提交即返回任务 ID 并自动跟踪全生命周期。',
-      urlLabel: 'Async Flow',
-      urlValue: `${v1}/videos`,
+        '统一通过 /v1/images/generations 默认输出无损 PNG，提供直接等待（同步）、心跳保活（stream: true）与后台任务（async: true）三种交付模式。',
+      urlLabel: 'Media Endpoint',
+      urlValue: `${v1}/images/generations`,
       endpoints: [
-        { method: 'POST', path: '/v1/videos' },
-        { method: 'GET', path: '/v1/videos/{task_id}' },
+        { method: 'POST', path: '/v1/images/generations' },
+        { method: 'POST', path: '/v1/images/edits' },
+        { method: 'GET', path: '/v1/images/tasks/{task_id}' },
       ],
       sections: [
         {
-          id: 'ra-lifecycle',
-          title: '1. 四阶段任务状态机',
+          id: 'tmo-lifecycle',
+          title: '1. 入口与默认无损 PNG',
           paragraphs: [
-            '所有异步任务均按 SUBMITTED → IN_PROGRESS → SUCCESS / FAILURE 流转，并在控制台「任务日志」页面实时可视化追踪。',
+            `文生图统一调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations），带参考图或蒙版编辑调用 /v1/images/edits。`,
+            '画一张高清图通常需要十几到几十秒。为兼顾画质与兼容性，图像接口默认输出无损 PNG，按需显式指定 output_format 才切换为压缩格式。',
+          ],
+        },
+        {
+          id: 'tmo-modes',
+          title: '2. 三种拿图方式对比',
+          paragraphs: [
+            '你可以按业务耗时与网络环境自由切换：简单脚本直接同步等结果；担心中间代理或 CDN 断连加 "stream": true；高分辨率或批量任务加 "async": true 拿任务号后台生成。',
           ],
           table: {
-            headers: ['状态', '含义', '建议动作'],
+            headers: ['模式', '触发方式', '返回内容', '适合场景'],
             rows: [
-              ['SUBMITTED', '已受理排队中', '等待 3–5 秒后开始轮询'],
-              ['IN_PROGRESS', '模型正在渲染生成', '按退避间隔继续查询状态'],
-              ['SUCCESS', '产物已就绪', '尽快下载并转存至自有对象存储'],
               [
-                'FAILURE',
-                '上游执行异常',
-                '查看错误原因，已预扣费用自动全额退还',
+                '最简同步',
+                '仅传 model 与 prompt（2 个字段）',
+                '等待出图后直接返回 JSON data',
+                '快速测试、低耗时出图',
+              ],
+              [
+                '流式保活',
+                '请求体增加 "stream": true',
+                'SSE 心跳防断连 + 最终图像事件（上游不支持时网关自动剥离流字段回退）',
+                '想同步等待但避免长连接超时',
+              ],
+              [
+                '后台异步',
+                'JSON "async": true / 查询参数 ?async=true / 请求头 X-Async: true / 表单 async=true',
+                '立即返回 HTTP 200 及 task_id、poll_url、poll_interval_ms',
+                '高清图、批量出图、生产任务',
               ],
             ],
           },
         },
         {
-          id: 'ra-refund',
-          title: '2. 失败自动退款保障',
+          id: 'tmo-async-detail',
+          title: '3. 异步图像任务的后台保障与过期规则',
           paragraphs: [
-            '若异步任务最终进入 FAILURE 状态，系统会自动回退预扣额度，确保失败调用零成本。',
+            '异步图像任务使用 img_ 前缀 ID，提交时立即返回 status: "queued" 与 poll_url（/v1/images/tasks/{task_id}，建议间隔 poll_interval_ms: 2000 毫秒）。后台单任务最长执行 10 分钟，支持自动切换渠道重试；若上游失败或服务重启中断，系统会自动全额退还预扣额度。',
+            '查询 GET /v1/images/tasks/{task_id} 默认返回图片 url，加上 ?response_format=b64_json 可直接取 Base64 数据。本地临时图像产物默认保留 72 小时，过期后再拉取会返回 410 Gone（artifact_expired）。',
           ],
         },
       ],
       snippets: {
-        curl: `curl ${v1}/videos \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.video}","prompt":"晨雾中的高山茶园航拍，缓慢推近","seconds":"5"}'`,
-        python: `import requests\n\nres = requests.post(\n    "${v1}/videos",\n    headers={"Authorization": f"Bearer {api_key}"},\n    json={"model": "${models.video}", "prompt": "晨雾中的高山茶园航拍，缓慢推近", "seconds": "5"},\n)\nprint(res.json())`,
-        node: `const res = await fetch('${v1}/videos', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify({ model: '${models.video}', prompt: '晨雾中的高山茶园航拍，缓慢推近', seconds: '5' }),\n})\nconsole.log(await res.json())`,
-        json: `{\n  "model": "${models.video}",\n  "prompt": "晨雾中的高山茶园航拍，缓慢推近",\n  "seconds": "5"\n}`,
+        curl: `# 1. 最简 2 字段同步调用（默认无损 PNG）\ncurl ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.image}","prompt":"极简陶瓷香薰瓶产品摄影，自然窗光"}'\n\n# 2. 流式保活（加 "stream": true）\ncurl -N ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.image}","prompt":"极简陶瓷香薰瓶产品摄影，自然窗光","stream":true}'\n\n# 3. 后台异步（加 "async": true，随后 GET poll_url 轮询）\ncurl ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.image}","prompt":"极简陶瓷香薰瓶产品摄影，自然窗光","async":true}'`,
+        python: `import os, time, requests\n\napi_key = os.environ["MAGIROUTER_API_KEY"]\nheaders = {"Authorization": f"Bearer {api_key}"}\n\n# 最简异步：加 "async": True 后轮询 poll_url\ntask = requests.post(\n    "${v1}/images/generations",\n    headers=headers,\n    json={"model": "${models.image}", "prompt": "极简陶瓷香薰瓶产品摄影，自然窗光", "async": True},\n).json()\npoll_url = f"${root}{task['poll_url']}" if task["poll_url"].startswith("/") else task["poll_url"]\nwhile True:\n    time.sleep(task.get("poll_interval_ms", 2000) / 1000)\n    res = requests.get(poll_url, headers=headers).json()\n    if res["status"] in ("completed", "failed"):\n        print(res)\n        break`,
+        node: `const headers = {\n  Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`,\n  'Content-Type': 'application/json',\n}\n\n// 最简异步：加 async: true 后按 poll_url 轮询（加 ?response_format=b64_json 可取 Base64）\nconst task = await fetch('${v1}/images/generations', {\n  method: 'POST',\n  headers,\n  body: JSON.stringify({ model: '${models.image}', prompt: '极简陶瓷香薰瓶产品摄影，自然窗光', async: true }),\n}).then((r) => r.json())\nconst pollUrl = task.poll_url.startsWith('/') ? \`${root}\${task.poll_url}\` : task.poll_url\nconst result = await fetch(pollUrl, { headers }).then((r) => r.json())\nconsole.log(result.status, result.data)`,
+        json: `{\n  "model": "${models.image}",\n  "prompt": "极简陶瓷香薰瓶产品摄影，自然窗光",\n  "async": true\n}`,
+      },
+      responseTitle: 'Response · Async Accepted',
+      responseJson: `{\n  "id": "img_01j9ceramic",\n  "task_id": "img_01j9ceramic",\n  "status": "queued",\n  "model": "${models.image}",\n  "poll_url": "/v1/images/tasks/img_01j9ceramic",\n  "poll_interval_ms": 2000\n}`,
+    },
+    {
+      id: 'response-async',
+      group: '任务环节',
+      title: '异步任务机制',
+      summary:
+        '适合视频生成与长耗时任务：提交先拿任务号，后台持续跟踪进度，完成后下载成片，失败自动退款。',
+      urlLabel: 'Async Flow',
+      urlValue: `${v1}/videos`,
+      endpoints: [
+        { method: 'POST', path: '/v1/videos' },
+        { method: 'POST', path: '/v1/videos/{video_id}/remix' },
+        { method: 'POST', path: '/v1/tasks/{key}' },
+        { method: 'GET', path: '/v1/videos/{task_id}' },
+      ],
+      sections: [
+        {
+          id: 'ra-plain',
+          title: '1. 通俗理解：先拿号牌，再取成品',
+          paragraphs: [
+            '生成一段视频往往要几十秒到几分钟，如果让网页一直等它返回很容易断线。异步机制就像餐厅点单：你下单后先拿到一张叫号牌（task_id），后台厨师做好后把菜放到取餐口，你凭号牌来取即可。',
+            '视频入口支持 POST /v1/videos（兼容别名 /v1/video/generations），基于已有视频续写或重制可调用 /v1/videos/{video_id}/remix（网关会自动锁定原任务所在渠道）；插件扩展任务使用 POST /v1/tasks/{key}。',
+          ],
+        },
+        {
+          id: 'ra-lifecycle',
+          title: '2. 状态流转与自动退款保障',
+          paragraphs: [
+            '任务提交时按参数预扣额度，由后台轮询器推进状态；终态到达时支持差额结算，若失败或超时则通过原子状态更新自动全额退还预扣额度，不会出现重复扣费或失败扣钱。',
+          ],
+          table: {
+            headers: ['内部状态', 'OpenAI 映射状态', '含义', '建议动作'],
+            rows: [
+              [
+                'NOT_START / QUEUED / SUBMITTED',
+                'queued',
+                '已受理排队中',
+                '等待 3–5 秒后开始查询',
+              ],
+              [
+                'IN_PROGRESS',
+                'in_progress',
+                '模型正在渲染生成',
+                '按退避间隔继续查询状态',
+              ],
+              [
+                'SUCCESS',
+                'completed',
+                '产物已就绪',
+                '通过 /content 接口尽快拉取并转存',
+              ],
+              [
+                'FAILURE',
+                'failed',
+                '上游异常或超时',
+                '查看 fail_reason，预扣额度自动退还',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'ra-flat-contract',
+          title: '3. 统一视频扁平请求契约',
+          paragraphs: [
+            'POST /v1/videos 统一采用顶层扁平字段：不要在外层嵌套 request: {} 或 metadata.content，也不要同时传 duration 与字符串 seconds。成片就绪后通过 GET /v1/videos/{task_id}/content 拉取并保存到自有存储。',
+          ],
+          table: {
+            headers: ['顶层字段', '类型', '说明'],
+            rows: [
+              ['model', 'string（必填）', '目标视频或视频工具模型 ID'],
+              ['prompt', 'string', '画面描述或编辑指令（纯处理工具可省略）'],
+              ['duration', 'integer', '输出时长（整数秒），如 5'],
+              [
+                'resolution',
+                'string',
+                '分辨率档位，如 480p / 720p / 1080p / 2k / 4k',
+              ],
+              ['aspect_ratio', 'string', '画幅比例，如 16:9 / 9:16 / 1:1'],
+              ['generate_audio', 'boolean', '是否生成原生音频（按模型支持）'],
+              [
+                'first_frame_url / last_frame_url',
+                'string',
+                '首帧 / 尾帧公网 URL（图生视频）',
+              ],
+              [
+                'reference_images / reference_videos / reference_audios',
+                'string[]',
+                '参考图片、参考视频与参考音频 URL 数组（按模型上限）',
+              ],
+            ],
+          },
+        },
+      ],
+      snippets: {
+        curl: `curl ${v1}/videos \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.video}","prompt":"晨雾中的高山茶园航拍，缓慢推近","duration":5,"resolution":"720p","aspect_ratio":"16:9"}'`,
+        python: `import requests\n\nres = requests.post(\n    "${v1}/videos",\n    headers={"Authorization": f"Bearer {api_key}"},\n    json={"model": "${models.video}", "prompt": "晨雾中的高山茶园航拍，缓慢推近", "duration": 5, "resolution": "720p", "aspect_ratio": "16:9"},\n)\nprint(res.json())`,
+        node: `const res = await fetch('${v1}/videos', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify({ model: '${models.video}', prompt: '晨雾中的高山茶园航拍，缓慢推近', duration: 5, resolution: '720p', aspect_ratio: '16:9' }),\n})\nconsole.log(await res.json())`,
+        json: `{\n  "model": "${models.video}",\n  "prompt": "晨雾中的高山茶园航拍，缓慢推近",\n  "duration": 5,\n  "resolution": "720p",\n  "aspect_ratio": "16:9"\n}`,
       },
       responseTitle: 'Response · Task Accepted',
       responseJson: `{\n  "id": "video_01mr9x8k",\n  "status": "queued",\n  "model": "${models.video}"\n}`,
@@ -623,30 +1618,63 @@ export function buildStaticDocs(
     {
       id: 'response-polling',
       group: '任务环节',
-      title: '状态轮询机制',
+      title: '状态查询与轮询',
       summary:
-        '通过任务 ID 幂等查询异步任务进度与最终下载链接，避免高频无效请求。',
+        '按任务编号查询异步图像、视频或通用任务的进度与产物链接，查询本身免费且幂等。',
       urlLabel: 'Polling Endpoint',
       urlValue: `${v1}/videos/{task_id}`,
-      endpoints: [{ method: 'GET', path: '/v1/videos/{task_id}' }],
+      endpoints: [
+        { method: 'GET', path: '/v1/images/tasks/{task_id}' },
+        { method: 'GET', path: '/v1/videos/{task_id}' },
+        { method: 'GET', path: '/v1/videos/{task_id}/content' },
+        { method: 'GET', path: '/v1/tasks/{key}' },
+        { method: 'GET', path: '/v1/tasks/{key}/artifacts' },
+      ],
       sections: [
         {
-          id: 'rp-interval',
-          title: '1. 推荐轮询频率与退避间隔',
+          id: 'rp-plain',
+          title: '1. 通俗理解：隔几秒问一次进度',
           paragraphs: [
-            '推荐提交后等待 3 秒首次查询，之后每 5 秒轮询一次，超过 60 秒后逐步退避至 10 秒一次，直到状态变为 completed 或 failed。',
+            '所有状态查询接口都是只读且完全免费的，不会触发重复生成或二次扣费。只需拿着提交时返回的 task_id，按合适间隔重复发起 GET 请求，看到 completed / SUCCESS 后再下载产物即可。',
           ],
         },
         {
-          id: 'rp-idempotency',
-          title: '2. 查询幂等性与零计费',
+          id: 'rp-endpoints',
+          title: '2. 各类任务查询与下载端点',
           paragraphs: [
-            '状态轮询接口本身完全免费且幂等，不触发二次生成也不会产生额外扣费。',
+            '不同模态任务各有对应的查询入口；视频 /content 接口会优先直出已存储产物，否则流式代理上游内容（同时支持 HEAD 请求探测）。',
+          ],
+          table: {
+            headers: ['任务类型', '查询端点', '下载 / 产物端点'],
+            rows: [
+              [
+                '异步图像',
+                'GET /v1/images/tasks/{task_id}（加 ?response_format=b64_json 返回 Base64）',
+                '响应 data[].url 直接给出签名访问链接',
+              ],
+              [
+                '异步视频',
+                'GET /v1/videos/{task_id}（别名 /v1/video/generations/{task_id}）',
+                'GET /v1/videos/{task_id}/content',
+              ],
+              [
+                '通用插件任务',
+                'GET /v1/tasks/{key}',
+                'GET /v1/tasks/{key}/artifacts 与 /artifacts/{artifact_key}/content',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'rp-interval',
+          title: '3. 推荐轮询间隔',
+          paragraphs: [
+            '异步图像按提交响应中的 poll_interval_ms（约 2 秒）查询；视频任务建议提交后等待 3–5 秒首次查询，之后每 5 秒一次，超过 60 秒逐步退避到 10 秒一次，直到进入终态。',
           ],
         },
       ],
       snippets: {
-        curl: `curl ${v1}/videos/video_01mr9x8k \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY"`,
+        curl: `# 查询视频进度\ncurl ${v1}/videos/video_01mr9x8k \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY"\n\n# 成片完成后下载\ncurl -L ${v1}/videos/video_01mr9x8k/content \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" -o output.mp4`,
         python: `res = requests.get("${v1}/videos/video_01mr9x8k", headers={"Authorization": f"Bearer {api_key}"})\nprint(res.json())`,
         node: `const res = await fetch('${v1}/videos/video_01mr9x8k', {\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\` },\n})\nconsole.log(await res.json())`,
         json: `{ "task_id": "video_01mr9x8k" }`,
@@ -655,98 +1683,53 @@ export function buildStaticDocs(
       responseJson: `{\n  "id": "video_01mr9x8k",\n  "status": "completed",\n  "progress": 100,\n  "url": "https://cdn.magirouter.com/tasks/video_01mr9x8k.mp4"\n}`,
     },
     {
-      id: 'task-media-ops',
+      id: 'task-model-discovery',
       group: '任务环节',
-      title: '图像生成、编辑与交付模式',
+      title: '模型列表发现',
       summary:
-        '统一通过 /v1/images/generations 默认输出无损 PNG，支持 2 字段最简同步、流式保活（stream: true）与极简异步轮询（async: true），并覆盖多图编辑与视频拉取。',
-      urlLabel: 'Media Endpoints',
-      urlValue: `${v1}/images/generations`,
+        '按当前 API 密钥的分组、模型白名单与计费配置动态返回可调用模型，并按请求头自动适配返回格式。',
+      urlLabel: 'Endpoint',
+      urlValue: `${v1}/models`,
       endpoints: [
-        { method: 'POST', path: '/v1/images/generations' },
-        { method: 'POST', path: '/v1/images/edits' },
-        { method: 'GET', path: '/v1/images/tasks/{task_id}' },
-        { method: 'GET', path: '/v1/videos/{task_id}/content' },
+        { method: 'GET', path: '/v1/models' },
+        { method: 'GET', path: '/v1/models/{model}' },
+        { method: 'GET', path: '/v1beta/models' },
+        { method: 'GET', path: '/v1beta/openai/models' },
       ],
       sections: [
         {
-          id: 'tmo-lifecycle',
-          title: '1. 推荐入口与默认无损 PNG 输出',
+          id: 'tmd-plain',
+          title: '1. 为什么不同密钥拉到的模型不一样？',
           paragraphs: [
-            `推荐统一使用 https://api.magirouter.com/v1/images/generations（当前环境入口：${v1}/images/generations）进行文生图；带参考图或蒙版重绘调用 /v1/images/edits；异步视频成片完成后通过 /v1/videos/{task_id}/content 及时拉取并持久化保存。`,
-            '图像生成默认返回无损 PNG 格式，无需额外传递格式参数即可获得高保真输出；仅在需要减小体积或透明通道自定义时按需显式指定 output_format。',
+            '软件里点击「拉取模型」时调用的就是模型发现接口（完全免费，适合用来测试密钥和域名是否连通）。返回结果只包含这把密钥所属路由分组（auto 分组会合并所有可用自动分组）、模型白名单允许、且已配置计费规则的模型。',
           ],
         },
         {
-          id: 'tmo-sync',
-          title: '2. 最简同步调用（仅需 2 个字段）',
+          id: 'tmd-headers',
+          title: '2. 按鉴权请求头自动适配返回格式',
           paragraphs: [
-            '标准同步调用只需传入 model 和 prompt 两个必填字段即可出图，响应直接返回 data 数组（包含图片 URL 或 Base64 数据），兼容所有 OpenAI Images SDK。',
-          ],
-        },
-        {
-          id: 'tmo-stream',
-          title: '3. 流式保活模式（加 "stream": true）',
-          paragraphs: [
-            '在请求体中仅需增加 "stream": true 即可启用 SSE 流式保活。网关会在生成耗时较长时持续下发保活心跳，防止中间代理或 CDN 断连超时，并在生成完成后推送最终图像事件。',
-          ],
-        },
-        {
-          id: 'tmo-async',
-          title: '4. 极简异步模式（加 "async": true + 轮询 poll_url）',
-          paragraphs: [
-            '在 /v1/images/generations 或 /v1/images/edits 请求体中仅需增加 "async": true，网关会立刻返回 task_id、status 与 poll_url（例如 /v1/images/tasks/{task_id}）以及建议轮询间隔 poll_interval_ms。随后携带相同的 Authorization 请求头轮询 GET poll_url，待 status 变为 completed 后即可从 data 中取出无损图像结果。',
+            '同一条 /v1/models 路径会识别调用方的鉴权请求头，自动返回对应生态的标准 JSON 结构，方便各类 SDK 直接消费。',
           ],
           table: {
-            headers: ['调用模式', '额外字段', '返回方式', '适用场景'],
+            headers: ['鉴权请求头', '返回格式', '常见调用方'],
             rows: [
               [
-                '最简同步',
-                '无需额外字段（仅 model + prompt）',
-                '直接返回 JSON data',
-                '脚本调试、低耗时快速出图',
+                'Authorization: Bearer sk-...',
+                'OpenAI 格式（含 supported_endpoint_types）',
+                'OpenAI SDK、Cherry Studio、Cursor、ChatBox',
               ],
               [
-                '流式保活',
-                '"stream": true',
-                'SSE 心跳保活 + 最终图像事件',
-                '同步等待但避免网关/代理长连接超时',
+                'x-api-key + anthropic-version',
+                'Anthropic 格式（data / first_id / has_more / last_id）',
+                'Anthropic SDK、Claude Code',
               ],
               [
-                '极简异步',
-                '"async": true',
-                '立即返回 poll_url，GET 轮询取 data',
-                '高分辨率、批量或超长耗时生产任务',
+                'x-goog-api-key 或 ?key=',
+                'Gemini 格式（也可直接请求 /v1beta/models）',
+                'Google GenAI SDK、Gemini CLI',
               ],
             ],
           },
-        },
-      ],
-      snippets: {
-        curl: `# 1. 最简 2 字段同步调用（默认无损 PNG）\ncurl ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.image}","prompt":"极简陶瓷香薰瓶产品摄影，自然窗光"}'\n\n# 2. 流式保活（仅加 "stream": true）\ncurl -N ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.image}","prompt":"极简陶瓷香薰瓶产品摄影，自然窗光","stream":true}'\n\n# 3. 极简异步（仅加 "async": true，随后轮询返回的 poll_url）\ncurl ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.image}","prompt":"极简陶瓷香薰瓶产品摄影，自然窗光","async":true}'`,
-        python: `import os, time, requests\n\napi_key = os.environ["MAGIROUTER_API_KEY"]\nheaders = {"Authorization": f"Bearer {api_key}"}\n\n# 1. 最简 2 字段同步调用（默认无损 PNG）\nres = requests.post(\n    "${v1}/images/generations",\n    headers=headers,\n    json={"model": "${models.image}", "prompt": "极简陶瓷香薰瓶产品摄影，自然窗光"},\n).json()\nprint(res["data"][0]["url"])\n\n# 2. 流式保活：仅需增加 "stream": True\n# requests.post("${v1}/images/generations", headers=headers, json={"model": "${models.image}", "prompt": "...", "stream": True}, stream=True)\n\n# 3. 极简异步：仅需增加 "async": True，并轮询 poll_url\ntask = requests.post(\n    "${v1}/images/generations",\n    headers=headers,\n    json={"model": "${models.image}", "prompt": "极简陶瓷香薰瓶产品摄影，自然窗光", "async": True},\n).json()\npoll_url = task["poll_url"] if task["poll_url"].startswith("http") else f"${root}{task['poll_url']}"\nwhile True:\n    time.sleep(task.get("poll_interval_ms", 2000) / 1000)\n    status = requests.get(poll_url, headers=headers).json()\n    if status["status"] == "completed":\n        print(status["data"][0]["url"])\n        break`,
-        node: `const headers = {\n  Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`,\n  'Content-Type': 'application/json',\n}\n\n// 1. 最简 2 字段同步调用（默认无损 PNG）\nconst syncRes = await fetch('${v1}/images/generations', {\n  method: 'POST',\n  headers,\n  body: JSON.stringify({ model: '${models.image}', prompt: '极简陶瓷香薰瓶产品摄影，自然窗光' }),\n}).then((r) => r.json())\nconsole.log(syncRes.data[0].url)\n\n// 2. 流式保活：请求体加 stream: true\n// 3. 极简异步：请求体加 async: true，按返回的 poll_url 轮询\nconst task = await fetch('${v1}/images/generations', {\n  method: 'POST',\n  headers,\n  body: JSON.stringify({ model: '${models.image}', prompt: '极简陶瓷香薰瓶产品摄影，自然窗光', async: true }),\n}).then((r) => r.json())\nconst pollUrl = task.poll_url.startsWith('http') ? task.poll_url : \`${root}\${task.poll_url}\`\nconst result = await fetch(pollUrl, { headers }).then((r) => r.json())\nconsole.log(result.status, result.data)`,
-        json: `{\n  "model": "${models.image}",\n  "prompt": "极简陶瓷香薰瓶产品摄影，自然窗光"\n}`,
-      },
-      responseTitle: 'Response · Sync PNG / Async Task',
-      responseJson: `{\n  "task_id": "img_01j9ceramic",\n  "status": "queued",\n  "poll_url": "/v1/images/tasks/img_01j9ceramic",\n  "poll_interval_ms": 2000,\n  "data": [{ "url": "https://cdn.magirouter.com/media/img_01j9ceramic.png" }]\n}`,
-    },
-    {
-      id: 'task-model-discovery',
-      group: '任务环节',
-      title: '模型发现 (/v1/models)',
-      summary:
-        '按当前 API 密钥绑定的路由分组与白名单动态返回所有可调用模型列表。',
-      urlLabel: 'Endpoint',
-      urlValue: `${v1}/models`,
-      endpoints: [{ method: 'GET', path: '/v1/models' }],
-      sections: [
-        {
-          id: 'tmd-filter',
-          title: '1. 按密钥权限动态发现模型',
-          paragraphs: [
-            '桌面客户端（如 Cherry Studio、ChatBox、Cursor）配置好 Base URL 和 API Key 后，点击「拉取模型」即会调用 /v1/models，仅返回该密钥所属分组及模型白名单允许访问的模型。',
-          ],
         },
       ],
       snippets: {
@@ -756,61 +1739,124 @@ export function buildStaticDocs(
         json: `{ "method": "GET", "path": "/v1/models" }`,
       },
       responseTitle: 'Response · /v1/models',
-      responseJson: `{\n  "object": "list",\n  "data": [{ "id": "${models.openai}", "object": "model", "owned_by": "openai" }]\n}`,
+      responseJson: `{\n  "object": "list",\n  "data": [{ "id": "${models.openai}", "object": "model", "owned_by": "openai", "supported_endpoint_types": ["openai"] }]\n}`,
     },
     {
       id: 'task-batch',
       group: '任务环节',
-      title: '批量任务 (Batch)',
+      title: '文件上传与批量处理',
       summary:
-        '适合离线数据清洗、批量翻译、批量评测等大吞吐异步作业，上传 JSONL 即可队列执行。',
-      urlLabel: 'Batch Endpoint',
-      urlValue: `${v1}/batches`,
+        '通过租户隔离的 /v1/files 上传和管理文件；当前暂未开放 OpenAI /v1/batches 队列接口，批量作业请使用受控并发或异步提交。',
+      urlLabel: 'Files Endpoint',
+      urlValue: `${v1}/files`,
       endpoints: [
         { method: 'POST', path: '/v1/files' },
-        { method: 'POST', path: '/v1/batches' },
-        { method: 'GET', path: '/v1/batches/{batch_id}' },
+        { method: 'GET', path: '/v1/files' },
+        { method: 'GET', path: '/v1/files/{file_id}' },
+        { method: 'GET', path: '/v1/files/{file_id}/content' },
+        { method: 'DELETE', path: '/v1/files/{file_id}' },
       ],
       sections: [
         {
-          id: 'tb-flow',
-          title: '1. 离线批处理四步流程',
+          id: 'tb-status',
+          title: '1. 当前支持范围（如实说明）',
           paragraphs: [
-            '先通过 /v1/files 上传 purpose="batch" 的 JSONL 任务文件，再用返回的 file_id 创建批处理任务，完成后按 output_file_id 下载全部结果。',
+            'MagiRouter 已提供按用户与令牌隔离的文件管理接口 /v1/files（上传、列出、查元数据、下载内容与删除），可用于存放需要复用给模型的参考素材或文档。',
+            '需要特别说明：网关目前暂未开放 OpenAI 标准的 /v1/batches 离线批处理队列端点，直接请求 /v1/batches 会返回 404。遇到几百条数据的批量处理需求，请参考下方推荐做法。',
           ],
+        },
+        {
+          id: 'tb-patterns',
+          title: '2. 批量任务推荐做法',
+          paragraphs: [
+            '不用等单条任务串行跑完，也不用一次性猛发几百个请求触发限流，按模态选择对应并发或异步方式即可稳定跑完。',
+          ],
+          table: {
+            headers: ['任务类型', '推荐做法', '原因'],
+            rows: [
+              [
+                '批量文本推理 / 翻译 / 评测',
+                '客户端控制 5–10 并发池 + 遇到 429/5xx 指数退避重试',
+                '单条延迟低，失败只重试单条不影响整批',
+              ],
+              [
+                '批量图像生成',
+                '请求 /v1/images/generations 时加 "async": true 批量入队，再按 poll_url 轮询',
+                '立即返回 task_id，不占长连接，失败自动退款',
+              ],
+              [
+                '批量视频生成',
+                '批量提交 POST /v1/videos 收集所有 id，再用低频定时轮询拉取成片',
+                '视频耗时较长，统一收集 task_id 最省连接与资源',
+              ],
+            ],
+          },
         },
       ],
       snippets: {
-        curl: `curl ${v1}/batches \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"input_file_id":"file-abc123","endpoint":"/v1/chat/completions","completion_window":"24h"}'`,
-        python: `batch = client.batches.create(\n    input_file_id="file-abc123",\n    endpoint="/v1/chat/completions",\n    completion_window="24h",\n)`,
-        node: `const batch = await client.batches.create({\n  input_file_id: 'file-abc123',\n  endpoint: '/v1/chat/completions',\n  completion_window: '24h',\n})`,
-        json: `{\n  "input_file_id": "file-abc123",\n  "endpoint": "/v1/chat/completions",\n  "completion_window": "24h"\n}`,
+        curl: `# 上传文件（租户隔离）\ncurl ${v1}/files \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -F "purpose=user_data" \\\n  -F "file=@sample.pdf"\n\n# 列出当前账号/密钥可见文件\ncurl ${v1}/files -H "Authorization: Bearer $MAGIROUTER_API_KEY"`,
+        python: `import concurrent.futures, os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${primaryEntryUrl}", api_key=os.environ["MAGIROUTER_API_KEY"])\nprompts = ["总结要点 A", "总结要点 B", "总结要点 C"]\n\ndef run_one(text):\n    return client.chat.completions.create(\n        model="${models.openai}",\n        messages=[{"role": "user", "content": text}],\n    ).choices[0].message.content\n\nwith concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:\n    results = list(pool.map(run_one, prompts))`,
+        node: `const form = new FormData()\nform.append('purpose', 'user_data')\nform.append('file', new Blob(['hello world'], { type: 'text/plain' }), 'sample.txt')\n\nconst uploaded = await fetch('${v1}/files', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\` },\n  body: form,\n}).then((r) => r.json())\nconsole.log(uploaded)`,
+        json: `{\n  "id": "file-abc123",\n  "object": "file",\n  "purpose": "user_data",\n  "filename": "sample.pdf"\n}`,
       },
-      responseTitle: 'Response · Batch Created',
-      responseJson: `{\n  "id": "batch_01mr",\n  "status": "validating",\n  "endpoint": "/v1/chat/completions"\n}`,
+      responseTitle: 'Response · /v1/files',
+      responseJson: `{\n  "id": "file-abc123",\n  "object": "file",\n  "bytes": 10240,\n  "purpose": "user_data",\n  "filename": "sample.pdf"\n}`,
     },
     {
       id: 'response-storage',
       group: '任务环节',
-      title: '存储桶与媒体转存',
+      title: '媒体存储与转存',
       summary:
-        '了解图片、视频、音频产物的临时存储有效期及生产环境对象存储转存最佳实践。',
+        '了解图片、视频产物的临时保留周期与配额上限，以及长期使用时的转存建议。',
       urlLabel: 'Best Practice',
       urlValue: 'OSS / S3 / R2 转存建议',
-      endpoints: [{ method: 'GET', path: '/v1/files/{file_id}/content' }],
+      endpoints: [
+        { method: 'GET', path: '/v1/files/{file_id}/content' },
+        { method: 'GET', path: '/v1/videos/{task_id}/content' },
+      ],
       sections: [
         {
-          id: 'st-retention',
-          title: '1. 媒体产物有效期与转存建议',
+          id: 'st-plain',
+          title: '1. 通俗理解：临时暂存柜，到期清理',
           paragraphs: [
-            '上游厂商返回的图片或视频临时链接通常具有时效性（数小时至数天不等）。生产业务请在任务完成后立即将产物下载并转存到自有 OSS / S3 / R2 存储桶。',
+            '生成的图片与视频链接相当于「快递暂存柜」，方便你在刚生成完时下载查看，但不适合当成永久图床或长期外链直接写进网页和数据库。',
           ],
         },
         {
-          id: 'st-reference',
-          title: '2. 多模态参考素材传入方式',
+          id: 'st-retention',
+          title: '2. 实际保留时间与默认配额',
           paragraphs: [
-            '传入参考图片或视频时优先使用公网可直连的 HTTPS URL，避免超大 Base64 体积拖慢首包传输。',
+            '以下为服务端默认策略（管理员可在系统设置中调整）：超出保留时间后访问会返回 410 Gone，超出容量或每日下载流量配额会返回 429。',
+          ],
+          table: {
+            headers: ['存储类别', '默认保留周期', '默认限制', '说明'],
+            rows: [
+              [
+                '本地异步图像产物',
+                '72 小时（IMAGE_ARTIFACT_TTL_HOURS）',
+                '到期自动清理',
+                '过期后再查询或下载返回 410 Gone',
+              ],
+              [
+                '云端媒体中转（OSS / S3）',
+                '1 天（可配置 1–365 天）',
+                '单文件 200 MB / 空间 500 MiB / 日下载 500 MiB',
+                '用于画布与参考素材中转，预签名链接默认 600 秒有效',
+              ],
+              [
+                '上游直链视频 / 图片',
+                '视上游厂商而定（数小时至数天）',
+                '不可控，可能随时失效',
+                '完成后应立即拉取并转存到自有 OSS / S3 / R2',
+              ],
+            ],
+          },
+        },
+        {
+          id: 'st-reference',
+          title: '3. 传入参考素材的建议',
+          paragraphs: [
+            '传给图像编辑或视频生成接口的参考图片、视频，优先使用公网可直连的 HTTPS URL（服务端会执行安全校验与大小限制），避免塞入超大 Base64 拖慢首包传输。',
           ],
         },
       ],
@@ -828,7 +1874,7 @@ export function buildStaticDocs(
       group: '资源',
       title: '路由分组倍率',
       summary:
-        '每个路由分组对应独立的渠道池与计费倍率，可在创建 API 密钥时按业务场景灵活绑定。',
+        '每个路由分组对应独立的渠道池与计费倍率，可在创建 API 密钥时按业务场景绑定。',
       urlLabel: 'Console Path',
       urlValue: '/keys',
       endpoints: [{ method: 'GET', path: '/api/pricing' }],
@@ -837,20 +1883,20 @@ export function buildStaticDocs(
           id: 'rg-table',
           title: '1. 路由分组与倍率机制',
           paragraphs: [
-            '最终调用单价 = 模型基础单价 × 路由分组倍率。你可以为高并发线上流量选择稳定高速分组，为批量离线脚本选择高性价比分组。',
+            '最终调用单价 = 模型基础单价 × 路由分组倍率。你可以为线上服务选择高可用分组，为测试或批处理脚本选择经济分组。',
           ],
         },
         {
           id: 'rg-select',
-          title: '2. 如何为项目选择并切换分组',
+          title: '2. 切换分组',
           paragraphs: [
-            '进入控制台「API 密钥」新建或编辑密钥时，在「分组」下拉框选择目标分组即可即时生效，无需改动任何业务代码。',
+            '在控制台「API 密钥」新建或编辑密钥时，调整「分组」下拉选项即可即时生效，无需改动业务代码。',
           ],
         },
       ],
       snippets: {
         curl: `curl ${root}/api/pricing`,
-        python: `# 在控制台为不同环境分别签发绑定不同分组的 API Key\n# 线上服务: MAGIROUTER_API_KEY (高可用分组)\n# 离线批处理: MAGIROUTER_BATCH_KEY (经济分组)`,
+        python: `# 在控制台为不同环境分别签发绑定不同分组的 API Key\n# 线上服务: MAGIROUTER_API_KEY (高可用分组)\n# 离线脚本: MAGIROUTER_BATCH_KEY (经济分组)`,
         node: `// 不同路由分组通过对应 API Key 自动路由，无需额外请求头`,
         json: `{ "formula": "actual_cost = base_model_price * group_ratio" }`,
       },
@@ -858,71 +1904,35 @@ export function buildStaticDocs(
       responseJson: `{\n  "exchange_rate": "1:1 USD",\n  "failed_request_charge": 0\n}`,
     },
     {
-      id: 'clients',
-      group: '资源',
-      title: '客户端配置',
-      summary:
-        '快速配置 Claude Code、Codex CLI、Cursor、Cherry Studio 与 ChatBox 连接 MagiRouter。',
-      urlLabel: 'Base URL',
-      urlValue: v1,
-      endpoints: [
-        { method: 'POST', path: '/v1/responses' },
-        { method: 'POST', path: '/v1/messages' },
-      ],
-      sections: [
-        {
-          id: 'cl-cli',
-          title: '1. Claude Code 与 Codex CLI 环境变量',
-          paragraphs: [
-            'Claude Code 请设置 ANTHROPIC_BASE_URL（不带 /v1）与 ANTHROPIC_AUTH_TOKEN；Codex CLI 与 OpenAI 生态工具请设置 OPENAI_BASE_URL（带 /v1）与 OPENAI_API_KEY。',
-          ],
-        },
-        {
-          id: 'cl-ide',
-          title: '2. Cursor / Cherry Studio / ChatBox',
-          paragraphs: [
-            secondaryEntry
-              ? `在模型供应商中选择 OpenAI Compatible 或自定义接口，填入 Base URL（如 ${primaryEntryUrl} 或备用线路 ${secondaryEntry.url}）与 API 密钥，刷新模型列表即可开始对话。`
-              : `在模型供应商中选择 OpenAI Compatible 或自定义接口，填入 Base URL（${primaryEntryUrl}）与 API 密钥，刷新模型列表即可开始对话。`,
-          ],
-        },
-      ],
-      snippets: {
-        curl: `# Claude Code\nexport ANTHROPIC_BASE_URL="${root}"\nexport ANTHROPIC_AUTH_TOKEN="$MAGIROUTER_API_KEY"\n\n# Codex CLI / OpenAI SDK\nexport OPENAI_BASE_URL="${v1}"\nexport OPENAI_API_KEY="$MAGIROUTER_API_KEY"`,
-        python: `# OpenAI Python SDK\nimport os\nfrom openai import OpenAI\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])`,
-        node: `// OpenAI Node SDK\nimport OpenAI from 'openai'\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })`,
-        json: `{\n  "openai_base_url": "${v1}",\n  "anthropic_base_url": "${root}"\n}`,
-      },
-      responseTitle: 'Verified Clients',
-      responseJson: `{\n  "clients": ["Claude Code", "Codex CLI", "Cursor", "Cherry Studio", "ChatBox", "Dify"]\n}`,
-    },
-    {
       id: 'billing-model',
       group: '资源',
-      title: '计费规则',
+      title: '计费与余额查询',
       summary:
-        '全站采用 1:1 汇率透明计费、按真实用量扣费、上游失败自动免扣，每笔消费均可在日志逐条对账。',
+        '按真实用量透明计费、上游失败自动免扣，每笔消费均可在日志逐条对账。',
       urlLabel: 'Wallet Path',
       urlValue: '/wallet',
-      endpoints: [{ method: 'GET', path: '/api/log/self' }],
+      endpoints: [
+        { method: 'GET', path: '/api/log/self' },
+        { method: 'GET', path: '/api/usage/token/' },
+      ],
       sections: [
         {
           id: 'bm-sub',
-          title: '1. 1:1 汇率充值与余额说明',
+          title: '1. 充值与余额查询',
           paragraphs: [
-            '按量充值永久有效、无强制月费；支持在线支付、兑换码充值与套餐订阅。每次请求按实际消耗 Token 或次数实时结算。',
+            '按量充值永久有效、没有强制月费，也支持兑换码和套餐订阅。平时直接在控制台「钱包」页查看余额；脚本或客户端查询单把密钥剩余额度可请求 GET /api/usage/token/（末尾斜杠不可省略）。',
           ],
         },
         {
           id: 'bm-refund',
           title: '2. 失败免扣与流水对账',
           paragraphs: [
-            '因上游超时或通道异常导致的失败请求自动免扣。进入控制台「使用日志」可查看每一次请求的输入/输出 Token、缓存命中折扣、路由倍率与精准金额。',
+            '上游超时或通道异常导致的失败请求会自动退还预扣。进入控制台「使用日志」可核对每次请求的实际消耗、缓存命中折扣、路由倍率与精准金额。',
           ],
         },
       ],
       snippets: {
-        curl: `# 在控制台「钱包」与「使用日志」实时核对每笔调用明细`,
+        curl: `# 查询当前 API 密钥的可用额度（注意末尾斜杠 /）\ncurl ${root}/api/usage/token/ -H "Authorization: Bearer $MAGIROUTER_API_KEY"`,
         python: `# 每次成功响应均携带标准 usage 字段，可直接对照控制台日志`,
         node: `// 每次成功响应均携带标准 usage 字段，可直接对照控制台日志`,
         json: `{ "billing_mode": "pay-as-you-go", "failed_request_cost": "$0.0000" }`,
@@ -944,14 +1954,14 @@ export function buildStaticDocs(
           id: 'ak-scope',
           title: '1. 最小权限隔离策略',
           paragraphs: [
-            '推荐按项目或环境拆分 API 密钥，并为测试密钥设置独立额度上限与可用模型白名单，避免单一密钥泄露影响整个账户余额。',
+            '建议按项目或环境拆分 API 密钥，并为测试密钥设置独立额度上限与可用模型白名单，避免单一密钥泄露影响整个账户余额。',
           ],
         },
         {
           id: 'ak-boundary',
-          title: '2. 推理密钥与系统访问令牌边界',
+          title: '2. 推理密钥与系统访问令牌',
           paragraphs: [
-            'sk-... API 密钥仅用于模型推理调用；如需脚本自动化管理账户或查询统计，请在「安全与访问」页面单独创建系统访问令牌（Access Token），切勿混用。',
+            'sk-... 密钥仅用于模型推理调用；如需脚本管理账户或查询统计，请在「安全与访问」页面单独创建系统访问令牌（Access Token）。',
           ],
         },
       ],
@@ -978,14 +1988,14 @@ export function buildStaticDocs(
           id: 'sa-mfa',
           title: '1. 两步验证 (2FA) 与 Passkey',
           paragraphs: [
-            '在控制台「安全与访问」页面可绑定 TOTP 两步验证（兼容 1Password / Google Authenticator）并注册 Passkey 通行密钥，提升登录与敏感操作安全性。',
+            '在控制台「安全与访问」页面可绑定 TOTP 两步验证（兼容 1Password / Google Authenticator）并注册 Passkey 通行密钥。',
           ],
         },
         {
           id: 'sa-audit',
           title: '2. 审计日志追溯',
           paragraphs: [
-            '密钥创建、额度修改、安全设置变更等关键操作均可在「审计日志」中完整追溯时间、来源 IP 与执行记录。',
+            '密钥创建、额度修改、安全设置变更等关键操作均可在「审计日志」追溯时间、来源 IP 与执行记录。',
           ],
         },
       ],
@@ -997,57 +2007,6 @@ export function buildStaticDocs(
       },
       responseTitle: 'Security Features',
       responseJson: `{\n  "totp_enabled": true,\n  "passkey_supported": true,\n  "audit_trail": true\n}`,
-    },
-    {
-      id: 'error-codes',
-      group: '资源',
-      title: 'HTTP 状态码参考',
-      summary: '快速定位 401、403、429、500、502 等常见错误状态码及排查方案。',
-      urlLabel: 'Diagnostics',
-      urlValue: 'HTTP Status Reference',
-      endpoints: [{ method: 'GET', path: '/api/status' }],
-      sections: [
-        {
-          id: 'ec-table',
-          title: '常见状态码排查指引',
-          paragraphs: [
-            '网关保留标准 OpenAI / Anthropic 错误体结构，并附带请求 ID 便于工单定位。',
-          ],
-          table: {
-            headers: ['状态码', '常见原因', '建议处理方式'],
-            rows: [
-              [
-                '401 Unauthorized',
-                'API 密钥无效、已禁用或缺失请求头',
-                '检查 Authorization / x-api-key 是否正确',
-              ],
-              [
-                '403 Forbidden',
-                '当前密钥无权调用该模型或受 IP 白名单限制',
-                '在「API 密钥」页检查分组与模型白名单',
-              ],
-              [
-                '429 Too Many Requests',
-                '触发并发限流或账户余额不足',
-                '启用指数退避重试或在「钱包」页检查余额',
-              ],
-              [
-                '502 / 503',
-                '上游渠道临时抖动',
-                '网关会自动切换健康渠道，失败调用免扣费',
-              ],
-            ],
-          },
-        },
-      ],
-      snippets: {
-        curl: `curl -i ${v1}/models -H "Authorization: Bearer $MAGIROUTER_API_KEY"`,
-        python: `# 捕获 429/5xx 并使用指数退避重试\n# OpenAI SDK 默认自带 max_retries=2`,
-        node: `// OpenAI Node SDK 默认自带 maxRetries: 2`,
-        json: `{\n  "error": {\n    "message": "Invalid API key provided",\n    "type": "invalid_request_error",\n    "code": "invalid_api_key"\n  }\n}`,
-      },
-      responseTitle: 'Error Body Format',
-      responseJson: `{\n  "error": {\n    "message": "Rate limit reached for requests",\n    "type": "rate_limit_error",\n    "code": "rate_limit_exceeded"\n  }\n}`,
     },
   ]
 
@@ -1159,14 +2118,80 @@ export function buildStaticDocs(
   return merged.map((entry) => entry.article)
 }
 
+function isGeminiNativeImageModel(modelId: string): boolean {
+  return /^gemini.*(image|banana)|^nano-banana/i.test(modelId)
+}
+
+function isGeminiTtsModel(modelId: string): boolean {
+  return /^gemini.*tts/i.test(modelId)
+}
+
+function isMidjourneyModel(modelId: string): boolean {
+  return /^midjourney|^mj-/i.test(modelId)
+}
+
+function isSeedAudioTaskModel(modelId: string): boolean {
+  return /^(?:doubao-)?seed[-.]?(?:audio|tts)/i.test(modelId)
+}
+
+function isSunoModel(modelId: string): boolean {
+  return /^suno/i.test(modelId)
+}
+
+function canonicalVideoToolId(modelId: string): string {
+  const lower = modelId.trim().toLowerCase()
+  if (
+    lower === 'kivo-erase-subtitles' ||
+    lower === 'kivo-video-upscale' ||
+    lower === 'kivo-video-edit' ||
+    lower === 'kivo-video-extend'
+  ) {
+    return lower.slice('kivo-'.length)
+  }
+  return lower
+}
+
+export function isVideoToolModel(modelId: string): boolean {
+  const canonical = canonicalVideoToolId(modelId)
+  return (
+    canonical === 'erase-subtitles' ||
+    canonical === 'video-upscale' ||
+    canonical === 'video-edit' ||
+    canonical === 'video-extend' ||
+    canonical === 'relayvsr-upscale'
+  )
+}
+
+function isDeepSeekToolModel(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase()
+  return lower === 'deepseek-search' || lower === 'deepseek-fetch'
+}
+
 function getModelEndpointPath(
   cap: DocsModality,
   modelId: string,
   vendor: string
 ): string {
-  if (cap === 'image') return '/v1/images/generations'
-  if (cap === 'video') return '/v1/videos'
+  const lower = modelId.trim().toLowerCase()
+  if (lower === 'deepseek-search') return '/v1/tools/search'
+  if (lower === 'deepseek-fetch') return '/v1/tools/fetch'
+  if (cap === 'image') {
+    if (isGeminiNativeImageModel(modelId)) {
+      return `/v1beta/models/${modelId}:generateContent`
+    }
+    return '/v1/images/generations'
+  }
+  if (cap === 'video' || isVideoToolModel(modelId)) return '/v1/videos'
   if (cap === 'audio') {
+    if (isGeminiTtsModel(modelId)) {
+      return `/v1beta/models/${modelId}:generateContent`
+    }
+    if (isSeedAudioTaskModel(modelId)) {
+      return '/v1/audio/generations'
+    }
+    if (isSunoModel(modelId)) {
+      return '/v1/chat/completions'
+    }
     return modelId.includes('whisper')
       ? '/v1/audio/transcriptions'
       : '/v1/audio/speech'
@@ -1174,54 +2199,599 @@ function getModelEndpointPath(
   return vendor === 'Anthropic' ? '/v1/messages' : '/v1/chat/completions'
 }
 
+function buildModelRequestObject(
+  cap: DocsModality,
+  modelId: string
+): Record<string, unknown> {
+  const lower = modelId.toLowerCase()
+  if (lower === 'deepseek-search') {
+    return { query: 'MagiRouter 统一 API 网关', count: 5 }
+  }
+  if (lower === 'deepseek-fetch') {
+    return { url: 'https://example.com/article' }
+  }
+  if (cap === 'image') {
+    if (isGeminiNativeImageModel(modelId)) {
+      return {
+        contents: [
+          { role: 'user', parts: [{ text: '极简陶瓷花瓶静物摄影，柔光构图' }] },
+        ],
+        generationConfig: {
+          responseModalities: ['TEXT', 'IMAGE'],
+          imageConfig: { aspectRatio: '1:1', imageSize: '1K' },
+        },
+      }
+    }
+    if (isMidjourneyModel(modelId)) {
+      return {
+        model: modelId,
+        prompt: '极简建筑摄影，晨光与几何阴影',
+        aspect_ratio: '16:9',
+        ...(lower.includes('4k') ? { resolution: '4k' } : {}),
+        n: 1,
+      }
+    }
+    if (lower === 'flux-3-image') {
+      return {
+        model: modelId,
+        prompt: '电影感产品图，柔和自然光，主体清晰',
+        resolution: '1k',
+        aspect_ratio: '1:1',
+        n: 1,
+      }
+    }
+    if (lower === 'flux-2-pro') {
+      return {
+        model: modelId,
+        prompt: '电影感产品图，柔和自然光，主体清晰',
+        size: '1:1',
+        n: 1,
+      }
+    }
+    if (lower.startsWith('moss-image')) {
+      return {
+        model: modelId,
+        prompt: '极简海报排版，中文主标题清晰锐利，留白均衡',
+        size: '1024x1024',
+        n: 1,
+        prompt_enhance: false,
+      }
+    }
+    return {
+      model: modelId,
+      prompt: '极简黑白摄影风格，柔光静物构图',
+    }
+  }
+  if (cap === 'video' || isVideoToolModel(modelId)) {
+    const canonical = canonicalVideoToolId(modelId)
+    if (canonical === 'erase-subtitles') {
+      return {
+        model: modelId,
+        video_url: 'https://example.com/source.mp4',
+      }
+    }
+    if (canonical === 'video-upscale') {
+      return {
+        model: modelId,
+        video_url: 'https://example.com/source.mp4',
+        resolution: '1080p',
+        mode: 'standard',
+        fps: 0,
+      }
+    }
+    if (canonical === 'video-edit') {
+      return {
+        model: modelId,
+        prompt: '将画面光线改为黄金时刻暖色调，保留主体动作',
+        video_url: 'https://example.com/source.mp4',
+        resolution: '720p',
+        engine: 'seedance-2.5-flash',
+      }
+    }
+    if (canonical === 'video-extend') {
+      return {
+        model: modelId,
+        prompt: '镜头继续缓慢前推，花朵随微风轻摆',
+        video_url: 'https://example.com/source.mp4',
+        duration: 5,
+        resolution: '720p',
+        engine: 'seedance-2.5-flash',
+      }
+    }
+    if (canonical === 'relayvsr-upscale') {
+      return {
+        model: modelId,
+        video_url: 'https://example.com/source.mp4',
+        resolution: '2k',
+      }
+    }
+    if (lower === 'minimax-h3-upscale') {
+      return {
+        model: modelId,
+        video_url: 'https://example.com/source.mp4',
+        resolution: '1080p',
+      }
+    }
+    if (lower === 'minimax-h3-motion') {
+      return {
+        model: modelId,
+        prompt: '保持人物外观并迁移参考视频中的舞蹈动作',
+        resolution: '720p',
+        reference_images: ['https://example.com/subject.png'],
+        reference_videos: ['https://example.com/motion.mp4'],
+      }
+    }
+    let defaultResolution = '720p'
+    if (lower.includes('480p') || lower.includes('draft')) {
+      defaultResolution = '480p'
+    } else if (
+      lower.includes('1080p') ||
+      (lower.startsWith('kling-4.5') && !lower.includes('draft')) ||
+      lower.startsWith('magi-2')
+    ) {
+      defaultResolution = '1080p'
+    }
+    return {
+      model: modelId,
+      prompt: '清晨咖啡馆窗边，蒸汽缓缓升起，慢推镜头',
+      duration: 5,
+      resolution: defaultResolution,
+      aspect_ratio: '16:9',
+    }
+  }
+  if (cap === 'audio') {
+    if (isSeedAudioTaskModel(modelId)) {
+      if (lower.includes('tts')) {
+        return {
+          model: modelId,
+          prompt: '欢迎使用 MagiRouter 统一模型网关。',
+          voice_id: 'zh_female_qingxin',
+        }
+      }
+      return {
+        model: modelId,
+        scenario: lower.includes('video') ? 'video-dubbing' : 'text-reading',
+        prompt: '轻快温暖的旁白，伴随轻微咖啡馆环境音',
+        ...(lower.includes('video')
+          ? { video_urls: ['https://example.com/source.mp4'] }
+          : { voice_id: 'zh_female_qingxin' }),
+      }
+    }
+    if (lower.startsWith('moss-tts')) {
+      return {
+        model: modelId,
+        input: '欢迎使用 MagiRouter 统一模型网关。',
+        voice_id: 'default',
+        expected_duration_sec: 4,
+        stream: false,
+      }
+    }
+    if (lower.startsWith('minimax-speech')) {
+      return {
+        model: modelId,
+        input: '欢迎使用 MagiRouter 统一模型网关。',
+        voice: 'male-qn-qingse',
+        speed: 1,
+        response_format: 'mp3',
+      }
+    }
+    if (isGeminiTtsModel(modelId)) {
+      return {
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: '用沉稳清晰的中文朗读：欢迎使用 MagiRouter。' }],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+        },
+      }
+    }
+    if (isSunoModel(modelId)) {
+      return {
+        model: modelId,
+        messages: [
+          {
+            role: 'user',
+            content: '生成一段 60 秒温暖治愈的木吉他纯音乐，节奏轻柔舒缓',
+          },
+        ],
+      }
+    }
+    return {
+      model: modelId,
+      voice: 'marin',
+      input: '欢迎使用 MagiRouter 统一模型网关。',
+    }
+  }
+  return {
+    model: modelId,
+    messages: [{ role: 'user', content: '请简要分析这段架构设计的优缺点' }],
+  }
+}
+
+function buildModelParameterSection(
+  cap: DocsModality,
+  modelId: string
+): DocsSection | null {
+  const lower = modelId.toLowerCase()
+  if (lower === 'deepseek-search') {
+    return {
+      id: 'model-params',
+      title: '2. 联网搜索参数说明',
+      paragraphs: [
+        '通过 POST /v1/tools/search 直调 DeepSeek 联网搜索接口，按成功请求计费，空结果或服务异常不扣费。',
+      ],
+      table: {
+        headers: ['参数', '类型 / 限制', '说明'],
+        rows: [
+          [
+            'query',
+            'string（必填）',
+            '搜索关键词，支持 site: / -site: 与精确引号',
+          ],
+          ['count', 'integer（1–50）', '返回结果条数，默认 10'],
+          [
+            'ori_question',
+            'string（可选）',
+            '用户原始问题，用于优化检索意图理解',
+          ],
+          [
+            'need_content',
+            'boolean（可选）',
+            '是否在返回结果中内联网页正文摘录',
+          ],
+        ],
+      },
+    }
+  }
+  if (lower === 'deepseek-fetch') {
+    return {
+      id: 'model-params',
+      title: '2. 网页抓取参数说明',
+      paragraphs: [
+        '通过 POST /v1/tools/fetch 抓取目标网页并转换为结构化 Markdown 正文，按成功请求计费。',
+      ],
+      table: {
+        headers: ['参数', '类型 / 限制', '说明'],
+        rows: [
+          [
+            'url',
+            'string（必填）',
+            '目标网页 HTTP/HTTPS URL，返回页面标题与 Markdown 正文',
+          ],
+        ],
+      },
+    }
+  }
+  if (cap === 'image') {
+    if (isMidjourneyModel(modelId)) {
+      return {
+        id: 'model-params',
+        title: '2. 扁平参数与按次计费说明',
+        paragraphs: [
+          lower.includes('4k')
+            ? 'midjourney-v9-4k 自动锁定 V9 与 4K 分辨率，按次计费且固定输出 1 张 4K 放大成图；U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。'
+            : `${modelId} 使用顶层扁平参数直调 /v1/images/generations，按次计费（生图固定输出 4 张，upscale 放大输出 1 张）；U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。`,
+        ],
+        table: {
+          headers: ['参数', '类型 / 取值', '说明'],
+          rows: [
+            [
+              'aspect_ratio',
+              '1:1 / 16:9 / 9:16 / 3:2 / 2:3 / 4:3 / 3:4 / 5:4 / 4:5 / 21:9',
+              '画幅比例（顶层扁平字段）',
+            ],
+            ['images', 'string[]（最多 5 张）', '参考图公网 URL（免费）'],
+            [
+              'stylize / chaos / seed / weird / raw / tile',
+              'number / boolean',
+              '风格化（0–1000）、变化度（0–100）、随机种子、奇异度（0–3000）等',
+            ],
+            ['sref / sw', 'string / number', '风格参考图与权重（0–1000）'],
+            [
+              'operation / task_id / index / custom_id',
+              'string / number',
+              'U/V/zoom/pan/inpaint 等后续操作（仅限原渠道任务）',
+            ],
+            ...(lower.includes('4k')
+              ? [['resolution', '固定 "4k"', '网关已锁定 V9 + 4K，固定返 1 张']]
+              : []),
+          ],
+        },
+      }
+    }
+    if (lower === 'flux-3-image') {
+      return {
+        id: 'model-params',
+        title: '2. 分辨率分档与调用限制',
+        paragraphs: [
+          'flux-3-image 为纯文生图模型，按分辨率档位固定计费，每次固定输出 1 张。请使用 resolution + aspect_ratio，不要传入像素 size 或参考图。',
+        ],
+        table: {
+          headers: ['参数', '可用值', '说明'],
+          rows: [
+            [
+              'resolution',
+              '768 / 1k / 2k / 4k',
+              '默认 1k；分别对应 4 档按次单价',
+            ],
+            ['aspect_ratio', '1:1 / 16:9 / 9:16 / 4:3 / 3:4', '默认 1:1'],
+            ['n', '固定 1', '不支持单次多张'],
+            ['images / size', '不支持', '纯文生图，传参考图或像素尺寸将被拒绝'],
+          ],
+        },
+      }
+    }
+    if (lower === 'flux-2-pro') {
+      return {
+        id: 'model-params',
+        title: '2. 参数与参考图说明',
+        paragraphs: [
+          'flux-2-pro 通过 POST /v1/images/generations 统一支持文生图与参考图生成，按张计费。',
+        ],
+        table: {
+          headers: ['参数', '可用值', '说明'],
+          rows: [
+            [
+              'size',
+              '1:1 / 4:3 / 3:4 / 16:9 / 9:16',
+              '按画幅自动决定输出分辨率',
+            ],
+            [
+              'image / images',
+              '最多 6 张参考图',
+              '支持单图 image 或多图 images 数组',
+            ],
+            ['n', '固定 1', '每次请求输出 1 张'],
+          ],
+        },
+      }
+    }
+    if (lower.startsWith('moss-image')) {
+      return {
+        id: 'model-params',
+        title: '2. 参数与输出说明',
+        paragraphs: [
+          'moss-image-sft-1.0 兼容 /v1/images/generations，仅支持 n=1 与 url 输出，默认关闭可见水印，按标准/高清尺寸及 prompt_enhance 分档计费。',
+        ],
+        table: {
+          headers: ['参数', '可用值', '说明'],
+          rows: [
+            [
+              'size',
+              '1024x1024 等标准档 / 2048x2048 等高清档',
+              '决定标准或高清计费档位',
+            ],
+            [
+              'prompt_enhance',
+              'boolean（默认 false）',
+              '开启提示词增强将切换至增强档计费',
+            ],
+            ['n / response_format', '固定 1 / url', '不支持多张与 b64_json'],
+          ],
+        },
+      }
+    }
+    if (isGeminiNativeImageModel(modelId)) {
+      return {
+        id: 'model-params',
+        title: '2. Gemini 原生端点与分组差异',
+        paragraphs: [
+          '该模型推荐使用 Gemini 原生端点 POST /v1beta/models/{model}:generateContent（支持 x-goog-api-key 或 Authorization: Bearer）。',
+        ],
+        table: {
+          headers: ['分组', '定位', '说明'],
+          rows: [
+            [
+              '「生图」官 Key',
+              'Vertex AI 官方直连',
+              '按 Token 4 汇率计费，支持硬蒙版编辑',
+            ],
+            [
+              '「生图」专线 / 「生图」官渠',
+              '稳定中档（按张）',
+              '主线路高稳 + 备用线路高可用兜底',
+            ],
+            [
+              '「生图」特惠',
+              '低价档（按张）',
+              '仅高性价比单线路，无高价线路兜底',
+            ],
+          ],
+        },
+      }
+    }
+    if (lower.startsWith('seedream')) {
+      return {
+        id: 'model-params',
+        title: '2. 分组分辨率边界',
+        paragraphs: [
+          lower === 'seedream-5-5'
+            ? '「生图」特惠分组仅开放 1K / 2K（提交 4K 或超清像素尺寸将被拒绝）；如需 4K 出图请使用「生图」专线分组密钥。'
+            : '可通过分组切换「生图」特惠或「生图」专线，在模型广场查看最新按张单价。',
+        ],
+      }
+    }
+  }
+  if (cap === 'video' || isVideoToolModel(modelId)) {
+    const canonical = canonicalVideoToolId(modelId)
+    if (canonical === 'video-edit' || canonical === 'video-extend') {
+      return {
+        id: 'model-params',
+        title: '2. 视频工具参数与引擎枚举',
+        paragraphs: [
+          '通过顶层扁平字段调用 POST /v1/videos，engine 决定计费档位与可用分辨率。',
+        ],
+        table: {
+          headers: ['参数', '可用值', '说明'],
+          rows: [
+            [
+              'video_url',
+              'string（必填）',
+              '源视频公网 URL（与 source_task_id 互斥）',
+            ],
+            ['prompt', 'string（必填）', '编辑或续写指令'],
+            [
+              'engine',
+              canonical === 'video-edit'
+                ? 'seedance-2.5-flash / happywan / happywan-prime / seedance-2.5'
+                : 'seedance-2.5-flash / seedance-2.5',
+              'flash 支持 480p/720p；happywan 支持 480p/720p/1080p；2.5 支持至 4k',
+            ],
+            [
+              'resolution',
+              '480p / 720p / 1080p / 4k',
+              '须与所选 engine 支持范围匹配',
+            ],
+            ...(canonical === 'video-extend'
+              ? [['duration', 'integer（4–30）', '续写目标时长（秒）']]
+              : []),
+          ],
+        },
+      }
+    }
+    if (canonical === 'video-upscale') {
+      return {
+        id: 'model-params',
+        title: '2. 超分模式与帧率组合',
+        paragraphs: ['按源视频实际秒数、目标分辨率、超分模式与帧率分档计费。'],
+        table: {
+          headers: ['参数', '可用值', '说明'],
+          rows: [
+            ['video_url', 'string（必填）', '源视频公网 URL'],
+            ['resolution', '720p / 1080p / 2k / 4k', '输出目标分辨率'],
+            [
+              'mode',
+              'standard / cinema / paz',
+              'paz 仅支持 2k / 4k 且 fps 必须为 0',
+            ],
+            ['fps', '0 / 30 / 60', 'standard 4k 仅支持 fps=0；60fps 为补帧档'],
+          ],
+        },
+      }
+    }
+    if (
+      canonical === 'erase-subtitles' ||
+      canonical === 'relayvsr-upscale' ||
+      canonical === 'minimax-h3-upscale'
+    ) {
+      return {
+        id: 'model-params',
+        title: '2. 视频处理工具参数',
+        paragraphs: ['通过顶层扁平字段传入源视频公网 URL，无需 duration。'],
+        table: {
+          headers: ['参数', '说明'],
+          rows: [
+            ['video_url', '必填，源视频公网 HTTPS URL'],
+            ...(canonical === 'erase-subtitles'
+              ? [['regions', '可选，最多 20 个字幕区域矩形数组']]
+              : [
+                  [
+                    'resolution',
+                    canonical === 'relayvsr-upscale'
+                      ? '1080p / 2k / 4k'
+                      : '480p / 720p / 1080p',
+                  ],
+                ]),
+          ],
+        },
+      }
+    }
+    if (lower === 'minimax-h3-motion') {
+      return {
+        id: 'model-params',
+        title: '2. 动作迁移参数',
+        paragraphs: ['按条计费，需同时提供目标人物图与驱动动作视频。'],
+        table: {
+          headers: ['参数', '说明'],
+          rows: [
+            ['reference_images', '1 张目标人物图 URL'],
+            ['reference_videos', '1 段动作驱动视频 URL'],
+            ['resolution', '480p / 720p'],
+          ],
+        },
+      }
+    }
+  }
+  return null
+}
+
 function buildModelCurlSnippet(
   cap: DocsModality,
+  root: string,
   v1: string,
   modelId: string
 ): string {
-  if (cap === 'image') {
-    return `curl ${v1}/images/generations \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${modelId}",\n    "prompt": "极简黑白摄影风格，柔光静物构图"\n  }'`
+  const endpointPath = getModelEndpointPath(cap, modelId, '')
+  const targetUrl = endpointPath.startsWith('/v1beta/')
+    ? `${root}${endpointPath}`
+    : `${v1}${endpointPath.replace(/^\/v1/, '')}`
+  if (cap === 'audio' && modelId.includes('whisper')) {
+    return `curl ${v1}/audio/transcriptions \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -F "model=${modelId}" \\\n  -F "file=@sample.mp3"`
   }
-  if (cap === 'video') {
-    return `curl ${v1}/videos \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${modelId}",\n    "prompt": "清晨咖啡馆窗边，蒸汽缓缓升起，慢推镜头",\n    "seconds": "5"\n  }'`
-  }
-  if (cap === 'audio') {
-    if (modelId.includes('whisper')) {
-      return `curl ${v1}/audio/transcriptions \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -F "model=${modelId}" \\\n  -F "file=@sample.mp3"`
-    }
-    return `curl ${v1}/audio/speech \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${modelId}",\n    "voice": "marin",\n    "input": "欢迎使用 MagiRouter 统一模型网关。"\n  }' --output speech.mp3`
-  }
-  return `curl ${v1}/chat/completions \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${modelId}",\n    "messages": [{"role": "user", "content": "请简要分析这段架构设计的优缺点"}]\n  }'`
+  const bodyJson = JSON.stringify(
+    buildModelRequestObject(cap, modelId),
+    null,
+    2
+  )
+  const outputFlag =
+    cap === 'audio' && endpointPath === '/v1/audio/speech'
+      ? ' --output speech.mp3'
+      : ''
+  const authHeader = endpointPath.startsWith('/v1beta/')
+    ? 'x-goog-api-key: $MAGIROUTER_API_KEY'
+    : 'Authorization: Bearer $MAGIROUTER_API_KEY'
+  return `curl ${targetUrl} \\\n  -H "${authHeader}" \\\n  -H "Content-Type: application/json" \\\n  -d '${bodyJson}'${outputFlag}`
 }
 
 function buildModelPythonSnippet(
   cap: DocsModality,
+  root: string,
   v1: string,
   modelId: string
 ): string {
-  if (cap === 'image') {
+  const endpointPath = getModelEndpointPath(cap, modelId, '')
+  const targetUrl = endpointPath.startsWith('/v1beta/')
+    ? `${root}${endpointPath}`
+    : `${v1}${endpointPath.replace(/^\/v1/, '')}`
+  const bodyJson = JSON.stringify(
+    buildModelRequestObject(cap, modelId),
+    null,
+    2
+  )
+  if (
+    cap === 'image' &&
+    !isGeminiNativeImageModel(modelId) &&
+    !isMidjourneyModel(modelId) &&
+    !modelId.toLowerCase().startsWith('flux-') &&
+    !modelId.toLowerCase().startsWith('moss-image')
+  ) {
     return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.images.generate(model="${modelId}", prompt="极简黑白摄影风格，柔光静物构图")\nprint(res.data[0].url)`
   }
-  if (cap === 'video') {
-    return `import os, requests\n\nres = requests.post(\n    "${v1}/videos",\n    headers={"Authorization": f"Bearer {os.environ['MAGIROUTER_API_KEY']}"},\n    json={"model": "${modelId}", "prompt": "清晨咖啡馆窗边，蒸汽缓缓升起，慢推镜头", "seconds": "5"},\n)\nprint(res.json())`
+  if (cap === 'text') {
+    return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.chat.completions.create(\n    model="${modelId}",\n    messages=[{"role": "user", "content": "请简要分析这段架构设计的优缺点"}],\n)\nprint(res.choices[0].message.content)`
   }
-  if (cap === 'audio') {
-    return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\n# 请按需调用 client.audio.speech.create 或 client.audio.transcriptions.create\nprint("Model ready:", "${modelId}")`
+  if (cap === 'audio' && modelId.includes('whisper')) {
+    return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\n# 请按需调用 client.audio.transcriptions.create\nprint("Model ready:", "${modelId}")`
   }
-  return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.chat.completions.create(\n    model="${modelId}",\n    messages=[{"role": "user", "content": "请简要分析这段架构设计的优缺点"}],\n)\nprint(res.choices[0].message.content)`
+  const headerExpr = endpointPath.startsWith('/v1beta/')
+    ? '{"x-goog-api-key": os.environ["MAGIROUTER_API_KEY"]}'
+    : '{"Authorization": f"Bearer {os.environ[\'MAGIROUTER_API_KEY\']}"}'
+  const pythonBody = bodyJson
+    .replaceAll(': true', ': True')
+    .replaceAll(': false', ': False')
+    .replaceAll(': null', ': None')
+  const tail =
+    cap === 'audio' && endpointPath === '/v1/audio/speech'
+      ? 'with open("speech.mp3", "wb") as f:\n    f.write(res.content)'
+      : 'print(res.json())'
+  return `import os, requests\n\nres = requests.post(\n    "${targetUrl}",\n    headers=${headerExpr},\n    json=${pythonBody},\n)\n${tail}`
 }
 
 function buildModelJsonSnippet(cap: DocsModality, modelId: string): string {
-  if (cap === 'image') {
-    return `{\n  "model": "${modelId}",\n  "prompt": "极简黑白摄影风格，柔光静物构图"\n}`
-  }
-  if (cap === 'video') {
-    return `{\n  "model": "${modelId}",\n  "prompt": "清晨咖啡馆窗边，蒸汽缓缓升起",\n  "seconds": "5"\n}`
-  }
-  if (cap === 'audio') {
-    return `{\n  "model": "${modelId}",\n  "voice": "marin",\n  "input": "欢迎使用 MagiRouter 统一模型网关。"\n}`
-  }
-  return `{\n  "model": "${modelId}",\n  "messages": [{ "role": "user", "content": "请简要分析这段架构设计的优缺点" }]\n}`
+  return JSON.stringify(buildModelRequestObject(cap, modelId), null, 2)
 }
 
 export interface BuildModelDocOptions {
@@ -1236,7 +2806,7 @@ export function buildModelDocArticle(
   liveModel?: PricingModel,
   options?: BuildModelDocOptions
 ): DocsArticle {
-  const root = baseUrl.replace(/\/+$/, '')
+  const root = baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '')
   const v1 = `${root}/v1`
   const cap = family.cap
   const override = options?.override
@@ -1250,31 +2820,61 @@ export function buildModelDocArticle(
       ? liveModel.enable_groups.join(' / ')
       : 'default'
 
-  const curlSnippet = buildModelCurlSnippet(cap, v1, modelId)
-  const pythonSnippet = buildModelPythonSnippet(cap, v1, modelId)
+  const curlSnippet = buildModelCurlSnippet(cap, root, v1, modelId)
+  const pythonSnippet = buildModelPythonSnippet(cap, root, v1, modelId)
 
+  const targetUrl = endpointPath.startsWith('/v1beta/')
+    ? `${root}${endpointPath}`
+    : `${v1}${endpointPath.replace(/^\/v1/, '')}`
+  const reqJson = JSON.stringify(buildModelRequestObject(cap, modelId), null, 2)
+  const isVideoLike = cap === 'video' || isVideoToolModel(modelId)
   const nodeSnippet =
-    cap === 'video'
-      ? `const res = await fetch('${v1}/videos', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify({ model: '${modelId}', prompt: '清晨咖啡馆窗边，蒸汽缓缓升起', seconds: '5' }),\n})\nconsole.log(await res.json())`
+    isVideoLike ||
+    isDeepSeekToolModel(modelId) ||
+    (cap === 'audio' && !modelId.includes('whisper')) ||
+    isGeminiNativeImageModel(modelId) ||
+    isMidjourneyModel(modelId) ||
+    modelId.toLowerCase().startsWith('flux-') ||
+    modelId.toLowerCase().startsWith('moss-image')
+      ? `const res = await fetch('${targetUrl}', {\n  method: 'POST',\n  headers: { ${endpointPath.startsWith('/v1beta/') ? `'x-goog-api-key': process.env.MAGIROUTER_API_KEY` : `Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\``}, 'Content-Type': 'application/json' },\n  body: JSON.stringify(${reqJson}),\n})\nconsole.log(${cap === 'audio' && endpointPath === '/v1/audio/speech' ? 'await res.arrayBuffer()' : 'await res.json()'})`
       : `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\n// 将 model 设为 '${modelId}' 即可调用\nconsole.log('${modelId}')`
 
   const jsonSnippet = buildModelJsonSnippet(cap, modelId)
-  const defaultEndpoints: DocsEndpoint[] =
-    cap === 'video' && !override?.endpoint_path
-      ? [
-          { method: 'POST', path: '/v1/videos' },
-          { method: 'GET', path: '/v1/videos/{task_id}' },
-        ]
-      : [{ method: 'POST', path: endpointPath }]
+  const isAsyncAudioTask = cap === 'audio' && isSeedAudioTaskModel(modelId)
+  let defaultEndpoints: DocsEndpoint[] = [
+    { method: 'POST', path: endpointPath },
+  ]
+  if (isVideoLike && !override?.endpoint_path) {
+    defaultEndpoints = [
+      { method: 'POST', path: '/v1/videos' },
+      { method: 'GET', path: '/v1/videos/{task_id}' },
+      { method: 'GET', path: '/v1/videos/{task_id}/content' },
+    ]
+  } else if (isAsyncAudioTask && !override?.endpoint_path) {
+    defaultEndpoints = [
+      { method: 'POST', path: '/v1/audio/generations' },
+      { method: 'GET', path: '/v1/audio/generations/{task_id}' },
+    ]
+  } else if (isMidjourneyModel(modelId) && !override?.endpoint_path) {
+    defaultEndpoints = [
+      { method: 'POST', path: '/v1/images/generations' },
+      { method: 'GET', path: '/v1/images/tasks/{task_id}' },
+    ]
+  }
+  const paramSection = buildModelParameterSection(cap, modelId)
   const defaultResponseTitle =
-    cap === 'video' ? 'Response · Async Accepted' : 'Response · 200 OK'
-  const defaultResponseJson =
-    cap === 'video'
-      ? `{\n  "id": "video_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
-      : `{\n  "id": "mr_01ok",\n  "model": "${modelId}",\n  "status": "ok"\n}`
+    isVideoLike || isAsyncAudioTask
+      ? 'Response · Async Accepted'
+      : 'Response · 200 OK'
+  let defaultResponseJson = `{\n  "id": "mr_01ok",\n  "model": "${modelId}",\n  "status": "ok"\n}`
+  if (isVideoLike) {
+    defaultResponseJson = `{\n  "id": "video_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
+  } else if (isAsyncAudioTask) {
+    defaultResponseJson = `{\n  "id": "audio_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
+  }
   const entryHint = options?.recommendedEntry
     ? `如需切换线路，可改用 ${options.recommendedEntry.label}（${options.recommendedEntry.url}）。`
-    : `线上请求直接指向 ${v1} 即可。`
+    : `线上请求使用根域名 ${root} 即可。`
 
   return {
     id: `model:${modelId}`,
@@ -1310,9 +2910,10 @@ export function buildModelDocArticle(
           ],
         },
       },
+      ...(paramSection ? [paramSection] : []),
       {
         id: 'model-routing',
-        title: '2. 调试与上线建议',
+        title: paramSection ? '3. 调试与上线建议' : '2. 调试与上线建议',
         paragraphs: [
           `建议先在 AI 创作 → Playground 中直观验证提示词与参数，再直接复制生成的请求代码接入线上服务；${entryHint}`,
         ],
@@ -1342,15 +2943,41 @@ export function buildModelDocArticle(
   }
 }
 
-export function buildDocMarkdown(article: DocsArticle): string {
-  const lines: string[] = [
-    `# ${article.title}`,
-    '',
-    article.summary,
-    '',
-    `- **${article.urlLabel}**: \`${article.urlValue}\``,
-    '',
-  ]
+export function buildDocMarkdown(
+  article: DocsArticle,
+  apiEntries?: DocsEntryEndpoint[]
+): string {
+  const lines: string[] = [`# ${article.title}`, '', article.summary, '']
+  if (article.urlValue) {
+    lines.push(`- **${article.urlLabel}**: \`${article.urlValue}\``, '')
+  }
+  if (article.steps && article.steps.length > 0 && !article.markdown) {
+    lines.push('## 操作步骤', '')
+    for (const step of article.steps) {
+      lines.push(`- **${step.step}. ${step.title}**：${step.description}`)
+    }
+    lines.push('')
+  }
+  if (
+    article.widget === 'quickstart-domains' &&
+    apiEntries &&
+    apiEntries.length > 0 &&
+    !article.markdown
+  ) {
+    lines.push('## 可用域名与适用环境', '')
+    lines.push('| 线路 | 域名 | 适用环境 |')
+    lines.push('| --- | --- | --- |')
+    for (const entry of apiEntries) {
+      const label = entry.isDefault ? `${entry.label}（默认）` : entry.label
+      lines.push(`| ${label} | \`${entry.url}\` | ${entry.scene} |`)
+    }
+    lines.push('')
+  }
+  if (article.callouts && article.callouts.length > 0 && !article.markdown) {
+    for (const callout of article.callouts) {
+      lines.push(`> **${callout.title}**`, `> ${callout.body}`, '')
+    }
+  }
   if (article.markdown) {
     lines.push(article.markdown, '')
   } else {
@@ -1366,6 +2993,18 @@ export function buildDocMarkdown(article: DocsArticle): string {
           lines.push(`| ${row.join(' | ')} |`)
         }
         lines.push('')
+      }
+      if (section.codeBlocks && section.codeBlocks.length > 0) {
+        for (const block of section.codeBlocks) {
+          lines.push(
+            `### ${block.title}`,
+            '',
+            `\`\`\`${block.language}`,
+            block.code,
+            '```',
+            ''
+          )
+        }
       }
     }
   }

@@ -32,6 +32,7 @@ import {
 } from '../lib/dynamic-price'
 import { withGroupPricing } from '../lib/group-pricing'
 import { isTokenBasedModel, resolveDisplayGroup } from '../lib/model-helpers'
+import { getOfficialPriceCurrency } from '../lib/official-price'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskUsageUnitLabel } from '../lib/task-price-display'
@@ -68,7 +69,7 @@ export function ModelPriceCell(props: {
   if (options.priceMode === 'yours') {
     currencyLabel = 'CNY'
   } else if (options.priceMode === 'official') {
-    currencyLabel = 'USD'
+    currencyLabel = getOfficialPriceCurrency(model)
   }
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'

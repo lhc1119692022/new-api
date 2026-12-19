@@ -6,13 +6,16 @@ import {
   ChevronRight,
   Copy,
   Image as ImageIcon,
+  Menu,
   MessageSquare,
   Search,
   Video,
+  Wrench,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
@@ -24,20 +27,25 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
 import { Markdown } from '@/components/ui/markdown'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import { usePricingData } from '@/features/pricing/hooks'
+import { parsePricingFilterOrderConfig } from '@/features/pricing/lib/filter-order-config'
 import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
 import { cn } from '@/lib/utils'
 
+import { DocsCallout } from './components/docs-callout'
+import { DocsDomainPanel } from './components/docs-domain-panel'
+import { DocsModelsOverview } from './components/docs-models-overview'
 import {
   HighlightedCode,
   type CodeLanguage,
 } from './components/highlighted-code'
 import {
-  DOCS_GROUP_ORDER,
+  DOCS_GROUP_DISPLAY_TITLES,
   DOCS_MODALITY_ORDER,
   DOCS_MODALITY_TITLES,
   buildDocMarkdown,
@@ -48,6 +56,8 @@ import {
   type DocsModality,
   type DocsModelFamily,
 } from './data/docs-data'
+
+import './docs.css'
 import {
   normalizeDocsApiEntries,
   parseMarkdownSections,
@@ -55,7 +65,10 @@ import {
   useDocsConfig,
 } from './lib/docs-config'
 
-const CODE_TABS: { value: Exclude<CodeLanguage, 'bash'>; label: string }[] = [
+const CODE_TABS: {
+  value: Exclude<CodeLanguage, 'bash' | 'toml' | 'powershell'>
+  label: string
+}[] = [
   { value: 'curl', label: 'cURL' },
   { value: 'python', label: 'Python' },
   { value: 'node', label: 'Node.js' },
@@ -63,10 +76,19 @@ const CODE_TABS: { value: Exclude<CodeLanguage, 'bash'>; label: string }[] = [
 ]
 
 function ModalityIcon(props: { modality: DocsModality }) {
-  if (props.modality === 'image') return <ImageIcon size={12} />
-  if (props.modality === 'video') return <Video size={12} />
-  if (props.modality === 'audio') return <AudioLines size={12} />
-  return <MessageSquare size={12} />
+  if (props.modality === 'image') {
+    return <ImageIcon size={12} aria-hidden='true' />
+  }
+  if (props.modality === 'video') {
+    return <Video size={12} aria-hidden='true' />
+  }
+  if (props.modality === 'audio') {
+    return <AudioLines size={12} aria-hidden='true' />
+  }
+  if (props.modality === 'other') {
+    return <Wrench size={12} aria-hidden='true' />
+  }
+  return <MessageSquare size={12} aria-hidden='true' />
 }
 
 function escapeHtmlText(raw: string): string {
@@ -119,13 +141,17 @@ function buildDocHtml(article: DocsArticle): string {
     ? `<h2>cURL</h2>\n<pre><code>${escapeHtmlText(article.snippets.curl)}</code></pre>`
     : ''
 
+  const urlHtml = article.urlValue
+    ? `<p><strong>${escapeHtmlText(article.urlLabel)}:</strong> <code>${escapeHtmlText(article.urlValue)}</code></p>`
+    : ''
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><title>${escapeHtmlText(article.title)} - MagiRouter Docs</title></head>
 <body>
 <h1>${escapeHtmlText(article.title)}</h1>
 <p>${escapeHtmlText(article.summary)}</p>
-<p><strong>${escapeHtmlText(article.urlLabel)}:</strong> <code>${escapeHtmlText(article.urlValue)}</code></p>
+${urlHtml}
 ${sectionsHtml}
 ${snippetHtml}
 </body>
@@ -150,6 +176,86 @@ function getMethodBadgeClass(method: string): string {
   return 'docs-ref-method'
 }
 
+function getNavMethodBadgeClass(method: string): string {
+  if (method === 'GET') return 'docs-nav-method is-get'
+  if (method === 'DELETE') return 'docs-nav-method is-delete'
+  return 'docs-nav-method'
+}
+
+function renderTableCell(cell: string, cellIndex: number) {
+  if (cellIndex <= 1) {
+    if (
+      !cell.includes(' ') &&
+      !cell.includes('、') &&
+      !/[\u4e00-\u9fff]/.test(cell)
+    ) {
+      if (cell.startsWith('http') || cell.startsWith('/')) {
+        return (
+          <code className={cell.length <= 36 ? 'docs-code-nowrap' : undefined}>
+            {cell}
+          </code>
+        )
+      }
+      if (
+        /^[a-z0-9][a-zA-Z0-9_.-]*$/.test(cell) ||
+        /^[A-Z0-9]+_[A-Z0-9_]+$/.test(cell) ||
+        /^[A-Za-z0-9]+-[A-Za-z0-9-]+$/.test(cell)
+      ) {
+        return <code>{cell}</code>
+      }
+    }
+    const parenMatch = cell.match(/^(.+?)（(\/[^）]+)）$/)
+    if (parenMatch) {
+      const parts = parenMatch[2]
+        .split(/、|\s·\s/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+      if (parts.length > 0 && parts.every((part) => part.startsWith('/'))) {
+        return (
+          <span className='docs-cell-path-group'>
+            <span>{parenMatch[1]}</span>
+            {parts.map((part) => (
+              <code key={part} className='docs-code-nowrap'>
+                {part}
+              </code>
+            ))}
+          </span>
+        )
+      }
+    }
+    if (cell.includes('、') || cell.includes(' · ')) {
+      const parts = cell
+        .split(/、|\s·\s/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+      if (parts.length > 1 && parts.every((part) => part.startsWith('/'))) {
+        return (
+          <span className='docs-cell-codes'>
+            {parts.map((part) => (
+              <code key={part} className='docs-code-nowrap'>
+                {part}
+              </code>
+            ))}
+          </span>
+        )
+      }
+    }
+  }
+  return cell
+}
+
+type DocsGuideSubsetKey = 'apps' | 'protocols' | 'tasks' | 'account'
+
+const GUIDE_GROUP_TITLE = '接入与使用'
+
+function getGuideSubsetKey(article: DocsArticle): DocsGuideSubsetKey | null {
+  if (article.sidebarGroup === '应用接入') return 'apps'
+  if (article.group === '接口协议') return 'protocols'
+  if (article.group === '任务环节') return 'tasks'
+  if (article.group === '资源') return 'account'
+  return null
+}
+
 export function DocsCenter() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -165,10 +271,15 @@ export function DocsCenter() {
   const baseUrl = resolveBaseUrl(status?.server_address)
 
   const [query, setQuery] = useState('')
-  const [codeTab, setCodeTab] = useState<Exclude<CodeLanguage, 'bash'>>('curl')
+  const [codeTab, setCodeTab] =
+    useState<Exclude<CodeLanguage, 'bash' | 'toml' | 'powershell'>>('curl')
   const [expandedFamilies, setExpandedFamilies] = useState<string[]>([])
+  const [expandedSubsets, setExpandedSubsets] = useState<DocsGuideSubsetKey[]>([
+    'apps',
+  ])
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [activeSectionId, setActiveSectionId] = useState<string>('')
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
   useEffect(() => {
     const previousPage = document.body.dataset.currentPage
@@ -196,6 +307,8 @@ export function DocsCenter() {
     [apiInfo.enabled, apiInfo.items, baseUrl]
   )
 
+  const primaryEntryUrl = apiEntries[0]?.url ?? baseUrl
+
   const exampleModels = useMemo(
     () => resolveDocsExampleModels(pricing.models, docsConfig.example_models),
     [docsConfig.example_models, pricing.models]
@@ -219,11 +332,26 @@ export function DocsCenter() {
     [apiEntries, baseUrl, docsConfig, exampleModels]
   )
 
-  // Family tree is derived from the live catalog so the sidebar can never
-  // list a model that is not actually callable, or miss a newly added one.
+  const pricingFilterOrder = useMemo(
+    () =>
+      parsePricingFilterOrderConfig(
+        status?.pricing_filter_order ?? status?.data?.pricing_filter_order
+      ),
+    [status?.data?.pricing_filter_order, status?.pricing_filter_order]
+  )
+
   const modelFamilies = useMemo(
-    () => buildDocsModelFamilies(pricing.models, docsConfig.model_overrides),
-    [docsConfig.model_overrides, pricing.models]
+    () =>
+      buildDocsModelFamilies(pricing.models, docsConfig.model_overrides, {
+        vendors: pricing.vendors,
+        vendorOrder: pricingFilterOrder.vendors,
+      }),
+    [
+      docsConfig.model_overrides,
+      pricing.models,
+      pricing.vendors,
+      pricingFilterOrder.vendors,
+    ]
   )
 
   const modelArticles = useMemo(() => {
@@ -248,19 +376,54 @@ export function DocsCenter() {
     return list
   }, [apiEntries, baseUrl, liveModelMap, modelFamilies, modelOverrideMap])
 
+  const startArticles = useMemo(
+    () =>
+      staticDocs.filter(
+        (article) =>
+          article.group === '快速开始' && article.sidebarGroup !== '应用接入'
+      ),
+    [staticDocs]
+  )
+  const appArticles = useMemo(
+    () => staticDocs.filter((article) => article.sidebarGroup === '应用接入'),
+    [staticDocs]
+  )
+  const protocolArticles = useMemo(
+    () => staticDocs.filter((article) => article.group === '接口协议'),
+    [staticDocs]
+  )
+  const taskArticles = useMemo(
+    () => staticDocs.filter((article) => article.group === '任务环节'),
+    [staticDocs]
+  )
+  const accountArticles = useMemo(
+    () => staticDocs.filter((article) => article.group === '资源'),
+    [staticDocs]
+  )
+
   const orderedArticles = useMemo(() => {
-    const list: DocsArticle[] = []
-    for (const group of DOCS_GROUP_ORDER) {
-      if (group === 'API 概览') {
-        for (const cap of DOCS_MODALITY_ORDER) {
-          list.push(...modelArticles.filter((article) => article.cap === cap))
-        }
-      } else {
-        list.push(...staticDocs.filter((article) => article.group === group))
-      }
+    const orderedModels: DocsArticle[] = []
+    for (const cap of DOCS_MODALITY_ORDER) {
+      orderedModels.push(
+        ...modelArticles.filter((article) => article.cap === cap)
+      )
     }
-    return list
-  }, [modelArticles, staticDocs])
+    return [
+      ...startArticles,
+      ...appArticles,
+      ...protocolArticles,
+      ...taskArticles,
+      ...accountArticles,
+      ...orderedModels,
+    ]
+  }, [
+    accountArticles,
+    appArticles,
+    modelArticles,
+    protocolArticles,
+    startArticles,
+    taskArticles,
+  ])
 
   const articleById = useMemo(() => {
     const map = new Map<string, DocsArticle>()
@@ -330,11 +493,28 @@ export function DocsCenter() {
           id: section.id,
           title: section.title,
         }))
+    const withDomains =
+      !parsedMarkdown && activeArticle.widget === 'quickstart-domains'
+        ? [{ id: 'domains', title: '可用域名' }, ...sectionItems]
+        : sectionItems
     return hasReferenceSection
-      ? [...sectionItems, { id: 'reference', title: '接口端点与调用示例' }]
-      : sectionItems
-  }, [activeArticle.sections, hasReferenceSection, parsedMarkdown])
+      ? [...withDomains, { id: 'reference', title: '接口端点与调用示例' }]
+      : withDomains
+  }, [
+    activeArticle.sections,
+    activeArticle.widget,
+    hasReferenceSection,
+    parsedMarkdown,
+  ])
   const firstSectionId = tocItems[0]?.id ?? ''
+
+  const activeSubsetKey = getGuideSubsetKey(activeArticle)
+
+  const toggleSubset = (key: DocsGuideSubsetKey) => {
+    setExpandedSubsets((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    )
+  }
 
   useEffect(() => {
     if (activeFamilyKey) {
@@ -342,15 +522,58 @@ export function DocsCenter() {
         prev.includes(activeFamilyKey) ? prev : [...prev, activeFamilyKey]
       )
     }
+    if (activeSubsetKey) {
+      setExpandedSubsets((prev) =>
+        prev.includes(activeSubsetKey) ? prev : [...prev, activeSubsetKey]
+      )
+    }
     setActiveSectionId(firstSectionId)
-  }, [activeArticle.id, activeFamilyKey, firstSectionId])
+    setMobileNavOpen(false)
+  }, [activeArticle.id, activeFamilyKey, activeSubsetKey, firstSectionId])
 
-  const selectArticle = (id: string) => {
+  useEffect(() => {
+    if (
+      typeof IntersectionObserver === 'undefined' ||
+      tocItems.length === 0 ||
+      modelMessage
+    ) {
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort(
+            (left, right) =>
+              left.boundingClientRect.top - right.boundingClientRect.top
+          )[0]
+        if (visible?.target.id.startsWith('doc-sec-')) {
+          setActiveSectionId(visible.target.id.slice('doc-sec-'.length))
+        }
+      },
+      { rootMargin: '-88px 0px -60% 0px', threshold: 0 }
+    )
+    for (const item of tocItems) {
+      const element = document.querySelector(`#doc-sec-${item.id}`)
+      if (element) observer.observe(element)
+    }
+    return () => observer.disconnect()
+  }, [modelMessage, tocItems])
+
+  const selectArticle = (id: string, sectionId?: string) => {
     void navigate({
       to: '/docs',
       search: { doc: id },
     })
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    if (sectionId) {
+      window.setTimeout(() => {
+        document
+          .querySelector(`#doc-sec-${sectionId}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 80)
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
   }
 
   const toggleFamily = (familyKey: string) => {
@@ -376,18 +599,20 @@ export function DocsCenter() {
 
   const buildAllMarkdown = () =>
     [
-      '# MagiRouter 开发接入全量文档',
+      '# MagiRouter 使用与接入文档',
       '',
-      `- Base URL: \`${baseUrl}/v1\``,
+      `- 默认域名 (Base URL): \`${primaryEntryUrl}\``,
       '',
-      ...orderedArticles.map((article) => buildDocMarkdown(article)),
+      ...orderedArticles.map((article) =>
+        buildDocMarkdown(article, apiEntries)
+      ),
     ].join('\n---\n\n')
 
   const handleDownloadCurrentMarkdown = () => {
     const safeName = activeArticle.id.replaceAll(/[^a-zA-Z0-9-_]+/g, '-')
     downloadFile(
       `magirouter-${safeName}.md`,
-      buildDocMarkdown(activeArticle),
+      buildDocMarkdown(activeArticle, apiEntries),
       'text/markdown;charset=utf-8'
     )
   }
@@ -410,6 +635,11 @@ export function DocsCenter() {
   }
 
   const isModelDoc = activeArticle.id.startsWith('model:')
+  const showUrlBar =
+    Boolean(activeArticle.urlValue) &&
+    (Boolean(parsedMarkdown) ||
+      (activeArticle.widget !== 'quickstart-domains' &&
+        activeArticle.widget !== 'models-overview'))
 
   const scrollToSection = (sectionId: string) => {
     setActiveSectionId(sectionId)
@@ -417,24 +647,280 @@ export function DocsCenter() {
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
+  const groupDisplayLabel =
+    activeArticle.sidebarGroup ?? DOCS_GROUP_DISPLAY_TITLES[activeArticle.group]
+
+  const filterArticles = (title: string, articles: DocsArticle[]) =>
+    articles.filter(
+      (article) =>
+        matchesQuery(article.title) ||
+        matchesQuery(article.summary) ||
+        matchesQuery(article.group) ||
+        matchesQuery(title)
+    )
+
+  const renderNavItem = (article: DocsArticle) => {
+    const isActive = !modelMessage && activeArticle.id === article.id
+    return (
+      <button
+        key={article.id}
+        type='button'
+        onClick={() => selectArticle(article.id)}
+        className={cn('docs-nav-btn', isActive && 'is-active')}
+      >
+        <span className='truncate'>{article.title}</span>
+        {article.sidebarMethod && (
+          <span className={getNavMethodBadgeClass(article.sidebarMethod)}>
+            {article.sidebarMethod}
+          </span>
+        )}
+      </button>
+    )
+  }
+
+  const renderStartGroup = () => {
+    const startTitle = DOCS_GROUP_DISPLAY_TITLES['快速开始']
+    const visibleStart = filterArticles(startTitle, startArticles)
+    if (visibleStart.length === 0) return null
+    return (
+      <div key='开始使用' className='docs-group'>
+        <div className='docs-group-title'>{startTitle}</div>
+        <div className='docs-nav-list'>{visibleStart.map(renderNavItem)}</div>
+      </div>
+    )
+  }
+
+  const renderGuideGroup = () => {
+    const subsets: Array<{
+      key: DocsGuideSubsetKey
+      title: string
+      articles: DocsArticle[]
+    }> = [
+      { key: 'apps', title: '应用接入', articles: appArticles },
+      {
+        key: 'protocols',
+        title: DOCS_GROUP_DISPLAY_TITLES['接口协议'],
+        articles: protocolArticles,
+      },
+      {
+        key: 'tasks',
+        title: DOCS_GROUP_DISPLAY_TITLES['任务环节'],
+        articles: taskArticles,
+      },
+      {
+        key: 'account',
+        title: DOCS_GROUP_DISPLAY_TITLES['资源'],
+        articles: accountArticles,
+      },
+    ]
+    const visibleSubsets = subsets
+      .map((subset) => ({
+        ...subset,
+        visible: matchesQuery(GUIDE_GROUP_TITLE)
+          ? subset.articles
+          : filterArticles(subset.title, subset.articles),
+      }))
+      .filter((subset) => subset.visible.length > 0)
+
+    if (visibleSubsets.length === 0) return null
+
+    return (
+      <div key={GUIDE_GROUP_TITLE} className='docs-group'>
+        <div className='docs-group-title'>{GUIDE_GROUP_TITLE}</div>
+        <div className='docs-nav-list'>
+          {visibleSubsets.map((subset) => {
+            const isOpen =
+              Boolean(normalizedQuery) || expandedSubsets.includes(subset.key)
+            return (
+              <div key={subset.key} className='docs-folder'>
+                <button
+                  type='button'
+                  aria-expanded={isOpen}
+                  onClick={() => toggleSubset(subset.key)}
+                  className={cn('docs-group-toggle', isOpen && 'is-open')}
+                >
+                  <span>{subset.title}</span>
+                  <span className='docs-family-right'>
+                    <span className='docs-family-count'>
+                      {subset.visible.length}
+                    </span>
+                    <ChevronRight
+                      size={13}
+                      aria-hidden='true'
+                      className='docs-folder-chevron'
+                    />
+                  </span>
+                </button>
+                {isOpen && (
+                  <div className='docs-subset-children'>
+                    {subset.visible.map(renderNavItem)}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  const renderModelCatalogGroup = () => {
+    const displayTitle = DOCS_GROUP_DISPLAY_TITLES['API 概览']
+    const visibleBlocks = DOCS_MODALITY_ORDER.map((cap) => {
+      const families = modelFamilies
+        .filter((family) => family.cap === cap)
+        .map((family) => {
+          const matchedModels = family.models.filter(
+            (modelId) =>
+              matchesQuery(modelId) ||
+              matchesQuery(family.name) ||
+              matchesQuery(family.vendor) ||
+              matchesQuery(DOCS_MODALITY_TITLES[cap])
+          )
+          return {
+            ...family,
+            models: matchedModels,
+          }
+        })
+        .filter((family) => family.models.length > 0)
+      return {
+        cap,
+        title: DOCS_MODALITY_TITLES[cap],
+        families,
+      }
+    }).filter((block) => block.families.length > 0)
+
+    if (modelFamilies.length === 0) {
+      return (
+        <div key='API 概览' className='docs-group'>
+          <div className='docs-group-title'>{displayTitle}</div>
+          <p className='docs-nav-empty'>
+            {pricing.isLoading
+              ? '正在读取线上模型目录…'
+              : '模型目录为空。请先在控制台上线模型与分组。'}
+          </p>
+        </div>
+      )
+    }
+
+    if (visibleBlocks.length === 0) return null
+
+    return (
+      <div key='API 概览' className='docs-group'>
+        <div className='docs-group-title'>{displayTitle}</div>
+        <div className='docs-nav-list'>
+          {visibleBlocks.map((block) => (
+            <div key={block.cap} className='docs-modality-block'>
+              <div className='docs-cap-divider'>{block.title}</div>
+              {block.families.map((family: DocsModelFamily) => {
+                const familyKey = `${family.cap}:${family.name}`
+                const isOpen =
+                  Boolean(normalizedQuery) ||
+                  expandedFamilies.includes(familyKey)
+                return (
+                  <div key={familyKey} className='docs-folder'>
+                    <button
+                      type='button'
+                      aria-expanded={isOpen}
+                      onClick={() => toggleFamily(familyKey)}
+                      className={cn('docs-folder-btn', isOpen && 'is-open')}
+                    >
+                      <span className='docs-family-lead'>
+                        <span
+                          className={cn('docs-cap-icon', `is-${family.cap}`)}
+                        >
+                          <ModalityIcon modality={family.cap} />
+                        </span>
+                        <span className='truncate'>{family.name}</span>
+                      </span>
+                      <span className='docs-family-right'>
+                        <span className='docs-family-count'>
+                          {family.models.length}
+                        </span>
+                        <ChevronRight
+                          size={13}
+                          aria-hidden='true'
+                          className='docs-folder-chevron'
+                        />
+                      </span>
+                    </button>
+                    {isOpen && (
+                      <div className='docs-folder-children'>
+                        {family.models.map((modelId) => {
+                          const docId = `model:${modelId}`
+                          const isActive = activeArticle.id === docId
+                          return (
+                            <button
+                              key={modelId}
+                              type='button'
+                              onClick={() => selectArticle(docId)}
+                              className={cn(
+                                'docs-nav-btn is-model-item',
+                                isActive && 'is-active'
+                              )}
+                            >
+                              {modelId}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <PublicLayout showMainContainer={false}>
       <section data-page='docs' id='docs-page'>
         <div className='el-container'>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            className='docs-mobile-nav-toggle'
+            aria-expanded={mobileNavOpen}
+            aria-controls='docs-sidebar-drawer'
+            onClick={() => setMobileNavOpen((prev) => !prev)}
+          >
+            <span className='inline-flex items-center gap-2'>
+              <Menu size={15} aria-hidden='true' />
+              <span>文档目录</span>
+            </span>
+            <ChevronDown
+              size={14}
+              aria-hidden='true'
+              className={cn(
+                'transition-transform',
+                mobileNavOpen && 'rotate-180'
+              )}
+            />
+          </Button>
+
           <div className='docs-shell'>
             <aside
-              className='docs-sidebar mr-no-scrollbar'
+              id='docs-sidebar-drawer'
+              className={cn(
+                'docs-sidebar mr-no-scrollbar',
+                !mobileNavOpen && 'is-collapsed-mobile'
+              )}
               aria-label='文档目录'
             >
-              <div className='catalog-search-wrap' style={{ width: '100%' }}>
-                <span className='catalog-search-icon' aria-hidden='true'>
-                  <Search size={14} />
-                </span>
-                <input
+              <div className='docs-search-wrap'>
+                <Search
+                  className='docs-search-icon'
+                  size={14}
+                  aria-hidden='true'
+                />
+                <Input
                   type='search'
                   id='docs-search-input'
-                  className='el-search-input'
-                  style={{ width: '100%' }}
+                  className='docs-search-input'
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder='筛选文档章节或模型…'
@@ -442,166 +928,9 @@ export function DocsCenter() {
               </div>
 
               <nav id='docs-sidebar-groups'>
-                {DOCS_GROUP_ORDER.map((groupName) => {
-                  if (groupName === 'API 概览') {
-                    const visibleBlocks = DOCS_MODALITY_ORDER.map((cap) => {
-                      const families = modelFamilies
-                        .filter((family) => family.cap === cap)
-                        .map((family) => {
-                          const matchedModels = family.models.filter(
-                            (modelId) =>
-                              matchesQuery(modelId) ||
-                              matchesQuery(family.name) ||
-                              matchesQuery(family.vendor) ||
-                              matchesQuery(DOCS_MODALITY_TITLES[cap])
-                          )
-                          return {
-                            ...family,
-                            models: matchedModels,
-                          }
-                        })
-                        .filter((family) => family.models.length > 0)
-                      return {
-                        cap,
-                        title: DOCS_MODALITY_TITLES[cap],
-                        families,
-                      }
-                    }).filter((block) => block.families.length > 0)
-
-                    if (modelFamilies.length === 0) {
-                      return (
-                        <div key={groupName} className='docs-group'>
-                          <div className='docs-group-title'>{groupName}</div>
-                          <p className='docs-nav-empty'>
-                            {pricing.isLoading
-                              ? '正在读取线上模型目录…'
-                              : '模型目录为空。请先在控制台上线模型与分组。'}
-                          </p>
-                        </div>
-                      )
-                    }
-
-                    if (visibleBlocks.length === 0) return null
-
-                    return (
-                      <div key={groupName} className='docs-group'>
-                        <div className='docs-group-title'>{groupName}</div>
-                        <div className='docs-nav-list'>
-                          {visibleBlocks.map((block) => (
-                            <div
-                              key={block.cap}
-                              className='docs-modality-block'
-                            >
-                              <div className='docs-cap-divider'>
-                                {block.title}
-                              </div>
-                              {block.families.map((family: DocsModelFamily) => {
-                                const familyKey = `${family.cap}:${family.name}`
-                                const isOpen =
-                                  Boolean(normalizedQuery) ||
-                                  expandedFamilies.includes(familyKey)
-                                return (
-                                  <div key={familyKey} className='docs-folder'>
-                                    <button
-                                      type='button'
-                                      aria-expanded={isOpen}
-                                      onClick={() => toggleFamily(familyKey)}
-                                      className={cn(
-                                        'docs-folder-btn',
-                                        isOpen && 'is-open'
-                                      )}
-                                    >
-                                      <span className='docs-family-lead'>
-                                        <span
-                                          className={cn(
-                                            'docs-cap-icon',
-                                            `is-${family.cap}`
-                                          )}
-                                        >
-                                          <ModalityIcon modality={family.cap} />
-                                        </span>
-                                        <span className='truncate'>
-                                          {family.name}
-                                        </span>
-                                      </span>
-                                      <span className='docs-family-right'>
-                                        <span className='docs-family-count'>
-                                          {family.models.length}
-                                        </span>
-                                        <ChevronRight
-                                          size={13}
-                                          className='docs-folder-chevron'
-                                        />
-                                      </span>
-                                    </button>
-                                    {isOpen && (
-                                      <div className='docs-folder-children'>
-                                        {family.models.map((modelId) => {
-                                          const docId = `model:${modelId}`
-                                          const isActive =
-                                            activeArticle.id === docId
-                                          return (
-                                            <button
-                                              key={modelId}
-                                              type='button'
-                                              onClick={() =>
-                                                selectArticle(docId)
-                                              }
-                                              className={cn(
-                                                'docs-nav-btn is-model-item',
-                                                isActive && 'is-active'
-                                              )}
-                                            >
-                                              {modelId}
-                                            </button>
-                                          )
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  }
-
-                  const groupArticles = staticDocs.filter(
-                    (article) =>
-                      article.group === groupName &&
-                      (matchesQuery(article.title) ||
-                        matchesQuery(article.summary) ||
-                        matchesQuery(groupName))
-                  )
-                  if (groupArticles.length === 0) return null
-
-                  return (
-                    <div key={groupName} className='docs-group'>
-                      <div className='docs-group-title'>{groupName}</div>
-                      <div className='docs-nav-list'>
-                        {groupArticles.map((article) => {
-                          const isActive =
-                            !modelMessage && activeArticle.id === article.id
-                          return (
-                            <button
-                              key={article.id}
-                              type='button'
-                              onClick={() => selectArticle(article.id)}
-                              className={cn(
-                                'docs-nav-btn',
-                                isActive && 'is-active'
-                              )}
-                            >
-                              {article.title}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )
-                })}
+                {renderStartGroup()}
+                {renderGuideGroup()}
+                {renderModelCatalogGroup()}
               </nav>
             </aside>
 
@@ -609,68 +938,76 @@ export function DocsCenter() {
               {modelMessage ? (
                 <div aria-live='polite' aria-busy={pricing.isLoading}>
                   <h1 className='docs-article-title'>{modelMessage}</h1>
-                  {!pricing.isLoading && (
-                    <Link
-                      to='/docs'
-                      search={{}}
-                      className='el-btn el-btn-sm el-btn-white'
-                    >
-                      {t('Back to documentation')}
-                    </Link>
-                  )}
-                  {pricing.error && (
-                    <button
-                      type='button'
-                      className='el-btn el-btn-sm el-btn-ghost'
-                      onClick={() => void pricing.refetch()}
-                    >
-                      {t('Retry')}
-                    </button>
-                  )}
+                  <div className='mt-4 flex flex-wrap items-center gap-2'>
+                    {!pricing.isLoading && (
+                      <Link
+                        to='/docs'
+                        search={{}}
+                        className='el-btn el-btn-sm el-btn-white'
+                      >
+                        {t('Back to documentation')}
+                      </Link>
+                    )}
+                    {pricing.error && (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        onClick={() => void pricing.refetch()}
+                      >
+                        {t('Retry')}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
-                  <div className='docs-breadcrumb'>
-                    <span>开发文档</span>
-                    <span>/</span>
-                    <span>{activeArticle.group}</span>
-                    {activeArticle.cap && (
-                      <>
-                        <span>/</span>
-                        <span>{DOCS_MODALITY_TITLES[activeArticle.cap]}</span>
-                      </>
-                    )}
-                    {activeArticle.familyName && (
-                      <>
-                        <span>/</span>
-                        <span>{activeArticle.familyName}</span>
-                      </>
-                    )}
-                    <span>/</span>
-                    <span style={{ color: 'var(--ink-strong)' }}>
-                      {activeArticle.title}
-                    </span>
-                  </div>
+                  <div className='docs-header-row'>
+                    <div className='docs-breadcrumb'>
+                      <span>开发文档</span>
+                      {activeSubsetKey ? (
+                        <>
+                          <span>/</span>
+                          <span>{GUIDE_GROUP_TITLE}</span>
+                        </>
+                      ) : null}
+                      <span>/</span>
+                      <span>{groupDisplayLabel}</span>
+                      {activeArticle.cap && (
+                        <>
+                          <span>/</span>
+                          <span>{DOCS_MODALITY_TITLES[activeArticle.cap]}</span>
+                        </>
+                      )}
+                      {activeArticle.familyName && (
+                        <>
+                          <span>/</span>
+                          <span>{activeArticle.familyName}</span>
+                        </>
+                      )}
+                      <span>/</span>
+                      <span className='docs-breadcrumb-current'>
+                        {activeArticle.title}
+                      </span>
+                    </div>
 
-                  <div className='docs-title-row'>
-                    <h1 className='docs-article-title'>
-                      {activeArticle.title}
-                    </h1>
                     <DropdownMenu modal={false}>
                       <DropdownMenuTrigger
-                        render={<Button type='button' variant='outline' />}
+                        render={
+                          <Button type='button' variant='outline' size='sm' />
+                        }
                       >
                         {copiedKey === 'markdown' || copiedKey === 'html' ? (
-                          <Check size={14} />
+                          <Check size={14} aria-hidden='true' />
                         ) : (
-                          <Copy size={14} />
+                          <Copy size={14} aria-hidden='true' />
                         )}
                         <span>
                           {copiedKey === 'markdown' || copiedKey === 'html'
                             ? '已复制'
                             : '复制 Markdown'}
                         </span>
-                        <ChevronDown size={13} />
+                        <ChevronDown size={13} aria-hidden='true' />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent
                         className='docs-export-menu w-56'
@@ -685,7 +1022,7 @@ export function DocsCenter() {
                             onClick={() => {
                               void copyWithFeedback(
                                 'markdown',
-                                buildDocMarkdown(activeArticle)
+                                buildDocMarkdown(activeArticle, apiEntries)
                               )
                             }}
                           >
@@ -746,18 +1083,16 @@ export function DocsCenter() {
                     </DropdownMenu>
                   </div>
 
-                  <p
-                    style={{
-                      margin: '-6px 0 0',
-                      fontSize: '15px',
-                      lineHeight: 1.65,
-                      color: 'var(--ink-muted)',
-                    }}
-                  >
-                    {activeArticle.summary}
-                  </p>
+                  <div className='docs-title-block'>
+                    <h1 className='docs-article-title'>
+                      {activeArticle.title}
+                    </h1>
+                    <p className='docs-article-summary'>
+                      {activeArticle.summary}
+                    </p>
+                  </div>
 
-                  {activeArticle.urlValue && (
+                  {showUrlBar && (
                     <div className='docs-url-bar'>
                       <div className='docs-url-main'>
                         <span className='docs-url-label'>
@@ -767,23 +1102,15 @@ export function DocsCenter() {
                           {activeArticle.urlValue}
                         </code>
                       </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '8px',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <button
-                          type='button'
-                          className='el-btn el-btn-sm el-btn-white'
-                          onClick={() =>
-                            void copyWithFeedback('url', activeArticle.urlValue)
-                          }
+                      <div className='docs-url-actions'>
+                        <CopyButton
+                          value={activeArticle.urlValue}
+                          variant='outline'
+                          size='sm'
+                          aria-label='复制地址'
                         >
-                          {copiedKey === 'url' ? '已复制' : '复制地址'}
-                        </button>
+                          <span>复制地址</span>
+                        </CopyButton>
                         {isModelDoc && (
                           <Link
                             to='/playground'
@@ -795,6 +1122,71 @@ export function DocsCenter() {
                       </div>
                     </div>
                   )}
+
+                  {!parsedMarkdown &&
+                    activeArticle.steps &&
+                    activeArticle.steps.length > 0 && (
+                      <ol className='docs-steps-list' aria-label='接入步骤'>
+                        {activeArticle.steps.map((step) => (
+                          <li key={step.step} className='docs-step-row'>
+                            <span className='docs-step-num'>{step.step}</span>
+                            <h2 className='docs-step-title'>{step.title}</h2>
+                            <span className='docs-step-desc'>
+                              {step.description}
+                            </span>
+                            {step.actionLabel && step.actionTo && (
+                              <Link
+                                to={step.actionTo as '/wallet' | '/keys'}
+                                className='docs-step-action'
+                              >
+                                {step.actionLabel}
+                              </Link>
+                            )}
+                            {step.actionLabel && step.actionDocId && (
+                              <button
+                                type='button'
+                                className='docs-step-action'
+                                onClick={() =>
+                                  selectArticle(
+                                    step.actionDocId ?? 'client-cc-switch'
+                                  )
+                                }
+                              >
+                                {step.actionLabel}
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+
+                  {!parsedMarkdown &&
+                    activeArticle.callouts &&
+                    activeArticle.callouts.map((callout) => (
+                      <DocsCallout
+                        key={callout.id}
+                        tone={callout.tone}
+                        title={callout.title}
+                        body={callout.body}
+                      />
+                    ))}
+
+                  {!parsedMarkdown &&
+                    activeArticle.widget === 'quickstart-domains' && (
+                      <DocsDomainPanel entries={apiEntries} />
+                    )}
+
+                  {!parsedMarkdown &&
+                    activeArticle.widget === 'models-overview' && (
+                      <DocsModelsOverview
+                        families={modelFamilies}
+                        liveModelMap={liveModelMap}
+                        isLoading={pricing.isLoading}
+                        onSelectModel={(modelId) =>
+                          selectArticle(`model:${modelId}`)
+                        }
+                      />
+                    )}
 
                   {parsedMarkdown ? (
                     <>
@@ -809,7 +1201,7 @@ export function DocsCenter() {
                         <div
                           key={section.id}
                           id={`doc-sec-${section.id}`}
-                          className='docs-section-block scroll-mt-24'
+                          className='docs-section-block scroll-mt-28'
                         >
                           <h2>{section.title}</h2>
                           {section.body && (
@@ -825,7 +1217,7 @@ export function DocsCenter() {
                       <div
                         key={section.id}
                         id={`doc-sec-${section.id}`}
-                        className='docs-section-block scroll-mt-24'
+                        className='docs-section-block scroll-mt-28'
                       >
                         <h2>{section.title}</h2>
                         {section.paragraphs.map((paragraph) => (
@@ -853,12 +1245,7 @@ export function DocsCenter() {
                                         <td
                                           key={`${rowKey}-${headers[cellIndex] ?? cell}`}
                                         >
-                                          {cellIndex === 1 &&
-                                          !cell.includes(' ') ? (
-                                            <code>{cell}</code>
-                                          ) : (
-                                            cell
-                                          )}
+                                          {renderTableCell(cell, cellIndex)}
                                         </td>
                                       ))}
                                     </tr>
@@ -868,6 +1255,51 @@ export function DocsCenter() {
                             </table>
                           </div>
                         )}
+                        {section.codeBlocks &&
+                          section.codeBlocks.length > 0 && (
+                            <div className='docs-code-blocks'>
+                              {section.codeBlocks.map((block) => (
+                                <div
+                                  key={block.title}
+                                  className='docs-ref-card docs-code-block'
+                                >
+                                  <div className='docs-ref-head'>
+                                    <span>{block.title}</span>
+                                    <CopyButton
+                                      value={block.code}
+                                      variant='outline'
+                                      size='sm'
+                                      aria-label={`复制 ${block.title}`}
+                                    >
+                                      <span>复制</span>
+                                    </CopyButton>
+                                  </div>
+                                  <HighlightedCode
+                                    code={block.code}
+                                    language={block.language}
+                                    showLineNumbers
+                                    className='docs-ref-pre'
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        {section.actionLink && (
+                          <button
+                            type='button'
+                            className='docs-section-action-link'
+                            onClick={() => {
+                              if (section.actionLink) {
+                                selectArticle(
+                                  section.actionLink.docId,
+                                  section.actionLink.sectionId
+                                )
+                              }
+                            }}
+                          >
+                            {section.actionLink.label}
+                          </button>
+                        )}
                       </div>
                     ))
                   )}
@@ -875,24 +1307,16 @@ export function DocsCenter() {
                   {hasReferenceSection && (
                     <div
                       id='doc-sec-reference'
-                      className='docs-section-block scroll-mt-24'
+                      className='docs-section-block scroll-mt-28'
                     >
                       <h2>接口端点与调用示例</h2>
-                      <div
-                        id='docs-inline-ref-host'
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '12px',
-                        }}
-                      >
+                      <div id='docs-inline-ref-host' className='docs-ref-stack'>
                         {activeArticle.endpoints.length > 0 && (
                           <div className='docs-ref-card'>
                             <div className='docs-ref-head'>
                               <span>Endpoints</span>
                               <span>
-                                {activeArticle.familyName ||
-                                  activeArticle.group}
+                                {activeArticle.familyName || groupDisplayLabel}
                               </span>
                             </div>
                             <div className='docs-ref-endpoints'>
@@ -912,18 +1336,14 @@ export function DocsCenter() {
                                         {endpoint.path}
                                       </span>
                                     </span>
-                                    <button
-                                      type='button'
-                                      className='docs-ref-copy'
-                                      onClick={() =>
-                                        void copyWithFeedback(
-                                          epKey,
-                                          `${baseUrl}${endpoint.path}`
-                                        )
-                                      }
+                                    <CopyButton
+                                      value={`${baseUrl}${endpoint.path}`}
+                                      variant='outline'
+                                      size='sm'
+                                      aria-label={`复制端点 ${endpoint.path}`}
                                     >
-                                      {copiedKey === epKey ? '已复制' : '复制'}
-                                    </button>
+                                      <span>复制</span>
+                                    </CopyButton>
                                   </div>
                                 )
                               })}
@@ -949,24 +1369,19 @@ export function DocsCenter() {
                                   </button>
                                 ))}
                               </div>
-                              <button
-                                type='button'
-                                className='docs-ref-copy'
-                                onClick={() =>
-                                  void copyWithFeedback(
-                                    'snippet',
-                                    activeArticle.snippets[activeCodeTab]
-                                  )
-                                }
+                              <CopyButton
+                                value={activeArticle.snippets[activeCodeTab]}
+                                variant='outline'
+                                size='sm'
+                                aria-label='复制示例'
                               >
-                                {copiedKey === 'snippet'
-                                  ? '已复制'
-                                  : '复制示例'}
-                              </button>
+                                <span>复制示例</span>
+                              </CopyButton>
                             </div>
                             <HighlightedCode
                               code={activeArticle.snippets[activeCodeTab]}
                               language={activeCodeTab}
+                              showLineNumbers
                               className='docs-ref-pre'
                             />
                           </div>
@@ -976,24 +1391,19 @@ export function DocsCenter() {
                           <div className='docs-ref-card'>
                             <div className='docs-ref-head'>
                               <span>{activeArticle.responseTitle}</span>
-                              <button
-                                type='button'
-                                className='docs-ref-copy'
-                                onClick={() =>
-                                  void copyWithFeedback(
-                                    'response',
-                                    activeArticle.responseJson
-                                  )
-                                }
+                              <CopyButton
+                                value={activeArticle.responseJson}
+                                variant='outline'
+                                size='sm'
+                                aria-label='复制响应'
                               >
-                                {copiedKey === 'response'
-                                  ? '已复制'
-                                  : '复制响应'}
-                              </button>
+                                <span>复制响应</span>
+                              </CopyButton>
                             </div>
                             <HighlightedCode
                               code={activeArticle.responseJson}
                               language='json'
+                              showLineNumbers
                               className='docs-ref-pre'
                             />
                           </div>
@@ -1010,13 +1420,7 @@ export function DocsCenter() {
                         onClick={() => selectArticle(prevArticle.id)}
                       >
                         <span className='el-eyebrow'>← 上一篇</span>
-                        <span
-                          style={{
-                            fontSize: '14px',
-                            fontWeight: 500,
-                            color: 'var(--ink-strong)',
-                          }}
-                        >
+                        <span className='docs-pager-title'>
                           {prevArticle.title}
                         </span>
                       </button>
@@ -1030,13 +1434,7 @@ export function DocsCenter() {
                         onClick={() => selectArticle(nextArticle.id)}
                       >
                         <span className='el-eyebrow'>下一篇 →</span>
-                        <span
-                          style={{
-                            fontSize: '14px',
-                            fontWeight: 500,
-                            color: 'var(--ink-strong)',
-                          }}
-                        >
+                        <span className='docs-pager-title'>
                           {nextArticle.title}
                         </span>
                       </button>
@@ -1049,9 +1447,9 @@ export function DocsCenter() {
             </article>
 
             <aside className='docs-toc' aria-label='本页目录'>
-              {!modelMessage && (
+              {!modelMessage && tocItems.length > 0 && (
                 <>
-                  <div className='docs-toc-title'>本页目录</div>
+                  <div className='docs-toc-title'>页内目录</div>
                   {tocItems.map((item) => (
                     <button
                       key={item.id}

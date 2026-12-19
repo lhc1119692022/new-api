@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import {
+  DOCS_GROUP_DISPLAY_TITLES,
   buildDocsModelFamilies,
   buildModelDocArticle,
   buildStaticDocs,
@@ -665,7 +666,10 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
               return (
                 <div key={group} className='grid gap-2 rounded-xl border p-3'>
                   <div className='text-xs font-semibold tracking-wide'>
-                    {group}
+                    {DOCS_GROUP_DISPLAY_TITLES[group]}
+                    <span className='text-muted-foreground ml-1.5 font-normal'>
+                      ({group})
+                    </span>
                   </div>
                   <div className='grid gap-2'>
                     {groupBuiltIns.map((article) => {
@@ -958,7 +962,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
                 >
                   {DOCS_STATIC_GROUPS.map((group) => (
                     <NativeSelectOption key={group} value={group}>
-                      {group}
+                      {DOCS_GROUP_DISPLAY_TITLES[group]} ({group})
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -1330,6 +1334,9 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
                   </NativeSelectOption>
                   <NativeSelectOption value='audio'>
                     {t('Audio')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='other'>
+                    {t('Other models')}
                   </NativeSelectOption>
                 </NativeSelect>
               </Field>

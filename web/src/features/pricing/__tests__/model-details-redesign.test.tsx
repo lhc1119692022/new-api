@@ -527,4 +527,82 @@ describe('ModelDetailsContent redesigned 2-panel drawer', () => {
     expect(screen.getByText('$30')).toBeInTheDocument()
     expect(screen.getByText('$0.12')).toBeInTheDocument()
   })
+
+  it('shows dynamic exchange rate badge on simple and tiered pricing strips', () => {
+    const simpleModel: PricingModel = {
+      id: 101,
+      model_name: 'claude-sonnet-4-6',
+      vendor_name: 'Anthropic',
+      quota_type: 0,
+      model_ratio: 1.5,
+      completion_ratio: 5,
+      enable_groups: ['default'],
+      group_ratio: { default: 1 },
+    }
+    const tieredModel: PricingModel = {
+      id: 102,
+      model_name: 'gpt-5.4-tiered',
+      vendor_name: 'OpenAI',
+      quota_type: 0,
+      model_ratio: 2,
+      completion_ratio: 4,
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        'len < 128000 ? tier("std", p * 4 + c * 16) : tier("long", p * 8 + c * 32)',
+      enable_groups: ['default'],
+      group_ratio: { default: 1 },
+    }
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <ModelDetailsContent
+          model={simpleModel}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={1}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
+    )
+    expect(screen.getByText('Exchange rate 1:1')).toBeVisible()
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <ModelDetailsContent
+          model={tieredModel}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={1}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
+    )
+    const tieredBadges = screen.getAllByText('Exchange rate 1:1')
+    expect(tieredBadges).toHaveLength(2)
+    for (const badge of tieredBadges) {
+      expect(badge).toBeVisible()
+    }
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <ModelDetailsContent
+          model={simpleModel}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={7.2}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
+    )
+    expect(screen.getByText('Exchange rate 7.2:1')).toBeVisible()
+  })
 })

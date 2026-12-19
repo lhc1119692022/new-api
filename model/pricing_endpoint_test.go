@@ -445,3 +445,39 @@ func TestDefaultVendorMappingRecognizesSandAIMagiAndMetaMuse(t *testing.T) {
 	require.NotNil(t, xaiVendor)
 	assert.Equal(t, "xAI", xaiVendor.Name)
 }
+
+func TestDefaultVendorMappingMapsQwenToAlibaba(t *testing.T) {
+	t.Run("reuses existing Alibaba vendor", func(t *testing.T) {
+		metaMap := make(map[string]*Model)
+		vendorMap := map[int]*Vendor{
+			10: {Id: 10, Name: "Alibaba", Status: 1, Icon: "Qwen.Color"},
+		}
+		abilities := []AbilityWithChannel{
+			{Ability: Ability{Model: "qwen3.8-max"}},
+		}
+
+		initDefaultVendorMapping(metaMap, vendorMap, abilities)
+
+		require.Contains(t, metaMap, "qwen3.8-max")
+		assert.Equal(t, 10, metaMap["qwen3.8-max"].VendorID)
+		assert.Len(t, vendorMap, 1)
+		assert.NotContains(t, vendorMap, -1022)
+	})
+
+	t.Run("creates virtual Alibaba vendor when empty", func(t *testing.T) {
+		metaMap := make(map[string]*Model)
+		vendorMap := make(map[int]*Vendor)
+		abilities := []AbilityWithChannel{
+			{Ability: Ability{Model: "qwen3.8-max"}},
+		}
+
+		initDefaultVendorMapping(metaMap, vendorMap, abilities)
+
+		require.Contains(t, metaMap, "qwen3.8-max")
+		alibabaVendor := vendorMap[metaMap["qwen3.8-max"].VendorID]
+		require.NotNil(t, alibabaVendor)
+		assert.Equal(t, -1022, alibabaVendor.Id)
+		assert.Equal(t, "Alibaba", alibabaVendor.Name)
+		assert.Equal(t, "Qwen.Color", alibabaVendor.Icon)
+	})
+}

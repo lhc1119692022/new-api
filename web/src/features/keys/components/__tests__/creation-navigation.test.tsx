@@ -359,14 +359,68 @@ it('selects and confirms the newly created key by ID when an older key has the s
 })
 
 it.each([
-  { reason: 'an older server omits the ID', id: undefined, switchOwner: false },
-  { reason: 'the new key is no longer eligible', id: 84, switchOwner: false },
-  {
-    reason: 'the account changes before the response arrives',
-    id: 88,
-    switchOwner: true,
-  },
-])('keeps selection manual when $reason', async ({ id, switchOwner }) => {
+  { reason: 'an older server omits the ID', id: undefined },
+  { reason: 'the new key is no longer eligible', id: 84 },
+])(
+  'discards an invalid handoff and auto-selects the owner’s eligible key when $reason',
+  async ({ id }) => {
+    const playground = { mode: 'chat', model: 'voiceover-text' }
+    const query = new URLSearchParams({
+      action: 'create',
+      playground: JSON.stringify(playground),
+    })
+    const account = { id: 50, username: 'legacy-preset-author', role: 1 }
+    useAuthStore.getState().auth.setUser(account)
+    const { router, get, post } = await openKeys(`/keys?${query}`)
+    get.mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data: url.startsWith('/api/token/?')
+          ? {
+              items: [
+                {
+                  id: 88,
+                  name: 'The only key',
+                  group: 'studio',
+                  status: 1,
+                  expired_time: -1,
+                  unlimited_quota: true,
+                },
+              ],
+              total: 1,
+            }
+          : [],
+      },
+    }))
+    post.mockResolvedValueOnce({
+      data: { success: true, data: id ? { id } : undefined },
+    })
+    const user = userEvent.setup()
+    await screen.findByRole('dialog', { name: 'Create API Key' })
+    await user.type(
+      screen.getByRole('textbox', { name: /Name/i }),
+      'The only key'
+    )
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe('/playground')
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'API Key' })
+      ).toHaveTextContent('The only key')
+    )
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'studio'
+    )
+    expect(router.state.location.search).toEqual(playground)
+    expect(router.state.location.state).not.toHaveProperty(
+      'playgroundCreatedKey'
+    )
+  }
+)
+
+it('never carries over a handoff key when the account changes before the response arrives', async () => {
   const playground = { mode: 'chat', model: 'voiceover-text' }
   const query = new URLSearchParams({
     action: 'create',
@@ -375,33 +429,38 @@ it.each([
   const account = { id: 50, username: 'legacy-preset-author', role: 1 }
   useAuthStore.getState().auth.setUser(account)
   const { router, get, post } = await openKeys(`/keys?${query}`)
-  get.mockImplementation(async (url) => ({
-    data: {
-      success: true,
-      data: url.startsWith('/api/token/?')
-        ? {
-            items: [
-              {
-                id: 88,
-                name: 'The only key',
-                group: 'studio',
-                status: 1,
-                expired_time: -1,
-                unlimited_quota: true,
-              },
-            ],
-            total: 1,
-          }
-        : [],
-    },
-  }))
-  post.mockImplementationOnce(async () => {
-    if (switchOwner) {
-      useAuthStore
-        .getState()
-        .auth.setUser({ id: 51, username: 'other-user', role: 1 })
+  get.mockImplementation(async (url) => {
+    const activeOwner = useAuthStore.getState().auth.user?.id
+    if (url.startsWith('/api/token/?')) {
+      return {
+        data: {
+          success: true,
+          data:
+            activeOwner === 50
+              ? {
+                  items: [
+                    {
+                      id: 88,
+                      name: 'The only key',
+                      group: 'studio',
+                      status: 1,
+                      expired_time: -1,
+                      unlimited_quota: true,
+                    },
+                  ],
+                  total: 1,
+                }
+              : { items: [], total: 0 },
+        },
+      }
     }
-    return { data: { success: true, data: id ? { id } : undefined } }
+    return { data: { success: true, data: [] } }
+  })
+  post.mockImplementationOnce(async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 51, username: 'other-user', role: 1 })
+    return { data: { success: true, data: { id: 88 } } }
   })
   const user = userEvent.setup()
   await screen.findByRole('dialog', { name: 'Create API Key' })
@@ -413,11 +472,11 @@ it.each([
   await waitFor(() =>
     expect(router.state.location.pathname).toBe('/playground')
   )
-  await waitFor(() =>
-    expect(screen.getByRole('combobox', { name: 'API Key' })).toBeEnabled()
-  )
-  expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveValue('')
-  expect(screen.queryByLabelText('Billing group')).not.toBeInTheDocument()
+  const createLinks = await screen.findAllByRole('link', {
+    name: 'Create an API key',
+  })
+  expect(createLinks[0]).toBeVisible()
+  expect(screen.queryByRole('combobox', { name: 'API Key' })).toBeNull()
   expect(screen.getByRole('combobox', { name: 'Select model' })).toBeDisabled()
   expect(router.state.location.search).toEqual(playground)
   expect(router.state.location.state).not.toHaveProperty('playgroundCreatedKey')

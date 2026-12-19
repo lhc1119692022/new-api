@@ -30,6 +30,8 @@ type FetchRequest struct {
 	// bytes long.
 	BodyStream io.Reader
 	BodySize   int64
+	// TimeoutMs optionally narrows the timeout of this fetch (100..15000 ms).
+	TimeoutMs int
 	// priorResponseBytes counts the bytes read by earlier fetches in this hook.
 	priorResponseBytes int64
 }
@@ -56,6 +58,8 @@ const (
 	maxFetchResponseBytes        = 4 << 20
 	maxFetchResponseBytesPerCall = 8 << 20
 	maxFetchURLBytes             = 64 << 10
+	minFetchTimeoutMs            = 100
+	maxFetchTimeoutMs            = int(fetchTimeout / time.Millisecond)
 )
 
 var errFetchResponseBudget = fmt.Errorf("utils.fetch allows at most %d response bytes per hook call", maxFetchResponseBytesPerCall)
@@ -129,8 +133,12 @@ func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, 
 		return moejs.Undefined(), fmt.Errorf("utils.fetch requests used up their %s per hook call", maxFetchTimePerCall)
 	}
 	c.fetches++
-	timeout, timeoutCause := fetchTimeout, fmt.Errorf("utils.fetch to %s timed out after %s", host, fetchTimeout)
-	if remaining < fetchTimeout {
+	effectiveTimeout := fetchTimeout
+	if request.TimeoutMs > 0 {
+		effectiveTimeout = min(time.Duration(request.TimeoutMs)*time.Millisecond, fetchTimeout)
+	}
+	timeout, timeoutCause := effectiveTimeout, fmt.Errorf("utils.fetch to %s timed out after %s", host, effectiveTimeout)
+	if remaining < effectiveTimeout {
 		timeout, timeoutCause = remaining, fmt.Errorf("utils.fetch to %s ran past the %s of requests per hook call", host, maxFetchTimePerCall)
 	}
 
@@ -271,6 +279,15 @@ func fetchRequest(r *moejs.Realm, argument moejs.Value, allowPost bool) (request
 				return FetchRequest{}, "", false, r.TypeError(`utils.fetch responseType must be "json" or "bytes"`)
 			}
 			wantBytes = responseType == "bytes"
+		case "timeoutMs":
+			if value == nil {
+				continue
+			}
+			timeoutMs, isInteger := integerValue(value)
+			if !isInteger || timeoutMs < minFetchTimeoutMs || timeoutMs > int64(maxFetchTimeoutMs) {
+				return FetchRequest{}, "", false, r.TypeError("utils.fetch timeoutMs must be an integer between %d and %d", minFetchTimeoutMs, maxFetchTimeoutMs)
+			}
+			request.TimeoutMs = int(timeoutMs)
 		case "body":
 			if !allowPost {
 				return FetchRequest{}, "", false, r.TypeError("utils.fetch request has unsupported member %q", name)

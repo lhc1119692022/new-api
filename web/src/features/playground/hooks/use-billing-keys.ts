@@ -13,6 +13,13 @@ export type BillingKeySummary = {
   status: number
   expires: number
   hasQuota: boolean
+  autoGroups?: string[]
+  routePolicy?: string
+  groupInvalidReason?: string | null
+  createdTime?: number
+  accessedTime?: number
+  modelLimitsEnabled?: boolean
+  modelLimits?: string[]
 }
 
 export function isEligibleBillingKey(key: BillingKeySummary, now = Date.now()) {
@@ -35,6 +42,13 @@ async function getBillingKeySummaries(signal: AbortSignal) {
       throw new Error('Failed to load API keys')
     }
     for (const key of data.items) {
+      const modelLimits =
+        typeof key.model_limits === 'string'
+          ? key.model_limits
+              .split(',')
+              .map((entry) => entry.trim())
+              .filter(Boolean)
+          : []
       keys.push({
         id: key.id,
         name: key.name,
@@ -42,6 +56,21 @@ async function getBillingKeySummaries(signal: AbortSignal) {
         status: key.status,
         expires: key.expired_time,
         hasQuota: key.unlimited_quota || key.remain_quota > 0,
+        autoGroups: Array.isArray(key.auto_groups)
+          ? key.auto_groups.filter(
+              (group): group is string =>
+                typeof group === 'string' && Boolean(group.trim())
+            )
+          : undefined,
+        routePolicy:
+          typeof key.route_policy === 'string' ? key.route_policy : undefined,
+        groupInvalidReason: key.group_invalid_reason ?? null,
+        createdTime: Number.isFinite(key.created_time) ? key.created_time : 0,
+        accessedTime: Number.isFinite(key.accessed_time)
+          ? key.accessed_time
+          : 0,
+        modelLimitsEnabled: Boolean(key.model_limits_enabled),
+        modelLimits,
       })
     }
     if (!data.items.length || !data.total || keys.length >= data.total) break

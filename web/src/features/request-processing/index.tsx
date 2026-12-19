@@ -37,6 +37,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getEnabledModels, getGroups } from '@/features/channels/api'
 import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import {
@@ -55,10 +56,23 @@ import {
   REQUEST_PLUGIN_OPTIONS_QUERY_KEY,
 } from '@/features/task-plugins/lib/request-plugins'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import {
   getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+
+import { getRequestPluginStats, REQUEST_PLUGIN_STATS_KEY } from './api'
+import { SecurityGuardConsole } from './components/security-guard-console'
+
+const TASK_TYPE_LABEL_KEYS: Record<string, string> = {
+  text: 'Text',
+  image: 'Image',
+  video: 'Video',
+  audio: 'Audio',
+  other: 'Other',
+}
 
 /**
  * The request processing page: the instances in the order they run. Every
@@ -66,7 +80,11 @@ import {
  */
 export function RequestProcessing() {
   const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
+  const [activeTab, setActiveTab] = useState<'security' | 'pipeline'>(
+    'security'
+  )
   const [editing, setEditing] = useState<RequestPluginInstance | 'new' | null>(
     null
   )
@@ -89,6 +107,12 @@ export function RequestProcessing() {
   const modelsQuery = useQuery({
     queryKey: ['enabled-models'],
     queryFn: async () => requireServerSuccess(await getEnabledModels()),
+  })
+  const statsQuery = useQuery({
+    queryKey: REQUEST_PLUGIN_STATS_KEY,
+    queryFn: getRequestPluginStats,
+    enabled: activeTab === 'pipeline',
+    meta: { errorToast: false },
   })
   const onSaved = (instances: RequestPluginInstance[]) =>
     queryClient.setQueryData(REQUEST_PLUGIN_INSTANCES_QUERY_KEY, instances)
@@ -115,6 +139,7 @@ export function RequestProcessing() {
   }
   const groups = groupsQuery.data?.data ?? []
   const models = modelsQuery.data?.data ?? []
+  const pluginStats = statsQuery.data ?? {}
   const busy = listMutation.isPending || editorMutation.isPending
 
   const move = (index: number, offset: -1 | 1) => {
@@ -155,6 +180,7 @@ export function RequestProcessing() {
               <TableHead>{t('Name')}</TableHead>
               <TableHead>{t('Plugin')}</TableHead>
               <TableHead>{t('Applies to')}</TableHead>
+              <TableHead>{t('Runtime stats')}</TableHead>
               <TableHead>{t('Enabled')}</TableHead>
               <TableHead className='text-right'>{t('Actions')}</TableHead>
             </TableRow>
@@ -176,6 +202,8 @@ export function RequestProcessing() {
                 scope = instance.groups.join(', ')
               }
               const needsReview = pluginScopeNeedsReview(instance, plugin)
+              const taskTypes = instance.task_types ?? []
+              const rowStats = pluginStats[instance.id]
               return (
                 <TableRow key={instance.id || index}>
                   <TableCell>
@@ -270,6 +298,51 @@ export function RequestProcessing() {
                         })}
                       </span>
                     )}
+                    {!instance.plugin_scope && taskTypes.length > 0 && (
+                      <span className='text-muted-foreground block text-xs'>
+                        {t('Tasks: {{tasks}}', {
+                          tasks: taskTypes
+                            .map((tt) => t(TASK_TYPE_LABEL_KEYS[tt] ?? tt))
+                            .join(', '),
+                        })}
+                      </span>
+                    )}
+                  </TableCell>
+                  <TableCell className='text-xs whitespace-nowrap tabular-nums'>
+                    {rowStats && rowStats.total_runs > 0 ? (
+                      <div className='space-y-0.5'>
+                        <div>
+                          {formatNumber(rowStats.total_runs, locale)}{' '}
+                          <span className='text-muted-foreground'>
+                            {t('runs')}
+                          </span>
+                          {' · '}
+                          <span className='text-warning'>
+                            {formatNumber(rowStats.rejected_count, locale)}{' '}
+                            {t('blocked')}
+                          </span>
+                        </div>
+                        <div className='text-muted-foreground'>
+                          {formatNumber(
+                            Number(rowStats.avg_duration_ms.toFixed(1)),
+                            locale
+                          )}{' '}
+                          ms
+                          {(rowStats.error_count > 0 ||
+                            rowStats.fail_open_count > 0) && (
+                            <span className='text-destructive ml-1.5'>
+                              {t('err {{count}}', {
+                                count:
+                                  rowStats.error_count +
+                                  rowStats.fail_open_count,
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <span className='text-muted-foreground'>-</span>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Switch
@@ -345,14 +418,42 @@ export function RequestProcessing() {
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='space-y-4'>
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds."
-              )}
-            </p>
-            {content}
-          </div>
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) => {
+              if (value === 'security' || value === 'pipeline') {
+                setActiveTab(value)
+              }
+            }}
+            className='space-y-4'
+          >
+            <TabsList>
+              <TabsTrigger value='security'>
+                {t('Layered security')}
+              </TabsTrigger>
+              <TabsTrigger value='pipeline'>
+                {t('Plugin pipeline')}
+                {instancesQuery.isSuccess && (
+                  <Badge variant='secondary' className='ml-1.5 text-[11px]'>
+                    {formatNumber(instances.length, locale)}
+                  </Badge>
+                )}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value='security' className='space-y-4'>
+              <SecurityGuardConsole />
+            </TabsContent>
+
+            <TabsContent value='pipeline' className='space-y-4'>
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds."
+                )}
+              </p>
+              {content}
+            </TabsContent>
+          </Tabs>
         </SectionPageLayout.Content>
       </SectionPageLayout>
       <RequestPluginInstanceEditor

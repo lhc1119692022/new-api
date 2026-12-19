@@ -164,16 +164,16 @@ test('publishing a studio destination enables only that item and rejects unsafe 
   ).toBeDisabled()
 })
 
-test('when both tools are available, AI Studio lists Workspace before Canvas', async () => {
+test('when both tools are available, AI Studio orders Workspace, Canvas, AI Creation Center, and All creative models', async () => {
   const user = userEvent.setup()
   await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
   await user.click(screen.getByRole('button', { name: 'AI Studio' }))
   const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
   const links = menu.getAllByRole('link')
   expect(links).toHaveLength(4)
-  expect(links[0]).toHaveAccessibleName(/^AI Creation Center/)
-  expect(links[1]).toHaveAccessibleName(/^Workspace/)
-  expect(links[2]).toHaveAccessibleName(/^Canvas/)
+  expect(links[0]).toHaveAccessibleName(/^Workspace/)
+  expect(links[1]).toHaveAccessibleName(/^Canvas/)
+  expect(links[2]).toHaveAccessibleName(/^AI Creation Center/)
   expect(links[3]).toHaveAccessibleName(/^All creative models/)
 })
 
@@ -189,19 +189,63 @@ test('Chinese AI Studio descriptions distinguish the four creation paths in 8–
   await i18next.changeLanguage('zhCN')
   const user = userEvent.setup()
   await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
-  await user.click(screen.getByRole('button', { name: 'AI创作' }))
-  const menu = within(screen.getByRole('group', { name: 'AI创作菜单' }))
+  await user.click(screen.getByRole('button', { name: 'AI 创作' }))
+  const menu = within(screen.getByRole('group', { name: 'AI 创作菜单' }))
   const links = menu.getAllByRole('link')
+  expect(links[0]).toHaveAccessibleName(/^工作台/)
+  expect(links[1]).toHaveAccessibleName(/^画布/)
+  expect(links[2]).toHaveAccessibleName(/^AI 创作中心/)
+  expect(links[3]).toHaveAccessibleName(/^全部创作模型/)
   const descriptions = [
-    /场景.*预设/,
     /对话.*电商.*短漫剧/,
     /素材.*模型.*流程/,
+    /场景.*预设/,
     /模型.*从零/,
   ]
   descriptions.forEach((pattern, index) => {
     const text = within(links[index]).getByText(pattern).textContent
     expect(text).toMatch(/^.{8,15}$/u)
   })
+})
+
+test('desktop AI Studio menu opens on mouse hover without clicking and closes on unhover', async () => {
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
+  const trigger = screen.getByRole('button', { name: 'AI Studio' })
+  await user.hover(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  const menu = within(screen.getByRole('group', { name: 'AI Studio menu' }))
+  const workspaceLink = menu.getByRole('link', { name: /^Workspace/ })
+  await user.hover(workspaceLink)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await user.unhover(workspaceLink)
+  await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+})
+
+test('hovering then immediately clicking AI Studio keeps it open and a second click closes it', async () => {
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
+  const trigger = screen.getByRole('button', { name: 'AI Studio' })
+  await user.hover(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await user.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await user.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('mobile drawer AI Studio trigger does not open on hover and still toggles on click', async () => {
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
+  await user.click(screen.getByRole('button', { name: /Open menu/ }))
+  const drawer = within(
+    await screen.findByRole('dialog', { name: /Navigation/ })
+  )
+  const trigger = drawer.getByRole('button', { name: 'AI Studio' })
+  await user.hover(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await user.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
 })
 
 function loadNavigationStyles() {
@@ -344,7 +388,8 @@ test('the AI Studio label and arrow toggle one button without navigating; protec
   expect(router.state.location.href).toBe('/')
   await user.keyboard('{Enter}')
   const menu = within(navigation.getByRole('group', { name: 'AI Studio menu' }))
-  const center = menu.getAllByRole('link')[0]
+  const links = menu.getAllByRole('link')
+  const center = links[0]
   expect(center).toHaveAccessibleName(/AI Creation Center/)
   const target = new URL(center.getAttribute('href') ?? '', 'http://localhost')
   expect(target.pathname).toBe('/sign-in')

@@ -41,6 +41,7 @@ import type {
 } from '../types'
 
 const BUILTIN_SECURITY_PLUGINS = [
+  { key: 'security-guard', labelKey: 'Layered security guard (Native)' },
   { key: 'request-filter', labelKey: 'Request filter (Keywords / Regex)' },
   { key: 'llm-security-guard', labelKey: 'LLM security guard' },
   { key: 'content-moderation', labelKey: 'Content moderation' },
@@ -64,6 +65,7 @@ const DEFAULT_SETTINGS: ViolationAuditSettings = {
   timeout_seconds: 60,
   extra_policy: '',
   tracked_plugins: [
+    'security-guard',
     'request-filter',
     'content-moderation',
     'llm-security-guard',

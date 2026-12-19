@@ -191,14 +191,12 @@ body {
 }
 
 /* Crisp light-mode pure-white code cards with subtle header & hairline border */
-:root .docs-ref-card,
 :root .code-panel,
 :root .mr-code-card {
   background: var(--mr-code-bg);
   border-radius: var(--rounded-card);
   box-shadow: var(--card-paper-shadow);
 }
-:root .docs-ref-head,
 :root .code-panel-head,
 :root .code-panel-proto-bar,
 :root .mr-code-head {
@@ -206,14 +204,12 @@ body {
   border-bottom: 1px solid var(--mr-code-divider);
   color: var(--ink-body);
 }
-:root .docs-ref-pre,
 :root .code-panel-pre,
 :root .mr-code-pre {
   background: var(--mr-code-bg);
   color: var(--mr-code-ink);
 }
-:root .code-panel-pre code,
-:root .docs-ref-pre code {
+:root .code-panel-pre code {
   color: var(--mr-code-ink);
 }
 

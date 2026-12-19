@@ -6,12 +6,13 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { buildDocsModelFamilies, buildModelDocArticle } from '../data/docs-data'
 import { DocsCenter } from '../index'
 
 async function showDocs(
@@ -231,7 +232,7 @@ it('expands only the active model family when opening a model deep link', async 
   )
 })
 
-it('syncs entry domains from api_info and picks live example models automatically', async () => {
+it('syncs bare entry domains from api_info without appending /v1 and picks live example models automatically', async () => {
   await showDocs(
     undefined,
     async () => [
@@ -258,17 +259,337 @@ it('syncs entry domains from api_info and picks live example models automaticall
             description: '亚洲低延迟入口',
             color: 'blue',
           },
+          {
+            id: 2,
+            route: '海外备选',
+            url: 'https://legacy.custom.test/v1',
+            description: '海外备选线路',
+            color: 'green',
+          },
         ],
       },
     }
   )
 
   expect(await screen.findByText('香港直连')).toBeVisible()
+  expect(screen.getByText('亚洲低延迟入口')).toBeVisible()
+  expect(screen.getByText('海外备选线路')).toBeVisible()
+  expect(screen.getAllByText('https://hk.custom.test').length).toBeGreaterThan(
+    0
+  )
   expect(
-    screen.getAllByText('https://hk.custom.test/v1').length
+    screen.getAllByText('https://legacy.custom.test').length
   ).toBeGreaterThan(0)
+  expect(document.body).not.toHaveTextContent('https://hk.custom.test/v1')
+  expect(document.body).not.toHaveTextContent('https://legacy.custom.test/v1')
   expect(document.body).not.toHaveTextContent('cn.magirouter.com')
   expect(document.body).toHaveTextContent('gpt-9-live')
+})
+
+it('merges compact domain table and model-first protocol table into quickstart without top tabs or /v1 preaching', async () => {
+  await showDocs(undefined, async () => [])
+
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '快速开始' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('navigation', { name: '文档分区导航' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: '可用域名' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: '按模型选择协议' })).toBeVisible()
+  const tables = screen.getAllByRole('table')
+  expect(tables.length).toBeGreaterThanOrEqual(2)
+  expect(within(tables[0]).getByText('线路')).toBeVisible()
+  expect(within(tables[0]).getByText('接口地址')).toBeVisible()
+  expect(within(tables[0]).getByText('适用环境')).toBeVisible()
+  expect(
+    within(tables[0]).getAllByRole('button', { name: /复制域名/ }).length
+  ).toBeGreaterThan(0)
+  expect(
+    within(tables[0]).getAllByRole('button', { name: /测试延迟/ }).length
+  ).toBeGreaterThan(0)
+  expect(within(tables[1]).getByText('协议（自动拼接路径）')).toBeVisible()
+  expect(within(tables[1]).getByText('厂家')).toBeVisible()
+  expect(within(tables[1]).getByText('常见模型')).toBeVisible()
+  expect(within(tables[1]).queryByText('常见客户端')).not.toBeInTheDocument()
+  expect(within(tables[1]).getByText('Responses 协议')).toBeVisible()
+  expect(within(tables[1]).getByText('Chat 协议')).toBeVisible()
+  expect(within(tables[1]).getByText('Messages 协议')).toBeVisible()
+  expect(within(tables[1]).getByText('Gemini 原生协议')).toBeVisible()
+  expect(within(tables[1]).getByText('Anthropic').closest('code')).toBeNull()
+  expect(within(tables[1]).getByText('Google').closest('code')).toBeNull()
+  expect(document.querySelector('#doc-sec-auth')).not.toBeNull()
+  expect(document.body).toHaveTextContent('/v1/v1/')
+  expect(document.body).not.toHaveTextContent('免 /v1')
+  expect(document.body).not.toHaveTextContent('重要：填写域名时不要自己加 /v1')
+  expect(
+    screen.queryByRole('button', { name: '可用域名与环境' })
+  ).not.toBeInTheDocument()
+})
+
+it('merges 应用接入, 接口协议, 场景与任务, and 账户与排查 under 接入与使用 with 应用接入 first', async () => {
+  const user = userEvent.setup()
+  await showDocs(undefined, async () => [])
+
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '快速开始' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('heading', { name: '接口端点与调用示例' })
+  ).not.toBeInTheDocument()
+
+  const sidebar = screen.getByRole('complementary', { name: '文档目录' })
+  const sidebarText = sidebar.textContent ?? ''
+  expect(sidebarText).not.toContain('代码与 SDK 接入')
+
+  const startIdx = sidebarText.indexOf('开始使用')
+  const quickstartIdx = sidebarText.indexOf('快速开始')
+  const overviewIdx = sidebarText.indexOf('模型总览')
+  const errorIdx = sidebarText.indexOf('常见错误排查')
+  const guideIdx = sidebarText.indexOf('接入与使用')
+  const appIdx = sidebarText.indexOf('应用接入')
+  const ccsIdx = sidebarText.indexOf('CC Switch')
+  const magpieIdx = sidebarText.indexOf('Magpie')
+  const codexIdx = sidebarText.indexOf('Codex')
+  const ccIdx = sidebarText.indexOf('Claude Code')
+  const wbIdx = sidebarText.indexOf('WorkBuddy')
+  const otherIdx = sidebarText.indexOf('其他桌面软件')
+  const protoIdx = sidebarText.indexOf('接口协议')
+  const taskIdx = sidebarText.indexOf('场景与任务')
+  const accountIdx = sidebarText.indexOf('账户与排查')
+  const modelIdx = sidebarText.indexOf('模型目录')
+
+  expect(startIdx).toBeGreaterThanOrEqual(0)
+  expect(overviewIdx).toBeGreaterThan(quickstartIdx)
+  expect(errorIdx).toBeGreaterThan(overviewIdx)
+  expect(guideIdx).toBeGreaterThan(errorIdx)
+  expect(appIdx).toBeGreaterThan(guideIdx)
+  expect(magpieIdx).toBeGreaterThan(ccsIdx)
+  expect(codexIdx).toBeGreaterThan(magpieIdx)
+  expect(ccIdx).toBeGreaterThan(codexIdx)
+  expect(wbIdx).toBeGreaterThan(ccIdx)
+  expect(otherIdx).toBeGreaterThan(wbIdx)
+  expect(protoIdx).toBeGreaterThan(otherIdx)
+  expect(taskIdx).toBeGreaterThan(protoIdx)
+  expect(accountIdx).toBeGreaterThan(taskIdx)
+  expect(modelIdx).toBeGreaterThan(accountIdx)
+
+  const appsToggle = within(sidebar).getByRole('button', { name: /应用接入/ })
+  const protocolsToggle = within(sidebar).getByRole('button', {
+    name: /接口协议/,
+  })
+  const tasksToggle = within(sidebar).getByRole('button', {
+    name: /场景与任务/,
+  })
+  const accountToggle = within(sidebar).getByRole('button', {
+    name: /账户与排查/,
+  })
+
+  expect(appsToggle).toHaveAttribute('aria-expanded', 'true')
+  expect(appsToggle).toHaveTextContent('6')
+  expect(protocolsToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(protocolsToggle).toHaveTextContent('4')
+  expect(tasksToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(tasksToggle).toHaveTextContent('7')
+  expect(accountToggle).toHaveAttribute('aria-expanded', 'false')
+  expect(accountToggle).toHaveTextContent('4')
+
+  expect(
+    within(sidebar).queryByRole('button', { name: /OpenAI Responses API/ })
+  ).not.toBeInTheDocument()
+  expect(
+    within(sidebar).queryByRole('button', { name: '计费与余额查询' })
+  ).not.toBeInTheDocument()
+
+  await user.click(accountToggle)
+  expect(accountToggle).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    within(sidebar).getByRole('button', { name: '计费与余额查询' })
+  ).toBeVisible()
+  expect(
+    within(accountToggle.parentElement ?? sidebar).queryByRole('button', {
+      name: '常见错误排查',
+    })
+  ).not.toBeInTheDocument()
+
+  await user.click(protocolsToggle)
+  expect(protocolsToggle).toHaveAttribute('aria-expanded', 'true')
+  await user.click(
+    within(sidebar).getByRole('button', { name: /OpenAI Responses API/ })
+  )
+  expect(
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'OpenAI Responses API',
+    })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: '接口端点与调用示例' })
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'cURL' })).toBeVisible()
+})
+
+it('auto-expands 账户与排查 when opening a resource deep link', async () => {
+  await showDocs('billing-model', async () => [])
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '计费与余额查询' })
+  ).toBeVisible()
+  const sidebar = screen.getByRole('complementary', { name: '文档目录' })
+  expect(
+    within(sidebar).getByRole('button', { name: /账户与排查/ })
+  ).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    within(sidebar).getByRole('button', { name: '计费与余额查询' })
+  ).toBeVisible()
+})
+
+it('renders standalone app integration sub-pages without interactive tab hiding', async () => {
+  const user = userEvent.setup()
+  await showDocs('client-cc-switch', async () => [], {
+    statusData: {
+      server_address: 'https://main.custom.test',
+      api_info_enabled: true,
+      api_info: [
+        {
+          id: 1,
+          route: '主线',
+          url: 'https://main.custom.test',
+          description: '默认线路',
+          color: 'blue',
+        },
+        {
+          id: 2,
+          route: '备用线',
+          url: 'https://backup.custom.test/v1',
+          description: '备选线路',
+          color: 'green',
+        },
+      ],
+    },
+  })
+
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'CC Switch' })
+  ).toBeVisible()
+  expect(
+    (await screen.findAllByText('https://main.custom.test')).length
+  ).toBeGreaterThan(0)
+  expect(document.body).not.toHaveTextContent('免 /v1')
+
+  const sidebar = screen.getByRole('complementary', { name: '文档目录' })
+
+  await user.click(within(sidebar).getByRole('button', { name: 'Codex' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Codex' })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('wire_api = "responses"')
+  expect(document.body).toHaveTextContent('https://main.custom.test')
+
+  await user.click(within(sidebar).getByRole('button', { name: 'Claude Code' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Claude Code' })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('ANTHROPIC_BASE_URL')
+  expect(document.body).toHaveTextContent(
+    'https://main.custom.test/v1/v1/messages'
+  )
+
+  await user.click(within(sidebar).getByRole('button', { name: 'Magpie' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Magpie' })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('按目标模型选择')
+  expect(document.body).toHaveTextContent('不要优先选 Chat')
+  expect(
+    within(screen.getByRole('table'))
+      .getByText('https://main.custom.test')
+      .closest('code')
+  ).toHaveClass('docs-code-nowrap')
+  expect(
+    screen.getByRole('button', { name: /前往「快速开始」确认按模型选择协议/ })
+  ).toBeVisible()
+
+  await user.click(within(sidebar).getByRole('button', { name: 'WorkBuddy' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'WorkBuddy' })
+  ).toBeVisible()
+
+  await user.click(
+    within(sidebar).getByRole('button', { name: '其他桌面软件' })
+  )
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '其他桌面软件' })
+  ).toBeVisible()
+})
+
+it('provides comprehensive troubleshooting covering HTTP, relay, image, video, and audio errors without a fake URL bar', async () => {
+  await showDocs('error-codes', async () => [])
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '常见错误排查' })
+  ).toBeVisible()
+  expect(document.body).not.toHaveTextContent('HTTP Status Reference')
+  expect(
+    screen.getByRole('heading', { name: /认证、权限与请求参数状态码/ })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: /中转网关、网络与对话流式常见报错/ })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: /图像生成与编辑常见报错/ })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: /视频生成、音频与异步任务常见报错/ })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('artifact_expired')
+  expect(document.body).toHaveTextContent('Task timed out')
+  expect(document.body).toHaveTextContent('request id')
+})
+
+it('documents real /v1/files support and notes /v1/batches is not exposed', async () => {
+  await showDocs('task-batch', async () => [])
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '文件上传与批量处理' })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('/v1/files')
+  expect(document.body).toHaveTextContent('/v1/batches')
+  expect(document.body).toHaveTextContent('暂未开放')
+})
+
+it('filters the model overview directory by modality and opens the selected model doc', async () => {
+  const user = userEvent.setup()
+  await showDocs('overview', async () => [
+    {
+      id: 1,
+      model_name: 'gpt-live-text',
+      supported_endpoint_types: ['openai'],
+      description: '高速对话模型',
+    },
+    {
+      id: 2,
+      model_name: 'flux-live-image',
+      supported_endpoint_types: ['image-generation'],
+      description: '高质量图像模型',
+    },
+  ])
+
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '模型总览' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('button', { name: 'gpt-live-text' })
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'flux-live-image' })).toBeVisible()
+
+  await user.click(screen.getByRole('tab', { name: /图像生成/ }))
+  expect(
+    screen.queryByRole('button', { name: 'gpt-live-text' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'flux-live-image' })).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: 'flux-live-image' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'flux-live-image' })
+  ).toBeVisible()
 })
 
 it('applies docs_config overrides for hidden chapters, custom markdown articles, and model overrides', async () => {
@@ -325,8 +646,10 @@ it('applies docs_config overrides for hidden chapters, custom markdown articles,
   expect(screen.getByRole('button', { name: '1. 自定义小节' })).toBeVisible()
   expect(screen.getByRole('button', { name: '2. 注意事项' })).toBeVisible()
   expect(document.body).toHaveTextContent('https://gateway.custom.test/v1')
+  await user.click(screen.getByRole('button', { name: /场景与任务/ }))
+  expect(screen.getByRole('button', { name: '同步与流式输出' })).toBeVisible()
   expect(
-    screen.queryByRole('button', { name: '批量任务 (Batch)' })
+    screen.queryByRole('button', { name: '文件上传与批量处理' })
   ).not.toBeInTheDocument()
 
   const customFamilyBtn = await screen.findByRole('button', {
@@ -373,4 +696,291 @@ it('documents lossless PNG default, minimal sync, stream keepalive, and async po
   expect(document.body).toHaveTextContent('"stream": true')
   expect(document.body).toHaveTextContent('"async": true')
   expect(document.body).toHaveTextContent('poll_url')
+})
+
+it('classifies Stage 1/2/2.5/3 multimodal families accurately without misclassifying audio or MiniMax text', () => {
+  const models = [
+    { id: 1, model_name: 'seedance-2-6', tags: '@mr:catalog:v1=video' },
+    {
+      id: 2,
+      model_name: 'seed-audio-1-5-video',
+      tags: '@mr:catalog:v1=audio',
+    },
+    { id: 3, model_name: 'minimax-m4', tags: '@mr:catalog:v1=text' },
+    { id: 4, model_name: 'MiniMax-H3', tags: '@mr:catalog:v1=video' },
+    {
+      id: 5,
+      model_name: 'minimax-speech-2.8-hd',
+      tags: '@mr:catalog:v1=audio',
+    },
+    {
+      id: 6,
+      model_name: 'gemini-omni-1.2-flash-受限',
+      tags: '@mr:catalog:v1=video',
+    },
+    {
+      id: 7,
+      model_name: 'gemini-3.8-flash-tts',
+      tags: '@mr:catalog:v1=audio',
+    },
+    {
+      id: 8,
+      model_name: 'grok-imagine-image-2.0',
+      tags: '@mr:catalog:v1=image',
+    },
+    {
+      id: 9,
+      model_name: 'grok-imagine-video-1.5-受限',
+      tags: '@mr:catalog:v1=video',
+    },
+    { id: 10, model_name: 'midjourney-v9', tags: '@mr:catalog:v1=image' },
+    { id: 11, model_name: 'midjourney-v9-4k', tags: '@mr:catalog:v1=image' },
+    { id: 12, model_name: 'flux-3-image', tags: '@mr:catalog:v1=image' },
+    { id: 13, model_name: 'flux-2-pro', tags: '@mr:catalog:v1=image' },
+    { id: 14, model_name: 'moss-image-sft-1.0', tags: '@mr:catalog:v1=image' },
+    {
+      id: 15,
+      model_name: 'moss-tts-2.0-flash-preview',
+      tags: '@mr:catalog:v1=audio',
+    },
+    { id: 16, model_name: 'suno-v6', tags: '@mr:catalog:v1=audio' },
+    { id: 17, model_name: 'pixverse-v7-受限', tags: '@mr:catalog:v1=video' },
+    { id: 18, model_name: 'happywan', tags: '@mr:catalog:v1=video' },
+    { id: 19, model_name: 'video-edit', tags: '@mr:catalog:v1=other' },
+    { id: 20, model_name: 'codex-auto-review', tags: '@mr:catalog:v1=text' },
+    { id: 21, model_name: 'relayvsr-upscale', tags: '@mr:catalog:v1=other' },
+    {
+      id: 22,
+      model_name: 'seedance-2-5-按条-受限',
+      tags: '@mr:catalog:v1=video',
+    },
+    {
+      id: 23,
+      model_name: 'magi-2-视参免费-受限',
+      tags: '@mr:catalog:v1=video',
+    },
+    { id: 24, model_name: 'deepseek-search', tags: '@mr:catalog:v1=other' },
+    { id: 25, model_name: 'deepseek-fetch', tags: '@mr:catalog:v1=other' },
+  ]
+  const families = buildDocsModelFamilies(models as never[])
+  const lookup = (modelId: string) =>
+    families.find((family) => family.models.includes(modelId))
+
+  expect(lookup('deepseek-search')?.cap).toBe('other')
+  expect(lookup('deepseek-search')?.vendor).toBe('DeepSeek')
+  expect(lookup('deepseek-search')?.name).toBe('DeepSeek 工具系列')
+  expect(lookup('deepseek-fetch')?.cap).toBe('other')
+  expect(lookup('deepseek-fetch')?.vendor).toBe('DeepSeek')
+  expect(lookup('deepseek-fetch')?.name).toBe('DeepSeek 工具系列')
+
+  expect(lookup('seedance-2-6')?.cap).toBe('video')
+  expect(lookup('seedance-2-5-按条-受限')?.cap).toBe('video')
+  expect(lookup('magi-2-视参免费-受限')?.cap).toBe('video')
+  expect(lookup('seed-audio-1-5-video')?.cap).toBe('audio')
+  expect(lookup('minimax-m4')?.cap).toBe('text')
+  expect(lookup('MiniMax-H3')?.cap).toBe('video')
+  expect(lookup('minimax-speech-2.8-hd')?.cap).toBe('audio')
+  expect(lookup('gemini-omni-1.2-flash-受限')?.cap).toBe('video')
+  expect(lookup('gemini-3.8-flash-tts')?.cap).toBe('audio')
+  expect(lookup('grok-imagine-image-2.0')?.cap).toBe('image')
+  expect(lookup('grok-imagine-video-1.5-受限')?.cap).toBe('video')
+  expect(lookup('midjourney-v9')?.cap).toBe('image')
+  expect(lookup('midjourney-v9-4k')?.cap).toBe('image')
+  expect(lookup('flux-3-image')?.cap).toBe('image')
+  expect(lookup('flux-2-pro')?.cap).toBe('image')
+  expect(lookup('moss-image-sft-1.0')?.cap).toBe('image')
+  expect(lookup('moss-tts-2.0-flash-preview')?.cap).toBe('audio')
+  expect(lookup('suno-v6')?.cap).toBe('audio')
+  expect(lookup('pixverse-v7-受限')?.cap).toBe('video')
+  expect(lookup('happywan')?.cap).toBe('video')
+  expect(lookup('video-edit')?.cap).toBe('other')
+  expect(lookup('video-edit')?.vendor).toBe('ComfyUI')
+  expect(lookup('video-edit')?.name).toBe('视频处理工具')
+  expect(lookup('relayvsr-upscale')?.cap).toBe('other')
+  expect(lookup('relayvsr-upscale')?.vendor).toBe('ComfyUI')
+  expect(lookup('relayvsr-upscale')?.name).toBe('RelayVSR 超分系列')
+  expect(lookup('codex-auto-review')?.name).toBe('GPT 系列')
+})
+
+it('sorts model catalog families within each modality using Model Plaza vendor order', () => {
+  const models = [
+    { id: 1, model_name: 'kimi-k3', vendor_id: 9, vendor_name: 'Moonshot AI' },
+    { id: 2, model_name: 'gpt-5', vendor_id: 3, vendor_name: 'OpenAI' },
+    {
+      id: 3,
+      model_name: 'deepseek-v4',
+      vendor_id: 5,
+      vendor_name: 'DeepSeek',
+    },
+    {
+      id: 4,
+      model_name: 'claude-sonnet-5',
+      vendor_id: 2,
+      vendor_name: 'Anthropic',
+    },
+    {
+      id: 5,
+      model_name: 'gemini-3-pro',
+      vendor_id: 22,
+      vendor_name: 'Gemini',
+    },
+  ]
+  const families = buildDocsModelFamilies(models as never[], undefined, {
+    vendors: [
+      { id: 9, name: 'Moonshot AI' },
+      { id: 3, name: 'OpenAI' },
+      { id: 5, name: 'DeepSeek' },
+      { id: 2, name: 'Anthropic' },
+      { id: 22, name: 'Gemini' },
+    ],
+    vendorOrder: ['Anthropic', 'OpenAI', 'DeepSeek', 'Google', 'Moonshot AI'],
+  })
+  expect(families.map((family) => family.name)).toEqual([
+    'Claude 系列',
+    'GPT 系列',
+    'DeepSeek 系列',
+    'Gemini 系列',
+    'Kimi 系列',
+  ])
+})
+
+it('uses integer duration in async video docs and renders accurate model docs for MJ, FLUX, MOSS, Nano Banana, Kivo, and Audio', async () => {
+  await showDocs('response-async', async () => [
+    {
+      id: 1,
+      model_name: 'seedance-2-6',
+      supported_endpoint_types: ['openai-video'],
+    },
+  ])
+  expect(
+    await screen.findByRole('heading', { level: 1, name: '异步任务机制' })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('"duration":5')
+  expect(document.body).not.toHaveTextContent('"seconds":"5"')
+  expect(document.body).not.toHaveTextContent('"seconds": "5"')
+  expect(document.body).toHaveTextContent('3. 统一视频扁平请求契约')
+
+  const mj9Doc = buildModelDocArticle(
+    'midjourney-v9-4k',
+    'https://magirouter.com',
+    {
+      name: 'Midjourney 系列',
+      cap: 'image',
+      vendor: 'Midjourney',
+      models: ['midjourney-v9-4k'],
+    }
+  )
+  expect(mj9Doc.snippets.json).toContain('"resolution": "4k"')
+  expect(mj9Doc.sections.some((s) => s.id === 'model-params')).toBe(true)
+
+  const flux3Doc = buildModelDocArticle(
+    'flux-3-image',
+    'https://magirouter.com',
+    {
+      name: 'FLUX 系列',
+      cap: 'image',
+      vendor: 'Black Forest Labs',
+      models: ['flux-3-image'],
+    }
+  )
+  expect(flux3Doc.snippets.json).toContain('"resolution": "1k"')
+  expect(flux3Doc.snippets.json).not.toContain('"size"')
+
+  const mossImgDoc = buildModelDocArticle(
+    'moss-image-sft-1.0',
+    'https://magirouter.com',
+    {
+      name: 'MOSS Image 系列',
+      cap: 'image',
+      vendor: 'MOSS',
+      models: ['moss-image-sft-1.0'],
+    }
+  )
+  expect(mossImgDoc.snippets.json).toContain('"prompt_enhance": false')
+
+  const nb3Doc = buildModelDocArticle(
+    'gemini-nano-banana-3',
+    'https://magirouter.com',
+    {
+      name: 'Nano Banana 系列',
+      cap: 'image',
+      vendor: 'Google',
+      models: ['gemini-nano-banana-3'],
+    }
+  )
+  expect(nb3Doc.urlValue).toContain(
+    '/v1beta/models/gemini-nano-banana-3:generateContent'
+  )
+  expect(JSON.stringify(nb3Doc.sections)).not.toContain('池畔')
+
+  const videoEditDoc = buildModelDocArticle(
+    'video-edit',
+    'https://magirouter.com',
+    {
+      name: '视频处理工具',
+      cap: 'other',
+      vendor: 'ComfyUI',
+      models: ['video-edit'],
+    }
+  )
+  expect(videoEditDoc.cap).toBe('other')
+  expect(videoEditDoc.urlValue).toBe('https://magirouter.com/v1/videos')
+  expect(videoEditDoc.snippets.json).toContain('"engine": "seedance-2.5-flash"')
+  expect(videoEditDoc.snippets.json).toContain('"video_url"')
+
+  const seedAudioDoc = buildModelDocArticle(
+    'seed-audio-1-5',
+    'https://magirouter.com',
+    {
+      name: 'Seed Audio / TTS 系列',
+      cap: 'audio',
+      vendor: 'ByteDance',
+      models: ['seed-audio-1-5'],
+    }
+  )
+  expect(seedAudioDoc.urlValue).toBe(
+    'https://magirouter.com/v1/audio/generations'
+  )
+  expect(seedAudioDoc.endpoints).toHaveLength(2)
+
+  const mossTtsDoc = buildModelDocArticle(
+    'moss-tts-2.0-flash-preview',
+    'https://magirouter.com',
+    {
+      name: 'MOSS Audio 系列',
+      cap: 'audio',
+      vendor: 'MOSS',
+      models: ['moss-tts-2.0-flash-preview'],
+    }
+  )
+  expect(mossTtsDoc.urlValue).toBe('https://magirouter.com/v1/audio/speech')
+  expect(mossTtsDoc.snippets.json).toContain('"voice_id"')
+
+  const dsSearchDoc = buildModelDocArticle(
+    'deepseek-search',
+    'https://magirouter.com',
+    {
+      name: 'DeepSeek 工具系列',
+      cap: 'other',
+      vendor: 'DeepSeek',
+      models: ['deepseek-search'],
+    }
+  )
+  expect(dsSearchDoc.urlValue).toBe('https://magirouter.com/v1/tools/search')
+  expect(dsSearchDoc.snippets.json).toContain('"query"')
+  expect(dsSearchDoc.snippets.node).toContain('fetch(')
+  expect(dsSearchDoc.sections.some((s) => s.id === 'model-params')).toBe(true)
+
+  const dsFetchDoc = buildModelDocArticle(
+    'deepseek-fetch',
+    'https://magirouter.com',
+    {
+      name: 'DeepSeek 工具系列',
+      cap: 'other',
+      vendor: 'DeepSeek',
+      models: ['deepseek-fetch'],
+    }
+  )
+  expect(dsFetchDoc.urlValue).toBe('https://magirouter.com/v1/tools/fetch')
+  expect(dsFetchDoc.snippets.json).toContain('"url"')
 })

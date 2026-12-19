@@ -153,6 +153,7 @@ export type RequestPluginInstance = {
   exclude_groups?: string[]
   models: string[]
   exclude_models?: string[]
+  task_types?: string[]
   config: Record<string, unknown>
   /** Set when the instance runs where its plugin's scope says. */
   plugin_scope?: RequestPluginScope | null
@@ -199,7 +200,12 @@ export type RequestPluginDryRunStep = {
 }
 
 export type RequestPluginDryRunResult = {
-  rejected: { code: string; message: string; instance: string } | null
+  rejected: {
+    code: string
+    message: string
+    instance: string
+    status?: number
+  } | null
   failed: { instance: string; error: string } | null
   steps: RequestPluginDryRunStep[] | null
   body: unknown

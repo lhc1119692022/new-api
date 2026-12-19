@@ -723,6 +723,86 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
         </div>
       )}
 
+      {profile.toolEngines && profile.toolEngines.length > 0 && (
+        <div className='pg-field'>
+          <span className='pg-field-label'>处理引擎</span>
+          <div className='pg-seg-row' role='group' aria-label='处理引擎'>
+            {profile.toolEngines.map((engineOption) => (
+              <button
+                key={engineOption}
+                type='button'
+                disabled={disabled}
+                onClick={() =>
+                  props.onChangeParams({ toolEngine: engineOption })
+                }
+                className={cn(
+                  'pg-seg-btn',
+                  params.toolEngine === engineOption && 'is-active'
+                )}
+              >
+                {engineOption}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {profile.upscaleModes && profile.upscaleModes.length > 0 && (
+        <div className='pg-field'>
+          <span className='pg-field-label'>超分模式</span>
+          <div className='pg-seg-row' role='group' aria-label='超分模式'>
+            {profile.upscaleModes.map((modeOption) => (
+              <button
+                key={modeOption}
+                type='button'
+                disabled={disabled}
+                onClick={() =>
+                  props.onChangeParams({ upscaleMode: modeOption })
+                }
+                className={cn(
+                  'pg-seg-btn',
+                  params.upscaleMode === modeOption && 'is-active'
+                )}
+              >
+                {modeOption}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {profile.upscaleFpsOptions && profile.upscaleFpsOptions.length > 0 && (
+        <div className='pg-field'>
+          <span className='pg-field-label'>目标帧率</span>
+          <div className='pg-seg-row' role='group' aria-label='目标帧率'>
+            {profile.upscaleFpsOptions.map((fpsOption) => {
+              const fpsLocked =
+                profile.family === 'video-upscale' &&
+                fpsOption !== 0 &&
+                (params.upscaleMode === 'paz' ||
+                  (params.upscaleMode === 'standard' &&
+                    params.resolution.toLowerCase() === '4k'))
+              return (
+                <button
+                  key={fpsOption}
+                  type='button'
+                  disabled={disabled || fpsLocked}
+                  onClick={() =>
+                    props.onChangeParams({ upscaleFps: fpsOption })
+                  }
+                  className={cn(
+                    'pg-seg-btn',
+                    params.upscaleFps === fpsOption && 'is-active'
+                  )}
+                >
+                  {fpsOption === 0 ? '原帧率' : `${fpsOption}fps`}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       {effectiveResolutions.length > 0 && (
         <div className='pg-field'>
           <div className='pg-field-head'>
@@ -790,94 +870,104 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
       )}
 
       <div className='pg-field'>
-        {hasDurationSlider ? (
+        {!profile.hideDurationControl && hasDurationSlider ? (
           <span className='pg-field-label'>时长</span>
         ) : (
           <div className='pg-field-head'>
             <span className='pg-field-label'>时长</span>
             <span className='pg-slider-val tabular-nums'>
-              {durationDisplay}
+              {profile.hideDurationControl ? '跟随源视频' : durationDisplay}
             </span>
           </div>
         )}
-        {isAudioDrivenDuration && (
+        {profile.hideDurationControl && (
+          <div className='pg-video-locked-pill'>
+            <Lock size={12} aria-hidden='true' />
+            <span>跟随输入视频时长</span>
+          </div>
+        )}
+        {!profile.hideDurationControl && isAudioDrivenDuration && (
           <div className='pg-video-locked-pill'>
             <Lock size={12} aria-hidden='true' />
             <span>跟随输入音频时长（最长 20 秒）</span>
           </div>
         )}
-        {!isAudioDrivenDuration && isDurationLocked && (
-          <div className='pg-video-locked-pill'>
-            <Lock size={12} aria-hidden='true' />
-            <span>固定 {effectiveDurations.minDuration} 秒</span>
-          </div>
-        )}
-        {!isAudioDrivenDuration && !isDurationLocked && (
-          <>
-            {discreteDurations && (
-              <div className='pg-seg-row' role='group' aria-label='视频时长'>
-                {discreteDurations.map((sec) => (
-                  <button
-                    key={sec}
-                    type='button'
+        {!profile.hideDurationControl &&
+          !isAudioDrivenDuration &&
+          isDurationLocked && (
+            <div className='pg-video-locked-pill'>
+              <Lock size={12} aria-hidden='true' />
+              <span>固定 {effectiveDurations.minDuration} 秒</span>
+            </div>
+          )}
+        {!profile.hideDurationControl &&
+          !isAudioDrivenDuration &&
+          !isDurationLocked && (
+            <>
+              {discreteDurations && (
+                <div className='pg-seg-row' role='group' aria-label='视频时长'>
+                  {discreteDurations.map((sec) => (
+                    <button
+                      key={sec}
+                      type='button'
+                      disabled={
+                        disabled ||
+                        (profile.supportsSmartDuration && params.smartDuration)
+                      }
+                      onClick={() => props.onChangeParams({ duration: sec })}
+                      className={cn(
+                        'pg-seg-btn',
+                        params.duration === sec && 'is-active'
+                      )}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+              )}
+              {hasDurationSlider && (
+                <div className='pg-video-duration-row'>
+                  <input
+                    type='range'
+                    aria-label='视频时长'
+                    min={effectiveDurations.minDuration}
+                    max={effectiveDurations.maxDuration}
+                    step={1}
                     disabled={
                       disabled ||
                       (profile.supportsSmartDuration && params.smartDuration)
                     }
-                    onClick={() => props.onChangeParams({ duration: sec })}
-                    className={cn(
-                      'pg-seg-btn',
-                      params.duration === sec && 'is-active'
-                    )}
-                  >
-                    {sec}s
-                  </button>
-                ))}
-              </div>
-            )}
-            {hasDurationSlider && (
-              <div className='pg-video-duration-row'>
-                <input
-                  type='range'
-                  aria-label='视频时长'
-                  min={effectiveDurations.minDuration}
-                  max={effectiveDurations.maxDuration}
-                  step={1}
-                  disabled={
-                    disabled ||
-                    (profile.supportsSmartDuration && params.smartDuration)
-                  }
-                  value={params.duration}
-                  onChange={(event) =>
-                    props.onChangeParams({
-                      duration: Number(event.target.value),
-                    })
-                  }
-                  className='pg-video-duration-slider accent-black dark:accent-white'
-                />
-                <span className='pg-slider-val tabular-nums'>
-                  {durationDisplay}
-                </span>
-              </div>
-            )}
-            {profile.supportsSmartDuration && (
-              <label className='pg-toggle-item cursor-pointer'>
-                <span>智能时长（由模型自动决定）</span>
-                <input
-                  type='checkbox'
-                  disabled={disabled}
-                  checked={params.smartDuration}
-                  onChange={(event) =>
-                    props.onChangeParams({
-                      smartDuration: event.target.checked,
-                    })
-                  }
-                  className='size-4 accent-black dark:accent-white'
-                />
-              </label>
-            )}
-          </>
-        )}
+                    value={params.duration}
+                    onChange={(event) =>
+                      props.onChangeParams({
+                        duration: Number(event.target.value),
+                      })
+                    }
+                    className='pg-video-duration-slider accent-black dark:accent-white'
+                  />
+                  <span className='pg-slider-val tabular-nums'>
+                    {durationDisplay}
+                  </span>
+                </div>
+              )}
+              {profile.supportsSmartDuration && (
+                <label className='pg-toggle-item cursor-pointer'>
+                  <span>智能时长（由模型自动决定）</span>
+                  <input
+                    type='checkbox'
+                    disabled={disabled}
+                    checked={params.smartDuration}
+                    onChange={(event) =>
+                      props.onChangeParams({
+                        smartDuration: event.target.checked,
+                      })
+                    }
+                    className='size-4 accent-black dark:accent-white'
+                  />
+                </label>
+              )}
+            </>
+          )}
       </div>
 
       {hasAnyToggle && (

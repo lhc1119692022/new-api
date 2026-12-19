@@ -167,12 +167,26 @@ export function Playground(props: {
   } = usePlaygroundState(props.preset, props.initialGroup)
 
   const activeTab = selectedTab ?? (messages.length > 0 ? 'chat' : 'video')
+  const catalog = usePricingData()
+  const autoSelectEnabled = !(canSavePresets && props.editPreset === true)
   const {
     keys: billingKeys,
     id: billingKeyId,
+    isAutoSelected,
     select: selectKey,
     selectCreated: selectCreatedKey,
-  } = usePlaygroundKeySelection()
+  } = usePlaygroundKeySelection({
+    autoSelect: {
+      enabled: autoSelectEnabled,
+      ready: !catalog.isLoading || Boolean(catalog.error),
+      userGroup: userGroup || 'default',
+      activeMode: activeTab,
+      requestedModel,
+      requestedGroup: props.initialGroup,
+      catalogModels: catalog.models,
+      autoGroups: catalog.autoGroups,
+    },
+  })
   const selectedKey = billingKeys.eligible.find(
     (key) => key.id === billingKeyId
   )
@@ -190,7 +204,6 @@ export function Playground(props: {
     modelsError,
     retryModels,
   } = usePlaygroundOptions({ selectedKey, authoringGroup })
-  const catalog = usePricingData()
   const catalogByName = useMemo(
     () => new Map(catalog.models.map((model) => [model.model_name, model])),
     [catalog.models]
@@ -239,17 +252,28 @@ export function Playground(props: {
     }
   }, [activeModel, activeTab, config.model, updateConfig])
   const selectBillingKey = (id: number | null) => {
-    if (billingKeyId !== null && billingKeyId !== id) resetParameterOverrides()
+    if (billingKeyId !== null && billingKeyId !== id) {
+      if (!isAutoSelected) {
+        resetParameterOverrides()
+      } else if (config.web_search) {
+        updateConfig('web_search', false)
+      }
+    }
     setDetailsModel('')
     setCodeOpen(false)
     selectKey(id)
   }
   const handleKeyCreated = (createdId?: number) => {
     const previousKeyId = billingKeyId
+    const previousWasAuto = isAutoSelected
     void selectCreatedKey(createdId).then((selectedId) => {
       if (selectedId === null) return
       if (previousKeyId !== null && previousKeyId !== selectedId) {
-        resetParameterOverrides()
+        if (!previousWasAuto) {
+          resetParameterOverrides()
+        } else if (config.web_search) {
+          updateConfig('web_search', false)
+        }
       }
       setDetailsModel('')
       setCodeOpen(false)

@@ -43,6 +43,10 @@ import {
   type CachePricingMode,
 } from './cache-pricing'
 import { getDisplayGroupRatio } from './model-helpers'
+import {
+  getOfficialPriceCurrency,
+  type OfficialPriceCurrency,
+} from './official-price'
 import { withPluginPricing } from './plugin-pricing'
 import { formatPriceByMode } from './price'
 import {
@@ -59,6 +63,7 @@ export type DynamicPriceOptions = {
   showCurrencySymbol?: boolean
   showRechargePrice?: boolean
   priceMode?: PriceMode
+  officialCurrency?: OfficialPriceCurrency
   priceRate?: number
   usdExchangeRate?: number
   groupRatioMultiplier?: number
@@ -225,7 +230,9 @@ export function formatDynamicUnitPrice(
       priceUSD,
       options.priceMode,
       priceRate,
-      options.showCurrencySymbol ?? true
+      options.showCurrencySymbol ?? true,
+      6,
+      options.officialCurrency ?? 'USD'
     )
   }
   const priceUSD =
@@ -263,7 +270,9 @@ export function formatTaskUsageUnitPrice(
       valuePerUnit * ratio,
       options.priceMode,
       priceRate,
-      options.showCurrencySymbol ?? true
+      options.showCurrencySymbol ?? true,
+      6,
+      options.officialCurrency ?? 'USD'
     )
   }
   const priceUSD = valuePerUnit * groupRatio
@@ -432,12 +441,17 @@ export function getDynamicPricingSummary(
   model: PricingModel,
   options: DynamicPriceOptions
 ): DynamicPricingSummary | null {
+  const resolvedOptions: DynamicPriceOptions = {
+    ...options,
+    officialCurrency:
+      options.officialCurrency ?? getOfficialPriceCurrency(model),
+  }
   const variants = model.billing_plugin_variants
   if (variants?.length) {
     const summaries = variants.flatMap((variant) => {
       const summary = getDynamicPricingSummary(
         withPluginPricing(model, variant),
-        options
+        resolvedOptions
       )
       return summary ? [summary] : []
     })
@@ -454,7 +468,7 @@ export function getDynamicPricingSummary(
         shortLabel: 'Per-call',
         labelKind: 'i18n',
         value: model.model_price,
-        formatted: formatTaskUsageUnitPrice(model.model_price, options),
+        formatted: formatTaskUsageUnitPrice(model.model_price, resolvedOptions),
         unit: 'request',
       })
     }
@@ -490,11 +504,11 @@ export function getDynamicPricingSummary(
       value: min,
       minValue: min,
       maxValue: max,
-      formatted: formatTaskUsageUnitPrice(min, options),
+      formatted: formatTaskUsageUnitPrice(min, resolvedOptions),
       formattedRange:
         min === max
           ? undefined
-          : `${formatTaskUsageUnitPrice(min, options)} – ${formatTaskUsageUnitPrice(max, options)}`,
+          : `${formatTaskUsageUnitPrice(min, resolvedOptions)} – ${formatTaskUsageUnitPrice(max, resolvedOptions)}`,
     }))
     const primaryKeys = new Set(
       summaries.flatMap((summary) =>
@@ -547,13 +561,16 @@ export function getDynamicPricingSummary(
   ).billingExpr
   const timeTiers = isTaskUsage
     ? null
-    : getCurrentTimePricingTiers(baseExpression, options.now ?? new Date())
+    : getCurrentTimePricingTiers(
+        baseExpression,
+        resolvedOptions.now ?? new Date()
+      )
   const summaryTiers = timeTiers ?? tiers
   const tier = isTaskUsage
     ? (summaryTiers.at(-1) ?? null)
     : (summaryTiers[0] ?? null)
   const priceOptions = {
-    ...options,
+    ...resolvedOptions,
     modelName: model.model_name,
     cachePricingMode: getTierCachePricingMode(
       summaryTiers.filter(
@@ -606,7 +623,7 @@ export function getDynamicPricingSummary(
         formattedRange:
           range.min === range.max
             ? undefined
-            : `${formatTaskUsageUnitPrice(range.min, options)} – ${formatTaskUsageUnitPrice(range.max, options)}`,
+            : `${formatTaskUsageUnitPrice(range.min, resolvedOptions)} – ${formatTaskUsageUnitPrice(range.max, resolvedOptions)}`,
       }
     })
   }
@@ -652,12 +669,17 @@ export function getCardExamplePrice(
   model: PricingModel,
   options: DynamicPriceOptions
 ): CardExamplePrice | null {
+  const resolvedOptions: DynamicPriceOptions = {
+    ...options,
+    officialCurrency:
+      options.officialCurrency ?? getOfficialPriceCurrency(model),
+  }
   if (model.billing_plugin_variants?.length) {
     const variant = model.billing_plugin_variants.find(
       (provider) => provider.billing_expr
     )
     return variant
-      ? getCardExamplePrice(withPluginPricing(model, variant), options)
+      ? getCardExamplePrice(withPluginPricing(model, variant), resolvedOptions)
       : null
   }
   if (!isTaskUsagePricingModel(model)) return null
@@ -677,6 +699,6 @@ export function getCardExamplePrice(
   return {
     label: firstExample.label,
     total: result.total,
-    formatted: formatTaskUsageUnitPrice(result.total, options),
+    formatted: formatTaskUsageUnitPrice(result.total, resolvedOptions),
   }
 }

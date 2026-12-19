@@ -180,6 +180,7 @@ export function resolveImageRoute(options: {
   referenceCount: number
   layerDecomposition?: boolean
   alwaysUseEditsWithReferences?: boolean
+  alwaysUseGenerationsWithReferences?: boolean
 }): ImageRouteResolution {
   if (options.layerDecomposition) {
     return {
@@ -194,6 +195,16 @@ export function resolveImageRoute(options: {
   if (options.referenceCount <= 0) {
     return {
       intent: 'text-to-image',
+      endpoint: '/v1/images/generations',
+      task: 'generate',
+      matchedKeywords: [],
+      isFallback: false,
+    }
+  }
+
+  if (options.alwaysUseGenerationsWithReferences) {
+    return {
+      intent: 'reference-generation',
       endpoint: '/v1/images/generations',
       task: 'generate',
       matchedKeywords: [],

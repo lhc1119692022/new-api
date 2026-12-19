@@ -328,6 +328,15 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			requestPluginRoute.PUT("/instances", controller.UpdateRequestPluginInstances)
 			requestPluginRoute.POST("/dry_run", controller.DryRunRequestPlugins)
+			requestPluginRoute.GET("/stats", controller.GetRequestPluginStats)
+			requestPluginRoute.GET("/security", controller.GetSecurityGuardState)
+			requestPluginRoute.PUT("/security", controller.UpdateSecurityGuardConfig)
+			requestPluginRoute.GET("/security/categories/:id/words", controller.GetSecurityGuardCategoryWords)
+			requestPluginRoute.POST("/security/sync_lexicon", controller.SyncSecurityGuardLexicon)
+			requestPluginRoute.POST("/security/clear_cache", controller.ClearSecurityGuardCache)
+			requestPluginRoute.GET("/security/records", controller.ListSecurityGuardRecords)
+			requestPluginRoute.POST("/security/clear_records", controller.ClearSecurityGuardRecords)
+			requestPluginRoute.POST("/security/test_ai", controller.TestSecurityGuardAI)
 		}
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)

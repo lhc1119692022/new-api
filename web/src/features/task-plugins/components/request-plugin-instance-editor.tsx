@@ -44,6 +44,7 @@ import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { TaskPluginOption } from '@/features/channels/api'
 import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
 import { sortGroupNamesByOrder } from '@/lib/group-order'
@@ -239,6 +240,9 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
   const [excludeModels, setExcludeModels] = useState(
     props.instance?.exclude_models ?? []
   )
+  const [taskTypes, setTaskTypes] = useState<string[]>(
+    props.instance?.task_types ?? []
+  )
   const [modelScope, setModelScope] = useState<ModelScope>(() => {
     if ((props.instance?.exclude_models ?? []).length > 0) return 'excluded'
     return (props.instance?.models ?? []).length > 0 ? 'chosen' : 'all'
@@ -335,6 +339,7 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
       exclude_groups: scope === 'exclude_groups' ? excludeGroups : [],
       models: modelScope === 'chosen' ? models : [],
       exclude_models: modelScope === 'excluded' ? excludeModels : [],
+      task_types: taskTypes,
       config,
     }
     if (!followsPlugin) return instance
@@ -345,6 +350,7 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
       exclude_groups: [],
       models: [],
       exclude_models: [],
+      task_types: [],
       plugin_scope: confirmedScope,
     }
   }
@@ -620,6 +626,42 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
             )}
             {showAllErrors && modelsMissing && (
               <FieldError>{t('Pick at least one model')}</FieldError>
+            )}
+            {!followsPlugin && (
+              <Field className='pt-1'>
+                <FieldLabel>{t('Task types')}</FieldLabel>
+                <FieldDescription className='text-xs'>
+                  {t(
+                    'Leave empty to run on all task types, or restrict this instance to specific modalities.'
+                  )}
+                </FieldDescription>
+                <ToggleGroup
+                  multiple
+                  value={taskTypes}
+                  disabled={props.saving}
+                  variant='outline'
+                  spacing={2}
+                  className='flex flex-wrap gap-2'
+                  onValueChange={setTaskTypes}
+                >
+                  {[
+                    { value: 'image', label: 'Image' },
+                    { value: 'video', label: 'Video' },
+                    { value: 'text', label: 'Text' },
+                    { value: 'audio', label: 'Audio' },
+                    { value: 'other', label: 'Other' },
+                  ].map((item) => (
+                    <ToggleGroupItem
+                      key={item.value}
+                      value={item.value}
+                      size='sm'
+                      className='data-pressed:border-primary/40 data-pressed:bg-primary/10 data-pressed:text-primary rounded-full px-3'
+                    >
+                      {t(item.label)}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              </Field>
             )}
           </section>
           {props.error && (
