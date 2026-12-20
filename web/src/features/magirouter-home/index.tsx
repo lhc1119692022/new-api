@@ -43,9 +43,10 @@ export function MagiRouterHome(props: MagiRouterHomeProps) {
       buildBillingComparisonData(
         models,
         pricing.usableGroup,
-        pricing.groupRatio
+        pricing.groupRatio,
+        { modelOrder: pricing.modelOrder }
       ),
-    [models, pricing.usableGroup, pricing.groupRatio]
+    [models, pricing.usableGroup, pricing.groupRatio, pricing.modelOrder]
   )
 
   return (

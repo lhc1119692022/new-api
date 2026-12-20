@@ -1914,5 +1914,9 @@ describe('Image Playground Studio', () => {
         'POST /v1beta/models/gemini-nano-banana-3:generateContent'
       )
     ).toBeVisible()
+    const priceReadout = screen.getByLabelText('Reference price')
+    expect(priceReadout).toHaveClass('pg-price-minimal', 'is-muted')
+    expect(priceReadout).toHaveTextContent('Token-based')
+    expect(priceReadout).not.toHaveTextContent(/[¥￥]/)
   })
 })

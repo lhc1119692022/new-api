@@ -97,7 +97,7 @@ it('uses only the eligible group on a priceable catalog model', async () => {
     name: 'Current catalog input price',
   })
   expect(sample).toHaveTextContent('permitted')
-  expect(sample).toHaveTextContent('$6')
+  expect(sample).toHaveTextContent('¥6')
   expect(sample).not.toHaveTextContent('unrelated')
 })
 
@@ -111,7 +111,7 @@ it.each([
     const sample = await screen.findByRole('region', {
       name: 'Current catalog input price',
     })
-    expect(sample).toHaveTextContent('$0')
+    expect(sample).toHaveTextContent('¥0')
     expect(sample).not.toHaveTextContent('18.75')
   }
 )

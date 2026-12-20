@@ -1,6 +1,12 @@
 import { Coins } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { evaluateBillingExpression } from '@/features/pricing/lib/billing-expression/runtime'
 import {
   getDynamicPriceUnitLabelKey,
@@ -18,6 +24,7 @@ import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotedAmount } from '@/lib/currency'
+import { cn } from '@/lib/utils'
 
 import type { GroupOption } from '../types'
 
@@ -71,6 +78,7 @@ type QuoteLine = {
   key: string
   label: string
   unit: string
+  unitKind: 'token' | 'request' | 'image' | 'second' | 'count' | 'credit'
   platformUSD: number
   listUSD?: number
 }
@@ -199,6 +207,7 @@ export function PlaygroundPriceQuote(props: {
           i18n.language,
           unit ? t(unit) : tokenUnit
         ),
+        unitKind: baseEntry.unit,
         platformUSD: (evaluated.cost / 1_000_000) * multiplier,
         listUSD:
           baseEntry.unit === 'request' && baseEntry.field === 'modelPrice'
@@ -206,7 +215,17 @@ export function PlaygroundPriceQuote(props: {
             : undefined,
       })
     } else {
-      for (const entry of summary.primaryEntries.slice(0, 3)) {
+      const mediaEntries = summary.isTaskUsage
+        ? []
+        : summary.secondaryEntries.filter(
+            (entry) => entry.variable?.group === 'media'
+          )
+      const quoteEntries = summary.isTaskUsage
+        ? summary.primaryEntries.slice(0, 3)
+        : [...summary.primaryEntries, ...mediaEntries]
+      const effectiveEntries =
+        quoteEntries.length > 0 ? quoteEntries : summary.entries.slice(0, 3)
+      for (const entry of effectiveEntries) {
         const unit = getDynamicPriceUnitLabelKey(entry)
         let listUSD: number | undefined
         if (entry.unit === 'token' && entry.field === 'inputPrice') {
@@ -229,6 +248,7 @@ export function PlaygroundPriceQuote(props: {
             i18n.language,
             unit ? t(unit) : tokenUnit
           ),
+          unitKind: entry.unit,
           platformUSD: entry.value * multiplier,
           listUSD,
         })
@@ -239,6 +259,7 @@ export function PlaygroundPriceQuote(props: {
       key: 'request',
       label: t('Per-request'),
       unit: t('request'),
+      unitKind: 'request',
       platformUSD: model.model_price * multiplier,
       listUSD: list?.usd_per_request,
     })
@@ -247,6 +268,7 @@ export function PlaygroundPriceQuote(props: {
       key: 'input',
       label: t('Input'),
       unit: tokenUnit,
+      unitKind: 'token',
       platformUSD: calculateTokenPrice(model, 'input', multiplier),
       listUSD: list?.input_usd_per_million,
     })
@@ -255,6 +277,7 @@ export function PlaygroundPriceQuote(props: {
         key: 'output',
         label: t('Output'),
         unit: tokenUnit,
+        unitKind: 'token',
         platformUSD: calculateTokenPrice(model, 'output', multiplier),
         listUSD: list?.output_usd_per_million,
       })
@@ -294,23 +317,76 @@ export function PlaygroundPriceQuote(props: {
       ? `${platformTitle} | ${t('Publisher list price')}: ${listParts.join(' · ')}`
       : `${platformTitle} | ${t('No published list price')}`
     if (minimal) {
-      const minimalValue =
-        formattedLines.length === 1
-          ? formattedLines[0].platformCNY
-          : formattedLines.map((line) => line.platformCNY).join(' / ')
+      const hasTokenLine = formattedLines.some(
+        (line) => line.unitKind === 'token'
+      )
+      const isDirectPerCall =
+        formattedLines.length === 1 &&
+        (formattedLines[0].unitKind === 'request' ||
+          formattedLines[0].unitKind === 'image')
+      let minimalValue: string
+      let minimalMuted = false
+      if (hasTokenLine) {
+        minimalValue = t('Token-based')
+        minimalMuted = true
+      } else if (isDirectPerCall) {
+        minimalValue = formattedLines[0].platformCNY
+      } else if (formattedLines.length === 1) {
+        minimalValue = `${formattedLines[0].platformCNY} / ${formattedLines[0].unit}`
+      } else if (sharedUnit) {
+        minimalValue = `${formattedLines.map((line) => line.platformCNY).join(' / ')} / ${sharedUnit}`
+      } else {
+        minimalValue = formattedLines
+          .map((line) => `${line.platformCNY} / ${line.unit}`)
+          .join(' · ')
+      }
       return (
-        <span
-          className='pg-price-minimal tabular-nums'
-          aria-label={t('Reference price')}
-          title={tooltip}
-        >
-          <Coins
-            size={14}
-            className='pg-price-minimal-icon'
-            aria-hidden='true'
-          />
-          <span className='pg-price-minimal-value'>{minimalValue}</span>
-        </span>
+        <TooltipProvider delay={150}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={cn(
+                    'pg-price-minimal tabular-nums',
+                    minimalMuted && 'is-muted'
+                  )}
+                  aria-label={t('Reference price')}
+                  tabIndex={0}
+                />
+              }
+            >
+              <Coins
+                size={14}
+                className='pg-price-minimal-icon'
+                aria-hidden='true'
+              />
+              <span className='pg-price-minimal-value'>{minimalValue}</span>
+            </TooltipTrigger>
+            <TooltipContent
+              side='top'
+              align='end'
+              className='flex-col items-start gap-1 py-2 text-left tabular-nums'
+            >
+              <span className='opacity-75'>{t('Platform price')} · CNY</span>
+              {formattedLines.map((line) => (
+                <div
+                  key={line.key}
+                  className='flex w-full items-baseline justify-between gap-4'
+                >
+                  <span className='opacity-80'>{line.label}</span>
+                  <span className='font-medium whitespace-nowrap'>
+                    {line.platformCNY} / {line.unit}
+                  </span>
+                </div>
+              ))}
+              {hasList && listParts.length > 0 && (
+                <span className='border-background/20 mt-0.5 border-t pt-1 opacity-75'>
+                  {t('Publisher list price')}: {listParts.join(' · ')}
+                </span>
+              )}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       )
     }
     let summaryText: string

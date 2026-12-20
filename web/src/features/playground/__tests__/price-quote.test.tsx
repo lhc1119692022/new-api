@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { PricingModel } from '@/features/pricing/types'
@@ -220,7 +221,8 @@ describe('Playground price comparison', () => {
     )
   })
 
-  it('renders a minimal unboxed icon + concise price readout for media studio footers', () => {
+  it('renders a minimal unboxed icon + concise price readout for media studio footers', async () => {
+    const user = userEvent.setup()
     const { container, rerender } = render(
       <PlaygroundPriceQuote
         minimal
@@ -231,6 +233,7 @@ describe('Playground price comparison', () => {
     )
     const readout = screen.getByLabelText('Reference price')
     expect(readout).toHaveClass('pg-price-minimal')
+    expect(readout).not.toHaveClass('is-muted')
     expect(readout).toHaveTextContent(/^[¥￥]7$/)
     expect(container.querySelector('svg')).not.toBeNull()
 
@@ -242,9 +245,172 @@ describe('Playground price comparison', () => {
         groups={groups}
       />
     )
-    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
-      /^[¥￥]14 \/ [¥￥]42$/
+    const tokenReadout = screen.getByLabelText('Reference price')
+    expect(tokenReadout).toHaveClass('pg-price-minimal', 'is-muted')
+    expect(tokenReadout).toHaveTextContent('Token-based')
+    expect(tokenReadout).not.toHaveTextContent(/[¥￥]14/)
+    expect(tokenReadout).not.toHaveTextContent(/[¥￥]42/)
+
+    await user.hover(tokenReadout)
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content
+    })
+    expect(tooltip).toHaveTextContent(/Input/)
+    expect(tooltip).toHaveTextContent(/[¥￥]14/)
+    expect(tooltip).toHaveTextContent(/Output/)
+    expect(tooltip).toHaveTextContent(/[¥￥]42/)
+    expect(tooltip).toHaveTextContent(/1M token/)
+  })
+
+  it('shows Token-based with full media token breakdown on hover for 「生图」官 Key instead of a bare ¥20', async () => {
+    const user = userEvent.setup()
+    statusMock.rate = 1
+    const imageGroups = [
+      { label: '「生图」官 Key', value: '「生图」官 Key', ratio: 1 },
+      { label: '「生图」官渠', value: '「生图」官渠', ratio: 1 },
+    ]
+    const gptImageModel: PricingModel = {
+      id: 201,
+      model_name: 'gpt-image-2.6-sunburst',
+      quota_type: 0,
+      model_ratio: 0,
+      completion_ratio: 1,
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        'tier("4 汇率", p * 20 + cr * 5 + img * 32 + img_cr * 8 + img_o * 120)',
+      group_billing_exprs: {
+        '「生图」官渠': 'tier("image", fixed(0.12)) * image_count',
+      },
+      enable_groups: ['「生图」官 Key', '「生图」官渠'],
+    }
+
+    const { rerender } = render(
+      <PlaygroundPriceQuote
+        minimal
+        model={gptImageModel}
+        group='「生图」官 Key'
+        groups={imageGroups}
+      />
     )
+    const keyReadout = screen.getByLabelText('Reference price')
+    expect(keyReadout).toHaveClass('pg-price-minimal', 'is-muted')
+    expect(keyReadout).toHaveTextContent('Token-based')
+    expect(keyReadout).not.toHaveTextContent(/[¥￥]20/)
+
+    await user.hover(keyReadout)
+    const keyTooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content
+    })
+    expect(keyTooltip).toHaveTextContent(/Input.*[¥￥]20 \/ 1M token/)
+    expect(keyTooltip).toHaveTextContent(/Image In.*[¥￥]32 \/ 1M token/)
+    expect(keyTooltip).toHaveTextContent(/Image Out.*[¥￥]120 \/ 1M token/)
+    await user.unhover(keyReadout)
+
+    rerender(
+      <PlaygroundPriceQuote
+        minimal
+        model={gptImageModel}
+        group='「生图」官渠'
+        groups={imageGroups}
+      />
+    )
+    const channelReadout = screen.getByLabelText('Reference price')
+    expect(channelReadout).toHaveClass('pg-price-minimal')
+    expect(channelReadout).not.toHaveClass('is-muted')
+    expect(channelReadout).toHaveTextContent(/^[¥￥]0\.12$/)
+
+    await user.hover(channelReadout)
+    const channelTooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      expect(content).toHaveTextContent(/Per image.*[¥￥]0\.12 \/ image/)
+      return content
+    })
+    expect(channelTooltip).toHaveTextContent(/Per image.*[¥￥]0\.12 \/ image/)
+    await user.unhover(channelReadout)
+
+    rerender(
+      <PlaygroundPriceQuote
+        compact
+        model={gptImageModel}
+        group='「生图」官 Key'
+        groups={imageGroups}
+      />
+    )
+    const compactReadout = screen.getByLabelText('Reference price')
+    expect(compactReadout).toHaveTextContent(/Input.*[¥￥]20/)
+    expect(compactReadout).toHaveTextContent(/Image In.*[¥￥]32/)
+    expect(compactReadout).toHaveTextContent(/Image Out.*[¥￥]120/)
+    expect(compactReadout).toHaveTextContent(/\/ 1M token/)
+  })
+
+  it('keeps media-only token expressions labeled as Token-based with Image In and Image Out rates on hover', async () => {
+    const user = userEvent.setup()
+    statusMock.rate = 1
+    const mediaOnlyModel: PricingModel = {
+      id: 202,
+      model_name: 'media-only-image',
+      quota_type: 0,
+      model_ratio: 0,
+      completion_ratio: 1,
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("standard", img * 8 + img_o * 30)',
+      enable_groups: ['standard'],
+    }
+    const standardGroups = [{ label: 'Standard', value: 'standard', ratio: 1 }]
+
+    render(
+      <PlaygroundPriceQuote
+        minimal
+        model={mediaOnlyModel}
+        group='standard'
+        groups={standardGroups}
+      />
+    )
+    const readout = screen.getByLabelText('Reference price')
+    expect(readout).toHaveClass('pg-price-minimal', 'is-muted')
+    expect(readout).toHaveTextContent('Token-based')
+    expect(readout).not.toHaveTextContent('Unset price')
+
+    await user.hover(readout)
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content
+    })
+    expect(tooltip).toHaveTextContent(/Image In.*[¥￥]8 \/ 1M token/)
+    expect(tooltip).toHaveTextContent(/Image Out.*[¥￥]30 \/ 1M token/)
+  })
+
+  it('preserves the / s unit for per-second video models in minimal mode', () => {
+    const videoModel: PricingModel = {
+      id: 203,
+      model_name: 'video-per-second',
+      quota_type: 0,
+      model_ratio: 0,
+      completion_ratio: 1,
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("video", fixed(0.1)) * video_seconds',
+      enable_groups: ['standard'],
+    }
+    const standardGroups = [{ label: 'Standard', value: 'standard', ratio: 1 }]
+
+    render(
+      <PlaygroundPriceQuote
+        minimal
+        model={videoModel}
+        group='standard'
+        groups={standardGroups}
+      />
+    )
+    const readout = screen.getByLabelText('Reference price')
+    expect(readout).toHaveClass('pg-price-minimal')
+    expect(readout).not.toHaveClass('is-muted')
+    expect(readout).toHaveTextContent(/^[¥￥]0\.7 \/ s$/)
   })
 
   it('quotes per-group billing override for the selected group while preserving default group billing', () => {

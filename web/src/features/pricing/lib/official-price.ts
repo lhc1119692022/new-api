@@ -58,16 +58,21 @@ const DOMESTIC_VENDOR_NAMES = new Set([
   'jimeng',
   '即梦',
   'deepseek',
+  'deepseek ai',
   '深度求索',
   'zhipu',
+  'zhipu ai',
+  'z.ai',
   '智谱',
   '智谱ai',
+  '智谱 ai',
   'chatglm',
   'moonshot',
   'moonshot ai',
   '月之暗面',
   'kimi',
   'minimax',
+  'minimax ai',
   'kling',
   '可灵',
   '快手',
@@ -108,6 +113,11 @@ const DOMESTIC_VENDOR_NAMES = new Set([
   '360',
   '360 ai',
   'baai',
+  'aliyun',
+  'bailian',
+  '百炼',
+  '阿里百炼',
+  'volcano engine',
 ])
 
 const DOMESTIC_MODEL_NAME_PATTERN =
@@ -118,8 +128,8 @@ export function getOfficialPriceCurrency(model: {
   vendor_name?: string
 }): OfficialPriceCurrency {
   const vendorName = model.vendor_name?.trim().toLowerCase() ?? ''
-  if (vendorName) {
-    return DOMESTIC_VENDOR_NAMES.has(vendorName) ? 'CNY' : 'USD'
+  if (vendorName && DOMESTIC_VENDOR_NAMES.has(vendorName)) {
+    return 'CNY'
   }
   const modelName = model.model_name?.trim() ?? ''
   if (modelName && DOMESTIC_MODEL_NAME_PATTERN.test(modelName)) {
