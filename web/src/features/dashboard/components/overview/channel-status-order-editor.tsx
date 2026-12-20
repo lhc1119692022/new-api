@@ -10,8 +10,9 @@ import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { getGroupStatusBadgeMeta } from '@/features/dashboard/lib/channel-status-order'
 import type { GroupChannelStatusItem } from '@/features/dashboard/types'
+
+import { GroupName, HealthPill } from './channel-status-group'
 
 interface ChannelStatusOrderEditorProps {
   groups: GroupChannelStatusItem[]
@@ -91,7 +92,7 @@ export function ChannelStatusOrderEditor(props: ChannelStatusOrderEditorProps) {
             {props.isManual ? t('Manual order') : t('Default order')}
           </Badge>
           <p className='ch-reorder-hint'>
-            {t('Drag cards or use the arrows to reorder all group cards.')}
+            {t('Drag rows or use the arrows to reorder groups.')}
           </p>
         </div>
         <div className='ch-reorder-bar-actions'>
@@ -125,25 +126,26 @@ export function ChannelStatusOrderEditor(props: ChannelStatusOrderEditorProps) {
         </div>
       </div>
 
-      <ol
-        className='channel-groups-grid ch-reorder-grid'
-        aria-label={t('Channel status card order')}
-      >
+      <div className='ch-reorder-columns ch-reorder-head' aria-hidden='true'>
+        <span className='ch-reorder-rank'>{t('Order')}</span>
+        <span>{t('Group name')}</span>
+        <span className='ch-reorder-description'>{t('Description')}</span>
+        <span>{t('Status')}</span>
+        <span className='text-center'>{t('Actions')}</span>
+      </div>
+      <ol className='ch-reorder-list' aria-label={t('Channel group order')}>
         {orderedItems.map((item, index) => {
-          const meta = getGroupStatusBadgeMeta(item.status)
-          const ratioLabel = item.is_auto
-            ? t('Auto')
-            : `${Number(item.ratio.toFixed(2))}x`
           const isDragging = dragIndex === index
-          const isDropTarget =
-            dropIndex === index && dragIndex !== null && dragIndex !== index
-          let cardClassName = 'group-monitor-card ch-reorder-card'
-          if (isDragging) cardClassName += ' is-dragging'
-          if (isDropTarget) cardClassName += ' is-drop-target'
+          let dropPosition: 'before' | 'after' | undefined
+          if (dropIndex === index && dragIndex !== null && !isDragging) {
+            dropPosition = dragIndex < index ? 'after' : 'before'
+          }
           return (
             <li
               key={item.group}
-              className={cardClassName}
+              className='ch-reorder-columns ch-reorder-row'
+              data-dragging={isDragging || undefined}
+              data-drop={dropPosition}
               draggable={!props.saving}
               onDragStart={(event) => {
                 setDragIndex(index)
@@ -178,84 +180,70 @@ export function ChannelStatusOrderEditor(props: ChannelStatusOrderEditorProps) {
                 setDropIndex(null)
               }}
             >
-              <div className='ch-reorder-card-main'>
+              <Button
+                type='button'
+                variant='ghost'
+                size='icon'
+                className='ch-reorder-grip size-7 shrink-0 cursor-grab active:cursor-grabbing'
+                disabled={props.saving}
+                aria-label={t('Drag {{group}} to reorder', {
+                  group: item.group,
+                })}
+                title={t('Drag {{group}} to reorder', {
+                  group: item.group,
+                })}
+                onKeyDown={(event) => handleGripKeyDown(event, index)}
+              >
+                <GripVertical className='size-4' aria-hidden='true' />
+              </Button>
+              <span className='ch-reorder-rank tabular-nums'>{index + 1}</span>
+              <GroupName item={item} />
+              <span
+                className='ch-reorder-description truncate'
+                title={item.description}
+              >
+                {item.description || '—'}
+              </span>
+              <HealthPill status={item.status} />
+              <div className='ch-reorder-move-btns'>
                 <Button
                   type='button'
                   variant='ghost'
                   size='icon'
-                  className='ch-reorder-grip size-7 shrink-0 cursor-grab active:cursor-grabbing'
-                  disabled={props.saving}
-                  aria-label={t('Drag {{group}} to reorder', {
-                    group: item.group,
+                  className='size-7'
+                  disabled={index === 0 || props.saving}
+                  aria-label={t('Move {{name}} to top', {
+                    name: item.group,
                   })}
-                  title={t('Drag {{group}} to reorder', {
-                    group: item.group,
-                  })}
-                  onKeyDown={(event) => handleGripKeyDown(event, index)}
+                  title={t('Move to top')}
+                  onClick={() => props.onMove(index, 0)}
                 >
-                  <GripVertical className='size-4' aria-hidden='true' />
+                  <ArrowUpToLine className='size-3.5' aria-hidden='true' />
                 </Button>
-                <span className='ch-reorder-rank tabular-nums'>
-                  {index + 1}
-                </span>
-                <div className='gm-head-left min-w-0 flex-1'>
-                  <div className='gm-title-row'>
-                    <span className='gm-group-name truncate'>{item.group}</span>
-                    <span className='dash-gs-ratio'>{ratioLabel}</span>
-                    <span className='dash-gs-ratio'>
-                      {t('{{count}} models', { count: item.enabled_models })}
-                    </span>
-                  </div>
-                  {item.description && (
-                    <p className='gm-group-desc truncate'>{item.description}</p>
-                  )}
-                </div>
-              </div>
-              <div className='ch-reorder-card-actions'>
-                <span className='channel-status-pill' data-tone={meta.tone}>
-                  <span aria-hidden='true' className='dash-gs-dot' />
-                  <span>{t(meta.label)}</span>
-                </span>
-                <div className='ch-reorder-move-btns'>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    disabled={index === 0 || props.saving}
-                    aria-label={t('Move {{name}} to top', {
-                      name: item.group,
-                    })}
-                    title={t('Move to top')}
-                    onClick={() => props.onMove(index, 0)}
-                  >
-                    <ArrowUpToLine className='size-3.5' aria-hidden='true' />
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    disabled={index === 0 || props.saving}
-                    aria-label={t('Move {{name}} up', { name: item.group })}
-                    title={t('Move up')}
-                    onClick={() => props.onMove(index, index - 1)}
-                  >
-                    <ArrowUp className='size-3.5' aria-hidden='true' />
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    disabled={index === orderedItems.length - 1 || props.saving}
-                    aria-label={t('Move {{name}} down', { name: item.group })}
-                    title={t('Move down')}
-                    onClick={() => props.onMove(index, index + 1)}
-                  >
-                    <ArrowDown className='size-3.5' aria-hidden='true' />
-                  </Button>
-                </div>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  className='size-7'
+                  disabled={index === 0 || props.saving}
+                  aria-label={t('Move {{name}} up', { name: item.group })}
+                  title={t('Move up')}
+                  onClick={() => props.onMove(index, index - 1)}
+                >
+                  <ArrowUp className='size-3.5' aria-hidden='true' />
+                </Button>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  className='size-7'
+                  disabled={index === orderedItems.length - 1 || props.saving}
+                  aria-label={t('Move {{name}} down', { name: item.group })}
+                  title={t('Move down')}
+                  onClick={() => props.onMove(index, index + 1)}
+                >
+                  <ArrowDown className='size-3.5' aria-hidden='true' />
+                </Button>
               </div>
             </li>
           )

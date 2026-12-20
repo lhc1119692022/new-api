@@ -303,7 +303,7 @@ describe('channel status real-request metrics', () => {
     )
   })
 
-  it('expands model histories independently without showing probes or inventing samples', async () => {
+  it('shows probes only on group rows and keeps expanded histories independent', async () => {
     const user = userEvent.setup()
     const first = realMetricsFixture.groups[0]
     const { get } = await renderAt('/channel-status', false, {
@@ -312,6 +312,7 @@ describe('channel status real-request metrics', () => {
         {
           ...first,
           enabled_models: 2,
+          recent_probe: { ...first.recent_probe, median_latency_ms: 680 },
           top_models: [
             {
               ...first.top_models[0],
@@ -348,8 +349,13 @@ describe('channel status real-request metrics', () => {
     })
     expect(toggle('default')).toHaveAttribute('aria-expanded', 'false')
     expect(groups).not.toHaveTextContent('Default routing pool')
-    expect(groups).not.toHaveTextContent('Latest probe')
-    expect(groups).not.toHaveTextContent('gpt-4o-mini')
+    expect(within(groups).getByText('Probe')).toBeVisible()
+    const probe = toggle('default').querySelector('.gm-probe-info')
+    expect(probe).toHaveTextContent('gpt-4o-mini')
+    expect(probe).toHaveTextContent('0.34s')
+    expect(probe).toHaveAttribute('title', expect.stringContaining('Success'))
+    expect(toggle('vip')).toHaveTextContent('Active user traffic')
+    expect(toggle('media-studio')).toHaveTextContent('Real user traffic only')
     expect(groups).not.toHaveTextContent('idle-text')
     expect(toggle('media-studio')).toHaveTextContent('18.40s')
     toggle('default').focus()
@@ -358,6 +364,8 @@ describe('channel status real-request metrics', () => {
       name: 'Model status for default',
     })
     expect(toggle('default')).toHaveAttribute('aria-controls', expanded.id)
+    expect(expanded).not.toHaveTextContent('gpt-4o-mini')
+    expect(expanded.querySelector('.gm-probe-info')).toBeNull()
     expect(expanded).toHaveTextContent('claude-sonnet-4-5')
     expect(expanded).toHaveTextContent('Degraded')
     expect(expanded).toHaveTextContent('Awaiting data')
@@ -381,6 +389,80 @@ describe('channel status real-request metrics', () => {
     )
     expect(groups).not.toHaveTextContent('idle-text')
     expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('distinguishes failed and missing probes without adding any requests', async () => {
+    const [first, , vip] = realMetricsFixture.groups
+    await renderAt('/channel-status', false, {
+      groups: [
+        {
+          ...first,
+          recent_probe: { ...first.recent_probe, success: false },
+          request_count: 0,
+          series: [],
+        },
+        { ...vip, request_count: 0, series: [] },
+      ],
+    })
+    const groups = await screen.findByRole('list', { name: 'Group status' })
+    const [failed, idle] = groups.querySelectorAll('.group-monitor-row')
+    expect(failed.querySelector('.gm-probe-info')).toHaveTextContent('Failed')
+    expect(failed.querySelector('.gm-requests')).toHaveTextContent('0')
+    expect(idle.querySelector('.gm-probe-info')).toHaveTextContent('—')
+  })
+
+  it('fits list and drawer histories to their widths without splitting model readings', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(
+      function (this: Element) {
+        if (!this.matches('.gm-probe-track')) return 0
+        return this.closest('.gm-drawer-body') ? 535 : 240
+      }
+    )
+    const user = userEvent.setup()
+    const first = realMetricsFixture.groups[0]
+    await renderAt('/channel-status', false, {
+      bucket_seconds: 900,
+      model_bucket_seconds: 3600,
+      groups: [
+        {
+          ...first,
+          capabilities: ['text', 'image'],
+          top_models: [{ ...first.top_models[0], series: [first.series[0]] }],
+        },
+      ],
+    })
+    const row = await screen.findByRole('button', {
+      name: 'Model status for default',
+    })
+    const expectTrack = (
+      container: HTMLElement,
+      strokes: number,
+      periods: number
+    ) => {
+      const track = within(container).getByRole('img')
+      expect(track.querySelectorAll('.gm-probe-bar')).toHaveLength(strokes)
+      expect(track.querySelectorAll('.gm-probe-period')).toHaveLength(periods)
+      expect(track.querySelectorAll('[title*="498/500"]')).toHaveLength(1)
+    }
+    expectTrack(row, 48, 48)
+    await user.click(row)
+    expectTrack(
+      screen.getByRole('group', { name: 'Model status for default' }),
+      48,
+      24
+    )
+    await user.click(screen.getByRole('button', { name: 'Card view' }))
+    const card = screen.getByRole('button', {
+      name: 'View model details for default',
+    })
+    await user.click(card)
+    expectTrack(await screen.findByRole('dialog'), 107, 96)
+    await user.keyboard('{Escape}')
+    await user.click(
+      screen.getByRole('button', { name: /Reasoning generation/ })
+    )
+    await user.click(card)
+    expectTrack(await screen.findByRole('dialog'), 107, 24)
   })
 
   it('uses a flat summary, slim history cells and two inline metric rows per card', async () => {
@@ -603,7 +685,7 @@ describe('channel status real-request metrics', () => {
     expect(row).not.toHaveTextContent(/340ms|0ms|%/)
   })
 
-  it('hides card reorder controls for non-admin users', async () => {
+  it('hides group reorder controls for non-admin users', async () => {
     useAuthStore
       .getState()
       .auth.setUser({ id: 7, username: 'member', role: ROLE.USER })
@@ -611,11 +693,11 @@ describe('channel status real-request metrics', () => {
     await renderAt('/channel-status')
     expect(await screen.findByText('default')).toBeVisible()
     expect(
-      screen.queryByRole('button', { name: 'Reorder cards' })
+      screen.queryByRole('button', { name: 'Reorder groups' })
     ).not.toBeInTheDocument()
   })
 
-  it('lets administrators reorder cards, save to server, and render the updated order', async () => {
+  it('lets administrators reorder group rows, save to server, and render the updated order', async () => {
     useAuthStore
       .getState()
       .auth.setUser({ id: 2, username: 'admin', role: ROLE.ADMIN })
@@ -688,11 +770,17 @@ describe('channel status real-request metrics', () => {
     )
 
     expect(await screen.findByText('default')).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Reorder cards' }))
+    await user.click(screen.getByRole('button', { name: 'Reorder groups' }))
 
     const orderList = screen.getByRole('list', {
-      name: 'Channel status card order',
+      name: 'Channel group order',
     })
+    expect(orderList).toHaveClass('ch-reorder-list')
+    expect(orderList).not.toHaveClass('channel-groups-grid')
+    const rows = within(orderList).getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent('Default routing pool')
+    expect(rows[0]).toHaveTextContent('Healthy')
+    expect(rows[0]).not.toHaveClass('group-monitor-card')
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
 
     await user.click(
@@ -745,7 +833,7 @@ describe('channel status real-request metrics', () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole('list', { name: 'Channel status card order' })
+        screen.queryByRole('list', { name: 'Channel group order' })
       ).not.toBeInTheDocument()
     })
 
@@ -781,16 +869,16 @@ describe('channel status real-request metrics', () => {
       .mockRejectedValueOnce(new Error('network error'))
       .mockResolvedValueOnce({ data: { success: true, data: { groups: [] } } })
 
-    await user.click(screen.getByRole('button', { name: 'Reorder cards' }))
+    await user.click(screen.getByRole('button', { name: 'Reorder groups' }))
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(
-      screen.queryByRole('list', { name: 'Channel status card order' })
+      screen.queryByRole('list', { name: 'Channel group order' })
     ).not.toBeInTheDocument()
     expect(putSpy).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole('button', { name: 'Reorder cards' }))
+    await user.click(screen.getByRole('button', { name: 'Reorder groups' }))
     const orderList = screen.getByRole('list', {
-      name: 'Channel status card order',
+      name: 'Channel group order',
     })
     await user.click(screen.getByRole('button', { name: 'Reset to default' }))
 
@@ -804,7 +892,7 @@ describe('channel status real-request metrics', () => {
       expect(putSpy).toHaveBeenCalledTimes(1)
     })
     expect(
-      screen.getByRole('list', { name: 'Channel status card order' })
+      screen.getByRole('list', { name: 'Channel group order' })
     ).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: 'Save' }))

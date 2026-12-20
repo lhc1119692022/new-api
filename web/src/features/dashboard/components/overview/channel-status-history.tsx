@@ -5,6 +5,7 @@ import {
   buildTimelineBars,
   type ChannelStatusWindow,
   historyCapacity,
+  type TimelineSource,
 } from '@/features/dashboard/lib/channel-status-buckets'
 import type { GroupChannelStatusPoint } from '@/features/dashboard/types'
 import { formatLatency } from '@/features/performance-metrics/lib/format'
@@ -15,21 +16,21 @@ export const TimelineTrack = memo(function TimelineTrack({
   groupName,
   locale,
   rightLabel,
-  denseSource,
+  source,
 }: {
   series: GroupChannelStatusPoint[]
   range: ChannelStatusWindow
   groupName: string
   locale?: string
   rightLabel?: string
-  denseSource?: 'group' | 'model'
+  source: TimelineSource
 }) {
   const { t } = useTranslation()
   const trackRef = useRef<HTMLSpanElement>(null)
   const [capacity, setCapacity] = useState(0)
   useLayoutEffect(() => {
     const track = trackRef.current
-    if (!track || !denseSource) return
+    if (!track) return
     const measure = (width: number) => {
       if (width > 0) setCapacity(historyCapacity(width))
     }
@@ -40,16 +41,16 @@ export const TimelineTrack = memo(function TimelineTrack({
     )
     observer.observe(track)
     return () => observer.disconnect()
-  }, [denseSource])
+  }, [])
 
   const bars = useMemo(
     () =>
       buildTimelineBars(
         series,
         range,
-        denseSource && capacity ? { capacity, source: denseSource } : undefined
+        capacity ? { capacity, source } : undefined
       ),
-    [series, range, denseSource, capacity]
+    [series, range, source, capacity]
   )
   const clock = useMemo(
     () =>
@@ -65,7 +66,7 @@ export const TimelineTrack = memo(function TimelineTrack({
     <span
       ref={trackRef}
       className='gm-probe-track'
-      data-dense={denseSource && capacity > 0 ? true : undefined}
+      data-dense={capacity > 0 || undefined}
       role='img'
       aria-label={t('Recent request buckets for {{group}}', {
         group: groupName,
@@ -77,7 +78,7 @@ export const TimelineTrack = memo(function TimelineTrack({
             ? t('No traffic in bucket')
             : `${rate.toFixed(1)}% (${successes}/${requests}) · ${formatLatency(latency)}`
         const title = `${clock.format(ts * 1000)} · ${detail}`
-        if (!denseSource || !capacity) {
+        if (!capacity) {
           return (
             <span
               key={ts}

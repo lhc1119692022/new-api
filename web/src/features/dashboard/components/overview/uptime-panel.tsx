@@ -10,7 +10,6 @@ import {
   CornerDownRight,
   Film,
   Image,
-  Layers,
   LayoutGrid,
   Mic,
   PanelRightOpen,
@@ -57,6 +56,7 @@ import {
 import {
   buildTimelineBars,
   type ChannelStatusWindow,
+  type TimelineSource,
 } from '@/features/dashboard/lib/channel-status-buckets'
 import {
   areStringListsEqual,
@@ -106,6 +106,7 @@ import {
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { GroupName, HealthPill } from './channel-status-group'
 import { TimelineTrack } from './channel-status-history'
 import { ChannelStatusOrderEditor } from './channel-status-order-editor'
 
@@ -264,19 +265,8 @@ function successTone(item: GroupChannelStatusItem | GroupChannelStatusModel) {
   return level
 }
 
-function HealthPill({ status }: { status: GroupChannelHealthStatus }) {
-  const { t } = useTranslation()
-  const meta = getGroupStatusBadgeMeta(status)
-  return (
-    <span className='channel-status-pill' data-tone={meta.tone}>
-      <span aria-hidden='true' className='dash-gs-dot' />
-      {t(meta.label)}
-    </span>
-  )
-}
-
 function ChannelHealthSummary({
-  denseSource,
+  source,
   mediaOnly,
   groups,
   range,
@@ -285,7 +275,7 @@ function ChannelHealthSummary({
   onFilter,
   label,
 }: {
-  denseSource: 'group' | 'model'
+  source: TimelineSource
   mediaOnly: boolean
   groups: GroupChannelStatusItem[]
   range: ChannelStatusWindow
@@ -390,7 +380,7 @@ function ChannelHealthSummary({
           </span>
         </div>
         <TimelineTrack
-          denseSource={denseSource}
+          source={source}
           series={series}
           range={range}
           groupName={t('All groups')}
@@ -442,35 +432,10 @@ function ChannelHealthSummary({
 
 type GroupMonitorProps = {
   item: GroupChannelStatusItem
+  source: TimelineSource
   range: ChannelStatusWindow
   locale?: string
   onSelect: (group: string) => void
-}
-
-function GroupName({ item }: Pick<GroupMonitorProps, 'item'>) {
-  const { t } = useTranslation()
-  return (
-    <span className='gm-title-row'>
-      <span
-        className='gm-group-name'
-        title={
-          item.description ? `${item.group} · ${item.description}` : item.group
-        }
-      >
-        {item.group}
-      </span>
-      <span
-        className='gm-count'
-        title={t('{{count}} models', { count: item.enabled_models })}
-      >
-        <Layers className='size-3' aria-hidden='true' />
-        {item.enabled_models}
-      </span>
-      <span className='gm-ratio' title={t('Ratio')}>
-        {item.is_auto ? t('Auto') : `${Number(item.ratio.toFixed(2))}×`}
-      </span>
-    </span>
-  )
 }
 
 function StatusColumns({
@@ -501,17 +466,20 @@ function StatusColumns({
         </>
       )}
       <span className='gm-requests'>{t('Requests')}</span>
+      <span className='gm-probe-info'>{t('Probe')}</span>
     </li>
   )
 }
 
 const StatusCells = memo(function StatusCells({
   item,
+  source,
   mediaOnly,
   range,
   locale,
 }: {
   item: GroupChannelStatusItem | GroupChannelStatusModel
+  source: TimelineSource
   mediaOnly: boolean
   range: ChannelStatusWindow
   locale?: string
@@ -532,6 +500,7 @@ const StatusCells = memo(function StatusCells({
         <span className='gm-probe-track'>—</span>
       ) : (
         <TimelineTrack
+          source={source}
           groupName={name}
           series={item.series ?? []}
           range={range}
@@ -587,12 +556,14 @@ const StatusCells = memo(function StatusCells({
       >
         {formatCompactNumber(item.request_count, locale)}
       </span>
+      {isGroup && <GroupProbe item={item} view='list' />}
     </>
   )
 })
 
 function GroupMonitorRow({
   item,
+  source,
   mediaOnly,
   range,
   locale,
@@ -626,6 +597,7 @@ function GroupMonitorRow({
           <span id={`${id}-metrics`} className='contents'>
             <StatusCells
               item={item}
+              source={source}
               range={range}
               locale={locale}
               mediaOnly={mediaOnly}
@@ -665,6 +637,7 @@ function GroupMonitorRow({
                 </span>
                 <StatusCells
                   item={model}
+                  source='model'
                   range={range}
                   locale={locale}
                   mediaOnly={mediaOnly}
@@ -703,45 +676,87 @@ function CardMetric({
   )
 }
 
-const GroupMonitorCard = memo(function GroupMonitorCard({
+function GroupProbe({
   item,
-  locale,
-  range,
-  onSelect,
-  denseSource,
-}: GroupMonitorProps & { denseSource: 'group' | 'model' }) {
+  view,
+}: {
+  item: GroupChannelStatusItem
+  view: 'list' | 'card' | 'detail'
+}) {
   const { t } = useTranslation()
-  const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
-  const useCacheRate = groupUsesCache(item)
+  const compact = view === 'card'
   const media = item.media_only
   const probe = item.recent_probe
   let probeValue: ReactNode = '—'
   let probeTitle = t('Latest probe')
   if (media) {
-    probeValue = t('Live requests')
+    probeValue = compact ? t('Live requests') : t('Real user traffic only')
     probeTitle = t(
       'Non-chat media models skip active probes and show real user metrics only'
     )
   } else if (probe) {
+    // Only the compact card reports the median. A named last probe uses its own latency.
     const duration = formatSeconds(
-      probe.median_latency_ms && probe.median_latency_ms > 0
+      compact && probe.median_latency_ms && probe.median_latency_ms > 0
         ? probe.median_latency_ms
         : probe.latency_ms
     )
     probeTitle = `${probe.tested_model} · ${duration}`
-    probeValue = (
-      <span className='gm-probe-badge'>
-        <span className='gm-probe-badge-dot' data-ok={probe.success} />
-        <span className='gm-probe-model'>{probe.tested_model}</span>
-        {duration}
-      </span>
-    )
+    const result = probe.success ? t('Success') : t('Failed')
+    probeValue =
+      view === 'detail' ? (
+        probeTitle
+      ) : (
+        <span className='gm-probe-badge'>
+          <span className='gm-probe-badge-dot' data-ok={probe.success} />
+          <span className='sr-only'>{result}</span>
+          <span className='gm-probe-model'>{probe.tested_model}</span>
+          <span>{duration}</span>
+        </span>
+      )
+    if (!compact) {
+      probeTitle = `${result} · ${probeTitle} · ${formatTimestampToDate(probe.last_tested_at)}`
+    }
   } else if (item.request_count > 0) {
-    probeValue = t('Active traffic')
+    probeValue = compact ? t('Active traffic') : t('Active user traffic')
     probeTitle = t(
       'Active real user traffic verified this group; idle probing waits until traffic cools down'
     )
   }
+  if (compact) {
+    return (
+      <CardMetric
+        label={media ? t('Probe policy') : t('Latest probe')}
+        shortLabel={media ? t('Source') : t('Probe')}
+        title={probeTitle}
+      >
+        {probeValue}
+      </CardMetric>
+    )
+  }
+  return (
+    <span
+      className={
+        view === 'list' ? 'gm-probe-info' : 'gm-submetric-val tabular-nums'
+      }
+      title={probeTitle}
+    >
+      {probeValue}
+    </span>
+  )
+}
+
+const GroupMonitorCard = memo(function GroupMonitorCard({
+  item,
+  locale,
+  range,
+  onSelect,
+  source,
+}: GroupMonitorProps) {
+  const { t } = useTranslation()
+  const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
+  const useCacheRate = groupUsesCache(item)
+  const media = item.media_only
   return (
     <article
       className='group-monitor-card'
@@ -761,7 +776,7 @@ const GroupMonitorCard = memo(function GroupMonitorCard({
         <HealthPill status={item.status} />
       </div>
       <TimelineTrack
-        denseSource={denseSource}
+        source={source}
         groupName={item.group}
         series={item.series}
         range={range}
@@ -836,13 +851,7 @@ const GroupMonitorCard = memo(function GroupMonitorCard({
                 : formatSeconds(item.avg_latency_ms)}
             </CardMetric>
           )}
-          <CardMetric
-            label={media ? t('Probe policy') : t('Latest probe')}
-            shortLabel={media ? t('Source') : t('Probe')}
-            title={probeTitle}
-          >
-            {probeValue}
-          </CardMetric>
+          <GroupProbe item={item} view='card' />
         </div>
       </div>
     </article>
@@ -851,12 +860,14 @@ const GroupMonitorCard = memo(function GroupMonitorCard({
 
 function GroupDetailSheet({
   item,
+  source,
   open,
   onOpenChange,
   locale,
   range,
 }: {
   item: GroupChannelStatusItem | null
+  source: TimelineSource
   open: boolean
   onOpenChange: (open: boolean) => void
   locale?: string
@@ -884,14 +895,6 @@ function GroupDetailSheet({
     ? t('Auto')
     : `${Number(item.ratio.toFixed(2))}x`
   const useCacheRate = groupUsesCache(item)
-  let drawerProbeText = '—'
-  if (item.media_only) {
-    drawerProbeText = t('Real user traffic only')
-  } else if (item.recent_probe) {
-    drawerProbeText = `${item.recent_probe.tested_model} · ${formatSeconds(item.recent_probe.latency_ms)}`
-  } else if (item.request_count > 0) {
-    drawerProbeText = t('Active user traffic')
-  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -929,6 +932,7 @@ function GroupDetailSheet({
 
         <div className='gm-drawer-body'>
           <TimelineTrack
+            source={source}
             groupName={item.group}
             series={item.series}
             range={range}
@@ -1030,9 +1034,7 @@ function GroupDetailSheet({
             )}
             <div className='gm-drawer-metric-box'>
               <span className='gm-submetric-label'>{t('Latest probe')}</span>
-              <span className='gm-submetric-val tabular-nums'>
-                {drawerProbeText}
-              </span>
+              <GroupProbe item={item} view='detail' />
             </div>
           </div>
 
@@ -1410,8 +1412,8 @@ export function UptimePanel(props: { group?: string }) {
         setCountdown(AUTO_REFRESH_SECONDS)
         toast.success(
           payload.length > 0
-            ? t('Channel status card order saved')
-            : t('Channel status card order reset to default')
+            ? t('Channel group order saved')
+            : t('Channel group order reset to default')
         )
       },
       onError: (error) => {
@@ -1477,6 +1479,9 @@ export function UptimePanel(props: { group?: string }) {
 
   // Capability filtering rebuilds mixed groups from coarser model histories.
   const rawGroups = new Set(filteredRealGroupsByRoute)
+  const historySource = (
+    item: GroupChannelStatusItem | null
+  ): TimelineSource => (item && rawGroups.has(item) ? 'group' : 'model')
   const normalizedSearch = searchQuery.trim().toLowerCase()
   const visibleRealGroups = scopedRealGroups.filter((item) => {
     if (statusFilter !== 'all' && item.status !== statusFilter) {
@@ -1678,7 +1683,7 @@ export function UptimePanel(props: { group?: string }) {
                   onClick={handleStartReordering}
                 >
                   <ArrowUpDown className='mr-1.5 size-3.5' aria-hidden='true' />
-                  {t('Reorder cards')}
+                  {t('Reorder groups')}
                 </Button>
               )}
               <DataTableViewModeToggle
@@ -1705,7 +1710,7 @@ export function UptimePanel(props: { group?: string }) {
 
           {!props.group && (
             <ChannelHealthSummary
-              denseSource={
+              source={
                 scopedRealGroups.every((item) => rawGroups.has(item))
                   ? 'group'
                   : 'model'
@@ -1845,6 +1850,7 @@ export function UptimePanel(props: { group?: string }) {
                   {listView ? (
                     <GroupMonitorRow
                       item={item}
+                      source={historySource(item)}
                       mediaOnly={mediaOnly}
                       locale={locale}
                       range={range}
@@ -1859,8 +1865,8 @@ export function UptimePanel(props: { group?: string }) {
                     />
                   ) : (
                     <GroupMonitorCard
-                      denseSource={rawGroups.has(item) ? 'group' : 'model'}
                       item={item}
+                      source={historySource(item)}
                       locale={locale}
                       range={range}
                       onSelect={setSelectedGroupName}
@@ -1877,6 +1883,7 @@ export function UptimePanel(props: { group?: string }) {
 
           <GroupDetailSheet
             item={selectedGroupItem}
+            source={historySource(selectedGroupItem)}
             open={selectedGroupItem !== null}
             onOpenChange={(open) => {
               if (!open) setSelectedGroupName(null)

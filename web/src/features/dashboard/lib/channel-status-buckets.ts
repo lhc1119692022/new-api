@@ -7,6 +7,8 @@ import {
   shouldAllowCriticalSuccessRate,
 } from '@/features/performance-metrics/lib/format'
 
+export type TimelineSource = 'group' | 'model'
+
 export type ChannelStatusWindow = Pick<
   GroupChannelStatusResponse,
   | 'window_start'
@@ -26,7 +28,7 @@ export function historyCapacity(width: number) {
 export function buildTimelineBars(
   series: GroupChannelStatusPoint[],
   range: ChannelStatusWindow,
-  layout?: { capacity: number; source: 'group' | 'model' }
+  layout?: { capacity: number; source: TimelineSource }
 ) {
   const source = range.bucket_seconds || 3600
   // The current hour is partial. Include its current bucket, not future slots.
