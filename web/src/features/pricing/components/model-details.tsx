@@ -44,7 +44,6 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { GroupBadge } from '@/components/group-badge'
 import { PublicLayout } from '@/components/layout'
@@ -72,23 +71,30 @@ import type {
 } from '@/features/performance-metrics/types'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
-import { formatTimestampToDate } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
 import { sortGroupNamesByOrder } from '@/lib/group-order'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
+import { DEFAULT_TOKEN_UNIT, TOKEN_UNIT_DIVISORS } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import { useModelMonitoring } from '../hooks/use-model-monitoring'
 import { usePricingData } from '../hooks/use-pricing-data'
+import type { ParsedTier } from '../lib/billing-expr'
+import { formatBillingCondition } from '../lib/billing-expression/condition-display'
+import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
   formatTaskUsageUnitPrice,
+  getDynamicPriceEntries,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   getDynamicPricingTiers,
   getTaskUsageQuantityUnitLabelKey,
+  hasTaskUsageSchema,
   isDynamicPricingModel,
+  isNonTokenPricedModel,
   isUnconfiguredTaskUsageModel,
   type DynamicPriceEntry,
 } from '../lib/dynamic-price'
@@ -105,8 +111,13 @@ import {
   monitoringWindowLabel,
   type HourlyMonitorSlotState,
 } from '../lib/monitored-requests'
+import { getOfficialPriceCurrency } from '../lib/official-price'
 import { withOrdinaryPricing, withPluginPricing } from '../lib/plugin-pricing'
-import { formatFixedPrice, formatGroupPrice } from '../lib/price'
+import {
+  formatFixedPrice,
+  formatGroupPrice,
+  formatPriceByMode,
+} from '../lib/price'
 import {
   evaluateTaskUsageExamples,
   getTaskEnumFields,
@@ -114,13 +125,16 @@ import {
 } from '../lib/task-expr'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import {
+  formatTaskUsageExampleLabel,
   hasSimpleTaskPricing,
   pricingDisplayFallbackKey,
   taskPriceLabel,
   taskUsageUnitLabel,
 } from '../lib/task-price-display'
+import { formatTierDisplayLabel } from '../lib/tier-label'
 import type {
   ModelCapability,
+  PriceMode,
   PriceType,
   PricingModel,
   TokenUnit,
@@ -247,7 +261,7 @@ function SectionTitle(props: {
   return (
     <h2
       className={cn(
-        'text-muted-foreground text-[11px] font-semibold tracking-wider uppercase',
+        'text-muted-foreground text-xs font-semibold tracking-wider uppercase',
         props.className
       )}
     >
@@ -256,7 +270,21 @@ function SectionTitle(props: {
   )
 }
 
-function DynamicPriceEntryLabel(props: { entry: DynamicPriceEntry }) {
+const COMPACT_CACHE_LABEL_KEYS: Record<string, string> = {
+  'Cache Read': 'Cache read short',
+  'Cache Write': 'Cache write short',
+  'Cache Write (5m)': 'Cache write 5m short',
+  'Cache Write (1h)': 'Cache write 1h short',
+  'Cache Write (30m)': 'Cache write 30m short',
+  'Cache Write (12h)': 'Cache write 12h short',
+  'Cache Write (Claude 1h)': 'Cache write 1h short',
+  'Cache Write (GPT 12h)': 'Cache write 12h short',
+}
+
+function DynamicPriceEntryLabel(props: {
+  entry: DynamicPriceEntry
+  compact?: boolean
+}) {
   const { t, i18n } = useTranslation()
   if (props.entry.labelKind === 'schema') {
     return (
@@ -269,7 +297,10 @@ function DynamicPriceEntryLabel(props: { entry: DynamicPriceEntry }) {
       </span>
     )
   }
-  return t(props.entry.shortLabel)
+  const compactKey = props.compact
+    ? COMPACT_CACHE_LABEL_KEYS[props.entry.shortLabel]
+    : undefined
+  return t(compactKey ?? props.entry.shortLabel)
 }
 
 function ModalityLabels(props: { items: string[] }) {
@@ -454,7 +485,7 @@ function ModelHeader(props: {
   }
 
   return (
-    <header className='border-border/70 border-b pb-3.5'>
+    <header className='border-border/70 border-b pb-4'>
       <div className='flex items-start justify-between gap-3'>
         <div className='flex min-w-0 items-start gap-3'>
           {modelIcon && (
@@ -493,7 +524,7 @@ function ModelHeader(props: {
               {hasMeasuredStatus && summaryRate !== undefined && (
                 <>
                   <span className='text-muted-foreground/30'>·</span>
-                  <span className='inline-flex items-center gap-1 font-mono text-[11px] font-medium tabular-nums'>
+                  <span className='inline-flex items-center gap-1 font-mono text-xs font-medium tabular-nums'>
                     <span
                       className={cn(
                         'size-1.5 rounded-full',
@@ -537,7 +568,7 @@ function ModelHeader(props: {
             return (
               <span
                 key={chip.key}
-                className='bg-muted/45 border-border/60 inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]'
+                className='bg-muted/45 border-border/60 inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs'
               >
                 <Icon className='text-muted-foreground/70 size-3 shrink-0' />
                 <span className='text-muted-foreground shrink-0'>
@@ -568,7 +599,7 @@ function OverviewMetricCell(props: {
   const Icon = props.icon
   return (
     <div className='flex min-w-0 flex-col gap-0.5 px-3 py-2'>
-      <div className='text-muted-foreground flex items-center gap-1 text-[10px] font-medium tracking-wide uppercase'>
+      <div className='text-muted-foreground flex items-center gap-1 text-xs font-medium tracking-wide uppercase'>
         <Icon className='text-muted-foreground/70 size-3 shrink-0' />
         <span className='truncate'>{props.label}</span>
       </div>
@@ -584,10 +615,53 @@ function OverviewMetricCell(props: {
   )
 }
 
+function resolveLatestPerfLatencyMs(
+  lastLatencyMs: number | undefined,
+  series: PerformanceMetricsData['data']['series'] | undefined
+): number {
+  if (
+    lastLatencyMs != null &&
+    Number.isFinite(lastLatencyMs) &&
+    lastLatencyMs > 0
+  ) {
+    return lastLatencyMs
+  }
+  if (series && series.length > 0) {
+    for (let idx = series.length - 1; idx >= 0; idx -= 1) {
+      if (series[idx].avg_latency_ms > 0) {
+        return series[idx].avg_latency_ms
+      }
+    }
+  }
+  return 0
+}
+
+function resolveLatestPerfSampleAt(
+  lastSampleAt: number | undefined,
+  series: PerformanceMetricsData['data']['series'] | undefined
+): number {
+  if (
+    lastSampleAt != null &&
+    Number.isFinite(lastSampleAt) &&
+    lastSampleAt > 0
+  ) {
+    return lastSampleAt
+  }
+  if (series && series.length > 0) {
+    for (let idx = series.length - 1; idx >= 0; idx -= 1) {
+      if (series[idx].ts > 0) {
+        return series[idx].ts
+      }
+    }
+  }
+  return 0
+}
+
 function OverviewSummaryGrid(props: {
   monitoringData?: PerformanceMetricsData['data'] | null
   isPending: boolean
   isError: boolean
+  isNonToken?: boolean
 }) {
   const { t } = useTranslation()
   const summary = props.monitoringData?.summary
@@ -608,19 +682,52 @@ function OverviewSummaryGrid(props: {
     : Number.NaN
   const avgTps = summary.avg_tps ?? 0
   const avgLatency = summary.avg_latency_ms ?? 0
+  const latestLatency = resolveLatestPerfLatencyMs(
+    summary.last_latency_ms,
+    props.monitoringData?.series
+  )
   const isTpsInsufficient = Boolean(summary.tps_insufficient) && avgTps <= 0
   const throughputValue = formatThroughputDisplay(avgTps, {
     insufficient: summary.tps_insufficient,
     insufficientLabel: t('Insufficient samples'),
   })
 
+  if (props.isNonToken) {
+    return (
+      <div className='space-y-1.5'>
+        <p className='text-muted-foreground text-xs'>
+          {t('All visible groups')} · {t('Monitored relay requests')}{' '}
+          {monitoringWindowLabel(props.monitoringData ?? undefined)}
+        </p>
+        <div className='border-border/55 divide-border/50 grid grid-cols-3 divide-x border-y'>
+          <OverviewMetricCell
+            icon={HeartPulse}
+            label={t('Success rate')}
+            value={formatUptimePct(successRate)}
+            valueClassName={getSuccessRateTextClass(successRate)}
+          />
+          <OverviewMetricCell
+            icon={Timer}
+            label={t('Latest duration')}
+            value={formatLatency(latestLatency)}
+          />
+          <OverviewMetricCell
+            icon={Timer}
+            label={t('Avg duration')}
+            value={formatLatency(avgLatency)}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className='space-y-1.5'>
-      <p className='text-muted-foreground text-[11px]'>
+      <p className='text-muted-foreground text-xs'>
         {t('All visible groups')} · {t('Monitored relay requests')}{' '}
         {monitoringWindowLabel(props.monitoringData ?? undefined)}
       </p>
-      <div className='mr-card divide-border/50 grid grid-cols-2 divide-x divide-y overflow-hidden sm:grid-cols-4 sm:divide-y-0'>
+      <div className='border-border/55 divide-border/50 grid grid-cols-2 divide-x divide-y border-y sm:grid-cols-4 sm:divide-y-0'>
         <OverviewMetricCell
           icon={HeartPulse}
           label={t('Availability')}
@@ -668,7 +775,7 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
   if (autoChain.length === 0) return null
 
   return (
-    <div className='text-muted-foreground flex flex-wrap items-center gap-1 text-[11px]'>
+    <div className='text-muted-foreground flex flex-wrap items-center gap-1 text-xs'>
       <span className='font-medium'>{t('Auto Group Chain')}</span>
       <span className='text-muted-foreground/40'>→</span>
       {autoChain.map((group, idx) => (
@@ -699,11 +806,92 @@ function ExchangeRateBadge(props: { priceRate: number }) {
     : t('Exchange rate {{rate}}:1', { rate })
   return (
     <span
-      className='bg-primary/10 text-primary rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums'
+      className='bg-primary/10 text-primary rounded px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums'
       title={t('Site recharge rate: ¥{{rate}} = 1 unit of credit', { rate })}
     >
       {label}
     </span>
+  )
+}
+
+function getTaskReferenceVideoHintKey(
+  schema: PricingModel['billing_usage_schema'],
+  tiers: ReturnType<typeof getTaskPricingDisplayTiers>
+): string | null {
+  if (!schema) return null
+  const hasInputVideoSeconds =
+    Object.hasOwn(schema, 'input_video_seconds') &&
+    tiers.some((tier) => (tier.unitPrices.input_video_seconds ?? 0) > 0)
+  if (hasInputVideoSeconds) {
+    return 'Billing rule: Reference/input video duration is billed separately at the input video rate in addition to output duration.'
+  }
+  if (
+    Object.hasOwn(schema, 'has_reference_video') ||
+    Object.hasOwn(schema, 'video_input')
+  ) {
+    return 'Billing rule: When a reference video is provided, output duration is billed at the with-reference tier; reference video duration is not added separately.'
+  }
+  return null
+}
+
+function UsageExamplesList(props: {
+  rows: ReturnType<typeof evaluateTaskUsageExamples>
+  groupLabel: string
+  tokenUnit: TokenUnit
+  showRechargePrice: boolean
+  priceRate: number
+  usdExchangeRate: number
+  groupRatioMultiplier: number
+  priceMode: PriceMode
+  officialCurrency: 'CNY' | 'USD'
+  inline?: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  if (props.rows.length === 0) return null
+
+  return (
+    <div
+      className={cn(
+        'space-y-1.5',
+        props.inline
+          ? 'border-border/50 border-t pt-3'
+          : 'border-border/60 border-y py-3'
+      )}
+    >
+      <div className='flex flex-wrap items-baseline justify-between gap-2'>
+        <span className='text-muted-foreground text-xs font-medium'>
+          {t('Price examples')}
+        </span>
+        <span className='text-muted-foreground/75 text-xs'>
+          {props.inline
+            ? t('Approximate prices for common specs.')
+            : `${props.groupLabel} · ${t('Approximate prices for common specs.')}`}
+        </span>
+      </div>
+      <div className='divide-border/40 divide-y'>
+        {props.rows.map((row) => (
+          <div
+            key={`${props.groupLabel}-${row.label}`}
+            className='flex items-baseline justify-between gap-4 py-1.5'
+          >
+            <span className='text-muted-foreground text-xs'>
+              {formatTaskUsageExampleLabel(row.label, i18n.language)}
+            </span>
+            <span className='text-foreground shrink-0 font-mono text-sm font-semibold tabular-nums'>
+              {`≈ ${formatTaskUsageUnitPrice(row.total, {
+                tokenUnit: props.tokenUnit,
+                showRechargePrice: props.showRechargePrice,
+                priceRate: props.priceRate,
+                usdExchangeRate: props.usdExchangeRate,
+                groupRatioMultiplier: props.groupRatioMultiplier,
+                priceMode: props.priceMode,
+                officialCurrency: props.officialCurrency,
+              })}`}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -713,9 +901,11 @@ function CompactBasePriceStrip(props: {
   usdExchangeRate: number
   tokenUnit: TokenUnit
   showRechargePrice: boolean
+  inlineTokenTiers?: ParsedTier[]
 }) {
   const { t, i18n } = useTranslation()
-  const isTokenBased = isTokenBasedModel(props.model)
+  const isNonToken = isNonTokenPricedModel(props.model)
+  const officialCurrency = getOfficialPriceCurrency(props.model)
   const tokenUnitLabel = props.tokenUnit === 'K' ? '1K' : '1M'
   const baseGroupKey = '_base'
   const baseGroupRatioMap = { [baseGroupKey]: 1 }
@@ -724,18 +914,24 @@ function CompactBasePriceStrip(props: {
 
   const dynamicSummary = useMemo(
     () =>
-      getDynamicPricingSummary(props.model, {
-        now: billingTime === undefined ? undefined : new Date(billingTime),
-        tokenUnit: props.tokenUnit,
-        showRechargePrice: props.showRechargePrice,
-        priceRate: props.priceRate,
-        usdExchangeRate: props.usdExchangeRate,
-        groupRatioMultiplier: 1,
-        digitsLarge: 2,
-      }),
+      isNonToken
+        ? null
+        : getDynamicPricingSummary(props.model, {
+            now: billingTime === undefined ? undefined : new Date(billingTime),
+            tokenUnit: props.tokenUnit,
+            showRechargePrice: props.showRechargePrice,
+            priceMode: 'official',
+            officialCurrency,
+            priceRate: props.priceRate,
+            usdExchangeRate: props.usdExchangeRate,
+            groupRatioMultiplier: 1,
+            digitsLarge: 2,
+          }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      isNonToken,
+      officialCurrency,
       props.model,
       props.tokenUnit,
       props.showRechargePrice,
@@ -745,6 +941,102 @@ function CompactBasePriceStrip(props: {
       currency,
     ]
   )
+
+  if (isNonToken) {
+    const official = props.model.official_price
+    if (official?.usd_per_request != null) {
+      return (
+        <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <span className='text-muted-foreground inline-flex items-center gap-1.5 font-medium'>
+              <Tag className='text-muted-foreground/70 size-3.5 shrink-0' />
+              {t('Official base pricing')}
+            </span>
+            <span className='text-muted-foreground/80'>{t('Per request')}</span>
+          </div>
+          <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+            {formatPriceByMode(
+              official.usd_per_request,
+              'official',
+              1,
+              true,
+              6,
+              officialCurrency
+            )}
+          </span>
+        </div>
+      )
+    }
+
+    if (
+      official &&
+      (official.input_usd_per_million != null ||
+        official.output_usd_per_million != null)
+    ) {
+      const divisor = TOKEN_UNIT_DIVISORS[props.tokenUnit]
+      return (
+        <div className='space-y-2.5 text-xs'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <span className='text-muted-foreground inline-flex items-center gap-1.5 font-medium'>
+              <Tag className='text-muted-foreground/70 size-3.5 shrink-0' />
+              {t('Official base pricing')}
+            </span>
+            <span className='text-muted-foreground/75 text-xs'>
+              {t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })}
+            </span>
+          </div>
+          <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1'>
+            {official.input_usd_per_million != null && (
+              <span className='inline-flex items-baseline gap-1.5'>
+                <span className='text-muted-foreground'>{t('Input')}</span>
+                <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+                  {formatPriceByMode(
+                    official.input_usd_per_million / divisor,
+                    'official',
+                    1,
+                    true,
+                    6,
+                    officialCurrency
+                  )}
+                </span>
+                <span className='text-muted-foreground/65 text-xs'>
+                  / {tokenUnitLabel}
+                </span>
+              </span>
+            )}
+            {official.output_usd_per_million != null && (
+              <span className='inline-flex items-baseline gap-1.5'>
+                <span className='text-muted-foreground'>{t('Output')}</span>
+                <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+                  {formatPriceByMode(
+                    official.output_usd_per_million / divisor,
+                    'official',
+                    1,
+                    true,
+                    6,
+                    officialCurrency
+                  )}
+                </span>
+                <span className='text-muted-foreground/65 text-xs'>
+                  / {tokenUnitLabel}
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+        <span className='text-muted-foreground inline-flex items-center gap-1.5 font-medium'>
+          <Tag className='text-muted-foreground/70 size-3.5 shrink-0' />
+          {t('Official base pricing')}
+        </span>
+        <span className='text-muted-foreground'>{t('Not configured')}</span>
+      </div>
+    )
+  }
 
   if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
@@ -762,7 +1054,7 @@ function CompactBasePriceStrip(props: {
             )}
           </p>
           <div className='mt-2'>
-            <div className='text-muted-foreground mb-1 text-[10px] font-medium tracking-wider uppercase'>
+            <div className='text-muted-foreground mb-1 text-xs font-medium tracking-wider uppercase'>
               {t('Raw expression')}
             </div>
             <code className='text-muted-foreground bg-background/80 block max-h-24 overflow-auto rounded-md border px-2 py-1 font-mono text-xs break-all'>
@@ -773,35 +1065,161 @@ function CompactBasePriceStrip(props: {
       )
     }
 
+    const inlineTokenTiers =
+      props.inlineTokenTiers && props.inlineTokenTiers.length >= 2
+        ? props.inlineTokenTiers
+        : null
+    const inlineCachePricingMode = inlineTokenTiers
+      ? getTierCachePricingMode(inlineTokenTiers, props.model.model_name)
+      : undefined
+    const firstConditionText = inlineTokenTiers?.[0]?.conditionText
+    const scheduleText =
+      dynamicSummary.isTimePricing && firstConditionText
+        ? (formatBillingCondition(firstConditionText, t, i18n.language) ??
+          firstConditionText)
+        : null
     const primaryEntries = dynamicSummary.primaryEntries
     const secondaryEntries = dynamicSummary.secondaryEntries
-    const hasAnyEntries =
-      primaryEntries.length > 0 || secondaryEntries.length > 0
+    const allSingleTierEntries = [...primaryEntries, ...secondaryEntries]
+    const hasAnyEntries = allSingleTierEntries.length > 0
     const showDynamicCacheFallback =
+      !isNonToken &&
       !dynamicSummary.isTaskUsage &&
-      isTokenBased &&
       secondaryEntries.length === 0
-    const baseUnitLabel = dynamicSummary.isTaskUsage
-      ? t('Prices shown per usage unit')
-      : t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })
+    const baseUnitLabel =
+      isNonToken || dynamicSummary.isTaskUsage
+        ? t('Prices shown per usage unit')
+        : t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })
+
+    let basePricingBody: React.ReactNode
+    if (inlineTokenTiers) {
+      basePricingBody = (
+        <div className='space-y-2'>
+          {scheduleText && (
+            <p className='text-muted-foreground text-xs'>
+              {t('Time schedule')}: {scheduleText}
+            </p>
+          )}
+          <div className='space-y-1.5'>
+            {inlineTokenTiers.map((tier) => {
+              const tierKey = `${tier.label}-${tier.conditionText ?? JSON.stringify(tier.conditions)}`
+              const entries = getDynamicPriceEntries(tier, {
+                modelName: props.model.model_name,
+                cachePricingMode: inlineCachePricingMode,
+                tokenUnit: props.tokenUnit,
+                showRechargePrice: props.showRechargePrice,
+                priceMode: 'official',
+                officialCurrency,
+                priceRate: props.priceRate,
+                usdExchangeRate: props.usdExchangeRate,
+                groupRatioMultiplier: 1,
+                digitsLarge: 2,
+              })
+              return (
+                <div
+                  key={tierKey}
+                  className='flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs'
+                >
+                  <span className='bg-muted/70 text-muted-foreground inline-flex min-w-[4.25rem] shrink-0 justify-center rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
+                    {formatTierDisplayLabel(tier, inlineTokenTiers, t, {
+                      compact: true,
+                    })}
+                  </span>
+                  <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs'>
+                    {entries.map((entry) => {
+                      const unitLabelKey = getDynamicPriceUnitLabelKey(entry)
+                      const unitLabel = taskUsageUnitLabel(
+                        entry,
+                        i18n.language,
+                        unitLabelKey ? t(unitLabelKey) : tokenUnitLabel
+                      )
+                      return (
+                        <span
+                          key={entry.key}
+                          className='inline-flex items-baseline gap-1.5 text-xs'
+                        >
+                          <span className='text-muted-foreground'>
+                            <DynamicPriceEntryLabel entry={entry} />
+                          </span>
+                          <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+                            {entry.formattedRange ?? entry.formatted}
+                          </span>
+                          <span className='text-muted-foreground/65 text-xs'>
+                            / {unitLabel}
+                          </span>
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )
+    } else if (hasAnyEntries) {
+      basePricingBody = (
+        <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1.5 text-xs'>
+          {allSingleTierEntries.map((entry) => {
+            const unitLabelKey = getDynamicPriceUnitLabelKey(entry)
+            const unitLabel = taskUsageUnitLabel(
+              entry,
+              i18n.language,
+              unitLabelKey ? t(unitLabelKey) : tokenUnitLabel
+            )
+            return (
+              <span
+                key={entry.key}
+                className='inline-flex items-baseline gap-1.5 text-xs'
+              >
+                <span className='text-muted-foreground'>
+                  <DynamicPriceEntryLabel entry={entry} />
+                </span>
+                <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+                  {entry.formattedRange ?? entry.formatted}
+                </span>
+                <span className='text-muted-foreground/65 text-xs'>
+                  / {unitLabel}
+                </span>
+              </span>
+            )
+          })}
+          {showDynamicCacheFallback && (
+            <span className='inline-flex items-baseline gap-1'>
+              <span className='text-muted-foreground'>{t('Cache')}</span>
+              <span className='text-muted-foreground font-mono tabular-nums'>
+                —
+              </span>
+            </span>
+          )}
+        </div>
+      )
+    } else {
+      basePricingBody = (
+        <span className='text-muted-foreground text-xs'>
+          {dynamicSummary.hasUnconfiguredProviders
+            ? t('Not configured')
+            : t('Dynamic Pricing')}
+        </span>
+      )
+    }
 
     return (
-      <div className='mr-card space-y-2 px-3.5 py-3'>
+      <div className='space-y-2.5 text-xs'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div className='flex flex-wrap items-center gap-2'>
-            <span className='text-foreground inline-flex items-center gap-1.5 text-xs font-semibold'>
-              <Tag className='text-primary size-3.5 shrink-0' />
+            <span className='text-muted-foreground inline-flex items-center gap-1.5 font-medium'>
+              <Tag className='text-muted-foreground/70 size-3.5 shrink-0' />
               {t('Official base pricing')}
             </span>
-            <span className='bg-foreground/10 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+            <span className='bg-foreground/8 text-muted-foreground rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
               1x
             </span>
-            <ExchangeRateBadge priceRate={props.priceRate} />
-            <span className='text-muted-foreground text-[11px]'>
+            <span className='text-muted-foreground/80 text-xs'>
               {t('Reference rate before group multiplier')}
             </span>
           </div>
-          <span className='text-muted-foreground text-[11px]'>
+          <span className='text-muted-foreground/75 text-xs'>
             {dynamicSummary.providerCount
               ? `${t('{{count}} providers', { count: dynamicSummary.providerCount })}${
                   dynamicSummary.hasUnconfiguredProviders
@@ -812,127 +1230,13 @@ function CompactBasePriceStrip(props: {
           </span>
         </div>
 
-        <div className='space-y-1.5'>
-          {hasAnyEntries ? (
-            <>
-              {primaryEntries.length > 0 && (
-                <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1'>
-                  {primaryEntries.map((entry) => {
-                    const unitLabelKey = getDynamicPriceUnitLabelKey(entry)
-                    const unitLabel = taskUsageUnitLabel(
-                      entry,
-                      i18n.language,
-                      unitLabelKey ? t(unitLabelKey) : tokenUnitLabel
-                    )
-                    return (
-                      <span
-                        key={entry.key}
-                        className='inline-flex items-baseline gap-1.5 text-xs'
-                      >
-                        <span className='text-muted-foreground font-medium'>
-                          <DynamicPriceEntryLabel entry={entry} />
-                        </span>
-                        <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-                          {entry.formattedRange ?? entry.formatted}
-                        </span>
-                        <span className='text-muted-foreground/65 text-[11px]'>
-                          / {unitLabel}
-                        </span>
-                      </span>
-                    )
-                  })}
-                </div>
-              )}
-              {(secondaryEntries.length > 0 || showDynamicCacheFallback) && (
-                <div className='flex flex-wrap items-baseline gap-x-3.5 gap-y-1 text-[11px]'>
-                  {secondaryEntries.map((entry) => {
-                    const unitLabelKey = getDynamicPriceUnitLabelKey(entry)
-                    const unitLabel = taskUsageUnitLabel(
-                      entry,
-                      i18n.language,
-                      unitLabelKey ? t(unitLabelKey) : tokenUnitLabel
-                    )
-                    return (
-                      <span
-                        key={entry.key}
-                        className='inline-flex items-baseline gap-1'
-                      >
-                        <span className='text-muted-foreground'>
-                          <DynamicPriceEntryLabel entry={entry} />
-                        </span>
-                        <span className='text-foreground/85 font-mono font-medium tabular-nums'>
-                          {entry.formattedRange ?? entry.formatted}
-                        </span>
-                        <span className='text-muted-foreground/60 text-[10px]'>
-                          / {unitLabel}
-                        </span>
-                      </span>
-                    )
-                  })}
-                  {showDynamicCacheFallback && (
-                    <span className='inline-flex items-baseline gap-1'>
-                      <span className='text-muted-foreground'>
-                        {t('Cache')}
-                      </span>
-                      <span className='text-muted-foreground font-mono tabular-nums'>
-                        —
-                      </span>
-                    </span>
-                  )}
-                </div>
-              )}
-            </>
-          ) : (
-            <span className='text-muted-foreground text-xs'>
-              {dynamicSummary.hasUnconfiguredProviders
-                ? t('Not configured')
-                : t('Dynamic Pricing')}
-            </span>
-          )}
-        </div>
+        {basePricingBody}
       </div>
     )
   }
 
   if (isUnconfiguredTaskUsageModel(props.model)) {
     return null
-  }
-
-  if (!isTokenBased) {
-    return (
-      <div className='mr-card space-y-2 px-3.5 py-3'>
-        <div className='flex flex-wrap items-center justify-between gap-2'>
-          <div className='flex flex-wrap items-center gap-2'>
-            <span className='text-foreground inline-flex items-center gap-1.5 text-xs font-semibold'>
-              <Tag className='text-primary size-3.5 shrink-0' />
-              {t('Official base pricing')}
-            </span>
-            <span className='bg-foreground/10 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
-              1x
-            </span>
-            <ExchangeRateBadge priceRate={props.priceRate} />
-            <span className='text-muted-foreground text-[11px]'>
-              {t('Reference rate before group multiplier')}
-            </span>
-          </div>
-        </div>
-        <div className='flex items-baseline gap-2'>
-          <span className='text-muted-foreground text-xs'>
-            {t('Per request')}
-          </span>
-          <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-            {formatFixedPrice(
-              props.model,
-              baseGroupKey,
-              props.showRechargePrice,
-              props.priceRate,
-              props.usdExchangeRate,
-              baseGroupRatioMap
-            )}
-          </span>
-        </div>
-      </div>
-    )
   }
 
   const secondaryPriceCandidates: {
@@ -976,80 +1280,64 @@ function CompactBasePriceStrip(props: {
       props.showRechargePrice,
       props.priceRate,
       props.usdExchangeRate,
-      baseGroupRatioMap
+      baseGroupRatioMap,
+      'official'
     )
 
   return (
-    <div className='mr-card space-y-2 px-3.5 py-3'>
+    <div className='space-y-2.5 text-xs'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex flex-wrap items-center gap-2'>
-          <span className='text-foreground inline-flex items-center gap-1.5 text-xs font-semibold'>
-            <Tag className='text-primary size-3.5 shrink-0' />
+          <span className='text-muted-foreground inline-flex items-center gap-1.5 font-medium'>
+            <Tag className='text-muted-foreground/70 size-3.5 shrink-0' />
             {t('Official base pricing')}
           </span>
-          <span className='bg-foreground/10 text-foreground rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+          <span className='bg-foreground/8 text-muted-foreground rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
             1x
           </span>
-          <ExchangeRateBadge priceRate={props.priceRate} />
-          <span className='text-muted-foreground text-[11px]'>
+          <span className='text-muted-foreground/80 text-xs'>
             {t('Reference rate before group multiplier')}
           </span>
         </div>
-        <span className='text-muted-foreground text-[11px]'>
+        <span className='text-muted-foreground/75 text-xs'>
           {t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })}
         </span>
       </div>
 
-      <div className='space-y-1.5'>
-        <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs'>
-          <span className='inline-flex items-baseline gap-1.5'>
-            <span className='text-muted-foreground font-medium'>
-              {t('Input')}
-            </span>
-            <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-              {renderBasePrice('input')}
+      <div className='flex flex-wrap items-baseline gap-x-4 gap-y-1.5 text-xs'>
+        <span className='inline-flex items-baseline gap-1.5'>
+          <span className='text-muted-foreground'>{t('Input')}</span>
+          <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+            {renderBasePrice('input')}
+          </span>
+        </span>
+        <span className='inline-flex items-baseline gap-1.5'>
+          <span className='text-muted-foreground'>{t('Output')}</span>
+          <span className='text-foreground/85 font-mono text-xs font-medium tabular-nums'>
+            {renderBasePrice('output')}
+          </span>
+        </span>
+        <span className='inline-flex items-baseline gap-1.5'>
+          <span className='text-muted-foreground'>{t('Cache')}</span>
+          <span
+            className={cn(
+              'font-mono text-xs font-medium tabular-nums',
+              props.model.cache_ratio != null
+                ? 'text-foreground/85'
+                : 'text-muted-foreground'
+            )}
+          >
+            {props.model.cache_ratio != null ? renderBasePrice('cache') : '—'}
+          </span>
+        </span>
+        {secondaryPriceTypes.map((item) => (
+          <span key={item.type} className='inline-flex items-baseline gap-1'>
+            <span className='text-muted-foreground'>{item.label}</span>
+            <span className='text-foreground/75 font-mono font-medium tabular-nums'>
+              {renderBasePrice(item.type)}
             </span>
           </span>
-          <span className='inline-flex items-baseline gap-1.5'>
-            <span className='text-muted-foreground font-medium'>
-              {t('Output')}
-            </span>
-            <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-              {renderBasePrice('output')}
-            </span>
-          </span>
-          <span className='inline-flex items-baseline gap-1.5'>
-            <span className='text-muted-foreground font-medium'>
-              {t('Cache')}
-            </span>
-            <span
-              className={cn(
-                'font-mono text-sm font-semibold tabular-nums',
-                props.model.cache_ratio != null
-                  ? 'text-foreground'
-                  : 'text-muted-foreground'
-              )}
-            >
-              {props.model.cache_ratio != null ? renderBasePrice('cache') : '—'}
-            </span>
-          </span>
-        </div>
-
-        {secondaryPriceTypes.length > 0 && (
-          <div className='flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px]'>
-            {secondaryPriceTypes.map((item) => (
-              <span
-                key={item.type}
-                className='inline-flex items-baseline gap-1'
-              >
-                <span className='text-muted-foreground'>{item.label}</span>
-                <span className='text-foreground/85 font-mono font-medium tabular-nums'>
-                  {renderBasePrice(item.type)}
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
+        ))}
       </div>
     </div>
   )
@@ -1067,7 +1355,46 @@ const GROUP_AVAILABILITY_TICK_CLASS: Record<HourlyMonitorSlotState, string> = {
   empty: 'h-full flex-1 rounded-[1.5px] bg-foreground/12 dark:bg-white/15',
 }
 
-function GroupPerfStrip(props: {
+function AvailabilitySlotBar(props: {
+  monitorSlots: ReturnType<typeof buildHourlyMonitorSlots>
+  widthClassName?: string
+}) {
+  const { t } = useTranslation()
+  const hasSampledTicks = props.monitorSlots.some(
+    (slot) => slot.state !== 'empty'
+  )
+  return (
+    <div
+      className={cn(
+        'flex h-3 shrink-0 items-center gap-[1.5px]',
+        props.widthClassName ?? 'w-[88px]'
+      )}
+      role='img'
+      aria-label={
+        hasSampledTicks
+          ? t('Sampled request success rates')
+          : t('Not monitored')
+      }
+    >
+      {props.monitorSlots.map((slot) => {
+        const tickTitle =
+          slot.state !== 'empty' && slot.ts != null && slot.rate != null
+            ? `${formatTimestampToDate(slot.ts)} · ${formatUptimePct(slot.rate)}`
+            : undefined
+        return (
+          <span
+            key={slot.key}
+            className={GROUP_AVAILABILITY_TICK_CLASS[slot.state]}
+            data-state={slot.state}
+            title={tickTitle}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
+function TokenGroupInlinePerf(props: {
   perf?: PerformanceGroup
   monitoringData?: PerformanceMetricsData['data'] | null
 }) {
@@ -1087,7 +1414,183 @@ function GroupPerfStrip(props: {
       ),
     [hasSuccess, perf, props.monitoringData, successRate]
   )
-  const hasSampledTicks = monitorSlots.some((slot) => slot.state !== 'empty')
+  const isThroughputInsufficient =
+    Boolean(perf?.tps_insufficient) && !(perf && perf.avg_tps > 0)
+  const throughputDisplay = perf
+    ? formatThroughputDisplay(perf.avg_tps, {
+        insufficient: perf.tps_insufficient,
+        insufficientLabel: t('Insufficient samples'),
+      })
+    : '—'
+  const cacheDisplay = formatCacheHitRate(perf?.cache_hit_rate)
+
+  return (
+    <div className='flex flex-wrap items-center justify-end gap-x-3.5 gap-y-1 text-xs'>
+      <span className='inline-flex items-baseline gap-1'>
+        <span className='text-muted-foreground'>{t('Throughput')}</span>
+        <span
+          className={cn(
+            'tabular-nums',
+            isThroughputInsufficient
+              ? 'text-muted-foreground font-normal'
+              : 'text-foreground font-mono font-medium'
+          )}
+        >
+          {throughputDisplay}
+        </span>
+      </span>
+
+      <span className='inline-flex items-baseline gap-1'>
+        <span className='text-muted-foreground'>{t('Cache hit')}</span>
+        <span className='text-foreground font-mono font-medium tabular-nums'>
+          {cacheDisplay}
+        </span>
+      </span>
+
+      <span className='inline-flex items-center gap-1.5'>
+        <span className='text-muted-foreground'>{t('Availability')}</span>
+        <span
+          className={cn(
+            'font-mono font-semibold whitespace-nowrap tabular-nums',
+            hasSuccess
+              ? getSuccessRateTextClass(successRate)
+              : 'text-muted-foreground'
+          )}
+        >
+          {hasSuccess ? formatUptimePct(successRate) : '—'}
+        </span>
+        <AvailabilitySlotBar
+          monitorSlots={monitorSlots}
+          widthClassName='w-[80px]'
+        />
+      </span>
+    </div>
+  )
+}
+
+function MediaGroupInlinePerf(props: {
+  perf?: PerformanceGroup
+  monitoringData?: PerformanceMetricsData['data'] | null
+}) {
+  const { t } = useTranslation()
+  const perf = props.perf
+  const successRate = isMeasuredRate(perf?.success_rate)
+    ? perf.success_rate
+    : Number.NaN
+  const hasSuccess = Number.isFinite(successRate)
+  const monitorSlots = useMemo(
+    () =>
+      buildHourlyMonitorSlots(
+        perf?.series,
+        props.monitoringData ?? undefined,
+        24,
+        hasSuccess ? successRate : undefined
+      ),
+    [hasSuccess, perf, props.monitoringData, successRate]
+  )
+  const avgDurationDisplay =
+    perf && perf.avg_latency_ms > 0 ? formatLatency(perf.avg_latency_ms) : '—'
+
+  return (
+    <div className='flex flex-wrap items-center justify-end gap-x-3.5 gap-y-1 text-xs'>
+      <span className='inline-flex items-baseline gap-1'>
+        <span className='text-muted-foreground'>{t('Success rate')}</span>
+        <span
+          className={cn(
+            'font-mono font-semibold whitespace-nowrap tabular-nums',
+            hasSuccess
+              ? getSuccessRateTextClass(successRate)
+              : 'text-muted-foreground'
+          )}
+        >
+          {hasSuccess ? formatUptimePct(successRate) : '—'}
+        </span>
+      </span>
+
+      <span className='inline-flex items-baseline gap-1'>
+        <span className='text-muted-foreground'>{t('Avg duration')}</span>
+        <span className='text-foreground font-mono font-medium whitespace-nowrap tabular-nums'>
+          {avgDurationDisplay}
+        </span>
+      </span>
+
+      <span className='inline-flex items-center gap-1.5'>
+        <span className='text-muted-foreground'>{t('Availability')}</span>
+        <AvailabilitySlotBar
+          monitorSlots={monitorSlots}
+          widthClassName='w-[80px]'
+        />
+      </span>
+    </div>
+  )
+}
+
+function MediaGroupInlineLatest(props: { perf?: PerformanceGroup }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const lastSampleAt = resolveLatestPerfSampleAt(
+    props.perf?.last_sample_at,
+    props.perf?.series
+  )
+  const latestLatencyMs = resolveLatestPerfLatencyMs(
+    props.perf?.last_latency_ms,
+    props.perf?.series
+  )
+
+  return (
+    <div className='flex flex-wrap items-baseline justify-end gap-x-3.5 gap-y-1 text-xs'>
+      <span className='inline-flex items-baseline gap-1'>
+        <span className='text-muted-foreground'>
+          {t('Latest request time')}
+        </span>
+        <span
+          className='text-foreground/85 font-mono font-medium whitespace-nowrap tabular-nums'
+          title={
+            lastSampleAt > 0 ? formatTimestampToDate(lastSampleAt) : undefined
+          }
+        >
+          {lastSampleAt > 0
+            ? formatTimestampRelative(lastSampleAt, 'seconds', locale)
+            : '—'}
+        </span>
+      </span>
+
+      <span className='inline-flex items-baseline gap-1'>
+        <span className='text-muted-foreground'>{t('Latest duration')}</span>
+        <span className='text-foreground/85 font-mono font-medium whitespace-nowrap tabular-nums'>
+          {latestLatencyMs > 0 ? formatLatency(latestLatencyMs) : '—'}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+function GroupPerfStrip(props: {
+  perf?: PerformanceGroup
+  monitoringData?: PerformanceMetricsData['data'] | null
+  borderless?: boolean
+  mode?: 'token' | 'media'
+}) {
+  const { t } = useTranslation()
+  const perf = props.perf
+  const successRate = isMeasuredRate(perf?.success_rate)
+    ? perf.success_rate
+    : Number.NaN
+  const hasSuccess = Number.isFinite(successRate)
+  const monitorSlots = useMemo(
+    () =>
+      buildHourlyMonitorSlots(
+        perf?.series,
+        props.monitoringData ?? undefined,
+        24,
+        hasSuccess ? successRate : undefined
+      ),
+    [hasSuccess, perf, props.monitoringData, successRate]
+  )
+  const latestLatencyMs = resolveLatestPerfLatencyMs(
+    perf?.last_latency_ms,
+    perf?.series
+  )
   const latencyDisplay = perf ? formatLatency(perf.avg_latency_ms) : '—'
   const ttftDisplay =
     perf && perf.avg_ttft_ms > 0 ? formatLatency(perf.avg_ttft_ms) : null
@@ -1101,37 +1604,75 @@ function GroupPerfStrip(props: {
     : '—'
   const cacheDisplay = formatCacheHitRate(perf?.cache_hit_rate)
 
+  if (props.mode === 'media') {
+    return (
+      <div
+        className={cn(
+          'grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:grid-cols-[minmax(108px,1.15fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]',
+          props.borderless ? 'pt-1' : 'border-border/45 mt-2.5 border-t pt-2.5'
+        )}
+      >
+        <div className='col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-1'>
+          <span className='text-muted-foreground truncate text-xs'>
+            {t('Availability')}
+          </span>
+          <div className='flex h-4 items-center'>
+            <AvailabilitySlotBar monitorSlots={monitorSlots} />
+          </div>
+        </div>
+
+        <div className='flex min-w-0 flex-col gap-1'>
+          <span className='text-muted-foreground truncate text-xs'>
+            {t('Latest duration')}
+          </span>
+          <span className='text-foreground truncate font-mono text-xs font-medium tabular-nums'>
+            {latestLatencyMs > 0 ? formatLatency(latestLatencyMs) : '—'}
+          </span>
+        </div>
+
+        <div className='flex min-w-0 flex-col gap-1'>
+          <span className='text-muted-foreground truncate text-xs'>
+            {t('Success rate')}
+          </span>
+          <span
+            className={cn(
+              'truncate font-mono text-xs font-semibold tabular-nums',
+              hasSuccess
+                ? getSuccessRateTextClass(successRate)
+                : 'text-muted-foreground'
+            )}
+          >
+            {hasSuccess ? formatUptimePct(successRate) : '—'}
+          </span>
+        </div>
+
+        <div className='flex min-w-0 flex-col gap-1'>
+          <span className='text-muted-foreground truncate text-xs'>
+            {t('Avg duration')}
+          </span>
+          <span className='text-foreground truncate font-mono text-xs font-medium tabular-nums'>
+            {perf && perf.avg_latency_ms > 0
+              ? formatLatency(perf.avg_latency_ms)
+              : '—'}
+          </span>
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div className='border-border/45 mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t pt-2.5 text-[11px] sm:grid-cols-[minmax(158px,1.55fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]'>
+    <div
+      className={cn(
+        'grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:grid-cols-[minmax(158px,1.55fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]',
+        props.borderless ? 'pt-1' : 'border-border/45 mt-3 border-t pt-2.5'
+      )}
+    >
       <div className='col-span-2 flex min-w-0 flex-col gap-1 sm:col-span-1'>
-        <span className='text-muted-foreground truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-xs'>
           {t('Availability')}
         </span>
         <div className='flex items-center gap-2'>
-          <div
-            className='flex h-3 w-[88px] shrink-0 items-center gap-[1.5px]'
-            role='img'
-            aria-label={
-              hasSampledTicks
-                ? t('Sampled request success rates')
-                : t('Not monitored')
-            }
-          >
-            {monitorSlots.map((slot) => {
-              const tickTitle =
-                slot.state !== 'empty' && slot.ts != null && slot.rate != null
-                  ? `${formatTimestampToDate(slot.ts)} · ${formatUptimePct(slot.rate)}`
-                  : undefined
-              return (
-                <span
-                  key={slot.key}
-                  className={GROUP_AVAILABILITY_TICK_CLASS[slot.state]}
-                  data-state={slot.state}
-                  title={tickTitle}
-                />
-              )
-            })}
-          </div>
+          <AvailabilitySlotBar monitorSlots={monitorSlots} />
           <span
             className={cn(
               'font-mono text-xs font-semibold whitespace-nowrap tabular-nums',
@@ -1146,13 +1687,13 @@ function GroupPerfStrip(props: {
       </div>
 
       <div className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-xs'>
           {t('Latency')}
         </span>
         <span className='text-foreground truncate font-mono text-xs font-medium tabular-nums'>
           {latencyDisplay}
           {ttftDisplay && (
-            <span className='text-muted-foreground/75 ml-1 text-[10px] font-normal'>
+            <span className='text-muted-foreground/75 ml-1 text-xs font-normal'>
               (TTFT {ttftDisplay})
             </span>
           )}
@@ -1160,7 +1701,7 @@ function GroupPerfStrip(props: {
       </div>
 
       <div className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-xs'>
           {t('Throughput')}
         </span>
         <span
@@ -1176,7 +1717,7 @@ function GroupPerfStrip(props: {
       </div>
 
       <div className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground truncate text-[10px]'>
+        <span className='text-muted-foreground truncate text-xs'>
           {t('Cache hit rate')}
         </span>
         <span className='text-foreground truncate font-mono text-xs font-medium tabular-nums'>
@@ -1323,11 +1864,26 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
     () => availableGroups[0] ?? BASE_RATIO_KEY
   )
 
-  const effectiveTierGroup =
+  const isNonToken = isNonTokenPricedModel(props.model)
+  const officialCurrency = getOfficialPriceCurrency(props.model)
+
+  let effectiveTierGroup = availableGroups[0] ?? BASE_RATIO_KEY
+  if (isNonToken) {
+    if (availableGroups.includes(selectedTierGroup)) {
+      effectiveTierGroup = selectedTierGroup
+    }
+  } else if (
     selectedTierGroup === BASE_RATIO_KEY ||
     availableGroups.includes(selectedTierGroup)
-      ? selectedTierGroup
-      : (availableGroups[0] ?? BASE_RATIO_KEY)
+  ) {
+    effectiveTierGroup = selectedTierGroup
+  }
+
+  const isViewingOfficialBase =
+    !isNonToken && effectiveTierGroup === BASE_RATIO_KEY
+  const activePriceMode: PriceMode = isViewingOfficialBase
+    ? 'official'
+    : 'yours'
 
   const activeTierRatio =
     effectiveTierGroup === BASE_RATIO_KEY
@@ -1349,6 +1905,16 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
         props.model.billing_usage_schema
       ),
     [props.model.billing_expr, props.model.billing_usage_schema]
+  )
+  const referenceVideoHintKey = useMemo(
+    () =>
+      hasTaskUsageSchema(props.model)
+        ? getTaskReferenceVideoHintKey(
+            props.model.billing_usage_schema,
+            taskTiers
+          )
+        : null,
+    [props.model, taskTiers]
   )
 
   const activeBaseDynamicSummary = useMemo(
@@ -1388,8 +1954,40 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
         : Boolean(tier.conditionText) || tier.conditions.length > 0
     )
 
+  const inlineTokenTiers = useMemo(() => {
+    if (
+      hasGroupOverrides ||
+      !isDynamic ||
+      isNonToken ||
+      simpleTaskPricing ||
+      activeBaseDynamicSummary?.hasRequestRules ||
+      activeBaseDynamicSummary?.isSpecialExpression ||
+      dynamicTiers.length < 2 ||
+      dynamicTiers.length > 3
+    ) {
+      return []
+    }
+    const parsed = dynamicTiers.filter(
+      (tier): tier is ParsedTier =>
+        !('unitPrices' in tier) && tier.billingUnit !== 'request'
+    )
+    return parsed.length === dynamicTiers.length ? parsed : []
+  }, [
+    activeBaseDynamicSummary,
+    dynamicTiers,
+    hasGroupOverrides,
+    isDynamic,
+    isNonToken,
+    simpleTaskPricing,
+  ])
+  const isInlineMultiTierToken = inlineTokenTiers.length >= 2
+  const inlineCachePricingMode = isInlineMultiTierToken
+    ? getTierCachePricingMode(inlineTokenTiers, props.model.model_name)
+    : undefined
+
   const showUnifiedTierTable =
     !hasGroupOverrides &&
+    !isInlineMultiTierToken &&
     isDynamic &&
     !simpleTaskPricing &&
     hasConditionalOrMultiTier &&
@@ -1448,6 +2046,8 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
             now: billingTime === undefined ? undefined : new Date(billingTime),
             tokenUnit: props.tokenUnit,
             showRechargePrice,
+            priceMode: 'yours',
+            officialCurrency,
             priceRate: props.priceRate,
             usdExchangeRate: props.usdExchangeRate,
             groupRatioMultiplier: ratio,
@@ -1468,6 +2068,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
     billingTime,
     props.tokenUnit,
     showRechargePrice,
+    officialCurrency,
     props.priceRate,
     props.usdExchangeRate,
     currency,
@@ -1491,7 +2092,8 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
       showRechargePrice,
       props.priceRate,
       props.usdExchangeRate,
-      props.groupRatio
+      props.groupRatio,
+      'yours'
     )
   const renderFixedGroupPrice = (group: string) =>
     formatFixedPrice(
@@ -1500,7 +2102,8 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
       showRechargePrice,
       props.priceRate,
       props.usdExchangeRate,
-      props.groupRatio
+      props.groupRatio,
+      'yours'
     )
 
   const renderGroupPriceSlots = (
@@ -1509,6 +2112,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
     const groupModel = groupModelsByGroup.get(group) ?? props.model
     const groupIsDynamic = isDynamicPricingModel(groupModel)
     const groupIsTokenBased = isTokenBasedModel(groupModel)
+    const groupIsNonToken = isNonTokenPricedModel(groupModel)
     const groupDynamicSummary = dynamicSummariesByGroup.get(group)
     if (groupIsDynamic && groupDynamicSummary) {
       if (groupDynamicSummary.isSpecialExpression) {
@@ -1524,6 +2128,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
       const secondaryEntries = groupDynamicSummary.secondaryEntries
       const showDynamicCacheFallback =
         !groupDynamicSummary.isTaskUsage &&
+        !groupIsNonToken &&
         groupIsTokenBased &&
         secondaryEntries.length === 0
       return {
@@ -1542,10 +2147,10 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
               <span className='text-muted-foreground'>
                 <DynamicPriceEntryLabel entry={entry} />
               </span>
-              <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
+              <span className='text-foreground font-mono text-sm font-semibold tabular-nums sm:text-[15px]'>
                 {entry.formattedRange ?? entry.formatted}
               </span>
-              <span className='text-muted-foreground/60 text-[11px]'>
+              <span className='text-muted-foreground/60 text-xs'>
                 / {unitLabel}
               </span>
             </span>
@@ -1561,25 +2166,40 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                   i18n.language,
                   unitLabelKey ? t(unitLabelKey) : tokenUnitLabel
                 )
+                const fullLabel =
+                  entry.labelKind === 'schema'
+                    ? taskPriceLabel(
+                        entry.description,
+                        entry.shortLabel,
+                        i18n.language
+                      )
+                    : t(entry.shortLabel)
+                const isCompactTokenSecondary = !groupIsNonToken
                 return (
                   <span
                     key={entry.key}
-                    className='inline-flex items-baseline gap-1'
+                    className='inline-flex items-baseline gap-1 text-xs'
+                    title={`${fullLabel} / ${unitLabel}`}
                   >
                     <span className='text-muted-foreground/85'>
-                      <DynamicPriceEntryLabel entry={entry} />
+                      <DynamicPriceEntryLabel
+                        entry={entry}
+                        compact={isCompactTokenSecondary}
+                      />
                     </span>
                     <span className='text-foreground/85 font-mono font-medium tabular-nums'>
                       {entry.formattedRange ?? entry.formatted}
                     </span>
-                    <span className='text-muted-foreground/55 text-[10px]'>
-                      / {unitLabel}
-                    </span>
+                    {!isCompactTokenSecondary && (
+                      <span className='text-muted-foreground/55 text-xs'>
+                        / {unitLabel}
+                      </span>
+                    )}
                   </span>
                 )
               })}
               {showDynamicCacheFallback && (
-                <span className='inline-flex items-baseline gap-1'>
+                <span className='inline-flex items-baseline gap-1 text-xs'>
                   <span className='text-muted-foreground/85'>{t('Cache')}</span>
                   <span className='text-muted-foreground font-mono tabular-nums'>
                     —
@@ -1590,65 +2210,81 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
           ) : undefined,
       }
     }
-    if (groupIsTokenBased) {
+    if (groupIsTokenBased && !groupIsNonToken) {
       const hasCache = props.model.cache_ratio != null
       return {
         primary: (
           <>
             <span className='inline-flex items-baseline gap-1 text-xs'>
               <span className='text-muted-foreground'>{t('Input')}</span>
-              <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
+              <span className='text-foreground font-mono text-sm font-semibold tabular-nums sm:text-[15px]'>
                 {renderGroupPrice(group, 'input')}
               </span>
             </span>
             <span className='inline-flex items-baseline gap-1 text-xs'>
               <span className='text-muted-foreground'>{t('Output')}</span>
-              <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
+              <span className='text-foreground font-mono text-sm font-semibold tabular-nums sm:text-[15px]'>
                 {renderGroupPrice(group, 'output')}
               </span>
             </span>
+          </>
+        ),
+        secondary: (
+          <>
             <span className='inline-flex items-baseline gap-1 text-xs'>
-              <span className='text-muted-foreground'>{t('Cache')}</span>
+              <span className='text-muted-foreground/85'>{t('Cache')}</span>
               <span
                 className={cn(
-                  'font-mono text-sm font-semibold tabular-nums',
-                  hasCache ? 'text-foreground' : 'text-muted-foreground'
+                  'font-mono font-medium tabular-nums',
+                  hasCache ? 'text-foreground/85' : 'text-muted-foreground'
                 )}
               >
                 {hasCache ? renderGroupPrice(group, 'cache') : '—'}
               </span>
             </span>
+            {extraPriceTypes.map((extra) => (
+              <span
+                key={extra.type}
+                className='inline-flex items-baseline gap-1 text-xs'
+              >
+                <span className='text-muted-foreground/80'>{extra.label}</span>
+                <span className='text-foreground/85 font-mono font-medium tabular-nums'>
+                  {renderGroupPrice(group, extra.type)}
+                </span>
+              </span>
+            ))}
           </>
         ),
-        secondary:
-          extraPriceTypes.length > 0
-            ? extraPriceTypes.map((extra) => (
-                <span
-                  key={extra.type}
-                  className='inline-flex items-baseline gap-1'
-                >
-                  <span className='text-muted-foreground/80'>
-                    {extra.label}
-                  </span>
-                  <span className='text-foreground/85 font-mono font-medium tabular-nums'>
-                    {renderGroupPrice(group, extra.type)}
-                  </span>
-                </span>
-              ))
-            : undefined,
       }
     }
     return {
       primary: (
-        <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
+        <span className='text-foreground font-mono text-sm font-semibold tabular-nums sm:text-[15px]'>
           {renderFixedGroupPrice(group)}
         </span>
       ),
     }
   }
 
+  const hideRedundantSingleGroupPricing =
+    showUnifiedTierTable && availableGroups.length === 1
+  const singleGroupPerf = hideRedundantSingleGroupPricing
+    ? props.perfByGroup.get(availableGroups[0])
+    : undefined
+  let groupSectionUnitHint: string | null = null
+  if (!hasGroupOverrides && !showUnifiedTierTable) {
+    groupSectionUnitHint =
+      isNonToken || !isTokenBased
+        ? t('Prices shown per usage unit')
+        : t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })
+  }
+  const activeGroupLabel =
+    effectiveTierGroup === BASE_RATIO_KEY
+      ? `${t('Official Base')} · 1x`
+      : `${effectiveTierGroup} · ${activeTierRatio}x`
+
   return (
-    <div className='space-y-4'>
+    <div className='space-y-6'>
       <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
 
       {showCompactBaseStrip && (
@@ -1658,56 +2294,85 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
           usdExchangeRate={props.usdExchangeRate}
           tokenUnit={props.tokenUnit}
           showRechargePrice={showRechargePrice}
+          inlineTokenTiers={
+            isInlineMultiTierToken ? inlineTokenTiers : undefined
+          }
         />
       )}
 
       {showUnifiedTierTable &&
         (() => {
-          const tierUnitHint = dynamicTiers.some(
-            (tier) => 'unitPrices' in tier || tier.billingUnit === 'request'
-          )
-            ? t('Prices shown per usage unit')
-            : t('Prices shown per {{unit}} tokens', {
-                unit: tokenUnitLabel,
-              })
-          const isViewingBase = effectiveTierGroup === BASE_RATIO_KEY
+          const tierUnitHint =
+            isNonToken ||
+            dynamicTiers.some(
+              (tier) => 'unitPrices' in tier || tier.billingUnit === 'request'
+            )
+              ? t('Prices shown per usage unit')
+              : t('Prices shown per {{unit}} tokens', {
+                  unit: tokenUnitLabel,
+                })
+          const showGroupSelector =
+            availableGroups.length > 1 ||
+            (!isNonToken && availableGroups.length > 0)
+          const showMultiplierBadge =
+            effectiveTierGroup !== BASE_RATIO_KEY &&
+            (!isNonToken || activeTierRatio !== 1)
           return (
-            <div className='mr-card-paper overflow-hidden border border-transparent'>
-              <div className='bg-muted/30 border-border/60 space-y-2.5 border-b px-3.5 py-2.5'>
-                <div className='flex flex-wrap items-baseline justify-between gap-2'>
-                  <span className='text-foreground text-xs font-semibold'>
-                    {t('Tiered pricing')}
-                  </span>
-                  {availableGroups.length > 0 && (
-                    <span className='text-muted-foreground text-[11px]'>
-                      {t('Select group to preview actual price')}
+            <div className='border-border/60 space-y-3 border-y py-3.5'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  {isViewingOfficialBase ? (
+                    <span className='text-foreground text-sm font-semibold'>
+                      {t('Showing official base pricing (1x)')}
                     </span>
+                  ) : (
+                    <>
+                      <span className='text-foreground text-sm font-semibold'>
+                        {t('Actual pricing')}
+                      </span>
+                      {effectiveTierGroup !== BASE_RATIO_KEY && (
+                        <GroupBadge group={effectiveTierGroup} size='sm' />
+                      )}
+                      {showMultiplierBadge && (
+                        <span className='bg-muted/80 text-foreground rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
+                          {t('Base × {{ratio}}', { ratio: activeTierRatio })}
+                        </span>
+                      )}
+                    </>
                   )}
+                  <ExchangeRateBadge priceRate={props.priceRate} />
                 </div>
+                <span className='text-muted-foreground text-xs'>
+                  {tierUnitHint}
+                </span>
+              </div>
 
-                {availableGroups.length > 0 && (
-                  <div
-                    className='flex flex-wrap items-center gap-1.5'
-                    role='group'
-                    aria-label={t('Select group to preview actual price')}
-                  >
+              {showGroupSelector && (
+                <div
+                  className='flex flex-wrap items-center gap-1.5'
+                  role='group'
+                  aria-label={t('Select group to preview actual price')}
+                >
+                  {!isNonToken && (
                     <button
                       type='button'
                       onClick={() => setSelectedTierGroup(BASE_RATIO_KEY)}
-                      aria-pressed={isViewingBase}
+                      aria-pressed={isViewingOfficialBase}
                       className={cn(
                         'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all',
-                        isViewingBase
+                        isViewingOfficialBase
                           ? 'border-primary bg-primary text-primary-foreground font-medium shadow-xs'
                           : 'border-border bg-background text-foreground/85 hover:border-primary/60 hover:bg-accent hover:text-foreground shadow-2xs'
                       )}
                     >
-                      {isViewingBase && <Check className='size-3 shrink-0' />}
+                      {isViewingOfficialBase && (
+                        <Check className='size-3 shrink-0' />
+                      )}
                       <span>{t('Official Base')}</span>
                       <span
                         className={cn(
-                          'rounded px-1 py-0.5 font-mono text-[10px] leading-none',
-                          isViewingBase
+                          'rounded px-1 py-0.5 font-mono text-xs leading-none',
+                          isViewingOfficialBase
                             ? 'bg-primary-foreground/20 text-primary-foreground'
                             : 'bg-muted text-muted-foreground'
                         )}
@@ -1715,160 +2380,130 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                         1x
                       </span>
                     </button>
-                    {availableGroups.map((group) => {
-                      const ratio = props.groupRatio[group] || 1
-                      const active = effectiveTierGroup === group
-                      return (
-                        <button
-                          key={group}
-                          type='button'
-                          onClick={() => setSelectedTierGroup(group)}
-                          aria-pressed={active}
+                  )}
+                  {availableGroups.map((group) => {
+                    const ratio = props.groupRatio[group] || 1
+                    const active = effectiveTierGroup === group
+                    return (
+                      <button
+                        key={group}
+                        type='button'
+                        onClick={() => setSelectedTierGroup(group)}
+                        aria-pressed={active}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all',
+                          active
+                            ? 'border-primary bg-primary text-primary-foreground font-medium shadow-xs'
+                            : 'border-border bg-background text-foreground/85 hover:border-primary/60 hover:bg-accent hover:text-foreground shadow-2xs'
+                        )}
+                      >
+                        {active && <Check className='size-3 shrink-0' />}
+                        <span>{group}</span>
+                        <span
                           className={cn(
-                            'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all',
+                            'rounded px-1 py-0.5 font-mono text-xs leading-none',
                             active
-                              ? 'border-primary bg-primary text-primary-foreground font-medium shadow-xs'
-                              : 'border-border bg-background text-foreground/85 hover:border-primary/60 hover:bg-accent hover:text-foreground shadow-2xs'
+                              ? 'bg-primary-foreground/20 text-primary-foreground'
+                              : 'bg-muted text-muted-foreground'
                           )}
                         >
-                          {active && <Check className='size-3 shrink-0' />}
-                          <span>{group}</span>
-                          <span
-                            className={cn(
-                              'rounded px-1 py-0.5 font-mono text-[10px] leading-none',
-                              active
-                                ? 'bg-primary-foreground/20 text-primary-foreground'
-                                : 'bg-muted text-muted-foreground'
-                            )}
-                          >
-                            {ratio}x
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div
-                className={cn(
-                  'flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 text-xs',
-                  isViewingBase
-                    ? 'bg-muted/20 border-border/60'
-                    : 'bg-primary/[0.06] border-primary/15'
-                )}
-              >
-                <div className='flex flex-wrap items-center gap-2'>
-                  {isViewingBase ? (
-                    <span className='text-foreground font-semibold'>
-                      {t('Showing official base pricing (1x)')}
-                    </span>
-                  ) : (
-                    <>
-                      <span className='text-primary font-semibold'>
-                        {t('Actual usage price for selected group')}
-                      </span>
-                      <GroupBadge group={effectiveTierGroup} size='sm' />
-                      <span className='bg-background/90 border-border/70 text-foreground rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium'>
-                        {t('Base × {{ratio}}', { ratio: activeTierRatio })}
-                      </span>
-                    </>
-                  )}
-                  <ExchangeRateBadge priceRate={props.priceRate} />
+                          {ratio}x
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
-                <span className='text-muted-foreground text-[11px]'>
-                  {tierUnitHint}
-                </span>
-              </div>
+              )}
 
-              <div className='p-2.5'>
-                <DynamicPricingBreakdown
-                  hideHeader
-                  compact
-                  unitInHeader
-                  tableOnly
-                  modelName={props.model.model_name}
-                  billingExpr={props.model.billing_expr}
-                  usageSchema={props.model.billing_usage_schema}
-                  taskPriceOptions={{
-                    tokenUnit: props.tokenUnit,
-                    showRechargePrice,
-                    priceRate: props.priceRate,
-                    usdExchangeRate: props.usdExchangeRate,
-                    groupRatioMultiplier: activeTierRatio,
-                    digitsLarge: 2,
-                  }}
-                />
-              </div>
+              {referenceVideoHintKey && (
+                <p className='text-muted-foreground text-xs leading-relaxed'>
+                  {t(referenceVideoHintKey)}
+                </p>
+              )}
+
+              <DynamicPricingBreakdown
+                hideHeader
+                compact
+                unitInHeader
+                tableOnly
+                modelName={props.model.model_name}
+                billingExpr={props.model.billing_expr}
+                usageSchema={props.model.billing_usage_schema}
+                taskPriceOptions={{
+                  tokenUnit: props.tokenUnit,
+                  showRechargePrice,
+                  priceMode: activePriceMode,
+                  officialCurrency,
+                  priceRate: props.priceRate,
+                  usdExchangeRate: props.usdExchangeRate,
+                  groupRatioMultiplier: activeTierRatio,
+                  digitsLarge: 2,
+                }}
+              />
+
+              <UsageExamplesList
+                inline
+                rows={usageExampleRows}
+                groupLabel={activeGroupLabel}
+                tokenUnit={props.tokenUnit}
+                showRechargePrice={showRechargePrice}
+                priceRate={props.priceRate}
+                usdExchangeRate={props.usdExchangeRate}
+                groupRatioMultiplier={activeTierRatio}
+                priceMode={activePriceMode}
+                officialCurrency={officialCurrency}
+              />
             </div>
           )
         })()}
 
-      {usageExampleRows.length > 0 && (
-        <div className='mr-card-paper overflow-hidden border border-transparent'>
-          <div className='text-muted-foreground bg-muted/30 border-border/60 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-[10px] font-semibold tracking-wider uppercase'>
-            <span>{t('Price examples')}</span>
-            <span className='font-mono normal-case'>
-              {effectiveTierGroup === BASE_RATIO_KEY
-                ? `${t('Official Base')} · 1x`
-                : `${effectiveTierGroup} · ${activeTierRatio}x`}
-            </span>
-          </div>
-          <StaticDataTable
-            className='rounded-none border-0'
-            tableClassName='text-xs'
-            headerRowClassName='hover:bg-transparent'
-            data={usageExampleRows}
-            getRowKey={(row) => `${effectiveTierGroup}-${row.label}`}
-            columns={[
-              {
-                id: 'spec',
-                header: t('Spec'),
-                className: 'text-muted-foreground h-8 py-1.5 font-medium',
-                cellClassName: 'text-muted-foreground py-2',
-                cell: (row) => row.label,
-              },
-              {
-                id: 'price',
-                header: t('Example price'),
-                className:
-                  'text-muted-foreground h-8 py-1.5 text-right font-medium',
-                cellClassName: 'py-2 text-right font-mono font-medium',
-                cell: (row) =>
-                  `≈ ${formatTaskUsageUnitPrice(row.total, {
-                    tokenUnit: props.tokenUnit,
-                    showRechargePrice,
-                    priceRate: props.priceRate,
-                    usdExchangeRate: props.usdExchangeRate,
-                    groupRatioMultiplier: activeTierRatio,
-                  })}`,
-              },
-            ]}
+      {!showUnifiedTierTable && usageExampleRows.length > 0 && (
+        <UsageExamplesList
+          rows={usageExampleRows}
+          groupLabel={activeGroupLabel}
+          tokenUnit={props.tokenUnit}
+          showRechargePrice={showRechargePrice}
+          priceRate={props.priceRate}
+          usdExchangeRate={props.usdExchangeRate}
+          groupRatioMultiplier={activeTierRatio}
+          priceMode={activePriceMode}
+          officialCurrency={officialCurrency}
+        />
+      )}
+
+      {hideRedundantSingleGroupPricing && (
+        <div className='px-1'>
+          <GroupPerfStrip
+            borderless
+            mode={isNonToken ? 'media' : 'token'}
+            perf={singleGroupPerf}
+            monitoringData={props.monitoringData}
           />
-          <p className='text-muted-foreground/60 px-3 pb-2 text-[10px]'>
-            {t('Approximate prices for common specs.')}
-          </p>
         </div>
       )}
 
-      {availableGroups.length > 0 && (
-        <div className='space-y-2'>
-          <div className='flex items-center justify-between gap-2'>
-            <SectionTitle>{t('Pricing by Group')}</SectionTitle>
-            {!hasGroupOverrides && isTokenBased && !showUnifiedTierTable && (
-              <span className='text-muted-foreground/70 text-[10px]'>
-                {t('Prices shown per {{unit}} tokens', {
-                  unit: tokenUnitLabel,
-                })}
+      {availableGroups.length > 0 && !hideRedundantSingleGroupPricing && (
+        <div className='space-y-3'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+              {!showUnifiedTierTable && (
+                <ExchangeRateBadge priceRate={props.priceRate} />
+              )}
+            </div>
+            {groupSectionUnitHint && (
+              <span className='text-muted-foreground/70 text-xs'>
+                {groupSectionUnitHint}
               </span>
             )}
           </div>
 
-          <div className='space-y-2.5'>
+          <div className='border-border/60 divide-border/60 divide-y border-t'>
             {availableGroups.map((group) => {
               const ratio = props.groupRatio[group] || 1
               const perf = props.perfByGroup.get(group)
               const groupModel = groupModelsByGroup.get(group) ?? props.model
+              const groupIsNonToken = isNonTokenPricedModel(groupModel)
               const groupSummary = dynamicSummariesByGroup.get(group)
               const groupTiers =
                 hasGroupOverrides && isDynamicPricingModel(groupModel)
@@ -1899,42 +2534,182 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                       : undefined
                   }
                   className={cn(
-                    'mr-card-inset border border-transparent px-3.5 py-3 transition-[background-color,border-color,box-shadow]',
-                    showUnifiedTierTable && 'cursor-pointer',
+                    'py-4 transition-colors',
+                    showUnifiedTierTable && 'cursor-pointer px-2.5',
                     showUnifiedTierTable &&
                       !isSelectedForTiers &&
-                      'focus-within:shadow-(--card-hover-shadow) hover:shadow-(--card-hover-shadow)',
+                      'hover:bg-muted/35',
                     isSelectedForTiers &&
-                      'border-primary/60 bg-primary/[0.02] shadow-none'
+                      'border-l-primary bg-primary/[0.04] border-l-2'
                   )}
                 >
                   <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5'>
                     <div className='flex min-w-0 items-center gap-2'>
-                      <GroupBadge group={group} size='sm' />
+                      <GroupBadge
+                        group={group}
+                        size='sm'
+                        type='text'
+                        className={
+                          group.startsWith('「') ? '-ml-[0.35em]' : undefined
+                        }
+                      />
                       {hasGroupOverrides && (
                         <ModelBillingModeBadge
                           model={groupModel}
                           appearance='caption'
                         />
                       )}
-                      <span className='bg-muted/70 text-muted-foreground shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-medium'>
+                      <span className='bg-muted/70 text-muted-foreground shrink-0 rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
                         {ratio}x
                       </span>
                       {isSelectedForTiers && (
-                        <span className='bg-primary/10 text-primary shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium'>
+                        <span className='bg-primary/10 text-primary shrink-0 rounded px-1.5 py-0.5 text-xs font-medium'>
                           {t('Selected')}
                         </span>
                       )}
                     </div>
 
-                    <div className='flex flex-wrap items-baseline gap-x-3 gap-y-0.5'>
-                      {groupPrices.primary}
-                    </div>
+                    {groupIsNonToken ? (
+                      <MediaGroupInlinePerf
+                        perf={perf}
+                        monitoringData={props.monitoringData}
+                      />
+                    ) : (
+                      <TokenGroupInlinePerf
+                        perf={perf}
+                        monitoringData={props.monitoringData}
+                      />
+                    )}
                   </div>
 
-                  {groupPrices.secondary && (
-                    <div className='mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11px]'>
-                      {groupPrices.secondary}
+                  {isInlineMultiTierToken && !groupIsNonToken ? (
+                    <div className='mt-3 space-y-2'>
+                      {inlineTokenTiers.map((tier) => {
+                        const tierKey = `${group}-${tier.label}-${tier.conditionText ?? JSON.stringify(tier.conditions)}`
+                        const entries = getDynamicPriceEntries(tier, {
+                          modelName: props.model.model_name,
+                          cachePricingMode: inlineCachePricingMode,
+                          tokenUnit: props.tokenUnit,
+                          showRechargePrice,
+                          priceMode: 'yours',
+                          officialCurrency,
+                          priceRate: props.priceRate,
+                          usdExchangeRate: props.usdExchangeRate,
+                          groupRatioMultiplier: ratio,
+                          digitsLarge: 2,
+                        })
+                        const primary = entries.filter(
+                          (entry) =>
+                            entry.field === 'inputPrice' ||
+                            entry.field === 'outputPrice'
+                        )
+                        const secondary = entries.filter(
+                          (entry) =>
+                            entry.field !== 'inputPrice' &&
+                            entry.field !== 'outputPrice'
+                        )
+                        return (
+                          <div
+                            key={tierKey}
+                            className='flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5'
+                          >
+                            <div className='flex flex-wrap items-baseline gap-x-3.5 gap-y-1'>
+                              <span className='bg-muted/70 text-muted-foreground inline-flex min-w-[4.25rem] shrink-0 justify-center rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
+                                {formatTierDisplayLabel(
+                                  tier,
+                                  inlineTokenTiers,
+                                  t,
+                                  { compact: true }
+                                )}
+                              </span>
+                              {primary.map((entry) => {
+                                const unitLabelKey =
+                                  getDynamicPriceUnitLabelKey(entry)
+                                const unitLabel = taskUsageUnitLabel(
+                                  entry,
+                                  i18n.language,
+                                  unitLabelKey
+                                    ? t(unitLabelKey)
+                                    : tokenUnitLabel
+                                )
+                                return (
+                                  <span
+                                    key={entry.key}
+                                    className='inline-flex items-baseline gap-1 text-xs'
+                                  >
+                                    <span className='text-muted-foreground'>
+                                      <DynamicPriceEntryLabel entry={entry} />
+                                    </span>
+                                    <span className='text-foreground font-mono text-sm font-semibold tabular-nums sm:text-[15px]'>
+                                      {entry.formattedRange ?? entry.formatted}
+                                    </span>
+                                    <span className='text-muted-foreground/60 text-xs'>
+                                      / {unitLabel}
+                                    </span>
+                                  </span>
+                                )
+                              })}
+                            </div>
+                            {secondary.length > 0 && (
+                              <div className='flex flex-wrap items-baseline justify-end gap-x-3 gap-y-1 text-xs'>
+                                {secondary.map((entry) => {
+                                  const unitLabelKey =
+                                    getDynamicPriceUnitLabelKey(entry)
+                                  const unitLabel = taskUsageUnitLabel(
+                                    entry,
+                                    i18n.language,
+                                    unitLabelKey
+                                      ? t(unitLabelKey)
+                                      : tokenUnitLabel
+                                  )
+                                  const fullLabel =
+                                    entry.labelKind === 'schema'
+                                      ? taskPriceLabel(
+                                          entry.description,
+                                          entry.shortLabel,
+                                          i18n.language
+                                        )
+                                      : t(entry.shortLabel)
+                                  return (
+                                    <span
+                                      key={entry.key}
+                                      className='inline-flex items-baseline gap-1 text-xs'
+                                      title={`${fullLabel} / ${unitLabel}`}
+                                    >
+                                      <span className='text-muted-foreground/85'>
+                                        <DynamicPriceEntryLabel
+                                          entry={entry}
+                                          compact
+                                        />
+                                      </span>
+                                      <span className='text-foreground/85 font-mono font-medium tabular-nums'>
+                                        {entry.formattedRange ??
+                                          entry.formatted}
+                                      </span>
+                                    </span>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <div className='mt-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5'>
+                      <div className='flex flex-wrap items-baseline gap-x-3.5 gap-y-1'>
+                        {groupPrices.primary}
+                        {groupIsNonToken && groupPrices.secondary}
+                      </div>
+                      {groupIsNonToken ? (
+                        <MediaGroupInlineLatest perf={perf} />
+                      ) : (
+                        groupPrices.secondary && (
+                          <div className='flex flex-wrap items-baseline justify-end gap-x-3 gap-y-1 text-xs'>
+                            {groupPrices.secondary}
+                          </div>
+                        )
+                      )}
                     </div>
                   )}
 
@@ -1951,6 +2726,8 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                         taskPriceOptions={{
                           tokenUnit: props.tokenUnit,
                           showRechargePrice,
+                          priceMode: 'yours',
+                          officialCurrency,
                           priceRate: props.priceRate,
                           usdExchangeRate: props.usdExchangeRate,
                           groupRatioMultiplier: ratio,
@@ -1959,11 +2736,6 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                       />
                     </div>
                   )}
-
-                  <GroupPerfStrip
-                    perf={perf}
-                    monitoringData={props.monitoringData}
-                  />
                 </div>
               )
             })}
@@ -1993,7 +2765,7 @@ function ModelCapabilitiesFooter(props: { model: PricingModel }) {
   }
 
   return (
-    <section className='border-border/60 space-y-3 border-t pt-4'>
+    <section className='border-border/60 space-y-4 border-t pt-5'>
       {capabilities.length > 0 && (
         <div className='space-y-1.5'>
           <SectionTitle>{t('Capabilities')}</SectionTitle>
@@ -2020,7 +2792,7 @@ function ModelCapabilitiesFooter(props: { model: PricingModel }) {
             {endpoints.map((endpoint) => (
               <span
                 key={endpoint}
-                className='bg-muted/70 text-muted-foreground rounded-md px-2 py-0.5 font-mono text-[11px]'
+                className='bg-muted/70 text-muted-foreground rounded-md px-2 py-0.5 font-mono text-xs'
               >
                 {endpoint}
               </span>
@@ -2036,7 +2808,7 @@ function ModelCapabilitiesFooter(props: { model: PricingModel }) {
             {tags.map((tag) => (
               <span
                 key={tag}
-                className='bg-muted/60 text-muted-foreground rounded-md px-2 py-0.5 text-[11px]'
+                className='bg-muted/60 text-muted-foreground rounded-md px-2 py-0.5 text-xs'
               >
                 {tag}
               </span>
@@ -2087,14 +2859,14 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
     (monitoringData?.groups?.length ?? 0) > 0
 
   return (
-    <div className='@container/details space-y-4'>
+    <div className='@container/details space-y-5'>
       <ModelHeader
         model={props.model}
         monitoringData={monitoringData}
         onOpenDocs={props.onOpenDocs}
       />
 
-      <Tabs defaultValue='overview' className='gap-4'>
+      <Tabs defaultValue='overview' className='gap-5'>
         <TabsList className='bg-muted/60 grid w-full grid-cols-2 gap-1 rounded-lg p-1 group-data-horizontal/tabs:h-auto'>
           {TAB_VALUES.map((value) => {
             const Icon = TAB_META[value].icon
@@ -2111,19 +2883,20 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
           })}
         </TabsList>
 
-        <TabsContent value='overview' className='space-y-5 outline-none'>
+        <TabsContent value='overview' className='space-y-6 outline-none'>
           <OverviewSummaryGrid
             monitoringData={monitoringData}
             isPending={metricsQuery.isPending}
             isError={metricsQuery.isError}
+            isNonToken={isNonTokenPricedModel(props.model)}
           />
 
-          <section className='space-y-3.5'>
+          <section className='space-y-5'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <SectionTitle>{t('Pricing & Routes')}</SectionTitle>
               {hasTrendCharts && (
                 <div
-                  className='bg-muted/70 inline-flex items-center gap-0.5 rounded-lg p-0.5'
+                  className='border-border bg-muted/80 inline-flex items-center gap-1 rounded-lg border p-1'
                   role='group'
                   aria-label={t('Pricing & Performance')}
                 >
@@ -2132,13 +2905,13 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                     onClick={() => setOverviewView('routes')}
                     aria-pressed={overviewView === 'routes'}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                      'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
                       overviewView === 'routes'
-                        ? 'bg-background text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground'
+                        ? 'bg-primary text-primary-foreground shadow-xs'
+                        : 'text-foreground/75 hover:bg-background/80 hover:text-foreground'
                     )}
                   >
-                    <Layers className='size-3' />
+                    <Layers className='size-3.5' />
                     {t('Group routes')}
                   </button>
                   <button
@@ -2146,13 +2919,13 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
                     onClick={() => setOverviewView('trends')}
                     aria-pressed={overviewView === 'trends'}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                      'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
                       overviewView === 'trends'
-                        ? 'bg-background text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground'
+                        ? 'bg-primary text-primary-foreground shadow-xs'
+                        : 'text-foreground/75 hover:bg-background/80 hover:text-foreground'
                     )}
                   >
-                    <Activity className='size-3' />
+                    <Activity className='size-3.5' />
                     {t('24h trends')}
                   </button>
                 </div>

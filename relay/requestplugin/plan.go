@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -302,6 +303,7 @@ type Call struct {
 	Model         string
 	UpstreamModel string
 	TaskType      string
+	RequestID     string
 	DryRun        bool
 	Group         string
 	Channel       *jsplugin.TransformChannel
@@ -530,6 +532,77 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		hookCtx = jsplugin.WithFetcher(ctx, service.RequestPluginFetcher(plugin, instance.Config))
 	}
 	attachments := newCallMedia(&p.media, view, media, call.form)
+	if instance.Plugin == "request-filter" && call.Stage == StageIngress {
+		filterOut := service.EvaluatePipelineRequestFilterLexicon(service.PipelineRequestFilterInput{
+			Format:   call.Format,
+			Path:     call.Path,
+			Model:    call.Model,
+			TaskType: call.TaskType,
+			Body:     view,
+			DryRun:   call.DryRun,
+		}, instance.Config)
+		if filterOut.Blocked {
+			next := change{
+				body:     body,
+				findings: []jsplugin.TransformFinding{{Rule: filterOut.RuleID, Category: filterOut.Category, Count: 1}},
+				reject: &jsplugin.TransformResult{
+					Action:  "reject",
+					Code:    filterOut.Code,
+					RuleID:  filterOut.RuleID,
+					Status:  filterOut.StatusCode,
+					Message: filterOut.Message,
+				},
+			}
+			next.record.Findings = []relaycommon.RequestPluginCount{{Category: filterOut.Category, Count: 1}}
+			return next, "", nil
+		}
+	}
+	if instance.Plugin == "llm-security-guard" && call.Stage == StageIngress {
+		var docTexts []string
+		for _, att := range attachments.Attachments() {
+			if len(docTexts) >= 3 {
+				break
+			}
+			if att.Kind != "document" || att.Ref == "" {
+				continue
+			}
+			if read, ok := attachments.MediaText(ctx, att.Ref, 4000); ok && strings.TrimSpace(read.Text) != "" {
+				docTexts = append(docTexts, read.Text)
+			}
+		}
+		guardOut, guardErr := service.EvaluatePipelineLLMGuard(ctx, service.PipelineLLMGuardInput{
+			Format:        call.Format,
+			Path:          call.Path,
+			Model:         call.Model,
+			TaskType:      call.TaskType,
+			Body:          view,
+			DocumentTexts: docTexts,
+			RequestID:     call.RequestID,
+			UserID:        call.User.ID,
+			Username:      call.User.Username,
+			DryRun:        call.DryRun,
+		}, instance.Config)
+		if guardErr != nil {
+			return change{}, jsplugin.TransformErrorFailed, guardErr
+		}
+		next := change{body: body}
+		next.record.Attachments, next.record.MoreAttachments = attachments.record()
+		if guardOut.FailOpen {
+			next.findings = []jsplugin.TransformFinding{{Rule: "fail_open", Category: "guard_error", Count: 1}}
+			next.record.Findings = []relaycommon.RequestPluginCount{{Category: "guard_error", Count: 1}}
+		} else if guardOut.Blocked {
+			next.findings = []jsplugin.TransformFinding{{Rule: guardOut.RuleID, Category: guardOut.Category, Count: 1}}
+			next.record.Findings = []relaycommon.RequestPluginCount{{Category: guardOut.Category, Count: 1}}
+			next.reject = &jsplugin.TransformResult{
+				Action:  "reject",
+				Code:    guardOut.Code,
+				RuleID:  guardOut.RuleID,
+				Status:  guardOut.StatusCode,
+				Message: guardOut.Message,
+			}
+		}
+		return next, "", nil
+	}
 	result, err := plugin.CallTransform(hookCtx, jsplugin.TransformContext{
 		Stage:         call.Stage,
 		Format:        call.Format,

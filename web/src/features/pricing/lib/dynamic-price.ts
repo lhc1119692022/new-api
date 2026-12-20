@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 
-import { TOKEN_UNIT_DIVISORS } from '../constants'
+import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
   BillingUsageSchema,
   BillingUsageUnit,
@@ -174,6 +174,27 @@ export function hasTaskUsageSchema(model: PricingModel): boolean {
 
 export function isTaskUsagePricingModel(model: PricingModel): boolean {
   return model.billing_mode === 'tiered_expr' && hasTaskUsageSchema(model)
+}
+
+export function isNonTokenPricedModel(model: PricingModel): boolean {
+  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
+    return true
+  }
+  if (hasTaskUsageSchema(model)) {
+    return true
+  }
+  if (isDynamicPricingModel(model)) {
+    const tiers = getDynamicPricingTiers(model)
+    if (
+      tiers.length > 0 &&
+      tiers.every(
+        (tier) => isTaskPricingTier(tier) || tier.billingUnit === 'request'
+      )
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 export function isUnconfiguredTaskUsageModel(model: PricingModel): boolean {

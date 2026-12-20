@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
@@ -30,32 +31,31 @@ import {
   clearSecurityGuardCache,
   getSecurityGuardState,
   SECURITY_GUARD_STATE_KEY,
-  syncSecurityGuardLexicon,
-  testSecurityGuardAI,
   updateSecurityGuardConfig,
 } from '../api'
 import type {
-  SecurityAIReviewConfig,
   SecurityCategoryConfig,
   SecurityCategoryView,
   SecurityGuardConfig,
   SecurityGuardState,
-  SecurityGuardTestResult,
-  SecurityTaskPolicy,
 } from '../types'
-import { SecurityAIReviewSection } from './security-ai-review-section'
 import { SecurityCategoryDialog } from './security-category-dialog'
+import { SecurityPipelineMonitorSection } from './security-pipeline-monitor-section'
 import { SecurityPrefilterSection } from './security-prefilter-section'
-import { SecurityTaskPolicySection } from './security-task-policy-section'
 
-export function SecurityGuardConsole() {
+type SecurityGuardConsoleProps = {
+  instances: RequestPluginInstance[]
+  pipelineBusy: boolean
+  onToggleInstance: (instance: RequestPluginInstance, enabled: boolean) => void
+  onEditInstance: (instance: RequestPluginInstance) => void
+  onConfigureInPipeline: () => void
+}
+
+export function SecurityGuardConsole(props: SecurityGuardConsoleProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [editingCategory, setEditingCategory] =
     useState<SecurityCategoryView | null>(null)
-  const [testResult, setTestResult] = useState<SecurityGuardTestResult | null>(
-    null
-  )
 
   const stateQuery = useQuery({
     queryKey: SECURITY_GUARD_STATE_KEY,
@@ -68,14 +68,8 @@ export function SecurityGuardConsole() {
   }
 
   const saveMutation = useMutation({
-    mutationFn: (vars: {
-      config: SecurityGuardConfig
-      autoSyncLexicon?: boolean
-      successKey: string
-    }) =>
-      updateSecurityGuardConfig(vars.config, {
-        autoSyncLexicon: vars.autoSyncLexicon,
-      }),
+    mutationFn: (vars: { config: SecurityGuardConfig; successKey: string }) =>
+      updateSecurityGuardConfig(vars.config, { autoSyncLexicon: true }),
     onSuccess: (next, vars) => {
       applyState(next)
       setEditingCategory(null)
@@ -86,17 +80,6 @@ export function SecurityGuardConsole() {
     },
     onError: (error) => {
       handleServerError(error, t('Failed to save security guard settings'))
-    },
-  })
-
-  const syncMutation = useMutation({
-    mutationFn: syncSecurityGuardLexicon,
-    onSuccess: (next) => {
-      applyState(next)
-      toast.success(t('Lexicon synced to AI reviewer'))
-    },
-    onError: (error) => {
-      handleServerError(error, t('Failed to sync lexicon'))
     },
   })
 
@@ -113,18 +96,6 @@ export function SecurityGuardConsole() {
     },
   })
 
-  const testMutation = useMutation({
-    mutationFn: testSecurityGuardAI,
-    onSuccess: (result) => {
-      setTestResult(result)
-      toast.success(t('AI reviewer connection succeeded'))
-    },
-    onError: (error) => {
-      setTestResult(null)
-      handleServerError(error, t('AI reviewer connection failed'))
-    },
-  })
-
   if (stateQuery.isPending) return <LoadingState />
   if (stateQuery.isError) {
     return (
@@ -137,13 +108,6 @@ export function SecurityGuardConsole() {
 
   const state = stateQuery.data
   const config = state.config
-
-  const handleToggleMaster = (enabled: boolean) => {
-    saveMutation.mutate({
-      config: { ...config, prefilter: { ...config.prefilter, enabled } },
-      successKey: enabled ? 'Prefilter enabled' : 'Prefilter disabled',
-    })
-  }
 
   const handleToggleCategory = (categoryId: string, enabled: boolean) => {
     saveMutation.mutate({
@@ -175,65 +139,30 @@ export function SecurityGuardConsole() {
     })
   }
 
-  const handleSaveTaskPolicies = (taskPolicies: SecurityTaskPolicy[]) => {
-    saveMutation.mutate({
-      config: { ...config, task_policies: taskPolicies },
-      successKey: 'Task type policies saved',
-    })
-  }
-
-  const handleToggleAI = (enabled: boolean) => {
-    saveMutation.mutate({
-      config: { ...config, ai_review: { ...config.ai_review, enabled } },
-      successKey: enabled ? 'AI review enabled' : 'AI review disabled',
-    })
-  }
-
-  const handleSaveAI = (aiReview: SecurityAIReviewConfig) => {
-    saveMutation.mutate({
-      config: { ...config, ai_review: aiReview },
-      successKey: 'AI review configuration saved',
-    })
-  }
-
-  const handleTestAI = (candidate: SecurityAIReviewConfig) => {
-    testMutation.mutate({ ...config, ai_review: candidate })
-  }
-
   return (
     <div className='space-y-4'>
       <SecurityPrefilterSection
-        enabled={config.prefilter.enabled}
+        instances={props.instances}
+        pipelineBusy={props.pipelineBusy}
         busy={saveMutation.isPending}
         lexicon={state.lexicon}
         stats={state.stats}
         categories={state.categories}
-        onToggleMaster={handleToggleMaster}
+        onToggleInstance={props.onToggleInstance}
+        onEditInstance={props.onEditInstance}
+        onOpenPipeline={props.onConfigureInPipeline}
         onToggleCategory={handleToggleCategory}
         onManageCategory={setEditingCategory}
       />
 
-      <SecurityTaskPolicySection
-        policies={config.task_policies}
-        saving={saveMutation.isPending}
-        onSave={handleSaveTaskPolicies}
-      />
-
-      <SecurityAIReviewSection
-        aiConfig={config.ai_review}
+      <SecurityPipelineMonitorSection
+        instances={props.instances}
         lexicon={state.lexicon}
-        lexiconSync={config.lexicon_sync}
         stats={state.stats}
-        saving={saveMutation.isPending}
-        syncing={syncMutation.isPending}
         clearingCache={clearCacheMutation.isPending}
-        testing={testMutation.isPending}
-        testResult={testResult}
-        onToggleEnabled={handleToggleAI}
-        onSaveAI={handleSaveAI}
-        onSyncLexicon={() => syncMutation.mutate()}
         onClearCache={() => clearCacheMutation.mutate()}
-        onTestAI={handleTestAI}
+        onEditInstance={props.onEditInstance}
+        onConfigureInPipeline={props.onConfigureInPipeline}
       />
 
       <SecurityCategoryDialog

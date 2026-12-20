@@ -24,7 +24,6 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -191,8 +190,14 @@ function CategoryDialogBody(props: {
             value={action}
             disabled={props.saving}
             items={[
-              { value: 'block', label: t('Direct block (zero cost)') },
-              { value: 'ai_trigger', label: t('Trigger AI review only') },
+              {
+                value: 'ai_trigger',
+                label: t('LLM guard contextual review (anti-FP)'),
+              },
+              {
+                value: 'block',
+                label: t('Request filter direct block (HTTP 451)'),
+              },
             ]}
             onValueChange={(value) => {
               if (value === 'block' || value === 'ai_trigger') setAction(value)
@@ -202,17 +207,17 @@ function CategoryDialogBody(props: {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='block'>
-                {t('Direct block (zero cost)')}
-              </SelectItem>
               <SelectItem value='ai_trigger'>
-                {t('Trigger AI review only')}
+                {t('LLM guard contextual review (anti-FP)')}
+              </SelectItem>
+              <SelectItem value='block'>
+                {t('Request filter direct block (HTTP 451)')}
               </SelectItem>
             </SelectContent>
           </Select>
           <FieldDescription>
             {t(
-              'Direct block stops matching requests immediately; AI trigger sends them to Layer 2 for contextual review.'
+              'Direct block runs inside Request filter; AI trigger routes matches to LLM security guard for contextual judgment.'
             )}
           </FieldDescription>
         </Field>
@@ -341,24 +346,19 @@ function CategoryDialogBody(props: {
         </TabsContent>
       </Tabs>
 
-      <div className='flex items-center justify-between gap-2 border-t pt-3'>
-        <Badge variant='outline' className='font-mono text-[11px]'>
-          {props.category.code}
-        </Badge>
-        <div className='flex gap-2'>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={props.saving}
-            onClick={props.onCancel}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button type='button' disabled={props.saving} onClick={handleSave}>
-            {props.saving && <Spinner aria-hidden='true' />}
-            {t('Save category')}
-          </Button>
-        </div>
+      <div className='flex items-center justify-end gap-2 border-t pt-3'>
+        <Button
+          type='button'
+          variant='outline'
+          disabled={props.saving}
+          onClick={props.onCancel}
+        >
+          {t('Cancel')}
+        </Button>
+        <Button type='button' disabled={props.saving} onClick={handleSave}>
+          {props.saving && <Spinner aria-hidden='true' />}
+          {t('Save category')}
+        </Button>
       </div>
     </div>
   )

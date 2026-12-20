@@ -139,7 +139,12 @@ export function getModelQuotaType(
           hasTokenPricing = true
         }
       })
-      return hasTokenPricing ? QUOTA_TYPES.TOKEN : QUOTA_TYPES.REQUEST
+      if (!hasTokenPricing) {
+        return compiled.variables.has('video_seconds')
+          ? QUOTA_TYPES.TASK
+          : QUOTA_TYPES.REQUEST
+      }
+      return QUOTA_TYPES.TOKEN
     }
   }
 

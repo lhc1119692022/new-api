@@ -553,6 +553,45 @@ describe('llm-security-guard plugin', () => {
     expect(geminiResult.action).toBe('continue')
     expect(seenRequests[2].headers?.['x-goog-api-key']).toBe('gm-test-key')
   })
+
+  it('auto-appends canonical path when url is a root domain or /v1 base', () => {
+    const fetchSpy = installPluginUtils({
+      keywords: { triggerKeywords: defaultTriggers },
+      fetch: () => ({
+        status: 200,
+        body: {
+          content: [
+            {
+              type: 'text',
+              text: '{"action":"allow","category":"other","confidence":5,"reason":"ok"}',
+            },
+          ],
+        },
+      }),
+    })
+    securityGuard.ingress(
+      {
+        format: 'openai',
+        path: '/v1/chat/completions',
+        config: makeConfig({
+          url: 'https://api.kunrouai.com',
+          protocol: 'anthropic',
+          mode: 'always',
+          model: 'deepseek-v4.1-flash',
+        }),
+      },
+      {
+        body: {
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+      }
+    )
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect((fetchSpy.mock.calls[0][0] as { url: string }).url).toBe(
+      'https://api.kunrouai.com/v1/messages'
+    )
+  })
 })
 
 describe('content-moderation plugin hardening', () => {

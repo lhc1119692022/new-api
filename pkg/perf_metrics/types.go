@@ -10,6 +10,7 @@ type Store interface {
 type Sample struct {
 	Model        string
 	Group        string
+	Timestamp    int64
 	LatencyMs    int64
 	TtftMs       int64
 	HasTtft      bool
@@ -32,6 +33,8 @@ type QueryParams struct {
 // Summary is the request-weighted aggregate over every bucket in the window.
 type Summary struct {
 	AvgLatencyMs    int64    `json:"avg_latency_ms"`
+	LastLatencyMs   int64    `json:"last_latency_ms,omitempty"`
+	LastSampleAt    int64    `json:"last_sample_at,omitempty"`
 	SuccessRate     float64  `json:"success_rate"`
 	AvgTps          float64  `json:"avg_tps"`
 	TpsInsufficient bool     `json:"tps_insufficient,omitempty"`
@@ -51,6 +54,8 @@ type GroupResult struct {
 	Group           string        `json:"group"`
 	AvgTtftMs       int64         `json:"avg_ttft_ms"`
 	AvgLatencyMs    int64         `json:"avg_latency_ms"`
+	LastLatencyMs   int64         `json:"last_latency_ms,omitempty"`
+	LastSampleAt    int64         `json:"last_sample_at,omitempty"`
 	SuccessRate     float64       `json:"success_rate"`
 	AvgTps          float64       `json:"avg_tps"`
 	TpsInsufficient bool          `json:"tps_insufficient,omitempty"`
@@ -99,6 +104,72 @@ type bucketKey struct {
 	model    string
 	group    string
 	bucketTs int64
+}
+
+type latestSampleKey struct {
+	model string
+	group string
+}
+
+type latestSample struct {
+	timestamp int64
+	latencyMs int64
+}
+
+type atomicLatestSample struct {
+	value atomic.Pointer[latestSample]
+}
+
+func (a *atomicLatestSample) update(ts int64, latencyMs int64) {
+	if ts <= 0 {
+		return
+	}
+	for {
+		prev := a.value.Load()
+		var next latestSample
+		if prev == nil {
+			next = latestSample{timestamp: ts, latencyMs: latencyMs}
+		} else if ts < prev.timestamp {
+			return
+		} else if ts == prev.timestamp {
+			if latencyMs <= 0 || latencyMs == prev.latencyMs {
+				return
+			}
+			next = latestSample{timestamp: ts, latencyMs: latencyMs}
+		} else {
+			nextLatency := latencyMs
+			if nextLatency <= 0 && prev.latencyMs > 0 {
+				nextLatency = prev.latencyMs
+			}
+			next = latestSample{timestamp: ts, latencyMs: nextLatency}
+		}
+		if a.value.CompareAndSwap(prev, &next) {
+			return
+		}
+	}
+}
+
+func (a *atomicLatestSample) load() latestSample {
+	if ptr := a.value.Load(); ptr != nil {
+		return *ptr
+	}
+	return latestSample{}
+}
+
+func pickNewerSample(current latestSample, candidate latestSample) latestSample {
+	if candidate.timestamp <= 0 {
+		return current
+	}
+	if candidate.timestamp > current.timestamp {
+		if candidate.latencyMs <= 0 && current.latencyMs > 0 {
+			candidate.latencyMs = current.latencyMs
+		}
+		return candidate
+	}
+	if candidate.timestamp == current.timestamp && candidate.latencyMs > 0 && current.latencyMs <= 0 {
+		return candidate
+	}
+	return current
 }
 
 type counters struct {

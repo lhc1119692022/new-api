@@ -69,7 +69,8 @@ type SecurityGuardRecord struct {
 	Username           string   `json:"username"`
 	Model              string   `json:"model"`
 	TaskType           string   `json:"task_type"`
-	Action             string   `json:"action"` // "block" | "allow" | "error"
+	Layer              string   `json:"layer,omitempty"` // "ai_review"
+	Action             string   `json:"action"`          // "block" | "allow" | "error"
 	Category           string   `json:"category"`
 	RiskScore          int      `json:"risk_score"`
 	Reason             string   `json:"reason"`
@@ -174,8 +175,7 @@ var guardRuntime = &securityGuardRuntime{
 }
 
 func IsSecurityGuardActive() bool {
-	cfg := security_guard_setting.GetConfig()
-	return cfg.Prefilter.Enabled || cfg.AIReview.Enabled
+	return security_guard_setting.GetConfig().Prefilter.Enabled
 }
 
 // ResolveRequestTaskType classifies a gateway request into text, image, video,
@@ -370,6 +370,17 @@ func ExtractSecurityText(format string, body []byte, skipSystemAndTools bool, sc
 				} else if !skipSystemAndTools {
 					addPrefilter(extractJSONContentText(item.Get("content")))
 				}
+				if !skipSystemAndTools {
+					if toolCalls := item.Get("tool_calls"); toolCalls.IsArray() {
+						toolCalls.ForEach(func(_, tc gjson.Result) bool {
+							if fn := tc.Get("function"); fn.Exists() {
+								addPrefilter(fn.Get("name").Str)
+								addPrefilter(fn.Get("arguments").Raw)
+							}
+							return true
+						})
+					}
+				}
 				return true
 			})
 		} else if prompt := root.Get("prompt"); prompt.Exists() {
@@ -429,6 +440,8 @@ func ExtractSecurityText(format string, body []byte, skipSystemAndTools bool, sc
 		}
 	case "openai_image":
 		collectStringOrArray(root.Get("prompt"), addUser)
+		collectStringOrArray(root.Get("negative_prompt"), addUser)
+		collectStringOrArray(root.Get("negativePrompt"), addUser)
 	case "embedding":
 		collectStringOrArray(root.Get("input"), addUser)
 	case "rerank":
@@ -444,7 +457,7 @@ func ExtractSecurityText(format string, body []byte, skipSystemAndTools bool, sc
 			})
 		}
 	default:
-		for _, path := range []string{"prompt", "lyrics", "gpt_description_prompt", "input.prompt"} {
+		for _, path := range []string{"prompt", "negative_prompt", "negativePrompt", "lyrics", "gpt_description_prompt", "input.prompt", "input.negative_prompt", "parameters.negative_prompt"} {
 			collectStringOrArray(root.Get(path), addUser)
 		}
 		if messages := root.Get("messages"); messages.IsArray() {
@@ -658,24 +671,38 @@ type prefilterMatchResult struct {
 	triggers            []string
 }
 
-func runPrefilterMatch(compiled *compiledSecurityMatchers, taskType, text string) prefilterMatchResult {
+func runPrefilterMatch(compiled *compiledSecurityMatchers, taskType, blockText, triggerText string) prefilterMatchResult {
 	var res prefilterMatchResult
-	if compiled == nil || text == "" {
+	if compiled == nil || (blockText == "" && triggerText == "") {
 		return res
 	}
-	lowered := []rune(strings.ToLower(text))
+	var blockRunes []rune
+	var triggerRunes []rune
+	if blockText != "" {
+		blockRunes = []rune(strings.ToLower(blockText))
+	}
+	if triggerText == blockText {
+		triggerRunes = blockRunes
+	} else if triggerText != "" {
+		triggerRunes = []rune(strings.ToLower(triggerText))
+	}
 	for _, cat := range compiled.categories {
 		if len(cat.taskTypes) > 0 && !slices.Contains(cat.taskTypes, taskType) {
 			continue
 		}
+		target := blockRunes
 		limit := 1
 		if cat.action == security_guard_setting.CategoryActionAITrigger {
+			target = triggerRunes
 			limit = securityGuardMaxTriggers - len(res.triggers)
 			if limit <= 0 {
 				continue
 			}
 		}
-		found := matchCategoryWords(cat, lowered, limit)
+		if len(target) == 0 {
+			continue
+		}
+		found := matchCategoryWords(cat, target, limit)
 		if len(found) == 0 {
 			continue
 		}
@@ -697,21 +724,21 @@ func runPrefilterMatch(compiled *compiledSecurityMatchers, taskType, text string
 	return res
 }
 
-func securityGuardCacheKey(taskType, lexiconVersion string, ai security_guard_setting.AIReviewConfig, excerpt string) string {
+func securityGuardCacheKey(taskType, lexiconVersion, protocol, endpoint, modelName, reasoningEffort, extraPolicy, excerpt string) string {
 	h := sha256.New()
 	h.Write([]byte(taskType))
 	h.Write([]byte{0})
 	h.Write([]byte(lexiconVersion))
 	h.Write([]byte{0})
-	h.Write([]byte(ai.Protocol))
+	h.Write([]byte(protocol))
 	h.Write([]byte{0})
-	h.Write([]byte(ai.Endpoint))
+	h.Write([]byte(endpoint))
 	h.Write([]byte{0})
-	h.Write([]byte(ai.Model))
+	h.Write([]byte(modelName))
 	h.Write([]byte{0})
-	h.Write([]byte(ai.ReasoningEffort))
+	h.Write([]byte(reasoningEffort))
 	h.Write([]byte{0})
-	h.Write([]byte(ai.ExtraPolicy))
+	h.Write([]byte(extraPolicy))
 	h.Write([]byte{0})
 	h.Write([]byte(excerpt))
 	return hex.EncodeToString(h.Sum(nil))
@@ -773,6 +800,12 @@ func ClearSecurityGuardCache() int {
 	guardRuntime.cache.items = make(map[string]*list.Element)
 	guardRuntime.cache.order.Init()
 	return cleared
+}
+
+func InvalidateSecurityGuardMatchers() {
+	guardRuntime.matcherMu.Lock()
+	guardRuntime.compiled = nil
+	guardRuntime.matcherMu.Unlock()
 }
 
 func SecurityGuardCacheSize() int {

@@ -490,11 +490,11 @@ export const meta = {
   },
   usageExamples: [
     {
-      label: "Seedance 2.6 720p 5s",
+      label: "Seedance 2.6 720p 5秒",
       facts: { seconds: 5, calls: 0, resolution: "720p", has_reference_video: "none", input_video_seconds: 0, extra_reference_images: 0, duration_tier: "short" },
     },
     {
-      label: "MiniMax-H3 2k 5s · ref video",
+      label: "MiniMax-H3 2k 5秒 · 含参考视频",
       facts: { seconds: 5, calls: 0, resolution: "2k", has_reference_video: "video", input_video_seconds: 5, extra_reference_images: 1, duration_tier: "short" },
     },
     {
@@ -507,35 +507,35 @@ export const meta = {
       models: ["seedance-2-6"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080_4K, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD },
       examples: [
-        { label: "720p 5s · no ref", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
-        { label: "1080p 5s · with ref", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
+        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
+        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
       ],
     },
     {
       models: ["seedance-2-6-flash"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD },
       examples: [
-        { label: "720p 5s · no ref", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
-        { label: "1080p 5s · with ref", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
+        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
+        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
       ],
     },
     {
       models: ["seedance-2-5", "seedance-2-0"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720_1080_4K, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD },
       examples: [
-        { label: "720p 5s · no ref", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
-        { label: "1080p 5s · with ref", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
+        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
+        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
       ],
     },
     {
       models: ["seedance-2-5-face-视参免费-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720_1080_4K, description: RESOLUTION_DESCRIPTION } },
-      examples: [{ label: "720p 5s", facts: { seconds: 5, resolution: "720p" } }],
+      examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
     {
       models: ["seedance-2-5-flash-视参免费", "seedance-2-0-fast-视参免费", "seedance-2-0-mini-视参免费"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720, description: RESOLUTION_DESCRIPTION } },
-      examples: [{ label: "720p 5s", facts: { seconds: 5, resolution: "720p" } }],
+      examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
     {
       models: ["seedance-2-5-face-按条-视参免费-受限"],
@@ -553,17 +553,17 @@ export const meta = {
     {
       models: ["wan-3.0-prime-视参免费", "grok-imagine-video-1.5-受限", "grok-imagine-video-1.5-lite-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720_1080, description: RESOLUTION_DESCRIPTION } },
-      examples: [{ label: "720p 5s", facts: { seconds: 5, resolution: "720p" } }],
+      examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
     {
       models: ["kling-4.5-draft-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_ONLY, description: RESOLUTION_DESCRIPTION } },
-      examples: [{ label: "480p 5s", facts: { seconds: 5, resolution: "480p" } }],
+      examples: [{ label: "480p 5秒", facts: { seconds: 5, resolution: "480p" } }],
     },
     {
       models: ["kling-4.5-受限", "magi-2-视参免费-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_1080_ONLY, description: RESOLUTION_DESCRIPTION } },
-      examples: [{ label: "1080p 5s", facts: { seconds: 5, resolution: "1080p" } }],
+      examples: [{ label: "1080p 5秒", facts: { seconds: 5, resolution: "1080p" } }],
     },
     {
       models: ["magi-2-按条-受限"],
@@ -573,7 +573,7 @@ export const meta = {
     {
       models: ["muse-video-2-视参免费-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_ONLY, description: RESOLUTION_DESCRIPTION } },
-      examples: [{ label: "720p 5s", facts: { seconds: 5, resolution: "720p" } }],
+      examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
     {
       models: ["MiniMax-H3"],
@@ -584,8 +584,8 @@ export const meta = {
         extra_reference_images: EXTRA_REF_IMAGES_FIELD,
       },
       examples: [
-        { label: "768p 5s", facts: { seconds: 5, resolution: "768p", input_video_seconds: 0, extra_reference_images: 0 } },
-        { label: "2k 5s · ref video + 6 imgs", facts: { seconds: 5, resolution: "2k", input_video_seconds: 5, extra_reference_images: 1 } },
+        { label: "768p 5秒", facts: { seconds: 5, resolution: "768p", input_video_seconds: 0, extra_reference_images: 0 } },
+        { label: "2k 5秒 · 含参考视频 + 6张参考图", facts: { seconds: 5, resolution: "2k", input_video_seconds: 5, extra_reference_images: 1 } },
       ],
     },
     {
@@ -595,14 +595,14 @@ export const meta = {
         resolution: { enum: RES_MINIMAX_LITE, description: RESOLUTION_DESCRIPTION },
         extra_reference_images: EXTRA_REF_IMAGES_FIELD,
       },
-      examples: [{ label: "768p 5s", facts: { seconds: 5, resolution: "768p", extra_reference_images: 0 } }],
+      examples: [{ label: "768p 5秒", facts: { seconds: 5, resolution: "768p", extra_reference_images: 0 } }],
     },
     {
       models: ["MiniMax-H3-按条-视参免费"],
       schema: { calls: CALLS_FIELD, duration_tier: DURATION_TIER_FIELD },
       examples: [
-        { label: "up to 15s", facts: { calls: 1, duration_tier: "short" } },
-        { label: "20s to 30s", facts: { calls: 1, duration_tier: "long" } },
+        { label: "15秒以内", facts: { calls: 1, duration_tier: "short" } },
+        { label: "20–30秒", facts: { calls: 1, duration_tier: "long" } },
       ],
     },
     {
@@ -615,7 +615,7 @@ export const meta = {
       },
       examples: [
         { label: "720p", facts: { calls: 1, resolution: "720p", input_video_seconds: 0, extra_reference_images: 0 } },
-        { label: "4k · ref video", facts: { calls: 1, resolution: "4k", input_video_seconds: 5, extra_reference_images: 0 } },
+        { label: "4k · 含参考视频", facts: { calls: 1, resolution: "4k", input_video_seconds: 5, extra_reference_images: 0 } },
       ],
     },
     {
@@ -625,8 +625,8 @@ export const meta = {
         resolution: { enum: RES_RELAYVSR, description: RESOLUTION_DESCRIPTION },
       },
       examples: [
-        { label: "1080p 5s", facts: { seconds: 5, resolution: "1080p" } },
-        { label: "4k 10s", facts: { seconds: 10, resolution: "4k" } },
+        { label: "1080p 5秒", facts: { seconds: 5, resolution: "1080p" } },
+        { label: "4k 10秒", facts: { seconds: 10, resolution: "4k" } },
       ],
     },
     {
@@ -634,7 +634,7 @@ export const meta = {
       schema: {
         calls: CALLS_FIELD,
       },
-      examples: [{ label: "1 video", facts: { calls: 1 } }],
+      examples: [{ label: "单次视频", facts: { calls: 1 } }],
     },
   ],
   protocols: [{ name: "openai_responses", supports: ["stream", "sync", "background"] }, "openai_video"],

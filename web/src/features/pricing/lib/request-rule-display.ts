@@ -1,6 +1,7 @@
 import type { TOptions } from 'i18next'
 
 import {
+  BILLING_PRICING_VARS,
   MATCH_CONTAINS,
   MATCH_EQ,
   MATCH_EXISTS,
@@ -13,6 +14,7 @@ import {
   SOURCE_TIME,
   getParamHeaderValues,
   type ParamHeaderCondition,
+  type ParsedTier,
   type RequestCondition,
   type RequestRuleGroup,
   type TimeCondition,
@@ -60,6 +62,283 @@ function formatPathList(paths: string[]): string {
   return joined
 }
 
+type SemanticParamMeta = {
+  kind: string
+  labelKey: string
+  otherDefaultKey: string
+  normalizeValue?: (raw: string) => string
+}
+
+function normalizeResolutionValue(raw: string): string {
+  const trimmed = raw.trim()
+  const match = /^(\d+)([pk])$/i.exec(trimmed)
+  if (!match) return trimmed
+  const [, digits, unit] = match
+  return `${digits}${unit.toLowerCase() === 'k' ? 'K' : 'p'}`
+}
+
+const SEMANTIC_PARAM_ENTRIES: Record<string, SemanticParamMeta> = {
+  resolution: {
+    kind: 'resolution',
+    labelKey: 'Resolution',
+    otherDefaultKey: 'Other resolutions (default)',
+    normalizeValue: normalizeResolutionValue,
+  },
+  imagesize: {
+    kind: 'resolution',
+    labelKey: 'Resolution',
+    otherDefaultKey: 'Other resolutions (default)',
+    normalizeValue: normalizeResolutionValue,
+  },
+  image_size: {
+    kind: 'resolution',
+    labelKey: 'Resolution',
+    otherDefaultKey: 'Other resolutions (default)',
+    normalizeValue: normalizeResolutionValue,
+  },
+  size: {
+    kind: 'resolution',
+    labelKey: 'Resolution',
+    otherDefaultKey: 'Other resolutions (default)',
+    normalizeValue: normalizeResolutionValue,
+  },
+  quality: {
+    kind: 'quality',
+    labelKey: 'Quality',
+    otherDefaultKey: 'Other qualities (default)',
+  },
+  aspect_ratio: {
+    kind: 'aspect_ratio',
+    labelKey: 'Aspect Ratio',
+    otherDefaultKey: 'Other aspect ratios (default)',
+  },
+  aspectratio: {
+    kind: 'aspect_ratio',
+    labelKey: 'Aspect Ratio',
+    otherDefaultKey: 'Other aspect ratios (default)',
+  },
+  ratio: {
+    kind: 'aspect_ratio',
+    labelKey: 'Aspect Ratio',
+    otherDefaultKey: 'Other aspect ratios (default)',
+  },
+  mode: {
+    kind: 'mode',
+    labelKey: 'Mode',
+    otherDefaultKey: 'Other modes (default)',
+  },
+  fps: {
+    kind: 'fps',
+    labelKey: 'Frame rate',
+    otherDefaultKey: 'Other frame rates (default)',
+  },
+  frame_rate: {
+    kind: 'fps',
+    labelKey: 'Frame rate',
+    otherDefaultKey: 'Other frame rates (default)',
+  },
+  framerate: {
+    kind: 'fps',
+    labelKey: 'Frame rate',
+    otherDefaultKey: 'Other frame rates (default)',
+  },
+  duration: {
+    kind: 'duration',
+    labelKey: 'Video Duration',
+    otherDefaultKey: 'Other durations (default)',
+  },
+  seconds: {
+    kind: 'duration',
+    labelKey: 'Video Duration',
+    otherDefaultKey: 'Other durations (default)',
+  },
+  service_tier: {
+    kind: 'service_tier',
+    labelKey: 'Service tier',
+    otherDefaultKey: 'Other tiers (default)',
+  },
+  servicetier: {
+    kind: 'service_tier',
+    labelKey: 'Service tier',
+    otherDefaultKey: 'Other tiers (default)',
+  },
+  enable_thinking: {
+    kind: 'thinking',
+    labelKey: 'Thinking mode',
+    otherDefaultKey: 'Other options (default)',
+  },
+  thinking: {
+    kind: 'thinking',
+    labelKey: 'Thinking mode',
+    otherDefaultKey: 'Other options (default)',
+  },
+  prompt_enhance: {
+    kind: 'prompt_enhance',
+    labelKey: 'Prompt enhancement',
+    otherDefaultKey: 'Other options (default)',
+  },
+}
+
+function resolveSemanticParam(paths: string[]): SemanticParamMeta | null {
+  if (paths.length === 0) return null
+  let shared: SemanticParamMeta | null = null
+  for (const path of paths) {
+    const leaf = path.trim().split('.').at(-1)?.toLowerCase() ?? ''
+    const meta = SEMANTIC_PARAM_ENTRIES[leaf]
+    if (!meta) return null
+    if (!shared) {
+      shared = meta
+    } else if (shared.kind !== meta.kind) {
+      return null
+    }
+  }
+  return shared
+}
+
+function deduplicateDisplayValues(
+  values: string[],
+  semantic: SemanticParamMeta | null
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const value of values) {
+    const normalized = semantic?.normalizeValue
+      ? semantic.normalizeValue(value)
+      : value.trim()
+    if (!normalized) continue
+    const key = normalized.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(normalized)
+  }
+  return out
+}
+
+function scaleUnitPrice(base: number, mult: number): number {
+  const raw = base * mult
+  return raw >= 0.01 ? Number(raw.toFixed(4)) : Number(raw.toPrecision(6))
+}
+
+function getTierPrimaryPrice(tier: ParsedTier): number {
+  if (tier.billingUnit === 'request' && typeof tier.fixedPrice === 'number') {
+    return tier.fixedPrice
+  }
+  if (typeof tier.inputPrice === 'number') {
+    return tier.inputPrice
+  }
+  for (const variable of BILLING_PRICING_VARS) {
+    if (!variable.field) continue
+    const val = tier[variable.field]
+    if (typeof val === 'number' && Number.isFinite(val)) return val
+  }
+  return 0
+}
+
+function scaleParsedTier(baseTier: ParsedTier, multiplier: number): ParsedTier {
+  const scaled: ParsedTier = { ...baseTier }
+  if (
+    baseTier.billingUnit === 'request' &&
+    typeof baseTier.fixedPrice === 'number'
+  ) {
+    scaled.fixedPrice = scaleUnitPrice(baseTier.fixedPrice, multiplier)
+  }
+  for (const variable of BILLING_PRICING_VARS) {
+    if (!variable.field) continue
+    const val = baseTier[variable.field]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      scaled[variable.field] = scaleUnitPrice(val, multiplier)
+    }
+  }
+  return scaled
+}
+
+export function expandParamMultiplierTiers(
+  tiers: ParsedTier[],
+  ruleGroups: RequestRuleGroup[],
+  t: Translate
+): { tier: ParsedTier; conditionLabel: string; isDefault: boolean }[] | null {
+  if (
+    tiers.length !== 1 ||
+    ruleGroups.length === 0 ||
+    tiers[0].conditionText ||
+    tiers[0].conditions.length > 0
+  ) {
+    return null
+  }
+  const baseTier = tiers[0]
+  let sharedSemantic: SemanticParamMeta | null = null
+  const claimedValues = new Set<string>()
+  const ruleRows: {
+    tier: ParsedTier
+    conditionLabel: string
+    isDefault: boolean
+  }[] = []
+
+  for (const group of ruleGroups) {
+    const multiplier = Number(group.multiplier)
+    if (!Number.isFinite(multiplier) || multiplier <= 0) return null
+    const conditions = group.conditions || []
+    if (conditions.length === 0) return null
+    if (group.matchMode !== 'any' && conditions.length > 1) return null
+
+    let groupValueKeys: Set<string> | null = null
+    let displayValues: string[] = []
+
+    for (const cond of conditions) {
+      if (cond.source !== 'param' || cond.mode !== MATCH_EQ) return null
+      const meta = resolveSemanticParam([cond.path])
+      if (!meta) return null
+      if (!sharedSemantic) {
+        sharedSemantic = meta
+      } else if (sharedSemantic.kind !== meta.kind) {
+        return null
+      }
+      const deduped = deduplicateDisplayValues(getParamHeaderValues(cond), meta)
+      if (deduped.length === 0) return null
+      const keys = new Set(deduped.map((v) => v.toLowerCase()))
+      if (!groupValueKeys) {
+        groupValueKeys = keys
+        displayValues = deduped
+      } else if (
+        groupValueKeys.size !== keys.size ||
+        [...groupValueKeys].some((key) => !keys.has(key))
+      ) {
+        return null
+      }
+    }
+
+    if (!sharedSemantic || !groupValueKeys || displayValues.length === 0) {
+      return null
+    }
+    for (const key of groupValueKeys) {
+      if (claimedValues.has(key)) return null
+      claimedValues.add(key)
+    }
+
+    ruleRows.push({
+      tier: scaleParsedTier(baseTier, multiplier),
+      conditionLabel: `${t(sharedSemantic.labelKey)} ${displayValues.join(' / ')}`,
+      isDefault: false,
+    })
+  }
+
+  if (!sharedSemantic) return null
+
+  const allRows = [
+    ...ruleRows,
+    {
+      tier: { ...baseTier },
+      conditionLabel: t(sharedSemantic.otherDefaultKey),
+      isDefault: true,
+    },
+  ]
+
+  return allRows
+    .map((row, index) => ({ row, index, price: getTierPrimaryPrice(row.tier) }))
+    .sort((a, b) => a.price - b.price || a.index - b.index)
+    .map(({ row }) => row)
+}
+
 function formatParamHeaderCluster(
   source: 'param' | 'header',
   paths: string[],
@@ -70,6 +349,34 @@ function formatParamHeaderCluster(
 ): string {
   const pathLabel = formatPathList(paths)
   if (!pathLabel) return ''
+  const semantic = source === 'param' ? resolveSemanticParam(paths) : null
+  if (semantic) {
+    const label = t(semantic.labelKey)
+    if (mode === MATCH_EXISTS) return `${label} ${t('Exists')}`
+    if (mode === MATCH_CONTAINS) {
+      if (!rawValue.trim()) return ''
+      return `${label} ${t('Contains')} "${rawValue}"`
+    }
+    if (mode === MATCH_EQ || mode === MATCH_NE) {
+      const deduped = deduplicateDisplayValues(
+        values.length > 0 ? values : [rawValue],
+        semantic
+      )
+      const displayValues = deduped.join(' / ')
+      if (!displayValues.trim()) return ''
+      return mode === MATCH_EQ
+        ? `${label}: ${displayValues}`
+        : `${label} ≠ ${displayValues}`
+    }
+    const opMap: Record<string, string> = {
+      [MATCH_GT]: '>',
+      [MATCH_GTE]: '≥',
+      [MATCH_LT]: '<',
+      [MATCH_LTE]: '≤',
+    }
+    if (!rawValue.trim()) return ''
+    return `${label} ${opMap[mode] || '='} ${rawValue}`
+  }
   const src = source === 'header' ? t('Header') : t('Body param')
   if (mode === MATCH_EXISTS) return `${src} ${pathLabel} ${t('Exists')}`
   if (mode === MATCH_CONTAINS) {

@@ -164,8 +164,8 @@ export const meta = {
     input_video_seconds: INPUT_VIDEO_SECONDS_FIELD,
   },
   usageExamples: [
-    { label: "Seedance 2.6 720p 5s", facts: { seconds: 5, calls: 0, resolution: "720p", input_video_seconds: 0 } },
-    { label: "wan-3.0 1080p 5s · ref video", facts: { seconds: 5, calls: 0, resolution: "1080p", input_video_seconds: 5 } },
+    { label: "Seedance 2.6 720p 5秒", facts: { seconds: 5, calls: 0, resolution: "720p", input_video_seconds: 0 } },
+    { label: "wan-3.0 1080p 5秒 · 含参考视频", facts: { seconds: 5, calls: 0, resolution: "1080p", input_video_seconds: 5 } },
     { label: "Seedance 2.6 按条 720p", facts: { seconds: 0, calls: 1, resolution: "720p", input_video_seconds: 0 } },
   ],
   usageProfiles: [
@@ -177,8 +177,8 @@ export const meta = {
         input_video_seconds: INPUT_VIDEO_SECONDS_FIELD,
       },
       examples: [
-        { label: "720p 5s", facts: { seconds: 5, resolution: "720p", input_video_seconds: 0 } },
-        { label: "720p 5s · ref video", facts: { seconds: 5, resolution: "720p", input_video_seconds: 5 } },
+        { label: "720p 5秒", facts: { seconds: 5, resolution: "720p", input_video_seconds: 0 } },
+        { label: "720p 5秒 · 含参考视频", facts: { seconds: 5, resolution: "720p", input_video_seconds: 5 } },
       ],
     },
     {
@@ -189,8 +189,8 @@ export const meta = {
         input_video_seconds: INPUT_VIDEO_SECONDS_FIELD,
       },
       examples: [
-        { label: "720p 5s", facts: { seconds: 5, resolution: "720p", input_video_seconds: 0 } },
-        { label: "1080p 5s · ref video", facts: { seconds: 5, resolution: "1080p", input_video_seconds: 5 } },
+        { label: "720p 5秒", facts: { seconds: 5, resolution: "720p", input_video_seconds: 0 } },
+        { label: "1080p 5秒 · 含参考视频", facts: { seconds: 5, resolution: "1080p", input_video_seconds: 5 } },
       ],
     },
     {
@@ -199,7 +199,7 @@ export const meta = {
         seconds: SECONDS_FIELD,
         resolution: { enum: RES_720_ONLY, description: RESOLUTION_DESCRIPTION },
       },
-      examples: [{ label: "720p 5s", facts: { seconds: 5, resolution: "720p" } }],
+      examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
     {
       models: ["seedance-2-6-按条-受限", "seedance-2-6-flash-按条-受限", "seedance-2-5-按条-受限"],
@@ -229,7 +229,7 @@ export const meta = {
           description: { en: "Video dubbing unit price", zh: "视频配音单价" },
         },
       },
-      examples: [{ label: "10s video dubbing", facts: { seconds: 10 } }],
+      examples: [{ label: "10秒 · 视频配音", facts: { seconds: 10 } }],
     },
   ],
   routes: [

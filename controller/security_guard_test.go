@@ -25,13 +25,10 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = make(map[string]string)
 	common.OptionMapRWMutex.Unlock()
-	prevCryptoSecret := common.CryptoSecret
-	common.CryptoSecret = "security-guard-controller-test-secret"
 	t.Cleanup(func() {
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = prevOptionMap
 		common.OptionMapRWMutex.Unlock()
-		common.CryptoSecret = prevCryptoSecret
 		service.ResetSecurityGuardStatsForTest()
 		requestplugin.ResetInstanceRuntimeStatsForTest()
 	})
@@ -39,7 +36,7 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 	t.Cleanup(restoreCfg)
 	gin.SetMode(gin.TestMode)
 
-	// 1. GET state returns redacted defaults and 5 categories.
+	// 1. GET state returns defaults and 5 categories enabled by default.
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/request_plugin/security", nil)
@@ -53,15 +50,16 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &stateResp))
 	require.True(t, stateResp.Success)
 	assert.Len(t, stateResp.Data.Categories, 5)
-	assert.False(t, stateResp.Data.Config.Prefilter.Enabled)
-	assert.False(t, stateResp.Data.Config.AIReview.Enabled)
+	assert.Equal(t, security_guard_setting.CurrentSchemaVersion, stateResp.Data.Config.SchemaVersion)
+	assert.Equal(t, stateResp.Data.Lexicon.TotalWords, stateResp.Data.Lexicon.ActiveWords)
+	assert.Greater(t, stateResp.Data.Lexicon.BlockActiveWords, 0)
+	assert.Greater(t, stateResp.Data.Lexicon.TriggerActiveWords, 0)
+	assert.Equal(t, stateResp.Data.Lexicon.TotalWords, stateResp.Data.Lexicon.BlockTotalWords+stateResp.Data.Lexicon.TriggerTotalWords)
 
-	// 2. PUT config stores encrypted API key and masks it in response.
+	// 2. PUT config stores option and auto-syncs lexicon digest.
 	cfg := stateResp.Data.Config
 	cfg.Prefilter.Enabled = true
-	cfg.AIReview.APIKey = "sk-controller-secret-9876"
-	cfg.AIReview.Endpoint = "https://api.deepseek.com/v1/responses"
-	cfg.AIReview.Model = "deepseek-flash"
+	cfg.Prefilter.Categories[0].CustomWords = []string{"custom-term-1"}
 	bodyBytes, err := json.Marshal(cfg)
 	require.NoError(t, err)
 
@@ -77,57 +75,15 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 		Data    securityGuardStateResponse `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &savedResp))
-	assert.True(t, savedResp.Data.Config.AIReview.HasAPIKey)
-	assert.Empty(t, savedResp.Data.Config.AIReview.APIKey)
-	assert.Contains(t, savedResp.Data.Config.AIReview.APIKeyMasked, "****")
-	assert.NotContains(t, rec.Body.String(), "sk-controller-secret-9876")
+	assert.True(t, savedResp.Data.Config.Prefilter.Enabled)
+	assert.False(t, savedResp.Data.Lexicon.NeedsSync)
+	assert.Equal(t, 1, savedResp.Data.Lexicon.CustomWords)
 
 	var storedOption model.Option
 	require.NoError(t, db.Where("key = ?", security_guard_setting.ConfigOption).First(&storedOption).Error)
-	assert.Contains(t, storedOption.Value, "enc:v1:")
-	assert.NotContains(t, storedOption.Value, "sk-controller-secret-9876")
+	assert.Contains(t, storedOption.Value, "custom-term-1")
 
-	// 3. Updating with blank API key retains existing key.
-	retain := savedResp.Data.Config
-	retain.AIReview.APIKey = ""
-	retain.Prefilter.Categories[0].CustomWords = []string{"custom-term-1"}
-	retainBytes, err := json.Marshal(retain)
-	require.NoError(t, err)
-
-	rec = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPut, "/api/request_plugin/security", strings.NewReader(string(retainBytes)))
-	c.Request.Header.Set("Content-Type", "application/json")
-	UpdateSecurityGuardConfig(c)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "sk-controller-secret-9876", security_guard_setting.GetConfig().AIReview.APIKey)
-
-	// 4. Clearing API key via clear_api_key works.
-	clearReq := retain
-	clearReq.AIReview.ClearAPIKey = true
-	clearBytes, err := json.Marshal(clearReq)
-	require.NoError(t, err)
-	rec = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPut, "/api/request_plugin/security", strings.NewReader(string(clearBytes)))
-	c.Request.Header.Set("Content-Type", "application/json")
-	UpdateSecurityGuardConfig(c)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Empty(t, security_guard_setting.GetConfig().AIReview.APIKey)
-
-	// 5. Invalid endpoint is rejected.
-	bad := retain
-	bad.AIReview.Endpoint = "http://evil.example.com/v1/responses"
-	badBytes, err := json.Marshal(bad)
-	require.NoError(t, err)
-	rec = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPut, "/api/request_plugin/security", strings.NewReader(string(badBytes)))
-	c.Request.Header.Set("Content-Type", "application/json")
-	UpdateSecurityGuardConfig(c)
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-
-	// 6. Category words endpoint returns built-in + custom words.
+	// 3. Category words endpoint returns built-in + custom words.
 	rec = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(rec)
 	c.Params = gin.Params{{Key: "id", Value: security_guard_setting.CategoryPolitical}}
@@ -136,7 +92,7 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "custom-term-1")
 
-	// 7. Sync lexicon, clear cache, records, and clear records endpoints.
+	// 4. Sync lexicon, clear cache, records, and clear records endpoints.
 	rec = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/api/request_plugin/security/sync_lexicon", nil)
@@ -162,28 +118,25 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 	ClearSecurityGuardRecords(c)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// 8. Test AI connection against mock server.
-	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// 5. fetch_models uses direct api_key passed from Plugin Pipeline editor.
+	mockMod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"action\":\"allow\",\"category\":\"other\",\"risk_score\":0,\"reason\":\"ok\"}"}]}],"usage":{"input_tokens":42,"input_tokens_details":{"cached_tokens":20}}}`))
+		assert.Equal(t, "/v1/models", r.URL.Path)
+		assert.Equal(t, "Bearer sk-inline-mod", r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-4o-mini"},{"id":"omni-moderation-latest"}]}`))
 	}))
-	t.Cleanup(mockAI.Close)
+	t.Cleanup(mockMod.Close)
 
-	testCfg := security_guard_setting.GetConfig()
-	testCfg.AIReview.Endpoint = mockAI.URL + "/v1/responses"
-	testCfg.AIReview.Model = "deepseek-flash"
-	testCfg.AIReview.APIKey = "sk-test-conn"
-	testBytes, err := json.Marshal(testCfg)
-	require.NoError(t, err)
+	fetchBody := `{"target":"moderation","endpoint":"` + mockMod.URL + `/v1/moderations","api_key":"sk-inline-mod"}`
 	rec = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/api/request_plugin/security/test_ai", strings.NewReader(string(testBytes)))
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/request_plugin/security/fetch_models", strings.NewReader(fetchBody))
 	c.Request.Header.Set("Content-Type", "application/json")
-	TestSecurityGuardAI(c)
+	FetchSecurityGuardModels(c)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), `"protocol":"openai_responses"`)
+	assert.Contains(t, rec.Body.String(), `"models":["omni-moderation-latest","gpt-4o-mini"]`)
 
-	// 9. GetOptions hides security_guard_setting.config and UpdateOption rejects edits.
+	// 6. GetOptions hides security_guard_setting.config and UpdateOption rejects edits.
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap[security_guard_setting.ConfigOption] = storedOption.Value
 	common.OptionMapRWMutex.Unlock()
@@ -207,7 +160,7 @@ func TestSecurityGuardAdminEndpointsAndOptionProtection(t *testing.T) {
 	UpdateOption(c)
 	assert.Contains(t, rec.Body.String(), `"success":false`)
 
-	// 10. Request plugin stats endpoint returns JSON map.
+	// 7. Request plugin stats endpoint returns JSON map.
 	rec = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/request_plugin/stats", nil)

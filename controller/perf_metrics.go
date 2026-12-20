@@ -116,6 +116,8 @@ type groupChannelStatusItem struct {
 	SuccessCount      int64                          `json:"success_count"`
 	SuccessRate       float64                        `json:"success_rate"`
 	AvgLatencyMs      int64                          `json:"avg_latency_ms"`
+	LastLatencyMs     int64                          `json:"last_latency_ms,omitempty"`
+	LastSampleAt      int64                          `json:"last_sample_at,omitempty"`
 	AvgTtftMs         int64                          `json:"avg_ttft_ms"`
 	AvgTps            float64                        `json:"avg_tps"`
 	TpsInsufficient   bool                           `json:"tps_insufficient,omitempty"`
@@ -463,6 +465,8 @@ func GetPerfMetricsGroups(c *gin.Context) {
 			SuccessCount:      snap.SuccessCount,
 			SuccessRate:       snap.SuccessRate,
 			AvgLatencyMs:      snap.AvgLatencyMs,
+			LastLatencyMs:     snap.LastLatencyMs,
+			LastSampleAt:      snap.LastSampleAt,
 			AvgTtftMs:         snap.AvgTtftMs,
 			AvgTps:            snap.AvgTps,
 			TpsInsufficient:   !mediaOnly && snap.TpsInsufficient,

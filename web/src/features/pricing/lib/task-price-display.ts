@@ -115,6 +115,33 @@ export function taskTierConditions(
   return [usage, time].filter(Boolean).join(' · ')
 }
 
+export function formatTaskUsageExampleLabel(
+  label: string,
+  language: string
+): string {
+  if (!language.toLowerCase().startsWith('zh')) {
+    return label
+  }
+  return label
+    .replaceAll(/\bwith reference video\b/gi, '有参考视频')
+    .replaceAll(/\bno reference video\b/gi, '无参考视频')
+    .replaceAll(/\bwith ref\b/gi, '有参考视频')
+    .replaceAll(/\bno ref\b/gi, '无参考视频')
+    .replaceAll(/\baudio only\b/gi, '纯音频')
+    .replaceAll(/\bref video\b/gi, '含参考视频')
+    .replaceAll(/\bvideo dubbing\b/gi, '视频配音')
+    .replaceAll(/\bup to (\d+)K chars\b/gi, '$1千字以内')
+    .replaceAll(/\b(\d+)K chars\b/gi, '$1千字')
+    .replaceAll(/\bup to (\d+)s\b/gi, '$1秒以内')
+    .replaceAll(/\b(\d+)s to (\d+)s\b/gi, '$1–$2秒')
+    .replaceAll(/\b(\d+)s in \+ (\d+)s new\b/gi, '输入$1秒 + 生成$2秒')
+    .replaceAll(/\b(\d+) imgs\b/gi, '$1张参考图')
+    .replaceAll(/\b1 video\b/gi, '单次视频')
+    .replaceAll(/\bstandard\b/gi, '标准模式')
+    .replaceAll(/\bcinema\b/gi, '电影模式')
+    .replaceAll(/\b(\d+)s\b/g, '$1秒')
+}
+
 export function pricingDisplayFallbackKey(
   expression: string,
   schema: BillingUsageSchema | null | undefined

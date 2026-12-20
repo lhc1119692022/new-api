@@ -313,6 +313,8 @@ export interface GroupChannelStatusModel {
   success_count: number
   success_rate: number
   avg_latency_ms: number
+  last_latency_ms?: number
+  last_sample_at?: number
   avg_ttft_ms: number
   avg_tps: number
   tps_insufficient?: boolean
@@ -353,6 +355,8 @@ export interface GroupChannelStatusItem {
   success_count: number
   success_rate: number
   avg_latency_ms: number
+  last_latency_ms?: number
+  last_sample_at?: number
   avg_ttft_ms: number
   avg_tps: number
   tps_insufficient?: boolean

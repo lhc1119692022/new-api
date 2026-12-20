@@ -296,3 +296,15 @@ test('administrators see Site Overview and root administrators also see System S
     rootMenu.getByRole('menuitem', { name: 'System Settings' })
   ).toHaveAttribute('href', '/system-settings/site')
 })
+
+test('hovering the desktop avatar opens the account menu and leaving closes it after delay', async () => {
+  const { trigger, user } = await renderHeader(1_000_000)
+  await user.hover(trigger)
+  expect(
+    await screen.findByRole('menu', { name: 'Account menu' })
+  ).toBeVisible()
+  await user.unhover(trigger)
+  await waitFor(() => {
+    expect(screen.queryByRole('menu', { name: 'Account menu' })).toBeNull()
+  })
+})

@@ -28,6 +28,7 @@ import { useNotifications } from '@/hooks/use-notifications'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
@@ -116,12 +117,15 @@ export function AppHeader({
   const notifications = useNotifications()
   const navigate = useNavigate()
   const { auth } = useAuthStore()
+  const currency = useSystemConfigStore((state) => state.config.currency)
   const isAuthenticated = Boolean(auth.user)
 
-  const formattedBalance = useMemo(() => {
-    if (!auth.user || typeof auth.user.quota !== 'number') return '$0.00'
-    return formatQuotaWithCurrency(auth.user.quota)
-  }, [auth.user])
+  const formattedBalance = useMemo(
+    () => formatQuotaWithCurrency(auth.user?.quota ?? 0),
+    // Currency is read indirectly by formatQuotaWithCurrency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [auth.user, currency]
+  )
 
   return (
     <Header>

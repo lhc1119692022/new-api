@@ -58,7 +58,11 @@ import {
   shouldAllowCriticalSuccessRate,
 } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import {
+  formatNumber,
+  formatTimestampRelative,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import {
@@ -97,6 +101,28 @@ function formatSeconds(ms: number): string {
 function formatPercent(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value)) return '—'
   return `${value.toFixed(1)}%`
+}
+
+function resolveLatestMediaSample(item: GroupChannelStatusItem): {
+  latestLatencyMs: number
+  latestSampleAt: number
+} {
+  let latestNonEmptyPoint: GroupChannelStatusPoint | undefined
+  for (let idx = item.series.length - 1; idx >= 0; idx -= 1) {
+    if (item.series[idx].request_count > 0) {
+      latestNonEmptyPoint = item.series[idx]
+      break
+    }
+  }
+  const latestLatencyMs =
+    item.last_latency_ms && item.last_latency_ms > 0
+      ? item.last_latency_ms
+      : (latestNonEmptyPoint?.avg_latency_ms ?? 0)
+  const latestSampleAt =
+    item.last_sample_at && item.last_sample_at > 0
+      ? item.last_sample_at
+      : (latestNonEmptyPoint?.ts ?? 0)
+  return { latestLatencyMs, latestSampleAt }
 }
 
 function modelKindLabelKey(kind?: string): string {
@@ -446,6 +472,11 @@ function GroupMonitorCard({
     () => item.series.map((point) => point.avg_ttft_ms).filter((v) => v > 0),
     [item.series]
   )
+  const latencySeries = useMemo(
+    () => item.series.map((point) => point.avg_latency_ms).filter((v) => v > 0),
+    [item.series]
+  )
+  const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
   const useCacheRate =
     !item.media_only &&
     (resolveGroupCapabilities(item).includes('text') ||
@@ -457,6 +488,10 @@ function GroupMonitorCard({
   let ttftSparkColor = '#a1a1aa'
   if (hasTtft) {
     ttftSparkColor = meta.tone === 'healthy' ? '#0ea5e9' : meta.color
+  }
+  let avgDurationSparkColor = '#a1a1aa'
+  if (item.avg_latency_ms > 0) {
+    avgDurationSparkColor = meta.tone === 'healthy' ? '#0ea5e9' : meta.color
   }
   let probeContent: ReactNode = <span className='gm-submetric-val'>—</span>
   if (item.media_only) {
@@ -546,76 +581,163 @@ function GroupMonitorCard({
         rightLabel={t('Refresh in {{seconds}}s', { seconds: countdown })}
       />
 
-      <div className='gm-curves-grid'>
-        <div className='gm-curve-item'>
-          <span className='gm-curve-label'>{t('Throughput')}</span>
-          <div className='gm-curve-main'>
-            <Sparkline
-              values={tpsSeries.length ? tpsSeries : [0, 0]}
-              color={hasTps ? '#0ea5e9' : '#a1a1aa'}
-            />
-            <span className='gm-curve-val tabular-nums'>
-              {hasTps ? `${item.avg_tps.toFixed(1)} tok/s` : '—'}
-            </span>
+      {item.media_only ? (
+        <>
+          <div className='gm-curves-grid'>
+            <div className='gm-curve-item'>
+              <span
+                className='gm-curve-label'
+                title={t('Total duration of the most recent request')}
+              >
+                {t('Latest duration')}
+              </span>
+              <div className='gm-curve-main'>
+                <Sparkline
+                  values={latencySeries.length ? latencySeries : [0, 0]}
+                  color={latestLatencyMs > 0 ? '#0ea5e9' : '#a1a1aa'}
+                />
+                <span className='gm-curve-val tabular-nums'>
+                  {formatSeconds(latestLatencyMs)}
+                </span>
+              </div>
+            </div>
+            <div className='gm-curve-item'>
+              <span className='gm-curve-label'>{t('Success rate')}</span>
+              <div className='gm-curve-main'>
+                <Sparkline
+                  values={rateSeries.length ? rateSeries : [100, 100]}
+                  color={meta.color}
+                />
+                <span className='gm-curve-val tabular-nums'>
+                  {item.request_count > 0
+                    ? `${item.success_rate.toFixed(2)}%`
+                    : '—'}
+                </span>
+              </div>
+            </div>
+            <div className='gm-curve-item'>
+              <span className='gm-curve-label'>{t('Avg duration')}</span>
+              <div className='gm-curve-main'>
+                <Sparkline
+                  values={latencySeries.length ? latencySeries : [0, 0]}
+                  color={avgDurationSparkColor}
+                />
+                <span className='gm-curve-val tabular-nums'>
+                  {formatSeconds(item.avg_latency_ms)}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
-        <div className='gm-curve-item'>
-          <span className='gm-curve-label'>{t('Success rate')}</span>
-          <div className='gm-curve-main'>
-            <Sparkline
-              values={rateSeries.length ? rateSeries : [100, 100]}
-              color={meta.color}
-            />
-            <span className='gm-curve-val tabular-nums'>
-              {item.request_count > 0
-                ? `${item.success_rate.toFixed(2)}%`
-                : '—'}
-            </span>
-          </div>
-        </div>
-        <div className='gm-curve-item'>
-          <span className='gm-curve-label'>{t('First token')}</span>
-          <div className='gm-curve-main'>
-            <Sparkline
-              values={hasTtft && ttftSeries.length ? ttftSeries : [0, 0]}
-              color={ttftSparkColor}
-            />
-            <span className='gm-curve-val tabular-nums'>
-              {formatSeconds(ttftValue)}
-            </span>
-          </div>
-        </div>
-      </div>
 
-      <div className='gm-submetrics-row'>
-        <div className='gm-submetric'>
-          <span className='gm-submetric-label'>{t('Valid samples')}</span>
-          <span
-            className='gm-submetric-val tabular-nums'
-            title={t(
-              'Real user requests and idle connectivity probes (probes affect availability only; TTFT, cache, and throughput are excluded)'
-            )}
-          >
-            {item.request_count > 0
-              ? formatNumber(item.request_count, locale)
-              : '0'}
-          </span>
-        </div>
-        <div className='gm-submetric'>
-          <span className='gm-submetric-label'>
-            {useCacheRate ? t('Cache hit rate') : t('Avg duration')}
-          </span>
-          <span className='gm-submetric-val tabular-nums'>
-            {useCacheRate
-              ? formatPercent(item.cache_hit_rate)
-              : formatSeconds(item.avg_latency_ms)}
-          </span>
-        </div>
-        <div className='gm-submetric'>
-          <span className='gm-submetric-label'>{t('Latest probe')}</span>
-          {probeContent}
-        </div>
-      </div>
+          <div className='gm-submetrics-row'>
+            <div className='gm-submetric'>
+              <span className='gm-submetric-label'>{t('Valid samples')}</span>
+              <span
+                className='gm-submetric-val tabular-nums'
+                title={t(
+                  'Real user requests and idle connectivity probes (probes affect availability only; TTFT, cache, and throughput are excluded)'
+                )}
+              >
+                {item.request_count > 0
+                  ? formatNumber(item.request_count, locale)
+                  : '0'}
+              </span>
+            </div>
+            <div className='gm-submetric'>
+              <span className='gm-submetric-label'>{t('Latest sample')}</span>
+              <span
+                className='gm-submetric-val truncate tabular-nums'
+                title={
+                  latestSampleAt > 0
+                    ? formatTimestampToDate(latestSampleAt)
+                    : undefined
+                }
+              >
+                {latestSampleAt > 0
+                  ? formatTimestampRelative(latestSampleAt, 'seconds', locale)
+                  : '—'}
+              </span>
+            </div>
+            <div className='gm-submetric'>
+              <span className='gm-submetric-label'>{t('Latest probe')}</span>
+              {probeContent}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className='gm-curves-grid'>
+            <div className='gm-curve-item'>
+              <span className='gm-curve-label'>{t('Throughput')}</span>
+              <div className='gm-curve-main'>
+                <Sparkline
+                  values={tpsSeries.length ? tpsSeries : [0, 0]}
+                  color={hasTps ? '#0ea5e9' : '#a1a1aa'}
+                />
+                <span className='gm-curve-val tabular-nums'>
+                  {hasTps ? `${item.avg_tps.toFixed(1)} tok/s` : '—'}
+                </span>
+              </div>
+            </div>
+            <div className='gm-curve-item'>
+              <span className='gm-curve-label'>{t('Success rate')}</span>
+              <div className='gm-curve-main'>
+                <Sparkline
+                  values={rateSeries.length ? rateSeries : [100, 100]}
+                  color={meta.color}
+                />
+                <span className='gm-curve-val tabular-nums'>
+                  {item.request_count > 0
+                    ? `${item.success_rate.toFixed(2)}%`
+                    : '—'}
+                </span>
+              </div>
+            </div>
+            <div className='gm-curve-item'>
+              <span className='gm-curve-label'>{t('First token')}</span>
+              <div className='gm-curve-main'>
+                <Sparkline
+                  values={hasTtft && ttftSeries.length ? ttftSeries : [0, 0]}
+                  color={ttftSparkColor}
+                />
+                <span className='gm-curve-val tabular-nums'>
+                  {formatSeconds(ttftValue)}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className='gm-submetrics-row'>
+            <div className='gm-submetric'>
+              <span className='gm-submetric-label'>{t('Valid samples')}</span>
+              <span
+                className='gm-submetric-val tabular-nums'
+                title={t(
+                  'Real user requests and idle connectivity probes (probes affect availability only; TTFT, cache, and throughput are excluded)'
+                )}
+              >
+                {item.request_count > 0
+                  ? formatNumber(item.request_count, locale)
+                  : '0'}
+              </span>
+            </div>
+            <div className='gm-submetric'>
+              <span className='gm-submetric-label'>
+                {useCacheRate ? t('Cache hit rate') : t('Avg duration')}
+              </span>
+              <span className='gm-submetric-val tabular-nums'>
+                {useCacheRate
+                  ? formatPercent(item.cache_hit_rate)
+                  : formatSeconds(item.avg_latency_ms)}
+              </span>
+            </div>
+            <div className='gm-submetric'>
+              <span className='gm-submetric-label'>{t('Latest probe')}</span>
+              {probeContent}
+            </div>
+          </div>
+        </>
+      )}
     </article>
   )
 }
@@ -655,6 +777,7 @@ function GroupDetailSheet({
 
   if (!item) return null
   const meta = getGroupStatusBadgeMeta(item.status)
+  const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
   const ratioLabel = item.is_auto
     ? t('Auto')
     : `${Number(item.ratio.toFixed(2))}x`
@@ -742,6 +865,17 @@ function GroupDetailSheet({
             {item.media_only ? (
               <>
                 <div className='gm-drawer-metric-box'>
+                  <span
+                    className='gm-submetric-label'
+                    title={t('Total duration of the most recent request')}
+                  >
+                    {t('Latest duration')}
+                  </span>
+                  <span className='gm-submetric-val tabular-nums'>
+                    {formatSeconds(latestLatencyMs)}
+                  </span>
+                </div>
+                <div className='gm-drawer-metric-box'>
                   <span className='gm-submetric-label'>
                     {t('Avg duration')}
                   </span>
@@ -751,16 +885,23 @@ function GroupDetailSheet({
                 </div>
                 <div className='gm-drawer-metric-box'>
                   <span className='gm-submetric-label'>
-                    {t('Succeeded samples')}
+                    {t('Latest sample')}
                   </span>
-                  <span className='gm-submetric-val tabular-nums'>
-                    {formatNumber(item.success_count, locale)}
-                  </span>
-                </div>
-                <div className='gm-drawer-metric-box'>
-                  <span className='gm-submetric-label'>{t('Models')}</span>
-                  <span className='gm-submetric-val tabular-nums'>
-                    {formatNumber(item.enabled_models, locale)}
+                  <span
+                    className='gm-submetric-val truncate tabular-nums'
+                    title={
+                      latestSampleAt > 0
+                        ? formatTimestampToDate(latestSampleAt)
+                        : undefined
+                    }
+                  >
+                    {latestSampleAt > 0
+                      ? formatTimestampRelative(
+                          latestSampleAt,
+                          'seconds',
+                          locale
+                        )
+                      : '—'}
                   </span>
                 </div>
               </>

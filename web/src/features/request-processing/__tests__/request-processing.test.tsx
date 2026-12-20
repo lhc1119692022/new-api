@@ -128,23 +128,6 @@ const mockSecurityState = {
       default_reject_message: 'Blocked',
       categories: [],
     },
-    task_policies: [],
-    ai_review: {
-      enabled: false,
-      protocol: 'auto',
-      endpoint: 'https://api.deepseek.com/v1/responses',
-      model: 'deepseek-flash',
-      reasoning_effort: 'none',
-      risk_threshold: 70,
-      timeout_seconds: 8,
-      failure_strategy: 'fail_open',
-      has_api_key: false,
-      extra_policy: '',
-      cache_ttl_seconds: 900,
-      cache_max_entries: 2048,
-      max_text_chars: 2000,
-      scope: 'last_user',
-    },
     lexicon_sync: { version: '', synced_word_count: 0, synced_at: 0 },
   },
   categories: [],
@@ -152,9 +135,13 @@ const mockSecurityState = {
     version: 'abc123def456',
     total_words: 580,
     active_words: 580,
+    block_active_words: 60,
+    block_total_words: 60,
+    trigger_active_words: 520,
+    trigger_total_words: 520,
     custom_words: 0,
     disabled_words: 0,
-    needs_sync: true,
+    needs_sync: false,
   },
   stats: {
     prefilter_checks: 0,
@@ -907,4 +894,159 @@ test('pipeline shows task type scope summary and runtime stats column', async ()
   expect(row).toHaveTextContent('7 blocked')
   expect(row).toHaveTextContent('3.5 ms')
   expect(row).toHaveTextContent('err 1')
+})
+
+test('exposes llm-security-guard and content-moderation in pipeline picker with fetch models combobox', async () => {
+  const llmGuardPlugin: TaskPluginOption = {
+    key: 'llm-security-guard',
+    name: 'LLM security guard',
+    icon: 'text:SG',
+    models: [],
+    task: false,
+    provider: false,
+    transform: true,
+    configSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: {
+          type: 'string',
+          format: 'url',
+          title: 'Reviewer API URL',
+          default: 'https://api.deepseek.com/v1/responses',
+        },
+        protocol: {
+          type: 'string',
+          title: 'API protocol',
+          enum: ['auto', 'openai_responses', 'openai_chat'],
+          default: 'auto',
+        },
+        apiKey: {
+          type: 'string',
+          format: 'password',
+          title: 'API key',
+        },
+        model: {
+          type: 'string',
+          title: 'Reviewer model',
+          default: 'deepseek-flash',
+        },
+      },
+    },
+  }
+  const moderationPlugin: TaskPluginOption = {
+    key: 'content-moderation',
+    name: 'Content moderation',
+    icon: 'text:CM',
+    models: [],
+    task: false,
+    provider: false,
+    transform: true,
+    configSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: {
+          type: 'string',
+          format: 'url',
+          title: 'Moderation API URL',
+          default: 'https://api.openai.com/v1/moderations',
+        },
+        apiKey: {
+          type: 'string',
+          format: 'password',
+          title: 'API key',
+        },
+        model: {
+          type: 'string',
+          title: 'Moderation model',
+          default: 'omni-moderation-latest',
+        },
+      },
+    },
+  }
+  instances.push({
+    id: 'rp_guard1',
+    name: 'LLM guard',
+    plugin: 'llm-security-guard',
+    enabled: true,
+    global: true,
+    groups: [],
+    models: [],
+    config: {},
+  })
+  const get = vi.mocked(api.get)
+  const original = get.getMockImplementation()
+  get.mockImplementation(async (url, config) => {
+    if (url === '/api/task_plugin_options') {
+      return {
+        data: {
+          success: true,
+          data: [filterPlugin, llmGuardPlugin, moderationPlugin, taskPlugin],
+        },
+      }
+    }
+    if (!original) throw new Error(`Unexpected GET ${url}`)
+    return original(url, config)
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        models: ['deepseek-flash', 'deepseek-chat'],
+        models_url: 'https://api.deepseek.com/v1/models',
+        protocol: 'openai_responses',
+      },
+    },
+  })
+  const user = userEvent.setup()
+
+  render(
+    <QueryClientProvider client={client}>
+      <RequestProcessing />
+    </QueryClientProvider>
+  )
+  await screen.findByRole('tab', { name: 'Safety lexicon' })
+  expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+
+  await user.click(screen.getByRole('tab', { name: /Plugin pipeline/ }))
+  await screen.findByText('LLM guard')
+  expect(screen.queryByText('Consolidated')).toBeNull()
+
+  // Add picker includes both llm-security-guard and content-moderation.
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+  const picker = await screen.findByRole('dialog', {
+    name: 'Add request processing',
+  })
+  expect(
+    within(picker).getByRole('button', { name: /Request filter/ })
+  ).toBeVisible()
+  expect(
+    within(picker).getByRole('button', { name: /Content moderation/ })
+  ).toBeVisible()
+  await user.click(
+    within(picker).getByRole('button', { name: /LLM security guard/ })
+  )
+
+  const editor = await screen.findByRole('dialog')
+  const fetchBtn = within(editor).getByRole('button', { name: 'Fetch models' })
+  await user.click(fetchBtn)
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/request_plugin/security/fetch_models',
+      expect.objectContaining({
+        target: 'ai_review',
+        endpoint: 'https://api.deepseek.com/v1/responses',
+      }),
+      expect.anything()
+    )
+  )
+
+  // Manual fallback typing remains supported in the combobox input.
+  const modelInput = within(editor).getByRole('combobox', {
+    name: /Reviewer model/,
+  })
+  await user.clear(modelInput)
+  await user.type(modelInput, 'custom-reviewer-model')
+  expect(modelInput).toHaveValue('custom-reviewer-model')
 })

@@ -236,6 +236,25 @@ export const meta = {
         ],
         default: "trigger_only",
       },
+      useManagedLexicon: {
+        type: "boolean",
+        title: { en: "Use managed lexicon dashboard", zh: "联动可视化面板词库" },
+        description: {
+          en: "Automatically uses the categorized trigger and image/video anti-bypass lexicons from the Safety lexicon tab",
+          zh: "开启后自动联动「安全词库与拦截」面板的分类触发词库与生图/视频防绕过词库，无需在此重复维护词表",
+        },
+        default: true,
+      },
+      reviewAllMedia: {
+        type: "boolean",
+        title: { en: "Review all image/video prompts", zh: "图片/视频全量防绕过复核" },
+        description: {
+          en: "Review every image/video prompt even without a lexicon trigger hit to catch disguised or paraphrased bypasses",
+          zh: "开启后即使未命中词库，所有生图/视频提示词也会送审以识别谐音与特征暗喻绕过；关闭时仅命中词库时触发（更省费）",
+        },
+        visibleWhen: { mode: "trigger_only" },
+        default: false,
+      },
       triggerKeywords: {
         type: "string",
         format: "keywords",
@@ -244,6 +263,7 @@ export const meta = {
           en: "One per line; requests matching any word are sent to the reviewer model for contextual judgment",
           zh: "每行一个，仅当用户消息出现这些词时才送给模型结合上下文判别，命中不会直接拦截",
         },
+        visibleWhen: { useManagedLexicon: false },
         default: DEFAULT_TRIGGER_KEYWORDS,
         maxLength: 1048576,
       },
@@ -615,6 +635,23 @@ function resolveProtocol(config) {
   return "openai_chat";
 }
 
+function resolveRequestUrl(config, protocol) {
+  const rawUrl = typeof config.url === "string" ? config.url.trim() : "";
+  if (rawUrl === "" || protocol === "gemini") return rawUrl;
+  const match = rawUrl.match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i);
+  if (!match) return rawUrl;
+  const origin = match[1];
+  const path = (match[2] || "").replace(/\/+$/, "");
+  const query = match[3] || "";
+  const hash = match[4] || "";
+  const lowerPath = path.toLowerCase();
+  if (lowerPath !== "" && lowerPath !== "/v1") return rawUrl;
+  let suffix = "/v1/chat/completions";
+  if (protocol === "anthropic") suffix = "/v1/messages";
+  else if (protocol === "openai_responses") suffix = "/v1/responses";
+  return origin + suffix + query + hash;
+}
+
 function buildReviewerRequest(config, systemPrompt, userContent) {
   const protocol = resolveProtocol(config);
   const headers = { "Content-Type": "application/json" };
@@ -737,8 +774,9 @@ function callReviewer(config, excerpt, matchedTriggers, taskType) {
 
   const timeoutSec = typeof config.timeoutSeconds === "number" ? Math.max(1, Math.min(15, Math.round(config.timeoutSeconds))) : 8;
   const request = buildReviewerRequest(config, systemPrompt, userContent);
+  const requestUrl = resolveRequestUrl(config, resolveProtocol(config));
   const response = utils.fetch({
-    url: config.url,
+    url: requestUrl,
     method: "POST",
     headers: request.headers,
     body: request.body,

@@ -41,8 +41,8 @@ export const meta = {
     units: UNITS_FIELD,
   },
   usageExamples: [
-    { label: "Seed Audio 1.5 · 10s no ref", facts: { seconds: 10, has_reference_video: "none", units: 0 } },
-    { label: "Seed TTS 3.0 · 1K chars", facts: { seconds: 0, has_reference_video: "none", units: 1 } },
+    { label: "Seed Audio 1.5 · 10秒 无参考视频", facts: { seconds: 10, has_reference_video: "none", units: 0 } },
+    { label: "Seed TTS 3.0 · 1千字", facts: { seconds: 0, has_reference_video: "none", units: 1 } },
   ],
   usageProfiles: [
     {
@@ -52,8 +52,8 @@ export const meta = {
         has_reference_video: HAS_REF_VIDEO_FIELD,
       },
       examples: [
-        { label: "10s · audio only", facts: { seconds: 10, has_reference_video: "none" } },
-        { label: "10s · with reference video", facts: { seconds: 10, has_reference_video: "video" } },
+        { label: "10秒 · 纯音频", facts: { seconds: 10, has_reference_video: "none" } },
+        { label: "10秒 · 有参考视频", facts: { seconds: 10, has_reference_video: "video" } },
       ],
     },
     {
@@ -62,8 +62,8 @@ export const meta = {
         units: UNITS_FIELD,
       },
       examples: [
-        { label: "up to 1K chars", facts: { units: 1 } },
-        { label: "3K chars", facts: { units: 3 } },
+        { label: "1千字以内", facts: { units: 1 } },
+        { label: "3千字", facts: { units: 3 } },
       ],
     },
   ],

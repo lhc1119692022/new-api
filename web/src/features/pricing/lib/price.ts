@@ -228,10 +228,26 @@ export function formatGroupPrice(
   showWithRecharge = false,
   priceRate = 1,
   usdExchangeRate = 1,
-  groupRatio: Record<string, number>
+  groupRatio: Record<string, number>,
+  priceMode?: PriceMode
 ): string {
   if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
     return '-'
+  }
+
+  if (priceMode) {
+    const ratio =
+      priceMode === 'official' ? 1 : getConfiguredGroupRatio(groupRatio, group)
+    const priceInUSD =
+      calculateTokenPrice(model, type, ratio) / TOKEN_UNIT_DIVISORS[tokenUnit]
+    return formatPriceByMode(
+      priceInUSD,
+      priceMode,
+      priceRate,
+      true,
+      6,
+      getOfficialPriceCurrency(model)
+    )
   }
 
   const ratio = getConfiguredGroupRatio(groupRatio, group)
@@ -261,13 +277,27 @@ export function formatFixedPrice(
   showWithRecharge = false,
   priceRate = 1,
   usdExchangeRate = 1,
-  groupRatio: Record<string, number>
+  groupRatio: Record<string, number>,
+  priceMode?: PriceMode
 ): string {
   if (
     model.quota_type !== QUOTA_TYPE_VALUES.REQUEST ||
     model.model_price == null
   ) {
     return '-'
+  }
+
+  if (priceMode) {
+    const ratio =
+      priceMode === 'official' ? 1 : getConfiguredGroupRatio(groupRatio, group)
+    return formatPriceByMode(
+      model.model_price * ratio,
+      priceMode,
+      priceRate,
+      true,
+      6,
+      getOfficialPriceCurrency(model)
+    )
   }
 
   const ratio = getConfiguredGroupRatio(groupRatio, group)

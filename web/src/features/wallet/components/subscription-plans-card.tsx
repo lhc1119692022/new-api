@@ -55,12 +55,14 @@ import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { PaymentMethod, TopupInfo } from '../types'
 
@@ -103,6 +105,7 @@ export function SubscriptionPlansCard({
 }: SubscriptionPlansCardProps) {
   const { t } = useTranslation()
   const userRole = useAuthStore((state) => state.auth.user?.role)
+  useSystemConfigStore((state) => state.config.currency)
   const isAdmin = (userRole ?? 0) >= ROLE.ADMIN
 
   const [plans, setPlans] = useState<PlanRecord[]>([])
@@ -640,7 +643,7 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = Number(plan.price_amount || 0).toFixed(2)
+              const price = Number(plan.price_amount || 0)
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
@@ -684,7 +687,11 @@ export function SubscriptionPlansCard({
                   </div>
 
                   <div className='font-mono text-2xl font-medium text-[var(--ink-strong)] tabular-nums'>
-                    ${price}
+                    {formatLocalCurrencyAmount(price, {
+                      digitsLarge: 2,
+                      digitsSmall: 2,
+                      abbreviate: false,
+                    })}
                   </div>
 
                   <div className='flex-1 space-y-1.5'>

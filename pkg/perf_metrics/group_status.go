@@ -29,6 +29,8 @@ type GroupModelMetric struct {
 	SuccessCount    int64    `json:"success_count"`
 	SuccessRate     float64  `json:"success_rate"`
 	AvgLatencyMs    int64    `json:"avg_latency_ms"`
+	LastLatencyMs   int64    `json:"last_latency_ms,omitempty"`
+	LastSampleAt    int64    `json:"last_sample_at,omitempty"`
 	AvgTtftMs       int64    `json:"avg_ttft_ms"`
 	AvgTps          float64  `json:"avg_tps"`
 	TpsInsufficient bool     `json:"tps_insufficient,omitempty"`
@@ -41,6 +43,8 @@ type GroupMetricsSnapshot struct {
 	SuccessCount    int64              `json:"success_count"`
 	SuccessRate     float64            `json:"success_rate"`
 	AvgLatencyMs    int64              `json:"avg_latency_ms"`
+	LastLatencyMs   int64              `json:"last_latency_ms,omitempty"`
+	LastSampleAt    int64              `json:"last_sample_at,omitempty"`
 	AvgTtftMs       int64              `json:"avg_ttft_ms"`
 	AvgTps          float64            `json:"avg_tps"`
 	TpsInsufficient bool               `json:"tps_insufficient,omitempty"`
@@ -227,6 +231,30 @@ func QueryGroupStatusForModels(hours int, allowedGroups []string, allowedModelsB
 		return true
 	})
 
+	groupLatest := map[string]latestSample{}
+	groupModelLatest := map[string]map[string]latestSample{}
+	latestSamples.Range(func(key, value any) bool {
+		k := key.(latestSampleKey)
+		if allowedSet != nil {
+			if _, ok := allowedSet[k.group]; !ok {
+				return true
+			}
+		}
+		if !isModelAllowed(k.group, k.model) {
+			return true
+		}
+		snap := value.(*atomicLatestSample).load()
+		if snap.timestamp < startTs || snap.timestamp > endTs {
+			return true
+		}
+		groupLatest[k.group] = pickNewerSample(groupLatest[k.group], snap)
+		if _, exists := groupModelLatest[k.group]; !exists {
+			groupModelLatest[k.group] = map[string]latestSample{}
+		}
+		groupModelLatest[k.group][k.model] = pickNewerSample(groupModelLatest[k.group][k.model], snap)
+		return true
+	})
+
 	result := GroupStatusQueryResult{
 		WindowHours:   hours,
 		WindowStart:   startTs,
@@ -271,6 +299,7 @@ func QueryGroupStatusForModels(hours int, allowedGroups []string, allowedModelsB
 			if kind == ModelKindText {
 				focus = MetricFocusCacheRate
 			}
+			modelLatest := groupModelLatest[group][modelName]
 			topModels = append(topModels, GroupModelMetric{
 				ModelName:       modelName,
 				ModelKind:       kind,
@@ -279,6 +308,8 @@ func QueryGroupStatusForModels(hours int, allowedGroups []string, allowedModelsB
 				SuccessCount:    val.successCount,
 				SuccessRate:     math.Round(successRate(val)*100) / 100,
 				AvgLatencyMs:    avg(val.totalLatencyMs, val.requestCount),
+				LastLatencyMs:   modelLatest.latencyMs,
+				LastSampleAt:    modelLatest.timestamp,
 				AvgTtftMs:       avg(val.ttftSumMs, val.ttftCount),
 				AvgTps:          math.Round(avgTps(val)*100) / 100,
 				TpsInsufficient: isThroughputInsufficient(val, modelName),
@@ -295,12 +326,22 @@ func QueryGroupStatusForModels(hours int, allowedGroups []string, allowedModelsB
 			topModels = topModels[:maxTopModelsPerGroup]
 		}
 
+		latest := groupLatest[group]
+		if latest.timestamp <= 0 && len(series) > 0 {
+			last := series[len(series)-1]
+			latest = latestSample{timestamp: last.Ts, latencyMs: last.AvgLatencyMs}
+		} else if latest.latencyMs <= 0 && len(series) > 0 {
+			latest.latencyMs = series[len(series)-1].AvgLatencyMs
+		}
+
 		result.Groups[group] = GroupMetricsSnapshot{
 			Group:           group,
 			RequestCount:    total.requestCount,
 			SuccessCount:    total.successCount,
 			SuccessRate:     math.Round(successRate(total)*100) / 100,
 			AvgLatencyMs:    avg(total.totalLatencyMs, total.requestCount),
+			LastLatencyMs:   latest.latencyMs,
+			LastSampleAt:    latest.timestamp,
 			AvgTtftMs:       avg(total.ttftSumMs, total.ttftCount),
 			AvgTps:          math.Round(avgTps(total)*100) / 100,
 			TpsInsufficient: isThroughputInsufficient(total, ""),

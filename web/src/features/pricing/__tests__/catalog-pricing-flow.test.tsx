@@ -63,7 +63,7 @@ function pricingView(entry: PricingModel) {
       <ModelDetailsContent
         model={entry}
         groupRatio={{ default: 1 }}
-        usableGroup={{}}
+        usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
         endpointMap={{}}
         autoGroups={[]}
         priceRate={1}
@@ -100,16 +100,19 @@ test('catalog card and overview reprice the active billing period at the minute 
   const card = screen.getByRole('article')
   const detail = screen.getByRole('tabpanel')
   expect(within(card).getByText('¥1.5')).toBeVisible()
-  expect(within(detail).getAllByText('$1.5').length).toBeGreaterThan(0)
+  expect(within(detail).getAllByText('¥1.5').length).toBeGreaterThan(0)
   act(() => vi.advanceTimersByTime(1000))
   expect(within(card).getByText('¥3')).toBeVisible()
-  expect(within(detail).getAllByText('$3').length).toBeGreaterThan(0)
+  expect(within(detail).getAllByText('¥3').length).toBeGreaterThan(0)
 })
 
-test('a display currency change updates a legacy fixed price in both the catalog card and model overview', () => {
+test('a display currency change keeps RMB actual pricing consistent across catalog card and model overview', () => {
   render(pricingView({ ...model, quota_type: 1, model_price: 2 }))
   const card = screen.getByRole('article')
   expect(within(card).getByText('¥2')).toBeVisible()
+  expect(
+    within(screen.getByRole('tabpanel')).getAllByText('¥2').length
+  ).toBeGreaterThan(0)
   act(() =>
     useSystemConfigStore.getState().setConfig({
       currency: {
@@ -119,8 +122,9 @@ test('a display currency change updates a legacy fixed price in both the catalog
       },
     })
   )
+  expect(within(card).getByText('¥2')).toBeVisible()
   expect(
-    within(screen.getByRole('tabpanel')).getAllByText('¥14').length
+    within(screen.getByRole('tabpanel')).getAllByText('¥2').length
   ).toBeGreaterThan(0)
 })
 

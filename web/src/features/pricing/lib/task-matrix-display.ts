@@ -102,7 +102,7 @@ function readTaskPricingTiers(
         tier.conditions.map((condition) => condition.field)
       )
     ),
-  ].sort()
+  ]
   let combinations: TaskTierCondition[][] = [[]]
   for (const field of fields) {
     const definition = schema[field]

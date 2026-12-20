@@ -409,13 +409,15 @@ export function RequestProcessing() {
             <Play aria-hidden='true' />
             {t('Dry run')}
           </Button>
-          <Button
-            disabled={!instancesQuery.isSuccess || busy}
-            onClick={() => openEditor('new')}
-          >
-            <Plus aria-hidden='true' />
-            {t('Add')}
-          </Button>
+          {activeTab === 'pipeline' && (
+            <Button
+              disabled={!instancesQuery.isSuccess || busy}
+              onClick={() => openEditor('new')}
+            >
+              <Plus aria-hidden='true' />
+              {t('Add')}
+            </Button>
+          )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <Tabs
@@ -428,9 +430,7 @@ export function RequestProcessing() {
             className='space-y-4'
           >
             <TabsList>
-              <TabsTrigger value='security'>
-                {t('Layered security')}
-              </TabsTrigger>
+              <TabsTrigger value='security'>{t('Safety lexicon')}</TabsTrigger>
               <TabsTrigger value='pipeline'>
                 {t('Plugin pipeline')}
                 {instancesQuery.isSuccess && (
@@ -442,13 +442,28 @@ export function RequestProcessing() {
             </TabsList>
 
             <TabsContent value='security' className='space-y-4'>
-              <SecurityGuardConsole />
+              <SecurityGuardConsole
+                instances={instances}
+                pipelineBusy={busy}
+                onToggleInstance={(target, enabled) =>
+                  listMutation.mutate(
+                    instances.map((item) =>
+                      item.id === target.id ? { ...item, enabled } : item
+                    )
+                  )
+                }
+                onEditInstance={(instance) => openEditor(instance)}
+                onConfigureInPipeline={() => {
+                  setActiveTab('pipeline')
+                  openEditor('new')
+                }}
+              />
             </TabsContent>
 
             <TabsContent value='pipeline' className='space-y-4'>
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds."
+                  'Configure switches, scope, execution order and models for request filtering, LLM security guard, content moderation and other plugins. Managed lexicons and review metrics live in the Safety lexicon tab.'
                 )}
               </p>
               {content}

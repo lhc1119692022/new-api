@@ -49,7 +49,10 @@ import {
   type DynamicPriceLabelKind,
   type DynamicPriceOptions,
 } from '../lib/dynamic-price'
-import { describeRequestRuleGroup } from '../lib/request-rule-display'
+import {
+  describeRequestRuleGroup,
+  expandParamMultiplierTiers,
+} from '../lib/request-rule-display'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import {
   taskPriceLabel,
@@ -57,6 +60,7 @@ import {
   taskTierConditions,
   pricingDisplayFallbackKey,
 } from '../lib/task-price-display'
+import { formatTierDisplayLabel } from '../lib/tier-label'
 import type { BillingUsageSchema, BillingUsageUnit } from '../types'
 
 type DynamicPricingBreakdownProps = {
@@ -95,6 +99,8 @@ type DynamicPricingBreakdownProps = {
     Pick<
       DynamicPriceOptions,
       | 'showRechargePrice'
+      | 'priceMode'
+      | 'officialCurrency'
       | 'priceRate'
       | 'usdExchangeRate'
       | 'groupRatioMultiplier'
@@ -289,7 +295,7 @@ export function DynamicPricingBreakdown({
   const tokenUnitLabel =
     taskPriceOptions?.tokenUnit === 'K' ? t('1K token') : t('1M token')
 
-  const { tiers, ruleGroups } = useMemo(() => {
+  const { tiers, ruleGroups, isExpandedParamSpec } = useMemo(() => {
     const split = splitBillingExprAndRequestRules(expr)
     const parsedTiers = usageSchema
       ? getTaskPricingDisplayTiers(split.billingExpr, usageSchema)
@@ -310,11 +316,29 @@ export function DynamicPricingBreakdown({
         )
       }
     }
+    if (!usageSchema && requestRules == null) {
+      const expanded = expandParamMultiplierTiers(
+        parsedTiers as ParsedTier[],
+        parsedRules || [],
+        t
+      )
+      if (expanded) {
+        return {
+          tiers: expanded.map((row): ParsedTier => ({
+            ...row.tier,
+            conditionText: row.conditionLabel,
+          })),
+          ruleGroups: [],
+          isExpandedParamSpec: true,
+        }
+      }
+    }
     return {
       tiers: parsedTiers,
       ruleGroups: parsedRules || [],
+      isExpandedParamSpec: false,
     }
-  }, [expr, usageSchema, requestRules])
+  }, [expr, usageSchema, requestRules, t])
 
   const hasTiers = tiers.length > 0
   const hasRules = ruleGroups.length > 0
@@ -489,13 +513,15 @@ export function DynamicPricingBreakdown({
           {!tableOnly && (
             <div className='space-y-1.5 sm:hidden'>
               {tiers.map((tier) => {
-                const condSummary = formatBreakdownConditionSummary(
-                  tier,
-                  t,
-                  usageSchema,
-                  i18n.language,
-                  tiers.length
-                )
+                const condSummary = isExpandedParamSpec
+                  ? (tier.conditionText ?? '')
+                  : formatBreakdownConditionSummary(
+                      tier,
+                      t,
+                      usageSchema,
+                      i18n.language,
+                      tiers.length
+                    )
                 const isMatched = isBreakdownTierMatched(
                   tier,
                   tiers,
@@ -517,12 +543,21 @@ export function DynamicPricingBreakdown({
                     )}
                   >
                     <div className='mb-1.5 flex flex-wrap items-center gap-1.5'>
-                      {!usageSchema && (
+                      {!usageSchema && !isExpandedParamSpec && (
                         <Badge
                           variant='secondary'
                           className='bg-info/10 text-info'
                         >
-                          {tier.label || t('Default')}
+                          {!isTaskBreakdownTier(tier)
+                            ? formatTierDisplayLabel(
+                                tier,
+                                tiers.filter(
+                                  (item): item is ParsedTier =>
+                                    !isTaskBreakdownTier(item)
+                                ),
+                                t
+                              )
+                            : tier.label || t('Default')}
                         </Badge>
                       )}
                       {isMatched && (
@@ -535,7 +570,14 @@ export function DynamicPricingBreakdown({
                       )}
                     </div>
                     {condSummary && (
-                      <div className='text-muted-foreground mb-1.5 text-xs'>
+                      <div
+                        className={cn(
+                          'mb-1.5 text-xs',
+                          isExpandedParamSpec
+                            ? 'text-foreground'
+                            : 'text-muted-foreground'
+                        )}
+                      >
                         {condSummary}
                       </div>
                     )}
@@ -618,7 +660,10 @@ export function DynamicPricingBreakdown({
             columns={[
               {
                 id: 'tier',
-                header: usageSchema ? t('Applicable conditions') : t('Tier'),
+                header:
+                  usageSchema || isExpandedParamSpec
+                    ? t('Applicable conditions')
+                    : t('Tier'),
                 className: cn(
                   'text-muted-foreground py-2 font-medium',
                   compact && 'h-8'
@@ -628,13 +673,15 @@ export function DynamicPricingBreakdown({
                   compact ? 'py-2' : 'py-2.5'
                 ),
                 cell: (tier) => {
-                  const condSummary = formatBreakdownConditionSummary(
-                    tier,
-                    t,
-                    usageSchema,
-                    i18n.language,
-                    tiers.length
-                  )
+                  const condSummary = isExpandedParamSpec
+                    ? (tier.conditionText ?? '')
+                    : formatBreakdownConditionSummary(
+                        tier,
+                        t,
+                        usageSchema,
+                        i18n.language,
+                        tiers.length
+                      )
                   const isMatched = isBreakdownTierMatched(
                     tier,
                     tiers,
@@ -645,26 +692,44 @@ export function DynamicPricingBreakdown({
                   )
                   return (
                     <>
-                      <div className='flex flex-wrap items-center gap-1.5'>
-                        {!usageSchema && (
-                          <Badge
-                            variant='secondary'
-                            className='bg-info/10 text-info'
-                          >
-                            {tier.label || t('Default')}
-                          </Badge>
-                        )}
-                        {isMatched && (
-                          <Badge
-                            variant='secondary'
-                            className='bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                          >
-                            {t('Matched')}
-                          </Badge>
-                        )}
-                      </div>
+                      {(!usageSchema && !isExpandedParamSpec) || isMatched ? (
+                        <div className='flex flex-wrap items-center gap-1.5'>
+                          {!usageSchema && !isExpandedParamSpec && (
+                            <Badge
+                              variant='secondary'
+                              className='bg-info/10 text-info'
+                            >
+                              {!isTaskBreakdownTier(tier)
+                                ? formatTierDisplayLabel(
+                                    tier,
+                                    tiers.filter(
+                                      (item): item is ParsedTier =>
+                                        !isTaskBreakdownTier(item)
+                                    ),
+                                    t
+                                  )
+                                : tier.label || t('Default')}
+                            </Badge>
+                          )}
+                          {isMatched && (
+                            <Badge
+                              variant='secondary'
+                              className='bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                            >
+                              {t('Matched')}
+                            </Badge>
+                          )}
+                        </div>
+                      ) : null}
                       {condSummary && (
-                        <div className='text-muted-foreground mt-1 text-xs'>
+                        <div
+                          className={cn(
+                            'text-xs',
+                            isExpandedParamSpec
+                              ? 'text-foreground'
+                              : 'text-muted-foreground mt-1'
+                          )}
+                        >
                           {condSummary}
                         </div>
                       )}

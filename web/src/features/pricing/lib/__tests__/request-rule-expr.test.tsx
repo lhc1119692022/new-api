@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { assert, describe, expect, test } from 'vitest'
 
 import { DynamicPricingBreakdown } from '../../components/dynamic-pricing-breakdown'
@@ -189,7 +189,7 @@ describe('request rule OR, multi-value, and != parsing', () => {
         String(options?.[name] ?? '')
       )
     expect(describeRequestRuleGroup(traceGroups[0], identityT, 'en')).toBe(
-      'Body param imageSize / image_size / size / resolution = 8K / 8k'
+      'Resolution: 8K'
     )
 
     const fallbackGroup = requestRuleGroupsFromTrace([
@@ -203,15 +203,29 @@ describe('request rule OR, multi-value, and != parsing', () => {
       '(param("a") == "1" && param("b") == "2") || param("c") == "3"'
     )
 
-    render(<DynamicPricingBreakdown billingExpr={NANO_BANANA_3_EXPR} />)
+    const { rerender } = render(
+      <DynamicPricingBreakdown billingExpr={NANO_BANANA_3_EXPR} />
+    )
+    const table = screen.getByRole('table')
+    expect(within(table).getByText('Other resolutions (default)')).toBeVisible()
+    expect(within(table).getByText('$0.1/image')).toBeVisible()
+    expect(within(table).getByText('Resolution 8K')).toBeVisible()
+    expect(within(table).getByText('$0.25/image')).toBeVisible()
     expect(
-      screen.getByText(
-        'Body param imageSize / image_size / size / resolution = 8K / 8k'
-      )
-    ).toBeVisible()
-    expect(screen.getByText('2.5x')).toBeVisible()
+      screen.queryByText('Conditional multipliers')
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('2.5x')).not.toBeInTheDocument()
     expect(
       screen.queryByText(/param\("generationConfig\.imageConfig\.imageSize"\)/)
     ).not.toBeInTheDocument()
+
+    rerender(
+      <DynamicPricingBreakdown
+        billingExpr={NANO_BANANA_3_EXPR}
+        requestRules={[{ cond: traceCond, multiplier: 2.5, matched: true }]}
+      />
+    )
+    expect(screen.getByText('Resolution: 8K')).toBeVisible()
+    expect(screen.getByText('2.5x · Matched')).toBeVisible()
   })
 })

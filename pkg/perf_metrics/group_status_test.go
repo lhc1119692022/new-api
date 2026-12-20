@@ -1,9 +1,12 @@
 package perfmetrics
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,4 +101,90 @@ func TestClassifyModelCapabilities(t *testing.T) {
 	assert.False(t, IsTextCapabilityModel("custom-studio-v2", "@mr:catalog:v1=image", nil))
 	assert.False(t, IsTextCapabilityModel("custom-gen-v1", "", []string{"image-generation"}))
 	assert.True(t, IsTextCapabilityModel("custom-chat-v1", "@mr:catalog:v1=text", nil))
+}
+
+func TestLatestSampleTrackingAndBucketFallback(t *testing.T) {
+	t.Setenv("SQL_DSN", "")
+	oldDB, oldPath, oldMaster, oldRedis := model.DB, common.SQLitePath, common.IsMasterNode, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	common.SQLitePath, common.IsMasterNode, common.RedisEnabled = filepath.Join(t.TempDir(), "latest.db"), false, false
+	hotBuckets.Clear()
+	ResetLatestSamplesForTest()
+	t.Cleanup(func() {
+		model.DB, common.SQLitePath, common.IsMasterNode, common.RedisEnabled = oldDB, oldPath, oldMaster, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		hotBuckets.Clear()
+		ResetLatestSamplesForTest()
+	})
+	require.NoError(t, model.InitDB())
+	sqlDB, err := model.DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, model.DB.AutoMigrate(&model.PerfMetric{}))
+
+	now := time.Now().Unix()
+	firstTs := now - 30
+	secondTs := now - 5
+	Record(Sample{
+		Model:     "sora-2",
+		Group:     "video-group",
+		Timestamp: firstTs,
+		LatencyMs: 30000,
+		Success:   true,
+	})
+	Record(Sample{
+		Model:     "sora-2",
+		Group:     "video-group",
+		Timestamp: secondTs,
+		LatencyMs: 12000,
+		Success:   true,
+	})
+	// Out-of-order older sample must not overwrite the latest latency/timestamp.
+	Record(Sample{
+		Model:     "sora-2",
+		Group:     "video-group",
+		Timestamp: firstTs - 10,
+		LatencyMs: 45000,
+		Success:   true,
+	})
+
+	queryResult, err := Query(QueryParams{Model: "sora-2", Hours: 24, AllowedGroups: []string{"video-group"}})
+	require.NoError(t, err)
+	require.NotNil(t, queryResult.Summary)
+	assert.Equal(t, int64(29000), queryResult.Summary.AvgLatencyMs)
+	assert.Equal(t, int64(12000), queryResult.Summary.LastLatencyMs)
+	assert.Equal(t, secondTs, queryResult.Summary.LastSampleAt)
+	require.Len(t, queryResult.Groups, 1)
+	assert.Equal(t, int64(29000), queryResult.Groups[0].AvgLatencyMs)
+	assert.Equal(t, int64(12000), queryResult.Groups[0].LastLatencyMs)
+	assert.Equal(t, secondTs, queryResult.Groups[0].LastSampleAt)
+
+	groupResult, err := QueryGroupStatusForModels(24, []string{"video-group"}, map[string][]string{"video-group": {"sora-2"}})
+	require.NoError(t, err)
+	snap, ok := groupResult.Groups["video-group"]
+	require.True(t, ok)
+	assert.Equal(t, int64(29000), snap.AvgLatencyMs)
+	assert.Equal(t, int64(12000), snap.LastLatencyMs)
+	assert.Equal(t, secondTs, snap.LastSampleAt)
+	require.Len(t, snap.TopModels, 1)
+	assert.Equal(t, int64(12000), snap.TopModels[0].LastLatencyMs)
+	assert.Equal(t, secondTs, snap.TopModels[0].LastSampleAt)
+
+	// Clearing in-memory latest samples falls back to the latest non-empty bucket.
+	ResetLatestSamplesForTest()
+	expectedBucketTs := bucketStart(secondTs)
+	fallbackQuery, err := Query(QueryParams{Model: "sora-2", Hours: 24, AllowedGroups: []string{"video-group"}})
+	require.NoError(t, err)
+	require.NotNil(t, fallbackQuery.Summary)
+	assert.Equal(t, int64(29000), fallbackQuery.Summary.LastLatencyMs)
+	assert.Equal(t, expectedBucketTs, fallbackQuery.Summary.LastSampleAt)
+	require.Len(t, fallbackQuery.Groups, 1)
+	assert.Equal(t, int64(29000), fallbackQuery.Groups[0].LastLatencyMs)
+	assert.Equal(t, expectedBucketTs, fallbackQuery.Groups[0].LastSampleAt)
+
+	fallbackGroup, err := QueryGroupStatusForModels(24, []string{"video-group"}, map[string][]string{"video-group": {"sora-2"}})
+	require.NoError(t, err)
+	fallbackSnap := fallbackGroup.Groups["video-group"]
+	assert.Equal(t, int64(29000), fallbackSnap.LastLatencyMs)
+	assert.Equal(t, expectedBucketTs, fallbackSnap.LastSampleAt)
 }

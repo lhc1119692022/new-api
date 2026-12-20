@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
 import { User, Wallet, LogOut, Settings, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SignOutDialog } from '@/components/sign-out-dialog'
@@ -40,22 +41,81 @@ export function ProfileDropdown() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [open, setOpen] = useDialogState()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const closeTimerRef = useRef<number | undefined>(undefined)
+  const openedByHoverRef = useRef(false)
+  const hoverOpenedAtRef = useRef(0)
   const user = useAuthStore((state) => state.auth.user)
   const { displayName, roleLabel } = useUserDisplay(user)
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN
   const isWalletVisible = useIsSidebarModuleVisible('/wallet')
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
 
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== undefined) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = undefined
+    }
+  }
+
+  useEffect(() => () => clearCloseTimer(), [])
+
+  const handlePointerEnter = (event: React.PointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clearCloseTimer()
+    if (!menuOpen) {
+      openedByHoverRef.current = true
+      hoverOpenedAtRef.current = Date.now()
+      setMenuOpen(true)
+    }
+  }
+
+  const handlePointerLeave = (event: React.PointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clearCloseTimer()
+    closeTimerRef.current = window.setTimeout(() => {
+      openedByHoverRef.current = false
+      setMenuOpen(false)
+    }, 140)
+  }
+
   return (
     <>
-      <DropdownMenu modal={false}>
+      <DropdownMenu
+        modal={false}
+        open={menuOpen}
+        onOpenChange={(next, eventDetails) => {
+          clearCloseTimer()
+          if (
+            !next &&
+            eventDetails?.reason === 'trigger-press' &&
+            openedByHoverRef.current &&
+            Date.now() - hoverOpenedAtRef.current < 350
+          ) {
+            openedByHoverRef.current = false
+            return
+          }
+          if (!next) {
+            openedByHoverRef.current = false
+          }
+          setMenuOpen(next)
+        }}
+      >
         <DropdownMenuTrigger
           aria-label={t('Account menu')}
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
           render={<Button variant='ghost' className='relative size-6 p-0' />}
         >
           <UserAvatar name={displayName} size='sm' />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align='end' sideOffset={8} className='w-56'>
+        <DropdownMenuContent
+          align='end'
+          sideOffset={8}
+          className='w-56'
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
+        >
           <div className='flex items-center gap-2 px-1.5 py-1.5'>
             <UserAvatar name={displayName} />
             <div className='flex flex-1 flex-col gap-0.5 overflow-hidden'>

@@ -18,9 +18,14 @@ import (
 
 var (
 	hotBuckets          sync.Map
+	latestSamples       sync.Map
 	redisPendingBuckets sync.Map
 	redisFlushOnce      sync.Once
 )
+
+func ResetLatestSamplesForTest() {
+	latestSamples.Clear()
+}
 
 // seriesSchema is a stable client cache/schema marker. Do not change it when
 // hiding fields or making response-only privacy hardening changes.
@@ -114,9 +119,10 @@ func RecordTaskResult(task *model.Task, result *relaycommon.TaskInfo) {
 		endTs = time.Now().Unix()
 	}
 	sample := Sample{
-		Model:   modelName,
-		Group:   task.Group,
-		Success: task.Status == model.TaskStatusSuccess,
+		Model:     modelName,
+		Group:     task.Group,
+		Timestamp: endTs,
+		Success:   task.Status == model.TaskStatusSuccess,
 	}
 	if task.SubmitTime > 0 && endTs > task.SubmitTime {
 		sample.LatencyMs = (endTs - task.SubmitTime) * 1000
@@ -168,16 +174,27 @@ func Record(sample Sample) {
 		sample.LatencyMs = 0
 	}
 
+	sampleTs := sample.Timestamp
+	if sampleTs <= 0 {
+		sampleTs = time.Now().Unix()
+	}
+
 	key := bucketKey{
 		model:    sample.Model,
 		group:    sample.Group,
-		bucketTs: bucketStart(time.Now().Unix()),
+		bucketTs: bucketStart(sampleTs),
 	}
 	actual, ok := hotBuckets.Load(key)
 	if !ok {
 		actual, _ = hotBuckets.LoadOrStore(key, &atomicBucket{})
 	}
 	actual.(*atomicBucket).add(sample)
+	latestKey := latestSampleKey{model: sample.Model, group: sample.Group}
+	latestEntry, ok := latestSamples.Load(latestKey)
+	if !ok {
+		latestEntry, _ = latestSamples.LoadOrStore(latestKey, &atomicLatestSample{})
+	}
+	latestEntry.(*atomicLatestSample).update(sampleTs, sample.LatencyMs)
 	enqueueRedisSample(key, sample)
 }
 
@@ -242,7 +259,29 @@ func Query(params QueryParams) (QueryResult, error) {
 		return true
 	})
 
-	result := buildQueryResult(params.Model, merged)
+	groupLatest := map[string]latestSample{}
+	latestSamples.Range(func(key, value any) bool {
+		k := key.(latestSampleKey)
+		if k.model != params.Model {
+			return true
+		}
+		if params.Group != "" && k.group != params.Group {
+			return true
+		}
+		if allowedGroups != nil {
+			if _, ok := allowedGroups[k.group]; !ok {
+				return true
+			}
+		}
+		snap := value.(*atomicLatestSample).load()
+		if snap.timestamp < startTs || snap.timestamp > endTs {
+			return true
+		}
+		groupLatest[k.group] = pickNewerSample(groupLatest[k.group], snap)
+		return true
+	})
+
+	result := buildQueryResult(params.Model, merged, groupLatest)
 	result.WindowStart, result.WindowEnd = startTs, endTs
 	return result, nil
 }
@@ -820,7 +859,7 @@ func mergeCounters(merged map[bucketKey]counters, key bucketKey, value counters)
 	merged[key] = current
 }
 
-func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResult {
+func buildQueryResult(modelName string, merged map[bucketKey]counters, groupLatest map[string]latestSample) QueryResult {
 	groupBuckets := map[string]map[int64]counters{}
 	modelBuckets := map[string]map[int64]counters{}
 	for key, value := range merged {
@@ -841,6 +880,7 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 	sort.Strings(groups)
 
 	all := counters{}
+	overallLatest := latestSample{}
 	results := make([]GroupResult, 0, len(groups))
 	for _, group := range groups {
 		buckets := groupBuckets[group]
@@ -877,10 +917,21 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 		all.promptTokens += total.promptTokens
 		all.cachedTokens += total.cachedTokens
 
+		latest := groupLatest[group]
+		overallLatest = pickNewerSample(overallLatest, latest)
+		if latest.timestamp <= 0 && len(series) > 0 {
+			last := series[len(series)-1]
+			latest = latestSample{timestamp: last.Ts, latencyMs: last.AvgLatencyMs}
+		} else if latest.latencyMs <= 0 && len(series) > 0 {
+			latest.latencyMs = series[len(series)-1].AvgLatencyMs
+		}
+
 		results = append(results, GroupResult{
 			Group:           group,
 			AvgTtftMs:       avg(total.ttftSumMs, total.ttftCount),
 			AvgLatencyMs:    avg(total.totalLatencyMs, total.requestCount),
+			LastLatencyMs:   latest.latencyMs,
+			LastSampleAt:    latest.timestamp,
 			SuccessRate:     successRate(total),
 			AvgTps:          avgTps(total),
 			TpsInsufficient: isThroughputInsufficient(total, modelName),
@@ -897,10 +948,22 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 		return modelSeries[i].Ts < modelSeries[j].Ts
 	})
 
+	summary := summarize(all, modelName)
+	if summary != nil {
+		if overallLatest.timestamp <= 0 && len(modelSeries) > 0 {
+			last := modelSeries[len(modelSeries)-1]
+			overallLatest = latestSample{timestamp: last.Ts, latencyMs: last.AvgLatencyMs}
+		} else if overallLatest.latencyMs <= 0 && len(modelSeries) > 0 {
+			overallLatest.latencyMs = modelSeries[len(modelSeries)-1].AvgLatencyMs
+		}
+		summary.LastLatencyMs = overallLatest.latencyMs
+		summary.LastSampleAt = overallLatest.timestamp
+	}
+
 	return QueryResult{
 		ModelName:    modelName,
 		SeriesSchema: seriesSchema,
-		Summary:      summarize(all, modelName),
+		Summary:      summary,
 		Series:       modelSeries,
 		Groups:       results,
 	}

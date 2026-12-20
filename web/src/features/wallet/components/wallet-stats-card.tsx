@@ -17,12 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, CircleDollarSign } from 'lucide-react'
+import { ArrowRight, BadgeJapaneseYen, CircleDollarSign } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatQuota } from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import type { UserWalletData } from '../types'
 
@@ -33,6 +34,11 @@ interface WalletStatsCardProps {
 
 export function WalletStatsCard(props: WalletStatsCardProps) {
   const { t } = useTranslation()
+  const quotaDisplayType = useSystemConfigStore(
+    (state) => state.config.currency.quotaDisplayType
+  )
+  const CurrencyIcon =
+    quotaDisplayType === 'CNY' ? BadgeJapaneseYen : CircleDollarSign
   if (props.loading) {
     return (
       <div className='billing-balance-hero'>
@@ -90,7 +96,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
 
       <div className='billing-rate-side'>
         <span className='billing-rate-badge'>
-          <CircleDollarSign className='size-3.5 shrink-0' />
+          <CurrencyIcon className='size-3.5 shrink-0' />
           <span>{t('1:1 USD Exchange Billing')}</span>
         </span>
         <span className='billing-invoice-tip'>

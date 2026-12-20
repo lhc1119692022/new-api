@@ -526,6 +526,15 @@ describe('task dynamic pricing', () => {
       getBillingModeLabelKey(
         pricingModel({
           billing_mode: 'tiered_expr',
+          billing_expr: 'tier("video", fixed(0.5)) * video_seconds',
+        })
+      ),
+      'Task billing'
+    )
+    assert.equal(
+      getBillingModeLabelKey(
+        pricingModel({
+          billing_mode: 'tiered_expr',
           billing_expr: 'tier("base", p * 2 + c * 8)',
         })
       ),

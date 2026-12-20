@@ -336,7 +336,7 @@ func SetApiRouter(router *gin.Engine) {
 			requestPluginRoute.POST("/security/clear_cache", controller.ClearSecurityGuardCache)
 			requestPluginRoute.GET("/security/records", controller.ListSecurityGuardRecords)
 			requestPluginRoute.POST("/security/clear_records", controller.ClearSecurityGuardRecords)
-			requestPluginRoute.POST("/security/test_ai", controller.TestSecurityGuardAI)
+			requestPluginRoute.POST("/security/fetch_models", controller.FetchSecurityGuardModels)
 		}
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)

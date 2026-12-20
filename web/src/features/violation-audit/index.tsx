@@ -886,6 +886,9 @@ export function ViolationAudit() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value='all'>{t('All plugins')}</SelectItem>
+                      <SelectItem value='security-guard'>
+                        security-guard
+                      </SelectItem>
                       <SelectItem value='request-filter'>
                         request-filter
                       </SelectItem>

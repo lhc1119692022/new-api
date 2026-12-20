@@ -272,10 +272,12 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 			common.SQLitePath, common.IsMasterNode, common.RedisEnabled = filepath.Join(t.TempDir(), "perf.db"), false, false
 			hotBuckets.Clear()
+			ResetLatestSamplesForTest()
 			t.Cleanup(func() {
 				model.DB, common.SQLitePath, common.IsMasterNode, common.RedisEnabled = oldDB, oldPath, oldMaster, oldRedis
 				common.SetDatabaseTypes(oldType, oldLogType)
 				hotBuckets.Clear()
+				ResetLatestSamplesForTest()
 			})
 			require.NoError(t, model.InitDB())
 			db := model.DB
@@ -317,7 +319,7 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			before, err := Query(QueryParams{Model: "test-model", Hours: 24, AllowedGroups: groups})
 			require.NoError(t, err)
 			require.NotNil(t, before.Summary)
-			assert.Equal(t, Summary{SuccessRate: 99.01, AvgLatencyMs: 1009, AvgTps: 5}, *before.Summary)
+			assert.Equal(t, Summary{SuccessRate: 99.01, AvgLatencyMs: 1009, LastLatencyMs: 1009, LastSampleAt: hour, AvgTps: 5}, *before.Summary)
 			assert.Equal(t, start, before.WindowStart)
 			require.Len(t, before.Series, 1)
 			assert.Equal(t, hour, before.Series[0].Ts)
@@ -326,7 +328,12 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 
 			summary, err := QuerySummaryAll(24, groups)
 			require.NoError(t, err)
-			assert.Equal(t, before.Summary, summary.Summary)
+			require.NotNil(t, summary.Summary)
+			assert.Equal(t, before.Summary.SuccessRate, summary.Summary.SuccessRate)
+			assert.Equal(t, before.Summary.AvgLatencyMs, summary.Summary.AvgLatencyMs)
+			assert.Equal(t, before.Summary.AvgTps, summary.Summary.AvgTps)
+			assert.Equal(t, before.Summary.TpsInsufficient, summary.Summary.TpsInsufficient)
+			assert.Equal(t, before.Summary.CacheHitRate, summary.Summary.CacheHitRate)
 			require.Len(t, summary.Models, 1)
 			assert.Equal(t, 99.01, summary.Models[0].SuccessRate)
 			assert.Equal(t, 99.01, summary.Models[0].RecentSuccessSeries[0].SuccessRate)

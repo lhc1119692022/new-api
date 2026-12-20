@@ -69,6 +69,7 @@ const DOMESTIC_VENDOR_NAMES = new Set([
   'kimi',
   'minimax',
   'kling',
+  '可灵',
   '快手',
   '快手可灵',
   'kuaishou',
@@ -76,7 +77,11 @@ const DOMESTIC_VENDOR_NAMES = new Set([
   'sandai',
   'sand.ai',
   'vidu',
+  '生数',
+  '生数科技',
   'moss',
+  '海螺',
+  '面壁智能',
   'baidu',
   '百度',
   'ernie',
@@ -98,6 +103,7 @@ const DOMESTIC_VENDOR_NAMES = new Set([
   '阶跃星辰',
   'internlm',
   'mimo',
+  'xiaomi',
   '小米',
   '360',
   '360 ai',
@@ -105,7 +111,7 @@ const DOMESTIC_VENDOR_NAMES = new Set([
 ])
 
 const DOMESTIC_MODEL_NAME_PATTERN =
-  /^(?:qwen|qwq|qvq|wan[-_.\d]|happywan|deepseek|glm[-_.\d]|chatglm|cogview|cogvideo|kimi|moonshot|minimax|abab|hailuo|doubao|seedance|seedream|ernie|hunyuan|baichuan|sparkdesk|yi-|step-|internlm|kling|vidu|jimeng|magi[-_.\d]|moss[-_.\d]|pixverse|mimo-|360gpt)/i
+  /^(?:qwen|qwq|qvq|wan[-_.\d]|happywan|deepseek|glm[-_.\d]|chatglm|cogview|cogvideo|kimi|moonshot|minimax|abab|hailuo|doubao|seed[-_.\d]|seedaudio|seedtts|seedance|seedream|ernie|hunyuan|baichuan|sparkdesk|yi-|step-|internlm|kling|vidu|jimeng|magi[-_.\d]|moss[-_.\d]|pixverse|mimo-|360gpt)/i
 
 export function getOfficialPriceCurrency(model: {
   model_name?: string

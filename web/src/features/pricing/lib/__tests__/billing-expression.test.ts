@@ -49,6 +49,7 @@ import {
   tryParseVisualConfig,
   type ExtraTokenValues,
 } from '../tier-expr'
+import { formatTierDisplayLabel } from '../tier-label'
 
 const extras: ExtraTokenValues = {
   cacheReadTokens: 100,
@@ -213,6 +214,149 @@ describe('local billing expression evaluation', () => {
     expect(
       formatBillingCondition(`!(${peakCondition})`, translations.t, 'zh')
     ).toBe('周一至周五 09:00至12:00或14:00至18:00以外的时段（Asia/Shanghai）')
+  })
+  test('humanizes holiday-aware DeepSeek peak and off-peak conditions in zh and en', async () => {
+    const holidayPeakCondition = `(
+      weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5
+      && (
+        (hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12)
+        || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)
+      )
+      && !(
+        (month("Asia/Shanghai") == 1 && day("Asia/Shanghai") == 1)
+        || (month("Asia/Shanghai") == 2 && (
+          (day("Asia/Shanghai") == 5 && weekday("Asia/Shanghai") == 5)
+          || (day("Asia/Shanghai") == weekday("Asia/Shanghai") + 7)
+        ))
+        || (month("Asia/Shanghai") == 4 && day("Asia/Shanghai") == 5 && weekday("Asia/Shanghai") == 1)
+        || (month("Asia/Shanghai") == 5 && (day("Asia/Shanghai") <= 2
+          || (day("Asia/Shanghai") <= 5 && day("Asia/Shanghai") == weekday("Asia/Shanghai") + 2)))
+        || (month("Asia/Shanghai") == 6 && day("Asia/Shanghai") == 9 && weekday("Asia/Shanghai") == 3)
+        || (month("Asia/Shanghai") == 9 && day("Asia/Shanghai") == 15 && weekday("Asia/Shanghai") == 3)
+        || (month("Asia/Shanghai") == 10 && (day("Asia/Shanghai") <= 3
+          || (day("Asia/Shanghai") <= 7 && day("Asia/Shanghai") == weekday("Asia/Shanghai") + 3)))
+      )
+    )`
+    const zhI18n = createInstance()
+    await zhI18n.init({ lng: 'zh', resources: { zh } })
+    const zhPeak = formatBillingCondition(holidayPeakCondition, zhI18n.t, 'zh')
+    const zhOffPeak = formatBillingCondition(
+      `!(${holidayPeakCondition})`,
+      zhI18n.t,
+      'zh'
+    )
+    expect(zhPeak).toBe(
+      '周一至周五 09:00至12:00或14:00至18:00，不含法定节假日（Asia/Shanghai）'
+    )
+    expect(zhOffPeak).toBe(
+      '周一至周五 09:00至12:00或14:00至18:00以外的时段及法定节假日（Asia/Shanghai）'
+    )
+    expect(zhPeak).not.toMatch(/weekday\(|month\(|day\(/)
+    expect(zhOffPeak).not.toMatch(/weekday\(|month\(|day\(/)
+
+    const enI18n = createInstance()
+    await enI18n.init({
+      lng: 'en',
+      resources: { en: { translation: {} } },
+    })
+    const enPeak = formatBillingCondition(holidayPeakCondition, enI18n.t, 'en')
+    const enOffPeak = formatBillingCondition(
+      `!(${holidayPeakCondition})`,
+      enI18n.t,
+      'en'
+    )
+    expect(enPeak).toBe(
+      'Mon–Fri 09:00–12:00 or 14:00–18:00, excluding public holidays (Asia/Shanghai)'
+    )
+    expect(enOffPeak).toBe(
+      'Outside these times (and public holidays): Mon–Fri 09:00–12:00 or 14:00–18:00 (Asia/Shanghai)'
+    )
+  })
+  test('standardizes tier display labels consistently across threshold and named tiers', async () => {
+    const zhI18n = createInstance()
+    await zhI18n.init({ lng: 'zh', resources: { zh } })
+    const astraTiers = [
+      {
+        label: 'standard',
+        conditions: [{ var: 'len' as const, op: '<=' as const, value: 272000 }],
+      },
+      { label: 'long_context', conditions: [] },
+    ]
+    expect(formatTierDisplayLabel(astraTiers[0], astraTiers, zhI18n.t)).toBe(
+      '≤ 272K'
+    )
+    expect(formatTierDisplayLabel(astraTiers[1], astraTiers, zhI18n.t)).toBe(
+      '> 272K'
+    )
+    expect(
+      formatTierDisplayLabel({ label: '0_100k', conditions: [] }, [], zhI18n.t)
+    ).toBe('≤ 100K')
+    expect(
+      formatTierDisplayLabel(
+        { label: '100k_plus', conditions: [] },
+        [],
+        zhI18n.t
+      )
+    ).toBe('> 100K')
+    expect(
+      formatTierDisplayLabel({ label: '0_272k', conditions: [] }, [], zhI18n.t)
+    ).toBe('≤ 272K')
+    expect(
+      formatTierDisplayLabel(
+        { label: '272k_plus', conditions: [] },
+        [],
+        zhI18n.t
+      )
+    ).toBe('> 272K')
+    expect(
+      formatTierDisplayLabel({ label: 'peak', conditions: [] }, [], zhI18n.t, {
+        compact: true,
+      })
+    ).toBe('高峰')
+    expect(
+      formatTierDisplayLabel({ label: 'peak', conditions: [] }, [], zhI18n.t)
+    ).toBe('高峰时段')
+    expect(
+      formatTierDisplayLabel(
+        { label: 'off_peak', conditions: [] },
+        [],
+        zhI18n.t,
+        { compact: true }
+      )
+    ).toBe('低谷')
+    expect(
+      formatTierDisplayLabel(
+        { label: 'off_peak', conditions: [] },
+        [],
+        zhI18n.t
+      )
+    ).toBe('低谷时段')
+    expect(
+      formatTierDisplayLabel({ label: '4k', conditions: [] }, [], zhI18n.t)
+    ).toBe('4K')
+    expect(
+      formatTierDisplayLabel({ label: '2k', conditions: [] }, [], zhI18n.t)
+    ).toBe('2K')
+    expect(
+      formatTierDisplayLabel({ label: '1k', conditions: [] }, [], zhI18n.t)
+    ).toBe('1K')
+    expect(
+      formatTierDisplayLabel(
+        { label: 'std_enhance', conditions: [] },
+        [],
+        zhI18n.t
+      )
+    ).toBe('标准 · 增强')
+    expect(
+      formatTierDisplayLabel(
+        { label: 'hd_enhance', conditions: [] },
+        [],
+        zhI18n.t
+      )
+    ).toBe('高清 · 增强')
+    expect(
+      formatTierDisplayLabel({ label: '4 汇率', conditions: [] }, [], zhI18n.t)
+    ).toBe('4 汇率')
   })
   test.each([
     ['zhCN', 'weekday("UTC") == 1', '周一 (UTC)'],

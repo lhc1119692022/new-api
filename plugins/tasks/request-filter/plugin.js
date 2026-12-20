@@ -11,6 +11,15 @@ export const meta = {
   configSchema: {
     type: "object",
     properties: {
+      useManagedLexicon: {
+        type: "boolean",
+        title: { en: "Use managed block lexicon", zh: "联动可视化直拦词库" },
+        description: {
+          en: "Checks enabled direct-block categories (such as High-risk illegal terms) from the Safety lexicon tab before custom rules below",
+          zh: "开启后先检查「安全词库与拦截」面板中设为「直接拦截」的词库（如高危违禁），再检查下方自定义关键词与正则规则",
+        },
+        default: true,
+      },
       rules: {
         type: "array",
         title: { en: "Rules", zh: "规则" },
@@ -66,8 +75,8 @@ export const meta = {
         format: "keywords",
         title: { en: "Keyword list", zh: "关键词列表" },
         description: {
-          en: "One per line; the request is rejected when any of them appears",
-          zh: "每行一个，请求中出现任意一个时拒绝",
+          en: "Extra custom keywords, one per line; checked after the managed block lexicon (may be left empty)",
+          zh: "额外自定义关键词，每行一个，与联动词库先后生效；可留空",
         },
         default: "",
         maxLength: 1048576,

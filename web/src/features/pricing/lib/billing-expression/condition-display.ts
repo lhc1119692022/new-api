@@ -22,7 +22,12 @@ import { toIntlLocale } from '@/i18n/languages'
 
 import { flattenBinary } from './display'
 import { compileBillingExpression } from './parser'
-import { TIME_FUNCTIONS, type ExpressionNode, type TimeFunction } from './types'
+import {
+  TIME_FUNCTIONS,
+  expressionDependencies,
+  type ExpressionNode,
+  type TimeFunction,
+} from './types'
 
 type Translate = (key: string, options?: TOptions) => string
 type Description = {
@@ -30,6 +35,8 @@ type Description = {
   kind: 'calendar' | 'clock' | 'combined'
   timezone: string
   disjunction?: boolean
+  holidayExcluded?: boolean
+  baseText?: string
 }
 type TimeComparison = {
   name: TimeFunction
@@ -130,6 +137,56 @@ function describeTimeRange(
   return { text, kind, timezone: first.timezone }
 }
 
+function collectTimezones(node: ExpressionNode, zones: Set<string>) {
+  switch (node.kind) {
+    case 'binary':
+      collectTimezones(node.left, zones)
+      collectTimezones(node.right, zones)
+      break
+    case 'unary':
+      collectTimezones(node.operand, zones)
+      break
+    case 'conditional':
+      collectTimezones(node.condition, zones)
+      collectTimezones(node.yes, zones)
+      collectTimezones(node.no, zones)
+      break
+    case 'call':
+      if (
+        (TIME_FUNCTIONS as readonly string[]).includes(node.name) &&
+        node.args[0]?.kind === 'literal' &&
+        typeof node.args[0].value === 'string'
+      ) {
+        zones.add(node.args[0].value.trim() || 'UTC')
+      }
+      for (const arg of node.args) {
+        collectTimezones(arg, zones)
+      }
+      break
+    default:
+      break
+  }
+}
+
+function isCalendarDateExclusion(node: ExpressionNode): string | null {
+  if (node.kind !== 'unary' || node.operator !== '!') {
+    return null
+  }
+  const deps = expressionDependencies(node.operand)
+  if (
+    deps.variables.size > 0 ||
+    !deps.functions.has('month') ||
+    !deps.functions.has('day') ||
+    ![...deps.functions].every((fn) => ['month', 'day', 'weekday'].includes(fn))
+  ) {
+    return null
+  }
+  const zones = new Set<string>()
+  collectTimezones(node.operand, zones)
+  if (zones.size !== 1) return null
+  return [...zones][0]
+}
+
 function describeBillingCondition(
   node: ExpressionNode,
   t: Translate,
@@ -138,6 +195,17 @@ function describeBillingCondition(
   if (node.kind === 'unary' && node.operator === '!') {
     const description = describeBillingCondition(node.operand, t, locale)
     if (!description) return null
+    if (description.holidayExcluded && description.baseText) {
+      return {
+        ...description,
+        holidayExcluded: false,
+        baseText: undefined,
+        text: t('Outside these times (and public holidays): {{condition}}', {
+          condition: description.baseText,
+        }),
+        kind: 'combined',
+      }
+    }
     return {
       ...description,
       text: t('Outside these times: {{condition}}', {
@@ -173,6 +241,7 @@ function describeBillingCondition(
   }
   const nodes = flattenBinary(node, node.operator)
   const parts: Description[] = []
+  const holidayExclusionZones: string[] = []
   if (node.operator === '&&') {
     const ranges = new Map<string, TimeComparison[]>()
     for (const part of nodes) {
@@ -182,11 +251,16 @@ function describeBillingCondition(
         const range = ranges.get(key) ?? []
         range.push(comparison)
         ranges.set(key, range)
-      } else {
-        const description = describeBillingCondition(part, t, locale)
-        if (!description) return null
-        parts.push(description)
+        continue
       }
+      const holidayTz = isCalendarDateExclusion(part)
+      if (holidayTz) {
+        holidayExclusionZones.push(holidayTz)
+        continue
+      }
+      const description = describeBillingCondition(part, t, locale)
+      if (!description) return null
+      parts.push(description)
     }
     for (const range of ranges.values()) {
       const description = describeTimeRange(range, t, locale)
@@ -200,43 +274,67 @@ function describeBillingCondition(
       parts.push(description)
     }
   }
-  const zones = [...new Set(parts.map((part) => part.timezone).filter(Boolean))]
+  const zones = [
+    ...new Set(
+      [...parts.map((part) => part.timezone), ...holidayExclusionZones].filter(
+        Boolean
+      )
+    ),
+  ]
   if (parts.length === 0 || zones.length > 1) return null
   const timezone = zones[0] ?? ''
-  if (parts.length === 1) return parts[0]
-  const calendars = parts.filter((part) => part.kind === 'calendar')
-  const clocks = parts.filter((part) => part.kind === 'clock')
-  if (
-    node.operator === '&&' &&
-    parts.length === 2 &&
-    calendars.length === 1 &&
-    clocks.length === 1
-  ) {
-    return {
-      text: `${calendars[0].text} ${clocks[0].text}`,
-      kind: 'combined',
-      timezone: parts[0].timezone,
+  let result: Description
+  if (parts.length === 1) {
+    result = parts[0]
+  } else {
+    const calendars = parts.filter((part) => part.kind === 'calendar')
+    const clocks = parts.filter((part) => part.kind === 'clock')
+    if (
+      node.operator === '&&' &&
+      parts.length === 2 &&
+      calendars.length === 1 &&
+      clocks.length === 1
+    ) {
+      result = {
+        text: `${calendars[0].text} ${clocks[0].text}`,
+        kind: 'combined',
+        timezone: parts[0].timezone,
+      }
+    } else {
+      const separator =
+        node.operator === '&&'
+          ? '{{first}} and {{second}}'
+          : '{{first}} or {{second}}'
+      let text =
+        node.operator === '&&' && parts[0].disjunction
+          ? `(${parts[0].text})`
+          : parts[0].text
+      for (const part of parts.slice(1)) {
+        const second =
+          node.operator === '&&' && part.disjunction
+            ? `(${part.text})`
+            : part.text
+        text = t(separator, { first: text, second })
+      }
+      result = {
+        text,
+        kind: clocks.length === parts.length ? 'clock' : 'combined',
+        timezone,
+        disjunction: node.operator === '||',
+      }
     }
   }
-  const separator =
-    node.operator === '&&'
-      ? '{{first}} and {{second}}'
-      : '{{first}} or {{second}}'
-  let text =
-    node.operator === '&&' && parts[0].disjunction
-      ? `(${parts[0].text})`
-      : parts[0].text
-  for (const part of parts.slice(1)) {
-    const second =
-      node.operator === '&&' && part.disjunction ? `(${part.text})` : part.text
-    text = t(separator, { first: text, second })
+  if (holidayExclusionZones.length > 0) {
+    return {
+      ...result,
+      baseText: result.text,
+      holidayExcluded: true,
+      text: t('{{condition}}, excluding public holidays', {
+        condition: result.text,
+      }),
+    }
   }
-  return {
-    text,
-    kind: clocks.length === parts.length ? 'clock' : 'combined',
-    timezone,
-    disjunction: node.operator === '||',
-  }
+  return result
 }
 
 /** Presentation only. Unknown conditions retain their source; this never changes tier selection. */

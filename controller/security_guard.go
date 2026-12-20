@@ -77,7 +77,7 @@ func buildSecurityGuardState(cfg security_guard_setting.Config) securityGuardSta
 		})
 	}
 	return securityGuardStateResponse{
-		Config:     cfg.Redacted(),
+		Config:     cfg,
 		Categories: categories,
 		Lexicon:    digest,
 		Stats:      stats,
@@ -97,25 +97,17 @@ func UpdateSecurityGuardConfig(c *gin.Context) {
 	}
 	existing := security_guard_setting.GetConfig()
 	next := request.Config
-	next.AIReview.APIKey = strings.TrimSpace(next.AIReview.APIKey)
-	if next.AIReview.ClearAPIKey {
-		next.AIReview.APIKey = ""
-	} else if next.AIReview.APIKey == "" {
-		next.AIReview.APIKey = existing.AIReview.APIKey
-	}
 	next.LexiconSync = existing.LexiconSync
 	next.Normalize()
 	if err := next.Validate(); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
-	if request.AutoSyncLexicon || next.LexiconSync.Version == "" {
-		digest := security_guard_setting.ComputeLexiconDigest(next)
-		next.LexiconSync = security_guard_setting.LexiconSyncState{
-			Version:         digest.Version,
-			SyncedWordCount: digest.ActiveWords,
-			SyncedAt:        common.GetTimestamp(),
-		}
+	digest := security_guard_setting.ComputeLexiconDigest(next)
+	next.LexiconSync = security_guard_setting.LexiconSyncState{
+		Version:         digest.Version,
+		SyncedWordCount: digest.ActiveWords,
+		SyncedAt:        common.GetTimestamp(),
 	}
 	encoded, err := next.EncodeForStorage()
 	if err != nil {
@@ -126,6 +118,7 @@ func UpdateSecurityGuardConfig(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	service.InvalidateSecurityGuardMatchers()
 	service.ClearSecurityGuardCache()
 	common.ApiSuccess(c, buildSecurityGuardState(next))
 }
@@ -200,24 +193,24 @@ func ClearSecurityGuardRecords(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"cleared": true})
 }
 
-func TestSecurityGuardAI(c *gin.Context) {
-	var candidate security_guard_setting.Config
-	if c.Request.Body != nil && c.Request.ContentLength != 0 {
-		if err := common.DecodeJson(c.Request.Body, &candidate); err != nil {
-			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
-			return
-		}
-	} else {
-		candidate = security_guard_setting.GetConfig()
+type fetchSecurityModelsRequest struct {
+	Target   string `json:"target"`
+	Protocol string `json:"protocol"`
+	Endpoint string `json:"endpoint"`
+	APIKey   string `json:"api_key"`
+}
+
+func FetchSecurityGuardModels(c *gin.Context) {
+	var req fetchSecurityModelsRequest
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
 	}
-	existing := security_guard_setting.GetConfig()
-	candidate.AIReview.APIKey = strings.TrimSpace(candidate.AIReview.APIKey)
-	if candidate.AIReview.ClearAPIKey {
-		candidate.AIReview.APIKey = ""
-	} else if candidate.AIReview.APIKey == "" {
-		candidate.AIReview.APIKey = existing.AIReview.APIKey
+	target := strings.TrimSpace(strings.ToLower(req.Target))
+	if target != "moderation" {
+		target = "ai_review"
 	}
-	result, err := service.TestSecurityGuardAIConnection(c.Request.Context(), candidate)
+	result, err := service.FetchSecurityGuardModels(c.Request.Context(), target, req.Protocol, req.Endpoint, strings.TrimSpace(req.APIKey))
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(err.Error()))
 		return

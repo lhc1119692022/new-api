@@ -244,3 +244,15 @@ export async function dryRunRequestPlugins(
   )
   return requireSuccess(response.data)
 }
+
+export async function fetchSecurityPluginModels(input: {
+  target: 'ai_review' | 'moderation'
+  protocol?: string
+  endpoint: string
+  api_key?: string
+}) {
+  const response = await api.post<
+    ApiResponse<{ models: string[]; models_url: string; protocol: string }>
+  >('/api/request_plugin/security/fetch_models', input, mutationConfig)
+  return requireSuccess(response.data)
+}

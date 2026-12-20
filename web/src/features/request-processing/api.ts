@@ -26,7 +26,6 @@ import type {
   SecurityGuardConfig,
   SecurityGuardRecordsResponse,
   SecurityGuardState,
-  SecurityGuardTestResult,
 } from './types'
 
 const mutationConfig: ApiRequestConfig = {
@@ -74,15 +73,6 @@ export async function getSecurityCategoryWords(categoryId: string) {
   return requireData(response.data)
 }
 
-export async function syncSecurityGuardLexicon() {
-  const response = await api.post<ApiResponse<SecurityGuardState>>(
-    '/api/request_plugin/security/sync_lexicon',
-    {},
-    mutationConfig
-  )
-  return requireData(response.data)
-}
-
 export async function clearSecurityGuardCache() {
   const response = await api.post<ApiResponse<{ cleared: number }>>(
     '/api/request_plugin/security/clear_cache',
@@ -112,15 +102,6 @@ export async function clearSecurityGuardRecords() {
   const response = await api.post<ApiResponse<{ cleared: boolean }>>(
     '/api/request_plugin/security/clear_records',
     {},
-    mutationConfig
-  )
-  return requireData(response.data)
-}
-
-export async function testSecurityGuardAI(config: SecurityGuardConfig) {
-  const response = await api.post<ApiResponse<SecurityGuardTestResult>>(
-    '/api/request_plugin/security/test_ai',
-    config,
     mutationConfig
   )
   return requireData(response.data)

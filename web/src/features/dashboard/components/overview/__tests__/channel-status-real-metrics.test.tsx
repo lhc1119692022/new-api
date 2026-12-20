@@ -121,6 +121,8 @@ const realMetricsFixture = {
       success_count: 79,
       success_rate: 98.75,
       avg_latency_ms: 18400,
+      last_latency_ms: 14200,
+      last_sample_at: 1764086350,
       avg_ttft_ms: 0,
       avg_tps: 0,
       series: [
@@ -703,8 +705,19 @@ describe('channel status real-request metrics', () => {
     const mediaCard = screen.getByRole('button', {
       name: 'View model details for media-studio',
     })
+    expect(within(mediaCard).getByText('Latest duration')).toBeVisible()
+    expect(within(mediaCard).getByText('14.20s')).toBeVisible()
+    expect(within(mediaCard).getByText('Success rate')).toBeVisible()
+    expect(within(mediaCard).getByText('98.75%')).toBeVisible()
     expect(within(mediaCard).getByText('Avg duration')).toBeVisible()
     expect(within(mediaCard).getByText('18.40s')).toBeVisible()
+    expect(within(mediaCard).getByText('Valid samples')).toBeVisible()
+    expect(within(mediaCard).getByText('80')).toBeVisible()
+    expect(within(mediaCard).getByText('Latest sample')).toBeVisible()
+    expect(within(mediaCard).getByText('Latest probe')).toBeVisible()
+    expect(within(mediaCard).getByText('Real user traffic only')).toBeVisible()
+    expect(within(mediaCard).queryByText('Throughput')).not.toBeInTheDocument()
+    expect(within(mediaCard).queryByText('First token')).not.toBeInTheDocument()
 
     await user.click(textCard)
     const drawer = await screen.findByRole('dialog')
@@ -712,6 +725,41 @@ describe('channel status real-request metrics', () => {
     expect(
       within(drawer).queryByText('Real user traffic only')
     ).not.toBeInTheDocument()
+  })
+
+  it('shows dashes for idle media-only groups without real-request samples', async () => {
+    await renderAt('/channel-status', false, {
+      groups: [
+        {
+          group: 'image-idle',
+          description: 'Idle image pool',
+          ratio: 1,
+          status: 'idle',
+          capabilities: ['image'],
+          media_only: true,
+          metric_focus: 'duration',
+          enabled_models: 4,
+          has_active_channels: true,
+          request_count: 0,
+          success_count: 0,
+          success_rate: 0,
+          avg_latency_ms: 0,
+          avg_ttft_ms: 0,
+          avg_tps: 0,
+          series: [],
+          top_models: [],
+        },
+      ],
+    })
+
+    const idleMediaCard = await screen.findByRole('button', {
+      name: 'View model details for image-idle',
+    })
+    expect(within(idleMediaCard).getByText('Latest duration')).toBeVisible()
+    expect(within(idleMediaCard).getByText('Success rate')).toBeVisible()
+    expect(within(idleMediaCard).getByText('Avg duration')).toBeVisible()
+    expect(within(idleMediaCard).getByText('Latest sample')).toBeVisible()
+    expect(within(idleMediaCard).getAllByText('—')).toHaveLength(4)
   })
 
   it('filters channel status groups and summary metrics by manufacturer and combines with status filters', async () => {

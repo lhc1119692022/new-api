@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -26,17 +26,66 @@ interface HeaderAccountMenuProps {
 export function HeaderAccountMenu(props: HeaderAccountMenuProps) {
   const { t } = useTranslation()
   const balanceLabel = useId()
+  const closeTimerRef = useRef<number | undefined>(undefined)
+  const openedByHoverRef = useRef(false)
+  const hoverOpenedAtRef = useRef(0)
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== undefined) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = undefined
+    }
+  }
+
+  useEffect(() => () => clearCloseTimer(), [])
+
+  const handlePointerEnter = (event: React.PointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clearCloseTimer()
+    if (!props.open) {
+      openedByHoverRef.current = true
+      hoverOpenedAtRef.current = Date.now()
+      props.onOpenChange(true)
+    }
+  }
+
+  const handlePointerLeave = (event: React.PointerEvent) => {
+    if (event.pointerType !== 'mouse') return
+    clearCloseTimer()
+    closeTimerRef.current = window.setTimeout(() => {
+      openedByHoverRef.current = false
+      props.onOpenChange(false)
+    }, 140)
+  }
+
   return (
     <div className='nav-popover-anchor'>
       <DropdownMenu
         modal={false}
         open={props.open}
-        onOpenChange={props.onOpenChange}
+        onOpenChange={(next, eventDetails) => {
+          clearCloseTimer()
+          if (
+            !next &&
+            eventDetails?.reason === 'trigger-press' &&
+            openedByHoverRef.current &&
+            Date.now() - hoverOpenedAtRef.current < 350
+          ) {
+            openedByHoverRef.current = false
+            return
+          }
+          if (!next) {
+            openedByHoverRef.current = false
+          }
+          props.onOpenChange(next)
+        }}
       >
         <DropdownMenuTrigger
           className='nav-user-pill'
           title={t('Account menu')}
           aria-label={t('Account menu')}
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
         >
           <UserAvatar name={props.displayName} size='nav' />
         </DropdownMenuTrigger>
@@ -45,6 +94,8 @@ export function HeaderAccountMenu(props: HeaderAccountMenuProps) {
           sideOffset={10}
           className='nav-account-menu header-account-popover'
           aria-label={t('Account menu')}
+          onPointerEnter={handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
         >
           <div className='nav-account-header'>
             <div className='flex items-center gap-2.5 px-3 py-2.5'>
