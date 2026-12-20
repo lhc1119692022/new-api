@@ -69,14 +69,18 @@ export function useUpdateGroupChannelStatusOrder() {
   })
 }
 
-export function useGroupChannelStatus(hours = 24) {
+export function useGroupChannelStatus(hours = 24, includeModels = false) {
   const publication = useStatus()
   const enabled =
     !!publication.status && publication.status.uptime_kuma_enabled !== false
   const query = useQuery({
-    queryKey: ['group-channel-status', hours],
+    queryKey: includeModels
+      ? ['group-channel-status', hours, 'models']
+      : ['group-channel-status', hours],
     queryFn: async () => {
-      const payload = requireServerSuccess(await getGroupChannelStatus(hours))
+      const payload = requireServerSuccess(
+        await getGroupChannelStatus(hours, includeModels)
+      )
       return isGroupChannelStatusResponse(payload.data) ? payload.data : null
     },
     enabled,

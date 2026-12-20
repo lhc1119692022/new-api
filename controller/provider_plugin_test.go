@@ -415,6 +415,46 @@ func TestPluginLoginAPI(t *testing.T) {
 	})
 }
 
+func TestRelayVideoPluginModelDiscovery(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemTask{}))
+	service.InitHttpClient()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/v1/models", r.URL.Path)
+		assert.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"vendor-video"},{"id":" vendor-video "},{"id":"vendor-video-plus"}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	options, raw := callChannelAPI(t, GetTaskPluginOptions, http.MethodGet, "/api/task_plugin_options", "")
+	require.True(t, options.Success, raw)
+	type pluginOption struct {
+		Key      string `json:"key"`
+		Task     bool   `json:"task"`
+		Provider bool   `json:"provider"`
+	}
+	var plugins []pluginOption
+	require.NoError(t, json.Unmarshal(options.Data, &plugins))
+	for _, key := range []string{"relay-chipan", "relay-kazang", "relay-808"} {
+		t.Run(key, func(t *testing.T) {
+			assert.Contains(t, plugins, pluginOption{Key: key, Task: true, Provider: true})
+
+			const want = `["vendor-video","vendor-video-plus"]`
+			preview, raw := callChannelAPI(t, FetchModels, http.MethodPost, "/api/channel/fetch_models",
+				fmt.Sprintf(`{"type":%d,"task_plugin_key":%q,"key":"test-key","base_url":%q}`, constant.ChannelTypeTaskPlugin, key, upstream.URL))
+			require.True(t, preview.Success, raw)
+			assert.JSONEq(t, want, string(preview.Data))
+
+			channel := insertPluginChannel(t, key, upstream.URL, "test-key", false)
+			saved, raw := callChannelAPI(t, FetchUpstreamModels, http.MethodGet, fmt.Sprintf("/api/channel/fetch_models/%d", channel.Id), "", idParam(channel.Id))
+			require.True(t, saved.Success, raw)
+			assert.JSONEq(t, want, string(saved.Data))
+		})
+	}
+}
+
 func TestFetchModelsOfAProviderChannel(t *testing.T) {
 	setupTaskPluginBindChannelTest(t)
 	service.InitHttpClient()

@@ -15,6 +15,8 @@ const price = z
 
 export const mediaLimitSchema = z.object({
   storage_limit_mb: limit,
+  // Older servers expose only the temporary storage limit.
+  asset_storage_limit_mb: limit.optional(),
   daily_download_limit_mb: limit,
   storage_price_usd_per_gib_month: price,
   download_price_usd_per_gib: price,

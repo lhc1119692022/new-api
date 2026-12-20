@@ -1823,7 +1823,7 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
 
 /* ── 7. Bands, Cards & Sections ── */
 .el-breakout-cream {
-  background: var(--bg-cream);
+  background: var(--muted);
   border-top: var(--hairline) solid var(--divider-color);
   border-bottom: var(--hairline) solid var(--divider-color);
 }

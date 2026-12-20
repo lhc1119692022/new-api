@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -501,7 +502,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		var usage model.MediaDailyTraffic
 		require.NoError(t, model.DB.Where("user_id = ?", 6).First(&usage).Error)
 		assert.Equal(t, int64(2*len(pngBytes)), usage.DownloadBytes)
-		require.NoError(t, model.ReserveMediaDownload(6, (500<<20)-usage.DownloadBytes, time.Now()))
+		require.NoError(t, model.ReserveMediaDownload(6, operation_setting.DefaultMediaDownloadLimitMB*operation_setting.BytesPerMiB-usage.DownloadBytes, time.Now()))
 		for _, retrieve := range []struct {
 			original *gin.Context
 			handler  gin.HandlerFunc

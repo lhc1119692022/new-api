@@ -210,7 +210,7 @@ func TestMediaRelayTaskArtifactStorePersistResolveAndServe(t *testing.T) {
 
 	t.Run("an upload reservation can block a generated artifact before PUT", func(t *testing.T) {
 		pending := &model.MediaRelayObject{ObjectKey: "other-upload"}
-		_, err := model.ReserveUserMediaDailyTraffic(owner.Id, 500*operation_setting.BytesPerMiB-12, time.Now(), pending)
+		_, err := model.ReserveUserMediaDailyTraffic(owner.Id, operation_setting.DefaultMediaStorageLimitMB*operation_setting.BytesPerMiB-12, time.Now(), pending)
 		require.NoError(t, err)
 		_, err = store.Persist(t.Context(), task, types.TaskArtifact{Key: "another", Type: "video"}, strings.NewReader("another"))
 		require.ErrorIs(t, err, model.ErrMediaStorageExceeded)

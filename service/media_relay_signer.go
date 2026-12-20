@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -8,8 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
@@ -23,6 +27,9 @@ import (
 )
 
 const emptySHA256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// ErrMediaCopyRejected 仅表示未发出复制请求或存储明确拒绝了复制，可立即释放预占。
+var ErrMediaCopyRejected = errors.New("media object copy rejected")
 
 // PresignedMediaUpload 描述签发给浏览器直传对象存储的上传参数
 type PresignedMediaUpload struct {
@@ -693,17 +700,7 @@ func UploadMediaRelayObject(
 	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	host, scheme, err := resolveBucketEndpoint(normalized)
-	if err != nil {
-		return "", err
-	}
-	nowUTC := time.Now().UTC()
-	var req *http.Request
-	if normalized.Provider == operation_setting.MediaRelayProviderS3 {
-		req, err = buildSignedS3V4PutRequest(ctx, normalized, host, scheme, cleanKey, mimeType, body, size, payloadSHA256Hex, nowUTC)
-	} else {
-		req, err = buildSignedAliyunOSSV1PutRequest(ctx, normalized, host, scheme, cleanKey, mimeType, body, size, nowUTC)
-	}
+	req, err := buildSignedMediaPutRequest(ctx, normalized, cleanKey, mimeType, body, size, payloadSHA256Hex, "")
 	if err != nil {
 		return "", err
 	}
@@ -718,6 +715,109 @@ func UploadMediaRelayObject(
 		return "", fmt.Errorf("object storage PUT failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(errSnippet)))
 	}
 	return BuildMediaPublicURL(normalized, cleanKey)
+}
+
+// CopyMediaObject 在相同存储服务的不同桶间复制对象。除 ErrMediaCopyRejected 外，
+// 失败时目标可能已经写入，调用方必须保留预占并在之后复查。
+func CopyMediaObject(ctx context.Context, source, destination operation_setting.MediaRelaySetting, sourceKey, destinationKey, contentType string, size int64) error {
+	source = source.Normalized()
+	destination = destination.Normalized()
+	if !validMediaCopyStorage(source) || !validMediaCopyStorage(destination) ||
+		strings.EqualFold(source.Bucket, destination.Bucket) || source.Provider != destination.Provider ||
+		source.Endpoint != destination.Endpoint || source.Region != destination.Region || source.ForcePathStyle != destination.ForcePathStyle ||
+		source.AccessKeyId != destination.AccessKeyId || source.AccessKeySecret != destination.AccessKeySecret {
+		return fmt.Errorf("%w: incompatible storage settings", ErrMediaCopyRejected)
+	}
+	if size <= 0 || !validMediaCopyKey(sourceKey) || !validMediaCopyKey(destinationKey) {
+		return fmt.Errorf("%w: invalid object key or size", ErrMediaCopyRejected)
+	}
+	// 已保存的提示词为纯文本；该类型只用于私有原件之间的复制，不开放给中转直传。
+	mimeType := contentType
+	if contentType != "text/plain" {
+		var err error
+		mimeType, err = ValidateMediaRelayContentType(contentType)
+		if err != nil {
+			return fmt.Errorf("%w: invalid content type", ErrMediaCopyRejected)
+		}
+	}
+
+	// CopyObject 的 PUT 只携带源路径，签名的是空请求体，不是原件的大小或摘要。
+	copySource := "/" + source.Bucket + "/" + encodeObjectPath(sourceKey)
+	req, err := buildSignedMediaPutRequest(ctx, destination, destinationKey, mimeType, nil, 0, emptySHA256Hex, copySource)
+	if err != nil {
+		return fmt.Errorf("%w: cannot sign copy request", ErrMediaCopyRejected)
+	}
+	client := &http.Client{
+		Timeout:       5 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	if err := checkMediaCopyResult(resp); err != nil {
+		return err
+	}
+
+	// 目标 HEAD 即使返回 404 也不能推断先前的 PUT 没有写入。
+	headCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	head, err := BuildSignedMediaRelayObjectRequest(headCtx, destination, http.MethodHead, destinationKey, nil)
+	if err != nil {
+		return err
+	}
+	resp, err = client.Do(head)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength != size {
+		return fmt.Errorf("object storage copy not confirmed by HEAD (HTTP %d, size %d, expected %d)", resp.StatusCode, resp.ContentLength, size)
+	}
+	return nil
+}
+
+func validMediaCopyStorage(cfg operation_setting.MediaRelaySetting) bool {
+	// 桶名原样用于 Host 和复制源的首段，不能包含路径分隔符或 URL 用户信息。
+	return cfg.IsReady() && cfg.Validate() == nil && strings.Trim(cfg.Bucket, ".-") == cfg.Bucket && awsURIEncode(cfg.Bucket) == cfg.Bucket
+}
+
+func validMediaCopyKey(key string) bool {
+	return key != "." && fs.ValidPath(key) && key == strings.TrimSpace(key) && !strings.ContainsAny(key, "\\\x00\r\n")
+}
+
+func checkMediaCopyResult(resp *http.Response) error {
+	defer resp.Body.Close()
+	// 超时或代理自定义的中断状态（如 499）并不保证存储端没有完成写入。
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && http.StatusText(resp.StatusCode) != "" {
+		return fmt.Errorf("%w: HTTP %d", ErrMediaCopyRejected, resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("object storage copy returned HTTP %d", resp.StatusCode)
+	}
+
+	// S3 可能先返回 200，直到流式响应结束才报告错误。必须读取完整文档，不能只匹配 ETag。
+	const maxResultBytes = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResultBytes+1))
+	if err != nil || len(data) > maxResultBytes {
+		return errors.New("incomplete or oversized object storage copy response")
+	}
+	var result struct {
+		XMLName xml.Name
+		ETag    string
+		Error   *struct{}
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&result); err != nil || len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return errors.New("invalid object storage copy response")
+	}
+	if result.XMLName.Local == "Error" || (result.XMLName.Local == "CopyObjectResult" && result.Error != nil) {
+		return ErrMediaCopyRejected
+	}
+	if result.XMLName.Local != "CopyObjectResult" || strings.Trim(result.ETag, " \t\r\n\"") == "" {
+		return errors.New("object storage copy result missing ETag")
+	}
+	return nil
 }
 
 // BuildSignedMediaRelayObjectRequest 构造发往存储桶的签名 GET/HEAD 请求（支持 Range 等条件请求头透传）
@@ -817,12 +917,25 @@ func DeleteMediaRelayObject(ctx context.Context, cfg operation_setting.MediaRela
 	return fmt.Errorf("object storage DELETE returned HTTP %d", resp.StatusCode)
 }
 
+func buildSignedMediaPutRequest(ctx context.Context, cfg operation_setting.MediaRelaySetting, key, contentType string, body io.Reader, size int64, payloadSHA256Hex, copySource string) (*http.Request, error) {
+	host, scheme, err := resolveBucketEndpoint(cfg)
+	if err != nil {
+		return nil, err
+	}
+	nowUTC := time.Now().UTC()
+	if cfg.Provider == operation_setting.MediaRelayProviderS3 {
+		return buildSignedS3V4PutRequest(ctx, cfg, host, scheme, key, contentType, body, size, payloadSHA256Hex, copySource, nowUTC)
+	}
+	return buildSignedAliyunOSSV1PutRequest(ctx, cfg, host, scheme, key, contentType, body, size, copySource, nowUTC)
+}
+
 func buildSignedAliyunOSSV1PutRequest(
 	ctx context.Context,
 	cfg operation_setting.MediaRelaySetting,
 	host, scheme, objectKey, contentType string,
 	body io.Reader,
 	size int64,
+	copySource string,
 	nowUTC time.Time,
 ) (*http.Request, error) {
 	targetURL := fmt.Sprintf("%s://%s/%s", scheme, host, encodeObjectPath(objectKey))
@@ -833,7 +946,12 @@ func buildSignedAliyunOSSV1PutRequest(
 	req.ContentLength = size
 	dateHeader := nowUTC.Format(http.TimeFormat)
 	canonicalResource := "/" + cfg.Bucket + "/" + strings.TrimLeft(objectKey, "/")
-	stringToSign := "PUT\n\n" + contentType + "\n" + dateHeader + "\n" + canonicalResource
+	canonicalHeaders := ""
+	if copySource != "" {
+		req.Header.Set("x-oss-copy-source", copySource)
+		canonicalHeaders = "x-oss-copy-source:" + copySource + "\n"
+	}
+	stringToSign := "PUT\n\n" + contentType + "\n" + dateHeader + "\n" + canonicalHeaders + canonicalResource
 	mac := hmac.New(sha1.New, []byte(cfg.AccessKeySecret))
 	mac.Write([]byte(stringToSign))
 	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
@@ -849,7 +967,7 @@ func buildSignedS3V4PutRequest(
 	host, scheme, objectKey, contentType string,
 	body io.Reader,
 	size int64,
-	payloadSHA256Hex string,
+	payloadSHA256Hex, copySource string,
 	nowUTC time.Time,
 ) (*http.Request, error) {
 	canonicalURI := "/" + encodeObjectPath(objectKey)
@@ -869,8 +987,15 @@ func buildSignedS3V4PutRequest(
 	amzDate := nowUTC.Format("20060102T150405Z")
 	dateStamp := nowUTC.Format("20060102")
 	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, cfg.Region)
-	signedHeaders := "content-type;host;x-amz-content-sha256;x-amz-date"
-	canonicalHeaders := fmt.Sprintf("content-type:%s\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n", contentType, host, payloadHash, amzDate)
+	signedHeaders := "content-type;host;x-amz-content-sha256"
+	canonicalHeaders := fmt.Sprintf("content-type:%s\nhost:%s\nx-amz-content-sha256:%s\n", contentType, host, payloadHash)
+	if copySource != "" {
+		req.Header.Set("x-amz-copy-source", copySource)
+		signedHeaders += ";x-amz-copy-source"
+		canonicalHeaders += "x-amz-copy-source:" + copySource + "\n"
+	}
+	signedHeaders += ";x-amz-date"
+	canonicalHeaders += "x-amz-date:" + amzDate + "\n"
 	canonicalRequest := strings.Join([]string{
 		http.MethodPut,
 		canonicalURI,

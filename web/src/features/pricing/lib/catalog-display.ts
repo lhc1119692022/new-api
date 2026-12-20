@@ -6,7 +6,7 @@ import {
   type ModelCapabilityCategory,
 } from '@/lib/model-task-capabilities'
 
-import { PRICE_MODES, QUOTA_TYPES } from '../constants'
+import { PRICE_MODES, QUOTA_TYPES, getQuotaTypeLabels } from '../constants'
 import type { PriceMode, PricingModel, TokenUnit } from '../types'
 import {
   getCurrentTimePricingTiers,
@@ -21,7 +21,7 @@ import {
   type DynamicPriceOptions,
   type DynamicPricingSummary,
 } from './dynamic-price'
-import { getModelQuotaType, parseTags } from './filters'
+import { getModelQuotaTypes, getVideoOutputUnit, parseTags } from './filters'
 import { isTokenBasedModel, type DisplayGroupResolution } from './model-helpers'
 import type { HourlyMonitorSlotState } from './monitored-requests'
 import { getOfficialPriceCurrency } from './official-price'
@@ -102,7 +102,8 @@ export function getCatalogQuotaLabel(
   t: TFunction
 ): string {
   if (dynamicSummary?.isMixedBilling) return t('Per-call / Token')
-  const quotaCategory = getModelQuotaType(model)
+  const [quotaCategory, unit, otherUnit] = getModelQuotaTypes(model)
+  if (unit && !otherUnit) return getQuotaTypeLabels(t)[unit]
   if (quotaCategory === QUOTA_TYPES.TASK) return '按任务'
   if (quotaCategory === QUOTA_TYPES.REQUEST) return '按次计费'
   return '按 Token'
@@ -187,7 +188,15 @@ export function resolveCatalogPriceDisplay(
         })
       }
     }
-    if (requestCandidates.length === 0) {
+    // A reference-video fee must never replace the output price on the card.
+    const videoOutput =
+      dynamicSummary.isTaskUsage &&
+      getModelCategories(baseModel).includes('video')
+        ? dynamicSummary.primaryEntries.find((entry) =>
+            getVideoOutputUnit(entry.field, entry)
+          )
+        : undefined
+    if (!videoOutput && requestCandidates.length === 0) {
       for (const entry of dynamicSummary.primaryEntries) {
         if (
           entry.unit === 'request' ||
@@ -233,7 +242,7 @@ export function resolveCatalogPriceDisplay(
     }
 
     if (dynamicSummary.isTaskUsage) {
-      const primary = dynamicSummary.primaryEntries[0]
+      const primary = videoOutput ?? dynamicSummary.primaryEntries[0]
       const unitKey = getDynamicPriceUnitLabelKey(primary)
       const unitLabel = taskUsageUnitLabel(
         primary,

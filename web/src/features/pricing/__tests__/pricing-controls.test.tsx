@@ -144,6 +144,87 @@ describe('pricing controls', () => {
       matches: ['task'],
     },
     {
+      name: 'video seconds alongside a reference image charge',
+      pricing: {
+        tags: '@mr:catalog:v1=video',
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          'tier("base", u("seconds") * 0.4 + u("extra_reference_images") * 0.1)',
+        billing_usage_schema: {
+          extra_reference_images: { type: 'number', unit: 'count' },
+          seconds: { type: 'number', unit: 'second' },
+        },
+      },
+      matches: ['task', 'second'],
+    },
+    {
+      name: 'per-video billing with an additional input duration fee',
+      pricing: {
+        supported_endpoint_types: ['openai-video'],
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          'tier("base", u("calls") * 2 + u("input_video_seconds") * 0.1)',
+        billing_usage_schema: {
+          calls: { type: 'number', unit: 'count' },
+          input_video_seconds: { type: 'number', unit: 'second' },
+          seconds: { type: 'number', unit: 'second' },
+        },
+      },
+      matches: ['task', 'video'],
+    },
+    {
+      name: 'video pricing using the ordinary duration multiplier',
+      pricing: {
+        tags: '@mr:catalog:v1=video',
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("video", fixed(0.5)) * video_seconds',
+      },
+      matches: ['task', 'second'],
+    },
+    {
+      name: 'video fixed price without a duration multiplier',
+      pricing: {
+        tags: '@mr:catalog:v1=video',
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("video", fixed(0.5))',
+      },
+      matches: ['request', 'video'],
+    },
+    {
+      name: 'a video provider with no price and a priced alternative',
+      pricing: {
+        tags: '@mr:catalog:v1=video',
+        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+        billing_plugin_variants: [
+          {
+            plugin_key: 'one',
+            plugin_name: 'One',
+            billing_expr: '',
+            billing_usage_schema: {
+              seconds: { type: 'number', unit: 'second' },
+            },
+          },
+          {
+            plugin_key: 'two',
+            plugin_name: 'Two',
+            billing_expr: 'tier("base", u("calls") * 2)',
+            billing_usage_schema: { calls: { type: 'number', unit: 'count' } },
+          },
+        ],
+      },
+      matches: ['task', 'video'],
+    },
+    {
+      name: 'an audio task using a duration in seconds',
+      pricing: {
+        tags: '@mr:catalog:v1=audio',
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("audio", u("seconds") * 0.1)',
+        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+      },
+      matches: ['task'],
+    },
+    {
       name: 'a plugin model whose ordinary requests pay a token ratio',
       pricing: {
         billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
@@ -208,6 +289,8 @@ describe('pricing controls', () => {
         ['token', 'Token-based'],
         ['request', 'Per Request'],
         ['task', 'Task billing'],
+        ['second', 'Per-second billing'],
+        ['video', 'Per-video billing'],
       ]) {
         const included = matches.includes(quotaType)
         expect(filterByQuotaType(models, quotaType)).toEqual(
@@ -223,6 +306,35 @@ describe('pricing controls', () => {
       expect(
         screen.getByRole('button', { name: /^All Models\s*1$/ })
       ).toBeVisible()
+    }
+  )
+
+  it.each([
+    ['u("calls") * 3', 'video'],
+    ['v1:u("seconds") * 0.4', 'second'],
+    ['tier("base", u("seconds") * 0.4)', 'second'],
+  ])(
+    'keeps task billing and the video unit for group price %s',
+    (expr, unit) => {
+      const model: PricingModel = {
+        id: 1,
+        model_name: 'group-video',
+        tags: '@mr:catalog:v1=video',
+        quota_type: 0,
+        model_ratio: 1,
+        completion_ratio: 1,
+        enable_groups: ['video', 'fixed'],
+        group_billing_exprs: { video: expr, fixed: 'tier("video", fixed(3))' },
+        billing_usage_schema: {
+          calls: { type: 'number', unit: 'count' },
+          seconds: { type: 'number', unit: 'second' },
+        },
+      }
+      expect(filterByQuotaType([model], 'task', 'video')).toEqual([model])
+      expect(filterByQuotaType([model], unit, 'video')).toEqual([model])
+      expect(filterByQuotaType([model], 'token', 'video')).toEqual([])
+      expect(filterByQuotaType([model], 'request', 'fixed')).toEqual([model])
+      expect(filterByQuotaType([model], 'second', 'fixed')).toEqual([])
     }
   )
 

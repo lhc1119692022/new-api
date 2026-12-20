@@ -37,7 +37,7 @@ func flushCompletedBuckets() {
 			return true
 		}
 
-		err := model.UpsertPerfMetric(&model.PerfMetric{
+		metric := &model.PerfMetric{
 			ModelName:      k.model,
 			Group:          k.group,
 			BucketTs:       k.bucketTs,
@@ -51,8 +51,16 @@ func flushCompletedBuckets() {
 			TpsCount:       drained.tpsCount,
 			PromptTokens:   drained.promptTokens,
 			CachedTokens:   drained.cachedTokens,
-		})
-		if err != nil {
+		}
+		if validCapabilitySet[k.taskKind] {
+			metric.TaskMetrics = map[string]model.PerfTaskCounters{k.taskKind: {
+				Requests: drained.requestCount, Successes: drained.successCount, LatencyMs: drained.totalLatencyMs,
+				TtftSumMs: drained.ttftSumMs, TtftCount: drained.ttftCount,
+				OutputTokens: drained.outputTokens, GenerationMs: drained.generationMs, TpsCount: drained.tpsCount,
+				PromptTokens: drained.promptTokens, CachedTokens: drained.cachedTokens,
+			}}
+		}
+		if err := model.UpsertPerfMetric(metric); err != nil {
 			bucket.addCounters(drained)
 			common.SysError(common.LogText("failed to flush perf metric bucket model=%s group=%s bucket=%d: %s", k.model, k.group, k.bucketTs, err.Error()))
 			return true

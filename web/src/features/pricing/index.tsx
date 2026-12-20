@@ -185,11 +185,12 @@ export function Pricing() {
   const facets = useMemo(
     () =>
       getCatalogFacets(models, usableGroup, {
+        selectedGroup: groupFilter,
         groupRatio,
         vendors: sortedVendors,
         filterOrder,
       }),
-    [models, usableGroup, groupRatio, sortedVendors, filterOrder]
+    [models, usableGroup, groupFilter, groupRatio, sortedVendors, filterOrder]
   )
   const hasExtraOptions =
     availableGroups.length > 0 || facets.quotaTypes.length > 0

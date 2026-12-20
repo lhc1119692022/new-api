@@ -10,20 +10,36 @@ import (
 
 // PerfMetric stores aggregated relay performance metrics for the model square.
 type PerfMetric struct {
-	Id             int    `json:"id" gorm:"primaryKey"`
-	ModelName      string `json:"model_name" gorm:"size:128;uniqueIndex:idx_perf_model_group_bucket,priority:1"`
-	Group          string `json:"group" gorm:"column:group;size:64;uniqueIndex:idx_perf_model_group_bucket,priority:2"`
-	BucketTs       int64  `json:"bucket_ts" gorm:"uniqueIndex:idx_perf_model_group_bucket,priority:3;index:idx_perf_bucket_ts"`
-	RequestCount   int64  `json:"-" gorm:"default:0"`
-	SuccessCount   int64  `json:"-" gorm:"default:0"`
-	TotalLatencyMs int64  `json:"-" gorm:"default:0"`
-	TtftSumMs      int64  `json:"-" gorm:"default:0"`
-	TtftCount      int64  `json:"-" gorm:"default:0"`
-	OutputTokens   int64  `json:"-" gorm:"default:0"`
-	GenerationMs   int64  `json:"-" gorm:"default:0"`
-	TpsCount       int64  `json:"-" gorm:"default:0"`
-	PromptTokens   int64  `json:"-" gorm:"default:0"`
-	CachedTokens   int64  `json:"-" gorm:"default:0"`
+	Id             int                         `json:"id" gorm:"primaryKey"`
+	ModelName      string                      `json:"model_name" gorm:"size:128;uniqueIndex:idx_perf_model_group_bucket,priority:1"`
+	Group          string                      `json:"group" gorm:"column:group;size:64;uniqueIndex:idx_perf_model_group_bucket,priority:2"`
+	BucketTs       int64                       `json:"bucket_ts" gorm:"uniqueIndex:idx_perf_model_group_bucket,priority:3;index:idx_perf_bucket_ts"`
+	RequestCount   int64                       `json:"-" gorm:"default:0"`
+	SuccessCount   int64                       `json:"-" gorm:"default:0"`
+	TotalLatencyMs int64                       `json:"-" gorm:"default:0"`
+	TtftSumMs      int64                       `json:"-" gorm:"default:0"`
+	TtftCount      int64                       `json:"-" gorm:"default:0"`
+	OutputTokens   int64                       `json:"-" gorm:"default:0"`
+	GenerationMs   int64                       `json:"-" gorm:"default:0"`
+	TpsCount       int64                       `json:"-" gorm:"default:0"`
+	PromptTokens   int64                       `json:"-" gorm:"default:0"`
+	CachedTokens   int64                       `json:"-" gorm:"default:0"`
+	TaskMetrics    map[string]PerfTaskCounters `json:"-" gorm:"type:text;serializer:json"`
+}
+
+// PerfTaskCounters keeps only counters, never request bodies or URLs. A nil
+// breakdown on a historical row means the task cannot be recovered.
+type PerfTaskCounters struct {
+	Requests     int64 `json:"n"`
+	Successes    int64 `json:"ok"`
+	LatencyMs    int64 `json:"ms"`
+	TtftSumMs    int64 `json:"ttft,omitempty"`
+	TtftCount    int64 `json:"ttft_n,omitempty"`
+	OutputTokens int64 `json:"out,omitempty"`
+	GenerationMs int64 `json:"gen,omitempty"`
+	TpsCount     int64 `json:"tps_n,omitempty"`
+	PromptTokens int64 `json:"in,omitempty"`
+	CachedTokens int64 `json:"cached,omitempty"`
 }
 
 func (PerfMetric) TableName() string {
@@ -34,7 +50,42 @@ func UpsertPerfMetric(metric *PerfMetric) error {
 	if metric == nil || metric.RequestCount == 0 {
 		return nil
 	}
-	return DB.Clauses(clause.OnConflict{
+	if len(metric.TaskMetrics) == 0 {
+		return upsertPerfMetric(DB, metric)
+	}
+	// The upsert takes the bucket's write lock before reading its breakdown.
+	// This also serializes concurrent flushes from different gateway nodes.
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := upsertPerfMetric(tx, metric); err != nil {
+			return err
+		}
+		var row PerfMetric
+		if err := tx.Select("id", "task_metrics").Where("model_name = ? AND "+perfMetricGroupCol()+" = ? AND bucket_ts = ?", metric.ModelName, metric.Group, metric.BucketTs).Take(&row).Error; err != nil {
+			return err
+		}
+		if row.TaskMetrics == nil {
+			row.TaskMetrics = make(map[string]PerfTaskCounters)
+		}
+		for kind, delta := range metric.TaskMetrics {
+			total := row.TaskMetrics[kind]
+			total.Requests += delta.Requests
+			total.Successes += delta.Successes
+			total.LatencyMs += delta.LatencyMs
+			total.TtftSumMs += delta.TtftSumMs
+			total.TtftCount += delta.TtftCount
+			total.OutputTokens += delta.OutputTokens
+			total.GenerationMs += delta.GenerationMs
+			total.TpsCount += delta.TpsCount
+			total.PromptTokens += delta.PromptTokens
+			total.CachedTokens += delta.CachedTokens
+			row.TaskMetrics[kind] = total
+		}
+		return tx.Model(&row).Select("TaskMetrics").Updates(&row).Error
+	})
+}
+
+func upsertPerfMetric(tx *gorm.DB, metric *PerfMetric) error {
+	return tx.Omit("TaskMetrics").Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "model_name"},
 			{Name: "group"},

@@ -95,11 +95,13 @@ export async function getUptimeStatus() {
 }
 
 // Get sanitized real-request group channel status metrics
-export async function getGroupChannelStatus(hours = 24) {
+export async function getGroupChannelStatus(hours = 24, includeModels = false) {
   const res = await api.get<{
     success: boolean
     data: GroupChannelStatusResponse
-  }>('/api/perf-metrics/groups', { params: { hours } })
+  }>('/api/perf-metrics/groups', {
+    params: includeModels ? { hours, include_models: true } : { hours },
+  })
   return res.data
 }
 

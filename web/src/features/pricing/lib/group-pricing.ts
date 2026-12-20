@@ -1,4 +1,5 @@
 import type { PricingModel } from '../types'
+import { compileBillingExpression } from './billing-expression/parser'
 
 export const GROUP_BILLING_EXPR_KEY = 'billing_setting.group_billing_expr'
 
@@ -60,13 +61,18 @@ export function withGroupPricing(
 ): PricingModel {
   const expr = getGroupBillingExpr(model, group)
   if (!expr) return model
+  // 分组价替换表达式，只有读取任务用量的表达式仍需插件定义的单位。
+  const compiled = compileBillingExpression(expr)
+  const usesFacts = compiled.status === 'ready' && compiled.functions.has('u')
   return {
     ...model,
     quota_type: 0,
     billing_mode: 'tiered_expr',
     billing_expr: expr,
-    billing_usage_schema: undefined,
-    billing_usage_examples: undefined,
+    billing_usage_schema: usesFacts ? model.billing_usage_schema : undefined,
+    billing_usage_examples: usesFacts
+      ? model.billing_usage_examples
+      : undefined,
     billing_plugin_variants: undefined,
     ordinary_pricing: undefined,
   }

@@ -114,6 +114,9 @@ export interface MediaTrafficQuotaSummary {
   used_bytes: number
   storage_used_bytes: number
   storage_limit_bytes: number
+  asset_storage_used_bytes?: number
+  asset_storage_limit_bytes?: number
+  asset_storage_enabled?: boolean
   download_bytes: number
   daily_download_used_bytes: number
   upload_count: number

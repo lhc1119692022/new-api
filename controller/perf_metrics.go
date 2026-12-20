@@ -133,14 +133,15 @@ type groupChannelStatusVendor struct {
 }
 
 type groupChannelStatusResponse struct {
-	WindowHours   int                        `json:"window_hours"`
-	WindowStart   int64                      `json:"window_start"`
-	WindowEnd     int64                      `json:"window_end"`
-	BucketSeconds int64                      `json:"bucket_seconds"`
-	Summary       groupChannelStatusSummary  `json:"summary"`
-	Groups        []groupChannelStatusItem   `json:"groups"`
-	Vendors       []groupChannelStatusVendor `json:"vendors,omitempty"`
-	CustomOrder   []string                   `json:"custom_order,omitempty"`
+	WindowHours        int                        `json:"window_hours"`
+	WindowStart        int64                      `json:"window_start"`
+	WindowEnd          int64                      `json:"window_end"`
+	BucketSeconds      int64                      `json:"bucket_seconds"`
+	ModelBucketSeconds int64                      `json:"model_bucket_seconds,omitempty"`
+	Summary            groupChannelStatusSummary  `json:"summary"`
+	Groups             []groupChannelStatusItem   `json:"groups"`
+	Vendors            []groupChannelStatusVendor `json:"vendors,omitempty"`
+	CustomOrder        []string                   `json:"custom_order,omitempty"`
 }
 
 func sortGroupChannelStatusItems(items []groupChannelStatusItem, customOrder []string) {
@@ -212,7 +213,7 @@ func classifyGroupChannelStatus(
 			recentSuccess := latest.SuccessCount
 			recentBuckets := 1
 			maxSpan := max(safeBucket*3, 3*3600)
-			for idx := len(nonEmpty) - 2; idx >= 0 && recentBuckets < 3 && recentReq < groupStatusMinOutageSamples; idx-- {
+			for idx := len(nonEmpty) - 2; idx >= 0 && recentBuckets < perfmetrics.RecentHealthBuckets && recentReq < groupStatusMinOutageSamples; idx-- {
 				point := nonEmpty[idx]
 				if latest.Ts-point.Ts > maxSpan {
 					break
@@ -314,13 +315,18 @@ func GetPerfMetricsGroups(c *gin.Context) {
 		}
 	}
 
-	totalEnabledModels := 0
-	allModelNameSet := make(map[string]struct{})
-	for groupName, count := range enabledCounts {
-		if groupName != "auto" {
-			totalEnabledModels += count
+	// Derive auto from eligible routes, using the same filtered catalog as the
+	// individual groups. A group can be visible without being an auto candidate.
+	if enabledModelsErr == nil && slices.Contains(visibleGroups, "auto") && len(enabledModelsByGroup["auto"]) == 0 {
+		var candidates []string
+		for _, group := range service.GetUserAutoGroup(userGroup) {
+			candidates = append(candidates, enabledModelsByGroup[group]...)
 		}
+		enabledModelsByGroup["auto"] = lo.Uniq(candidates)
+		enabledCounts["auto"] = len(enabledModelsByGroup["auto"])
 	}
+
+	allModelNameSet := make(map[string]struct{})
 	for _, models := range enabledModelsByGroup {
 		for _, modelName := range models {
 			if modelName != "" {
@@ -331,21 +337,13 @@ func GetPerfMetricsGroups(c *gin.Context) {
 
 	var allowedModelsByGroup map[string][]string
 	if enabledModelsErr == nil {
-		allowedModelsByGroup = make(map[string][]string, len(visibleGroups))
-		allEnabledModels := make([]string, 0, len(allModelNameSet))
-		for modelName := range allModelNameSet {
-			allEnabledModels = append(allEnabledModels, modelName)
-		}
-		for _, groupName := range visibleGroups {
-			if groupName == "auto" && len(enabledModelsByGroup[groupName]) == 0 {
-				allowedModelsByGroup[groupName] = allEnabledModels
-				continue
-			}
-			allowedModelsByGroup[groupName] = enabledModelsByGroup[groupName]
-		}
+		allowedModelsByGroup = enabledModelsByGroup
 	}
-
-	metricsResult, err := perfmetrics.QueryGroupStatusForModels(hours, visibleGroups, allowedModelsByGroup)
+	modelSlots := 0
+	if c.Query("include_models") == "true" && allowedModelsByGroup != nil {
+		modelSlots = 24
+	}
+	metricsResult, err := perfmetrics.QueryGroupStatusWithModelHistory(hours, visibleGroups, allowedModelsByGroup, modelSlots)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -382,13 +380,8 @@ func GetPerfMetricsGroups(c *gin.Context) {
 		snap, hasSnap := metricsResult.Groups[groupName]
 		enabledModels := enabledCounts[groupName]
 		isAuto := groupName == "auto"
-		if isAuto {
-			if enabledModels == 0 {
-				enabledModels = totalEnabledModels
-			}
-			if !hasSnap && enabledModels == 0 {
-				continue
-			}
+		if isAuto && !hasSnap && enabledModels == 0 {
+			continue
 		}
 		hasActiveChannels := enabledModels > 0
 		var probe *perfmetrics.GroupProbeSummary
@@ -419,14 +412,28 @@ func GetPerfMetricsGroups(c *gin.Context) {
 		if topModels == nil {
 			topModels = []perfmetrics.GroupModelMetric{}
 		}
+		if modelSlots > 0 {
+			topModels = completeGroupModels(topModels, allowedModelsByGroup[groupName], metricsResult.BucketSeconds)
+		}
 		for idx := range topModels {
-			hint, ok := capabilityHints[topModels[idx].ModelName]
+			metric := &topModels[idx]
+			hint, ok := capabilityHints[metric.ModelName]
 			if !ok || (hint.Tags == "" && len(hint.Endpoints) == 0) {
+				metric.TaskMetrics = nil
 				continue
 			}
 			modelCaps := perfmetrics.ClassifyModelCapabilities(topModels[idx].ModelName, hint.Tags, hint.Endpoints)
 			if len(modelCaps) == 0 {
 				continue
+			}
+			if modelSlots > 0 && len(modelCaps) > 1 {
+				metric.Capabilities = modelCaps
+				for i := range metric.TaskMetrics {
+					task := &metric.TaskMetrics[i]
+					task.Status = classifyGroupChannelStatus(true, task.RequestCount, task.SuccessRate, task.RecentBuckets, metricsResult.BucketSeconds, nil)
+				}
+			} else {
+				metric.TaskMetrics = nil
 			}
 			if slices.Contains(modelCaps, perfmetrics.ModelKindText) {
 				topModels[idx].ModelKind = perfmetrics.ModelKindText
@@ -438,9 +445,6 @@ func GetPerfMetricsGroups(c *gin.Context) {
 		}
 
 		groupEnabledModels := enabledModelsByGroup[groupName]
-		if isAuto && len(groupEnabledModels) == 0 {
-			groupEnabledModels = allModelNames
-		}
 		capabilities := collectGroupCapabilities(groupEnabledModels, topModels, capabilityHints)
 		groupVendors := collectGroupVendors(groupEnabledModels, topModels, capabilityHints, vendorOrder, allVendorIcons)
 		mediaOnly := isGroupMediaOnly(capabilities, groupEnabledModels, topModels)
@@ -545,16 +549,46 @@ func GetPerfMetricsGroups(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data": groupChannelStatusResponse{
-			WindowHours:   metricsResult.WindowHours,
-			WindowStart:   metricsResult.WindowStart,
-			WindowEnd:     metricsResult.WindowEnd,
-			BucketSeconds: metricsResult.BucketSeconds,
-			Summary:       summary,
-			Groups:        items,
-			Vendors:       responseVendors,
-			CustomOrder:   responseCustomOrder,
+			WindowHours:        metricsResult.WindowHours,
+			WindowStart:        metricsResult.WindowStart,
+			WindowEnd:          metricsResult.WindowEnd,
+			BucketSeconds:      metricsResult.BucketSeconds,
+			ModelBucketSeconds: metricsResult.ModelBucketSeconds,
+			Summary:            summary,
+			Groups:             items,
+			Vendors:            responseVendors,
+			CustomOrder:        responseCustomOrder,
 		},
 	})
+}
+
+// Only the group's visible catalog can supply unsampled models. Group probes
+// are not evidence of traffic or availability for any individual model.
+func completeGroupModels(measured []perfmetrics.GroupModelMetric, enabled []string, bucketSeconds int64) []perfmetrics.GroupModelMetric {
+	seen := make(map[string]bool, len(measured))
+	for idx := range measured {
+		item := &measured[idx]
+		seen[item.ModelName] = true
+		item.Status = classifyGroupChannelStatus(true, item.RequestCount, item.SuccessRate, item.RecentBuckets, bucketSeconds, nil)
+	}
+	idle := make([]string, 0, len(enabled))
+	for _, name := range enabled {
+		if name != "" && !seen[name] {
+			idle = append(idle, name)
+		}
+	}
+	slices.Sort(idle)
+	for _, name := range idle {
+		kind := perfmetrics.ClassifyModelKind(name)
+		focus := perfmetrics.MetricFocusDuration
+		if kind == perfmetrics.ModelKindText {
+			focus = perfmetrics.MetricFocusCacheRate
+		}
+		measured = append(measured, perfmetrics.GroupModelMetric{
+			ModelName: name, ModelKind: kind, MetricFocus: focus, Status: "idle",
+		})
+	}
+	return measured
 }
 
 func UpdatePerfMetricsGroupOrder(c *gin.Context) {

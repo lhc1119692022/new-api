@@ -33,6 +33,7 @@ type mediaRelayConfigResponse struct {
 	RetentionDays              int            `json:"retention_days"`
 	MaxFileSizeMB              int            `json:"max_file_size_mb"`
 	StorageLimitMB             int            `json:"storage_limit_mb"`
+	AssetStorageLimitMB        int            `json:"asset_storage_limit_mb"`
 	DailyDownloadLimitMB       int            `json:"daily_download_limit_mb"`
 	DownloadBonusesEnabled     bool           `json:"download_bonuses_enabled"`
 	StoragePriceUSDPerGiBMonth float64        `json:"storage_price_usd_per_gib_month"`
@@ -63,6 +64,7 @@ type mediaRelayConfigUpdateRequest struct {
 	RetentionDays              int            `json:"retention_days"`
 	MaxFileSizeMB              int            `json:"max_file_size_mb"`
 	StorageLimitMB             *int           `json:"storage_limit_mb"`
+	AssetStorageLimitMB        *int           `json:"asset_storage_limit_mb"`
 	DailyDownloadLimitMB       *int           `json:"daily_download_limit_mb"`
 	DownloadBonusesEnabled     *bool          `json:"download_bonuses_enabled"`
 	StoragePriceUSDPerGiBMonth *float64       `json:"storage_price_usd_per_gib_month"`
@@ -140,6 +142,7 @@ func buildMediaRelayConfigResponse(cfg operation_setting.MediaRelaySetting, now 
 		RetentionDays:              normalized.RetentionDays,
 		MaxFileSizeMB:              normalized.MaxFileSizeMB,
 		StorageLimitMB:             normalized.StorageLimitMB,
+		AssetStorageLimitMB:        normalized.AssetStorageLimitMB,
 		DailyDownloadLimitMB:       normalized.DailyDownloadLimitMB,
 		DownloadBonusesEnabled:     normalized.DownloadBonusesEnabled,
 		StoragePriceUSDPerGiBMonth: normalized.StoragePriceUSDPerGiBMonth,
@@ -166,6 +169,9 @@ func mergeMediaRelayUpdateRequest(current operation_setting.MediaRelaySetting, r
 	}
 	if req.StorageLimitMB != nil {
 		current.StorageLimitMB = *req.StorageLimitMB
+	}
+	if req.AssetStorageLimitMB != nil {
+		current.AssetStorageLimitMB = *req.AssetStorageLimitMB
 	}
 	if req.DailyDownloadLimitMB != nil {
 		current.DailyDownloadLimitMB = *req.DailyDownloadLimitMB
@@ -194,6 +200,7 @@ func mergeMediaRelayUpdateRequest(current operation_setting.MediaRelaySetting, r
 		RetentionDays:              req.RetentionDays,
 		MaxFileSizeMB:              req.MaxFileSizeMB,
 		StorageLimitMB:             current.StorageLimitMB,
+		AssetStorageLimitMB:        current.AssetStorageLimitMB,
 		DailyDownloadLimitMB:       current.DailyDownloadLimitMB,
 		DownloadBonusesEnabled:     current.DownloadBonusesEnabled,
 		StoragePriceUSDPerGiBMonth: current.StoragePriceUSDPerGiBMonth,
@@ -601,7 +608,9 @@ func UpdateMediaRelayConfig(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if (req.StorageLimitMB != nil && *req.StorageLimitMB < 1) || (req.DailyDownloadLimitMB != nil && *req.DailyDownloadLimitMB < 1) {
+	if (req.StorageLimitMB != nil && *req.StorageLimitMB < 1) ||
+		(req.AssetStorageLimitMB != nil && *req.AssetStorageLimitMB < 1) ||
+		(req.DailyDownloadLimitMB != nil && *req.DailyDownloadLimitMB < 1) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Storage and download limits must be between 1 and 1048576 MiB"))
 		return
 	}
@@ -627,6 +636,7 @@ func UpdateMediaRelayConfig(c *gin.Context) {
 		"bucket":                          next.Bucket,
 		"default_daily_traffic_mb":        next.DefaultDailyTrafficMB,
 		"storage_limit_mb":                next.StorageLimitMB,
+		"asset_storage_limit_mb":          next.AssetStorageLimitMB,
 		"daily_download_limit_mb":         next.DailyDownloadLimitMB,
 		"download_bonuses_enabled":        next.DownloadBonusesEnabled,
 		"storage_price_usd_per_gib_month": next.StoragePriceUSDPerGiBMonth,

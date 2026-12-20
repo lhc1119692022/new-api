@@ -381,6 +381,82 @@ test('displays the lowest group starting price for token and tiered models, and 
   expect(within(officialCards[3]).getByText('/call')).toBeVisible()
 })
 
+test.each([
+  ['u("calls") * 3', 'Per-video billing', '$3', '/video'],
+  ['v1:u("seconds") * 0.4', 'Per-second billing', '$0.4', '/s'],
+])(
+  'shows the selected video group’s untiered price and unit for %s',
+  (expr, label, price, unit) => {
+    const video: PricingModel = {
+      ...model,
+      tags: '@mr:catalog:v1=video',
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("base", u("seconds") * 0.9)',
+      billing_usage_schema: {
+        calls: { type: 'number', unit: 'count', unitLabel: { en: 'video' } },
+        seconds: { type: 'number', unit: 'second' },
+      },
+      group_billing_exprs: { default: expr },
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <ZmModelCardGrid
+          models={[video]}
+          onModelClick={vi.fn()}
+          selectedGroup='default'
+          tokenUnit='M'
+          priceMode='official'
+        />
+      </QueryClientProvider>
+    )
+    const card = within(screen.getByRole('article'))
+    expect(card.getByText(price)).toBeVisible()
+    expect(card.getByText(unit)).toBeVisible()
+    expect(card.getByText(label)).toBeVisible()
+  }
+)
+
+test('video cards distinguish the output price from input footage charges', () => {
+  const perVideo: PricingModel = {
+    ...model,
+    tags: '@mr:catalog:v1=video',
+    billing_mode: 'tiered_expr',
+    billing_expr:
+      'tier("base", u("calls") * 2 + u("input_video_seconds") * 0.05)',
+    billing_usage_schema: {
+      calls: { type: 'number', unit: 'count', unitLabel: { en: 'video' } },
+      input_video_seconds: { type: 'number', unit: 'second' },
+    },
+  }
+  const perSecond: PricingModel = {
+    ...perVideo,
+    id: 2,
+    model_name: 'second-video',
+    billing_expr:
+      'tier("base", u("seconds") * 0.4 + u("input_video_seconds") * 0.05)',
+    billing_usage_schema: {
+      seconds: { type: 'number', unit: 'second' },
+      input_video_seconds: { type: 'number', unit: 'second' },
+    },
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <ZmModelCardGrid
+        models={[perVideo, perSecond]}
+        onModelClick={vi.fn()}
+        tokenUnit='M'
+        priceMode='official'
+      />
+    </QueryClientProvider>
+  )
+  const cards = screen.getAllByRole('article')
+  expect(within(cards[0]).getByText('Per-video billing')).toBeVisible()
+  expect(within(cards[0]).getByText('$2')).toBeVisible()
+  expect(within(cards[0]).getByText('/video')).toBeVisible()
+  expect(within(cards[1]).getByText('Per-second billing')).toBeVisible()
+  expect(within(cards[1]).getByText('$0.4')).toBeVisible()
+})
+
 test('official price mode shows CNY symbol and caption for domestic models and USD for overseas models', () => {
   const zhipuEntry: PricingModel = {
     ...model,

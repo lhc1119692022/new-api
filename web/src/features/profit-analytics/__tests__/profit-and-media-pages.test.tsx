@@ -1090,8 +1090,9 @@ describe('MediaTraffic page', () => {
                 retention_days: 3,
                 max_file_size_mb: 200,
                 default_daily_traffic_mb: 500,
-                storage_limit_mb: 500,
-                daily_download_limit_mb: 500,
+                storage_limit_mb: 2048,
+                asset_storage_limit_mb: 300,
+                daily_download_limit_mb: 2048,
                 download_bonuses_enabled: false,
                 storage_price_usd_per_gib_month: 0.1,
                 download_price_usd_per_gib: 0.04,
@@ -1155,8 +1156,9 @@ describe('MediaTraffic page', () => {
                   today_download_bytes: 125 * mib,
                   range_download_bytes: 1536 * mib,
                   storage_used_bytes: 64 * mib,
-                  effective_daily_bytes: 500 * mib,
-                  today_usage_percent: 25,
+                  asset_storage_used_bytes: 88 * mib,
+                  effective_daily_bytes: 2048 * mib,
+                  today_usage_percent: 6.1,
                   range_used_bytes: 512 * mib,
                   range_upload_count: 10,
                   active_override_bytes: 0,
@@ -1221,8 +1223,24 @@ describe('MediaTraffic page', () => {
     expect(screen.getByText('Creator A', { exact: false })).toHaveClass(
       'truncate'
     )
-    expect(creator.getByText('125 MiB / 500 MiB')).toBeVisible()
-    expect(creator.getByText('64 MiB / 500 MiB')).toBeVisible()
+    expect(screen.getByText('Temporary storage per user:')).toHaveTextContent(
+      '2 GiB'
+    )
+    expect(screen.getByText('Daily downloads per user:')).toHaveTextContent(
+      '2 GiB'
+    )
+    expect(screen.getByText('Cloud asset storage per user:')).toHaveTextContent(
+      '300 MiB'
+    )
+    expect(
+      screen.getByRole('columnheader', { name: 'Temporary storage used' })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('columnheader', { name: 'Cloud asset storage used' })
+    ).toBeVisible()
+    expect(creator.getByText('125 MiB / 2 GiB')).toBeVisible()
+    expect(creator.getByText('64 MiB / 2 GiB')).toBeVisible()
+    expect(creator.getByText('88 MiB / 300 MiB')).toBeVisible()
     expect(creator.queryByRole('button', { name: 'Adjust quota' })).toBeNull()
     const costs = within(screen.getByRole('region', { name: 'Estimated cost' }))
     expect(costs.getByText('$0.125')).toBeVisible()
@@ -1328,6 +1346,16 @@ describe('MediaTraffic page', () => {
     renderWithQuery(<MediaTraffic />)
 
     expect(await screen.findByText('uploader')).toBeVisible()
+    expect(screen.getByText('Temporary storage per user:')).toHaveTextContent(
+      '500 MiB'
+    )
+    expect(screen.getByText('Daily downloads per user:')).toHaveTextContent(
+      '500 MiB'
+    )
+    expect(screen.queryByText('Cloud asset storage per user:')).toBeNull()
+    expect(
+      screen.queryByRole('columnheader', { name: 'Cloud asset storage used' })
+    ).toBeNull()
     expect(screen.getByRole('button', { name: 'Reset today' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Adjust quota' })).toBeEnabled()
     const period = screen.getByRole('button', { name: '7d' })

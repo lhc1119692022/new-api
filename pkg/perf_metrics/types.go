@@ -8,6 +8,7 @@ type Store interface {
 }
 
 type Sample struct {
+	TaskKind     string
 	Model        string
 	Group        string
 	Timestamp    int64
@@ -101,6 +102,7 @@ type SummaryAllResult struct {
 }
 
 type bucketKey struct {
+	taskKind string
 	model    string
 	group    string
 	bucketTs int64

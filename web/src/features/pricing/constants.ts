@@ -87,7 +87,7 @@ export type CatalogSortOptionConfig = {
   icon: CatalogSortIconKind
 }
 
-export const DEFAULT_CATALOG_SORT: SortOption = SORT_OPTIONS.RECOMMENDED
+export const DEFAULT_CATALOG_SORT: SortOption = SORT_OPTIONS.MOST_REQUESTS
 
 export const CATALOG_SORT_OPTIONS: readonly CatalogSortOptionConfig[] = [
   {
@@ -187,9 +187,15 @@ export const QUOTA_TYPES = {
   TOKEN: 'token',
   REQUEST: 'request',
   TASK: 'task',
+  SECOND: 'second',
+  VIDEO: 'video',
 } as const
 
 export type QuotaTypeOption = (typeof QUOTA_TYPES)[keyof typeof QUOTA_TYPES]
+
+export const PRICING_QUOTA_FACETS = Object.values(QUOTA_TYPES).filter(
+  (type) => type !== QUOTA_TYPES.ALL
+)
 
 /** Quota type labels */
 export function getQuotaTypeLabels(
@@ -200,6 +206,8 @@ export function getQuotaTypeLabels(
     [QUOTA_TYPES.TOKEN]: t('Token-based'),
     [QUOTA_TYPES.REQUEST]: t('Per Request'),
     [QUOTA_TYPES.TASK]: t('Task billing'),
+    [QUOTA_TYPES.SECOND]: t('Per-second billing'),
+    [QUOTA_TYPES.VIDEO]: t('Per-video billing'),
   }
 }
 

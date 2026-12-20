@@ -256,8 +256,8 @@ describe('catalog sorting (time, unified price, name)', () => {
     ).toEqual(['unpriced-model', 'gamma-model', 'beta-model', 'alpha-model'])
   })
 
-  test('uses recommended sort as default and supports manufacturer sort following vendor filter order', () => {
-    expect(DEFAULT_CATALOG_SORT).toBe(SORT_OPTIONS.RECOMMENDED)
+  test('defaults to most requests and supports manufacturer sort following vendor filter order', () => {
+    expect(DEFAULT_CATALOG_SORT).toBe(SORT_OPTIONS.MOST_REQUESTS)
 
     const orderedVendors: PricingVendor[] = [
       { id: 10, name: 'Anthropic' },
@@ -329,7 +329,22 @@ describe('model order sorting', () => {
     }
   )
 
-  test('defaults to the recommended order without a sort in the link', () => {
+  test('defaults to most requests without a sort in the link', () => {
+    const { result } = renderHook(() =>
+      useFilters(squareModels, {}, false, { modelOrder: order })
+    )
+
+    expect(result.current.sortBy).toBe(SORT_OPTIONS.MOST_REQUESTS)
+    expect(result.current.filteredModels.map((m) => m.model_name)).toEqual([
+      'delta',
+      'gamma',
+      'Alpha',
+      'beta',
+    ])
+  })
+
+  test('preserves the recommended order for explicit links', () => {
+    vi.mocked(useSearch).mockReturnValue({ sort: 'recommended' })
     const { result } = renderHook(() =>
       useFilters(squareModels, {}, false, { modelOrder: order })
     )

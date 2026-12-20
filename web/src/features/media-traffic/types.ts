@@ -70,6 +70,7 @@ export interface MediaUserTrafficRankItem {
   today_used_bytes: number
   today_download_bytes: number
   storage_used_bytes: number
+  asset_storage_used_bytes?: number
   today_upload_count: number
   effective_daily_bytes: number
   today_usage_percent: number

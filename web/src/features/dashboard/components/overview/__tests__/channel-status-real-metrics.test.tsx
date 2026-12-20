@@ -267,42 +267,248 @@ async function renderAt(
 }
 
 describe('channel status real-request metrics', () => {
-  it('uses dashboard paper for status filters and group cards without framing their curves separately', async () => {
-    await renderAt('/channel-status', true)
-    const group = await screen.findByRole('button', {
+  it('defaults to list rows and preserves the filtered groups and details across view switches', async () => {
+    const user = userEvent.setup()
+    const { get } = await renderAt('/channel-status')
+    const list = await screen.findByRole('button', { name: 'List view' })
+    const cards = screen.getByRole('button', { name: 'Card view' })
+    const groups = screen.getByRole('list', { name: 'Group status' })
+    expect(list).toHaveAttribute('aria-pressed', 'true')
+    expect(cards).toHaveAttribute('aria-pressed', 'false')
+    expect(groups).toHaveClass('channel-groups-list')
+    expect(within(groups).getAllByRole('listitem')).toHaveLength(3)
+    expect(groups.querySelector('.gm-spark-svg')).toBeNull()
+
+    const search = screen.getByRole('searchbox')
+    await user.type(search, 'claude')
+    await user.click(cards)
+    expect(cards).toHaveAttribute('aria-pressed', 'true')
+    expect(groups).toHaveClass('channel-groups-grid')
+    expect(groups.querySelector('.gm-card-metrics')).not.toBeNull()
+    expect(within(groups).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(groups).getByText('default')).toBeVisible()
+
+    await user.click(list)
+    expect(list).toHaveAttribute('aria-pressed', 'true')
+    expect(search).toHaveValue('claude')
+    expect(within(groups).getAllByRole('listitem')).toHaveLength(1)
+    expect(get).toHaveBeenCalledTimes(1)
+    const row = within(groups).getByRole('button', {
       name: 'View model details for default',
     })
-    const summary = screen.getByRole('button', { name: /^Monitored groups/ })
-    const styles = readFileSync('src/styles/overview-publication.css', 'utf8')
-    render(<style>{styles}</style>)
-
-    expect(getComputedStyle(summary).background).toBe('var(--card-paper)')
-    expect(getComputedStyle(group).background).toBe('var(--card-paper)')
-    expect(getComputedStyle(group).boxShadow).toBe('var(--card-paper-shadow)')
-    const [curves] = group.querySelectorAll('.gm-curves-grid')
-    expect(curves).toContainElement(within(group).getByText('Throughput'))
-    expect(getComputedStyle(curves).boxShadow || 'none').toBe('none')
+    row.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'claude-sonnet-4-5'
+    )
   })
 
-  it('shrinks the sparkline before a long throughput value can crowd the next metric', async () => {
+  it('expands model histories independently without showing probes or inventing samples', async () => {
+    const user = userEvent.setup()
+    const first = realMetricsFixture.groups[0]
+    const { get } = await renderAt('/channel-status', false, {
+      model_bucket_seconds: 3600,
+      groups: [
+        {
+          ...first,
+          enabled_models: 2,
+          top_models: [
+            {
+              ...first.top_models[0],
+              status: 'degraded',
+              series: [
+                {
+                  ...first.series[0],
+                  ts: realMetricsFixture.window_start,
+                  success_count: 250,
+                  success_rate: 50,
+                },
+              ],
+            },
+            {
+              model_name: 'idle-text',
+              status: 'idle',
+              request_count: 0,
+              success_count: 0,
+              success_rate: 0,
+              avg_latency_ms: 0,
+              avg_ttft_ms: 0,
+              avg_tps: 0,
+            },
+          ],
+        },
+        ...realMetricsFixture.groups.slice(1),
+      ],
+    })
+    const groups = await screen.findByRole('list', { name: 'Group status' })
+    const toggle = (group: string) =>
+      within(groups).getByRole('button', { name: `Model status for ${group}` })
+    expect(get).toHaveBeenCalledWith('/api/perf-metrics/groups', {
+      params: { hours: 24, include_models: true },
+    })
+    expect(toggle('default')).toHaveAttribute('aria-expanded', 'false')
+    expect(groups).not.toHaveTextContent('Default routing pool')
+    expect(groups).not.toHaveTextContent('Latest probe')
+    expect(groups).not.toHaveTextContent('gpt-4o-mini')
+    expect(groups).not.toHaveTextContent('idle-text')
+    expect(toggle('media-studio')).toHaveTextContent('18.40s')
+    toggle('default').focus()
+    await user.keyboard('{Enter}')
+    const expanded = within(groups).getByRole('group', {
+      name: 'Model status for default',
+    })
+    expect(toggle('default')).toHaveAttribute('aria-controls', expanded.id)
+    expect(expanded).toHaveTextContent('claude-sonnet-4-5')
+    expect(expanded).toHaveTextContent('Degraded')
+    expect(expanded).toHaveTextContent('Awaiting data')
+    expect(expanded).not.toHaveTextContent('0.00%')
+    const tracks = within(expanded).getAllByRole('img')
+    expect(tracks[0].children).toHaveLength(24)
+    expect(tracks[0].firstChild).toHaveAttribute('data-level', 'warning')
+    expect(tracks[1].querySelectorAll('[data-level="unknown"]')).toHaveLength(
+      24
+    )
+    await user.click(toggle('vip'))
+    expect(toggle('default')).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle('vip')).toHaveAttribute('aria-expanded', 'true')
+    expect(groups).toHaveTextContent('No real user model samples')
+    await user.click(toggle('vip'))
+    expect(toggle('vip')).toHaveAttribute('aria-expanded', 'false')
+    await user.click(screen.getByRole('button', { name: 'Expand all models' }))
+    expect(toggle('media-studio')).toHaveAttribute('aria-expanded', 'true')
+    await user.click(
+      screen.getByRole('button', { name: 'Collapse all models' })
+    )
+    expect(groups).not.toHaveTextContent('idle-text')
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses a flat summary, slim history cells and two inline metric rows per card', async () => {
     await renderAt('/channel-status', false, {
       groups: [{ ...realMetricsFixture.groups[0], avg_tps: 184.5 }],
     })
-    const group = await screen.findByRole('button', {
-      name: 'View model details for default',
-    })
+    const groups = await screen.findByRole('list', { name: 'Group status' })
     const styles = readFileSync('src/styles/overview-publication.css', 'utf8')
     render(<style>{styles}</style>)
+    const summary = screen.getByRole('button', { name: /^Monitored groups/ })
+    expect(getComputedStyle(summary).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(getComputedStyle(groups).boxShadow || 'none').toBe('none')
+    expect(groups.querySelector('.gm-rate-line')).toBeNull()
+    expect(within(groups).getByText('Healthy')).toBeVisible()
+    expect(within(groups).getByText('99.60%').children).toHaveLength(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Card view' }))
+    const card = within(groups).getByRole('button', {
+      name: 'View model details for default',
+    })
+    expect(getComputedStyle(card).background).toBe('var(--card-paper)')
+    const lines = card.querySelectorAll('.gm-metric-line')
+    expect(lines).toHaveLength(2)
+    for (const line of lines) {
+      expect(line.children).toHaveLength(3)
+      expect(getComputedStyle(line).whiteSpace).toBe('nowrap')
+    }
+    expect(lines[0]).toHaveTextContent('184.5 t/s')
+    expect(lines[1]).toHaveTextContent('42.8%')
+    const [bar] = card.querySelectorAll('.gm-probe-bar')
+    expect(getComputedStyle(bar).borderRadius).toMatch(/^0(px)?$/)
+    expect(getComputedStyle(bar).flexGrow).toBe('0')
+  })
 
-    const value = within(group).getByText('184.5 tok/s')
-    const [throughput] = group.querySelectorAll('.gm-curve-main')
-    const [sparkline] = throughput.querySelectorAll('svg')
-    expect(throughput).toContainElement(value)
-    expect(getComputedStyle(sparkline).flexShrink).toBe('1')
-    expect(getComputedStyle(sparkline).minWidth).toBe('0px')
-    expect(getComputedStyle(value).flexShrink).toBe('0')
-    expect(getComputedStyle(throughput).flexWrap).toBe('wrap')
-    expect(value).toBeVisible()
+  it('uses inference latency in all tasks and scopes mixed groups by model including audio', async () => {
+    const user = userEvent.setup()
+    const [text, media] = realMetricsFixture.groups
+    const model = (
+      kind: string,
+      count: number,
+      success: number,
+      ms: number
+    ) => {
+      const sample = {
+        request_count: count,
+        success_count: success,
+        success_rate: count ? (success * 100) / count : 0,
+        avg_latency_ms: ms,
+        avg_ttft_ms: kind === 'text' ? 350 : 0,
+        avg_tps: kind === 'text' ? 52 : 0,
+      }
+      return {
+        ...sample,
+        model_name: `studio-${kind}`,
+        model_kind: kind,
+        metric_focus: kind === 'text' ? 'cache_rate' : 'duration',
+        status: count === success ? 'operational' : 'degraded',
+        series: count
+          ? [{ ...sample, ts: realMetricsFixture.window_start }]
+          : [],
+      }
+    }
+    const mixed = {
+      ...text,
+      group: 'studio',
+      capabilities: ['text', 'image', 'video', 'audio'],
+      enabled_models: 4,
+      request_count: 21,
+      success_count: 17,
+      avg_latency_ms: 24667,
+      top_models: [
+        model('text', 10, 10, 1000),
+        model('image', 4, 3, 20000),
+        model('video', 5, 3, 84000),
+        model('audio', 2, 1, 4000),
+      ],
+    }
+    const { get } = await renderAt('/channel-status', false, {
+      groups: [
+        mixed,
+        {
+          ...text,
+          group: 'reasoning',
+          request_count: 30,
+          success_count: 30,
+          avg_latency_ms: 2000,
+        },
+        {
+          ...media,
+          group: 'cinema',
+          capabilities: ['video'],
+          request_count: 5,
+          success_count: 5,
+          avg_latency_ms: 120000,
+        },
+      ],
+    })
+    const header = await screen.findByRole('region', { name: 'Group health' })
+    const summary = within(header)
+    expect(summary.getByText('Avg inference latency')).toBeVisible()
+    expect(summary.getByText('1.75s')).toBeVisible()
+    expect(summary.getByText('92.86%')).toBeVisible()
+    const capability = (name: RegExp) => screen.getByRole('button', { name })
+    for (const [name, time, rate] of [
+      [/Image Generation/, '20.00s', '75.00%'],
+      [/Video Generation/, '102.00s', '80.00%'],
+      [/Audio generation/, '4.00s', '50.00%'],
+    ] as const) {
+      await user.click(capability(name))
+      expect(summary.getByText(time)).toBeVisible()
+      expect(summary.getByText(rate)).toBeVisible()
+      expect(header).not.toHaveTextContent(/Throughput|TTFT/)
+      expect(screen.queryByText('Throughput')).not.toBeInTheDocument()
+      expect(header.querySelector('.gm-probe-bar')).toHaveAttribute(
+        'data-level',
+        'warning'
+      )
+      await user.click(capability(name))
+    }
+    await user.click(capability(/Audio generation/))
+    await user.click(capability(/Model status for studio/))
+    expect(screen.getByText('studio-audio')).toBeVisible()
+    expect(screen.queryByText('studio-video')).not.toBeInTheDocument()
+    await user.click(capability(/Image Generation/))
+    expect(summary.getByText('14.67s')).toBeVisible()
+    expect(summary.getByText('66.67%')).toBeVisible()
+    await user.click(capability(/^Reset$/))
+    expect(summary.getByText('1.75s')).toBeVisible()
+    expect(get).toHaveBeenCalledTimes(1)
   })
 
   it('renders real-request cards with cache rate for token groups, avg duration for media groups, and opens slide-over detail drawer on click', async () => {
@@ -310,14 +516,17 @@ describe('channel status real-request metrics', () => {
       .getState()
       .auth.setUser({ id: 2, username: 'admin', role: ROLE.ADMIN })
     await renderAt('/channel-status', true)
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Card view' })
+    )
 
     expect(await screen.findByText('default')).toBeVisible()
     expect(screen.getByText('99.60%')).toBeVisible()
     expect(screen.getByText('0.45s')).toBeVisible()
     expect(screen.getByText('42.8%')).toBeVisible()
-    expect(screen.getByText(/gpt-4o-mini · 0\.34s/)).toBeVisible()
+    expect(screen.getByTitle('gpt-4o-mini · 0.34s')).toHaveTextContent('0.34s')
     expect(screen.getByText('media-studio')).toBeVisible()
-    expect(screen.getByText('Real user traffic only')).toBeVisible()
+    expect(screen.getByText('Live requests')).toBeVisible()
     expect(screen.getByText('18.40s')).toBeVisible()
     expect(screen.getByText('us.magirouter.com')).toBeVisible()
 
@@ -695,29 +904,32 @@ describe('channel status real-request metrics', () => {
       ],
     })
 
+    await user.click(await screen.findByRole('button', { name: 'Card view' }))
     const textCard = await screen.findByRole('button', {
       name: 'View model details for gpt-plus-mix',
     })
-    expect(within(textCard).getByText('Cache hit rate')).toBeVisible()
+    expect(within(textCard).getByTitle('Cache hit rate')).toBeVisible()
     expect(within(textCard).queryByText('Avg duration')).not.toBeInTheDocument()
     expect(within(textCard).queryByText('7.21s')).not.toBeInTheDocument()
 
     const mediaCard = screen.getByRole('button', {
       name: 'View model details for media-studio',
     })
-    expect(within(mediaCard).getByText('Latest duration')).toBeVisible()
+    expect(within(mediaCard).getByText('Latest')).toBeVisible()
     expect(within(mediaCard).getByText('14.20s')).toBeVisible()
-    expect(within(mediaCard).getByText('Success rate')).toBeVisible()
+    expect(within(mediaCard).getByTitle('Success rate')).toBeVisible()
     expect(within(mediaCard).getByText('98.75%')).toBeVisible()
-    expect(within(mediaCard).getByText('Avg duration')).toBeVisible()
+    expect(within(mediaCard).getByText('Avg')).toBeVisible()
     expect(within(mediaCard).getByText('18.40s')).toBeVisible()
-    expect(within(mediaCard).getByText('Valid samples')).toBeVisible()
+    expect(within(mediaCard).getByLabelText('Valid samples')).toBeVisible()
     expect(within(mediaCard).getByText('80')).toBeVisible()
-    expect(within(mediaCard).getByText('Latest sample')).toBeVisible()
-    expect(within(mediaCard).getByText('Latest probe')).toBeVisible()
-    expect(within(mediaCard).getByText('Real user traffic only')).toBeVisible()
-    expect(within(mediaCard).queryByText('Throughput')).not.toBeInTheDocument()
-    expect(within(mediaCard).queryByText('First token')).not.toBeInTheDocument()
+    expect(within(mediaCard).getByText('Last sample')).toBeVisible()
+    expect(within(mediaCard).getByText('Source')).toBeVisible()
+    expect(within(mediaCard).getByText('Live requests')).toBeVisible()
+    expect(within(mediaCard).queryByTitle('Throughput')).not.toBeInTheDocument()
+    expect(
+      within(mediaCard).queryByTitle('First token')
+    ).not.toBeInTheDocument()
 
     await user.click(textCard)
     const drawer = await screen.findByRole('dialog')
@@ -752,13 +964,16 @@ describe('channel status real-request metrics', () => {
       ],
     })
 
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Card view' })
+    )
     const idleMediaCard = await screen.findByRole('button', {
       name: 'View model details for image-idle',
     })
-    expect(within(idleMediaCard).getByText('Latest duration')).toBeVisible()
-    expect(within(idleMediaCard).getByText('Success rate')).toBeVisible()
-    expect(within(idleMediaCard).getByText('Avg duration')).toBeVisible()
-    expect(within(idleMediaCard).getByText('Latest sample')).toBeVisible()
+    expect(within(idleMediaCard).getByText('Latest')).toBeVisible()
+    expect(within(idleMediaCard).getByTitle('Success rate')).toBeVisible()
+    expect(within(idleMediaCard).getByText('Avg')).toBeVisible()
+    expect(within(idleMediaCard).getByText('Last sample')).toBeVisible()
     expect(within(idleMediaCard).getAllByText('—')).toHaveLength(4)
   })
 

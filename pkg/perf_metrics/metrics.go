@@ -89,6 +89,7 @@ func RecordRelayResult(ctx context.Context, info *relaycommon.RelayInfo, apiErr 
 		RecordChannelTraffic(info.ChannelId, now.Unix())
 	}
 	Record(Sample{
+		TaskKind:     relaySampleKind(info),
 		Model:        info.OriginModelName,
 		Group:        info.UsingGroup,
 		LatencyMs:    latencyMs,
@@ -119,6 +120,7 @@ func RecordTaskResult(task *model.Task, result *relaycommon.TaskInfo) {
 		endTs = time.Now().Unix()
 	}
 	sample := Sample{
+		TaskKind:  terminalSampleKind(task),
 		Model:     modelName,
 		Group:     task.Group,
 		Timestamp: endTs,
@@ -147,6 +149,7 @@ func RecordImmediateTaskResult(info *relaycommon.RelayInfo, result *relaycommon.
 		return
 	}
 	sample := Sample{
+		TaskKind:  relaySampleKind(info),
 		Model:     info.OriginModelName,
 		Group:     info.UsingGroup,
 		LatencyMs: time.Since(info.StartTime).Milliseconds(),
@@ -180,6 +183,7 @@ func Record(sample Sample) {
 	}
 
 	key := bucketKey{
+		taskKind: sample.TaskKind,
 		model:    sample.Model,
 		group:    sample.Group,
 		bucketTs: bucketStart(sampleTs),
@@ -195,6 +199,8 @@ func Record(sample Sample) {
 		latestEntry, _ = latestSamples.LoadOrStore(latestKey, &atomicLatestSample{})
 	}
 	latestEntry.(*atomicLatestSample).update(sampleTs, sample.LatencyMs)
+	// The shared model-square series remains a single counter per model/group.
+	key.taskKind = ""
 	enqueueRedisSample(key, sample)
 }
 
@@ -255,6 +261,7 @@ func Query(params QueryParams) (QueryResult, error) {
 				return true
 			}
 		}
+		k.taskKind = ""
 		mergeCounters(merged, k, value.(*atomicBucket).snapshot())
 		return true
 	})

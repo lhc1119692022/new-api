@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
@@ -49,6 +50,23 @@ func GetModelUsageTotals(days int) ([]model.ModelUsageTotal, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Keep pre-rename usage in the same ranking window without rewriting logs.
+	renames := jsplugin.SeedanceModelRenames()
+	index := make(map[string]int, len(totals))
+	merged := totals[:0]
+	for _, total := range totals {
+		if name, ok := renames[total.ModelName]; ok {
+			total.ModelName = name
+		}
+		if i, ok := index[total.ModelName]; ok {
+			merged[i].Requests += total.Requests
+			merged[i].Tokens += total.Tokens
+			continue
+		}
+		index[total.ModelName] = len(merged)
+		merged = append(merged, total)
+	}
+	totals = merged
 	modelUsageCacheMu.Lock()
 	modelUsageCache[days] = modelUsageCacheItem{expiresAt: now.Add(rankingCacheTTL), totals: totals}
 	modelUsageCacheMu.Unlock()

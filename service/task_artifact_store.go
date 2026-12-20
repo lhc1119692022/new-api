@@ -2,13 +2,10 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -123,27 +120,12 @@ func (s *mediaRelayTaskArtifactStore) Persist(
 		maxBytes = hardCapTaskArtifactMaxBytes
 	}
 
-	tmpFile, err := os.CreateTemp("", "magirouter-task-artifact-*")
+	staged, err := stageMediaOriginal(content, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	tmpPath := tmpFile.Name()
-	defer func() {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-	}()
-
-	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(content, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if written == 0 {
-		return nil, errors.New("task artifact content is empty")
-	}
-	if written > maxBytes {
-		return nil, fmt.Errorf("task artifact exceeds maximum size limit (%d bytes)", maxBytes)
-	}
+	defer staged.cleanup()
+	tmpFile, written := staged.file, staged.size
 
 	mimeType := strings.TrimSpace(artifact.MimeType)
 	if mimeType == "" || mimeType == "application/octet-stream" {
@@ -176,8 +158,7 @@ func (s *mediaRelayTaskArtifactStore) Persist(
 	if _, err := model.ReserveUserMediaDailyTraffic(task.UserId, written, now, object); err != nil {
 		return nil, err
 	}
-	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
-	if _, err := UploadMediaRelayObject(ctx, cfg, objectKey, mimeType, tmpFile, written, sha256Hex); err != nil {
+	if _, err := UploadMediaRelayObject(ctx, cfg, objectKey, mimeType, tmpFile, written, staged.digest); err != nil {
 		_, abortErr := model.AbortUserMediaRelayObject(task.UserId, object.Id, time.Now())
 		return nil, errors.Join(err, abortErr)
 	}

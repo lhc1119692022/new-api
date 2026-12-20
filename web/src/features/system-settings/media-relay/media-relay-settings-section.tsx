@@ -170,8 +170,9 @@ export function MediaRelaySettingsSection() {
     resolver: zodResolver(mediaLimitSchema),
     mode: 'onChange',
     defaultValues: {
-      storage_limit_mb: 500,
-      daily_download_limit_mb: 500,
+      storage_limit_mb: 2048,
+      asset_storage_limit_mb: 300,
+      daily_download_limit_mb: 2048,
       storage_price_usd_per_gib_month: 0,
       download_price_usd_per_gib: 0,
     },
@@ -218,6 +219,9 @@ export function MediaRelaySettingsSection() {
     setMaxFileSizeMB(String(data.max_file_size_mb || 200))
     resetLimits({
       storage_limit_mb: data.storage_limit_mb,
+      ...(data.asset_storage_limit_mb != null && {
+        asset_storage_limit_mb: data.asset_storage_limit_mb,
+      }),
       daily_download_limit_mb: data.daily_download_limit_mb,
       storage_price_usd_per_gib_month: data.storage_price_usd_per_gib_month,
       download_price_usd_per_gib: data.download_price_usd_per_gib,
@@ -452,6 +456,18 @@ export function MediaRelaySettingsSection() {
     return <ErrorState onRetry={() => void configQuery.refetch()} />
   }
 
+  const quota = inspectedUser?.quota
+  let assetUsage: string | undefined
+  if (quota?.asset_storage_enabled === false) {
+    assetUsage = t('Disabled')
+  } else if (
+    quota?.asset_storage_enabled &&
+    quota.asset_storage_used_bytes != null &&
+    quota.asset_storage_limit_bytes != null
+  ) {
+    assetUsage = `${formatBytesLabel(quota.asset_storage_used_bytes, locale)} / ${formatBytesLabel(quota.asset_storage_limit_bytes, locale)}`
+  }
+
   const overrides = overridesQuery.data?.items ?? []
   const canEditUserBonuses =
     downloadBonusesEnabled && configQuery.data.download_bonuses_enabled
@@ -466,7 +482,10 @@ export function MediaRelaySettingsSection() {
       />
 
       <div className='flex flex-col gap-6'>
-        <MediaLimitFields form={limits} />
+        <MediaLimitFields
+          form={limits}
+          showAssetLimit={configQuery.data.asset_storage_limit_mb != null}
+        />
         <Card>
           <CardHeader className='flex flex-row flex-wrap items-start justify-between gap-3'>
             <div className='space-y-1'>
@@ -1046,7 +1065,7 @@ export function MediaRelaySettingsSection() {
                       </span>
                     </div>
                     <div className='text-muted-foreground tabular-nums'>
-                      {t('Storage used')}:{' '}
+                      {t('Temporary storage used')}:{' '}
                       {formatBytesLabel(
                         inspectedUser.quota.storage_used_bytes,
                         locale
@@ -1057,6 +1076,11 @@ export function MediaRelaySettingsSection() {
                         locale
                       )}
                     </div>
+                    {assetUsage && (
+                      <div className='text-muted-foreground tabular-nums'>
+                        {t('Cloud asset storage used')}: {assetUsage}
+                      </div>
+                    )}
                     <div className='text-muted-foreground tabular-nums'>
                       {t('Today’s downloads')}:{' '}
                       {formatBytesLabel(

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
@@ -438,6 +439,17 @@ func (token *Token) GetModelLimitsMap() map[string]bool {
 	limitsMap := make(map[string]bool)
 	for _, limit := range limits {
 		limitsMap[limit] = true
+	}
+	// 仅在插件确认新旧 ID 是同一模型时兼容旧白名单和历史任务，避免扩大到同系列其他模型。
+	generation := jsplugin.DefaultRegistry.Generation()
+	for old, name := range jsplugin.SeedanceModelRenames() {
+		if !limitsMap[old] && !limitsMap[name] {
+			continue
+		}
+		if canonical, ok := generation.CanonicalModel(old); ok && canonical == name {
+			limitsMap[name] = true
+			limitsMap[old] = true
+		}
 	}
 	return limitsMap
 }

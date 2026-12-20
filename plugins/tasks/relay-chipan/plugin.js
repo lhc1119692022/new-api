@@ -151,10 +151,11 @@ export const meta = {
     en: "Unified video adapter for Chipan ai666.live enforcing integer duration, camelCase audio, and credentialless downloads",
     zh: "池畔 ai666.live 视频统一适配插件，强制整数 duration、驼峰 generateAudio 与免凭据直链代理",
   },
-  version: "1.2.0",
+  version: "1.3.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://ai666.live",
   models: Object.keys(MODEL_PROFILES),
+  relay: [{ incoming_path: "/v1/models", upstream_path: "/v1/models" }],
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
   usageSchema: {

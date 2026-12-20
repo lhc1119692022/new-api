@@ -83,7 +83,7 @@ export function getGroupStatusBadgeMeta(status: GroupChannelHealthStatus): {
 } {
   switch (status) {
     case 'operational':
-      return { label: 'Operational', tone: 'healthy', color: MINT_GREEN }
+      return { label: 'Healthy', tone: 'healthy', color: MINT_GREEN }
     case 'degraded':
       return { label: 'Degraded', tone: 'warning', color: '#f59e0b' }
     case 'outage':

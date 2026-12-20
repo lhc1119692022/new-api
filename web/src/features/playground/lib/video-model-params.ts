@@ -1780,21 +1780,17 @@ function matchBaseProfile(
     }
     if (/seedance[-.]?2[-.]?5/.test(normalized)) {
       const isPerCall = isPerCallVideoModel(normalized)
-      const isFaceNoFrame = normalized.includes('face') && isPerCall
+      const freeReference = isFreeVideoModel(normalized)
+      const noFrames = isPerCall && freeReference
       return createRelayVideoBase('seedance-2.5', 'Seedance 2.5', {
         resolutions: isPerCall
           ? ['720p', '1080p']
           : ['480p', '720p', '1080p', '4k'],
-        minDuration:
-          normalized.includes('face') &&
-          isFreeVideoModel(normalized) &&
-          !isPerCall
-            ? 5
-            : 4,
+        minDuration: freeReference && !isPerCall ? 5 : 4,
         maxDuration: 30,
         mediaCaps: {
-          firstFrame: isFaceNoFrame ? 0 : 1,
-          lastFrame: isFaceNoFrame ? 0 : 1,
+          firstFrame: noFrames ? 0 : 1,
+          lastFrame: noFrames ? 0 : 1,
           refImages: 20,
           refVideos: isNoRefVideoModel(normalized) ? 0 : 10,
           refAudios: 10,

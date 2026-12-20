@@ -1,18 +1,37 @@
 import { Link } from '@tanstack/react-router'
 import {
+  Activity,
   ArrowUpDown,
   AudioLines,
   Boxes,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CornerDownRight,
   Film,
   Image,
+  Layers,
   LayoutGrid,
   Mic,
+  PanelRightOpen,
   Type,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
+import {
+  memo,
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import {
+  DATA_TABLE_VIEW_MODES,
+  DataTableViewModeToggle,
+  useDataTableViewMode,
+} from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -36,11 +55,21 @@ import {
   useUpdateGroupChannelStatusOrder,
 } from '@/features/dashboard/hooks/use-public-monitoring'
 import {
+  buildTimelineBars,
+  type ChannelStatusWindow,
+} from '@/features/dashboard/lib/channel-status-buckets'
+import {
   areStringListsEqual,
   getGroupStatusBadgeMeta,
   moveOrderItem,
   sortGroupChannelStatusDefault,
 } from '@/features/dashboard/lib/channel-status-order'
+import {
+  buildScopedSummary,
+  channelHealth,
+  filterChannelCapabilities,
+  resolveGroupCapabilities,
+} from '@/features/dashboard/lib/channel-status-scope'
 import {
   measuredAvailability,
   monitorHealth,
@@ -48,17 +77,21 @@ import {
 import type {
   GroupChannelHealthStatus,
   GroupChannelStatusItem,
+  GroupChannelStatusModel,
   GroupChannelStatusPoint,
-  GroupChannelStatusSummary,
   GroupChannelStatusVendor,
   UptimeGroupResult,
 } from '@/features/dashboard/types'
 import {
+  formatCacheHitRate,
+  formatLatency,
+  formatThroughput,
+  formatUptimePct,
   getSuccessRateLevel,
-  shouldAllowCriticalSuccessRate,
 } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
 import {
+  formatCompactNumber,
   formatNumber,
   formatTimestampRelative,
   formatTimestampToDate,
@@ -73,12 +106,12 @@ import {
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { TimelineTrack } from './channel-status-history'
 import { ChannelStatusOrderEditor } from './channel-status-order-editor'
 
 import '@/styles/overview-publication.css'
 
 const AUTO_REFRESH_SECONDS = 30
-const TIMELINE_SLOT_COUNT = 60
 const WINDOW_OPTIONS = [1, 6, 24, 168] as const
 const ALL_VENDORS_VALUE = '__all__'
 type WindowHours = (typeof WINDOW_OPTIONS)[number]
@@ -152,89 +185,6 @@ function formatGroupStatusThroughput(
   return '—'
 }
 
-function resolveGroupCapabilities(
-  item: GroupChannelStatusItem
-): ModelCapabilityCategory[] {
-  if (item.capabilities && item.capabilities.length > 0) {
-    return MODEL_CAPABILITY_CATEGORIES.filter((cat) =>
-      item.capabilities?.includes(cat)
-    )
-  }
-  const inferred = new Set<ModelCapabilityCategory>()
-  for (const modelItem of item.top_models) {
-    const kind = modelItem.model_kind
-    if (
-      kind === 'text' ||
-      kind === 'image' ||
-      kind === 'video' ||
-      kind === 'audio' ||
-      kind === 'transcription' ||
-      kind === 'other'
-    ) {
-      inferred.add(kind)
-    }
-  }
-  if (inferred.size > 0) {
-    return MODEL_CAPABILITY_CATEGORIES.filter((cat) => inferred.has(cat))
-  }
-  return item.media_only ? ['other'] : ['text']
-}
-
-function buildScopedSummary(
-  groups: GroupChannelStatusItem[]
-): GroupChannelStatusSummary {
-  let operationalGroups = 0
-  let degradedGroups = 0
-  let outageGroups = 0
-  let idleGroups = 0
-  let totalRequests = 0
-  let totalSuccess = 0
-  let weightedLatency = 0
-  let weightedTtft = 0
-  let ttftWeight = 0
-  let tpsWeighted = 0
-  let tpsWeight = 0
-
-  for (const item of groups) {
-    if (item.status === 'operational') operationalGroups += 1
-    else if (item.status === 'degraded') degradedGroups += 1
-    else if (item.status === 'outage') outageGroups += 1
-    else idleGroups += 1
-
-    if (item.request_count > 0) {
-      totalRequests += item.request_count
-      totalSuccess += item.success_count
-      weightedLatency += item.avg_latency_ms * item.request_count
-      if (item.avg_ttft_ms > 0) {
-        weightedTtft += item.avg_ttft_ms * item.request_count
-        ttftWeight += item.request_count
-      }
-      if (item.avg_tps > 0) {
-        tpsWeighted += item.avg_tps * item.request_count
-        tpsWeight += item.request_count
-      }
-    }
-  }
-
-  return {
-    total_groups: groups.length,
-    operational_groups: operationalGroups,
-    degraded_groups: degradedGroups,
-    outage_groups: outageGroups,
-    idle_groups: idleGroups,
-    total_requests: totalRequests,
-    success_rate:
-      totalRequests > 0
-        ? Math.round((totalSuccess / totalRequests) * 10000) / 100
-        : 0,
-    avg_latency_ms:
-      totalRequests > 0 ? Math.round(weightedLatency / totalRequests) : 0,
-    avg_ttft_ms: ttftWeight > 0 ? Math.round(weightedTtft / ttftWeight) : 0,
-    avg_tps:
-      tpsWeight > 0 ? Math.round((tpsWeighted / tpsWeight) * 100) / 100 : 0,
-  }
-}
-
 function Sparkline({ values, color }: { values: number[]; color: string }) {
   const gradId = useId()
   const width = 68
@@ -289,475 +239,628 @@ function Sparkline({ values, color }: { values: number[]; color: string }) {
   )
 }
 
-function buildTimelineBars(
-  series: GroupChannelStatusPoint[],
-  windowStart?: number,
-  windowEnd?: number,
-  bucketSeconds = 3600,
-  slotCount = TIMELINE_SLOT_COUNT
-): Array<{
-  key: string
-  state: 'ok' | 'good' | 'warn' | 'err' | 'idle'
-  point?: GroupChannelStatusPoint
-}> {
-  if (!series.length) {
-    return Array.from({ length: slotCount }, (_, idx) => ({
-      key: `empty-${idx}`,
-      state: 'idle' as const,
-    }))
-  }
-  let totalRequests = 0
-  let totalSuccess = 0
-  const sampledRates: number[] = []
-  for (const point of series) {
-    if (point.request_count > 0) {
-      totalRequests += point.request_count
-      totalSuccess += point.success_count
-      sampledRates.push(point.success_rate)
-    }
-  }
-  const overallRate =
-    totalRequests > 0 ? (totalSuccess / totalRequests) * 100 : undefined
-  const allowCritical = shouldAllowCriticalSuccessRate(
-    overallRate,
-    sampledRates
-  )
-  const stateForPoint = (
-    point?: GroupChannelStatusPoint
-  ): 'ok' | 'good' | 'warn' | 'err' | 'idle' => {
-    if (!point || point.request_count <= 0) return 'idle'
-    const level = getSuccessRateLevel(point.success_rate, { allowCritical })
-    if (level === 'excellent') return 'ok'
-    if (level === 'good') return 'good'
-    if (level === 'critical') return 'err'
-    return 'warn'
-  }
-  if (series.length >= slotCount) {
-    return series.slice(-slotCount).map((point) => ({
-      key: `ts-${point.ts}`,
-      state: stateForPoint(point),
-      point,
-    }))
-  }
-  const safeBucket = bucketSeconds > 0 ? bucketSeconds : 3600
-  const firstTs = series[0].ts
-  const lastTs = series.at(-1)?.ts ?? firstTs
-  const start =
-    windowStart && windowStart > 0 ? Math.min(windowStart, firstTs) : firstTs
-  const end =
-    windowEnd && windowEnd > start
-      ? Math.max(windowEnd, lastTs + safeBucket)
-      : lastTs + safeBucket
-  const span = Math.max(safeBucket, end - start)
-  const byBucket = new Map<number, GroupChannelStatusPoint>()
-  for (const point of series) {
-    byBucket.set(point.ts, point)
-  }
-  const bars: Array<{
-    key: string
-    state: 'ok' | 'good' | 'warn' | 'err' | 'idle'
-    point?: GroupChannelStatusPoint
-  }> = []
-  for (let i = 0; i < slotCount; i++) {
-    const slotCenter = start + ((i + 0.5) / slotCount) * span
-    const alignedBucket = Math.floor(slotCenter / safeBucket) * safeBucket
-    const point = byBucket.get(alignedBucket)
-    bars.push({
-      key: `slot-${i}`,
-      state: stateForPoint(point),
-      point,
-    })
-  }
-  return bars
-}
-
-function TimelineTrack({
-  groupName,
-  series,
-  windowStart,
-  windowEnd,
-  bucketSeconds,
-  locale,
-  rightLabel,
-}: {
-  groupName: string
-  series: GroupChannelStatusPoint[]
-  windowStart?: number
-  windowEnd?: number
-  bucketSeconds?: number
-  locale?: string
-  rightLabel: string
-}) {
-  const { t } = useTranslation()
-  const bars = useMemo(
-    () =>
-      buildTimelineBars(
-        series,
-        windowStart,
-        windowEnd,
-        bucketSeconds,
-        TIMELINE_SLOT_COUNT
-      ),
-    [series, windowStart, windowEnd, bucketSeconds]
-  )
+function groupUsesCache(item: GroupChannelStatusItem) {
   return (
-    <div className='gm-probe-block'>
-      <div className='gm-probe-head'>
-        <span>{t('Recent request buckets')}</span>
-        <span className='tabular-nums'>{rightLabel}</span>
-      </div>
-      <div
-        className='gm-probe-track'
-        aria-label={t('Recent request buckets for {{group}}', {
-          group: groupName,
-        })}
-      >
-        {bars.map((bar) => {
-          const timeText = bar.point
-            ? new Date(bar.point.ts * 1000).toLocaleTimeString(locale, {
-                hour: '2-digit',
-                minute: '2-digit',
-              })
-            : ''
-          const title = bar.point
-            ? `${timeText} · ${bar.point.success_rate.toFixed(1)}% (${bar.point.success_count}/${bar.point.request_count}) · ${formatSeconds(bar.point.avg_ttft_ms || bar.point.avg_latency_ms)}`
-            : t('No traffic in bucket')
-          let barClassName = 'gm-probe-bar'
-          if (bar.state === 'good') barClassName = 'gm-probe-bar is-good'
-          else if (bar.state === 'warn') barClassName = 'gm-probe-bar is-warn'
-          else if (bar.state === 'err') barClassName = 'gm-probe-bar is-err'
-          else if (bar.state === 'idle') barClassName = 'gm-probe-bar is-idle'
-          return <span key={bar.key} className={barClassName} title={title} />
-        })}
-      </div>
-      <div className='gm-probe-axis'>
-        <span>PAST</span>
-        <span>NOW</span>
-      </div>
-    </div>
-  )
-}
-
-function GroupMonitorCard({
-  item,
-  locale,
-  countdown,
-  windowStart,
-  windowEnd,
-  bucketSeconds,
-  onSelect,
-}: {
-  item: GroupChannelStatusItem
-  locale?: string
-  countdown: number
-  windowStart?: number
-  windowEnd?: number
-  bucketSeconds?: number
-  onSelect: (item: GroupChannelStatusItem) => void
-}) {
-  const { t } = useTranslation()
-  const meta = getGroupStatusBadgeMeta(item.status)
-  const ratioLabel = item.is_auto
-    ? t('Auto')
-    : `${Number(item.ratio.toFixed(2))}x`
-  const tpsSeries = useMemo(
-    () => item.series.map((point) => point.avg_tps).filter((v) => v > 0),
-    [item.series]
-  )
-  const rateSeries = useMemo(
-    () => item.series.map((point) => point.success_rate),
-    [item.series]
-  )
-  const ttftSeries = useMemo(
-    () => item.series.map((point) => point.avg_ttft_ms).filter((v) => v > 0),
-    [item.series]
-  )
-  const latencySeries = useMemo(
-    () => item.series.map((point) => point.avg_latency_ms).filter((v) => v > 0),
-    [item.series]
-  )
-  const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
-  const useCacheRate =
     !item.media_only &&
     (resolveGroupCapabilities(item).includes('text') ||
       item.metric_focus === 'cache_rate' ||
       item.cache_hit_rate !== undefined)
-  const hasTps = item.avg_tps > 0
-  const hasTtft = !item.media_only && item.avg_ttft_ms > 0
-  const ttftValue = hasTtft ? item.avg_ttft_ms : 0
-  let ttftSparkColor = '#a1a1aa'
-  if (hasTtft) {
-    ttftSparkColor = meta.tone === 'healthy' ? '#0ea5e9' : meta.color
-  }
-  let avgDurationSparkColor = '#a1a1aa'
-  if (item.avg_latency_ms > 0) {
-    avgDurationSparkColor = meta.tone === 'healthy' ? '#0ea5e9' : meta.color
-  }
-  let probeContent: ReactNode = <span className='gm-submetric-val'>—</span>
-  if (item.media_only) {
-    probeContent = (
-      <span
-        className='gm-submetric-val'
-        title={t(
-          'Non-chat media models skip active probes and show real user metrics only'
-        )}
+  )
+}
+
+function modelUsesCache(item: GroupChannelStatusModel) {
+  return (
+    item.model_kind === 'text' ||
+    item.metric_focus === 'cache_rate' ||
+    (item.metric_focus === undefined && item.cache_hit_rate !== undefined)
+  )
+}
+
+function successTone(item: GroupChannelStatusItem | GroupChannelStatusModel) {
+  if (!item.request_count) return 'unknown'
+  const level = getSuccessRateLevel(item.success_rate)
+  if (level === 'excellent') return 'healthy'
+  if (level === 'critical') return 'error'
+  return level
+}
+
+function HealthPill({ status }: { status: GroupChannelHealthStatus }) {
+  const { t } = useTranslation()
+  const meta = getGroupStatusBadgeMeta(status)
+  return (
+    <span className='channel-status-pill' data-tone={meta.tone}>
+      <span aria-hidden='true' className='dash-gs-dot' />
+      {t(meta.label)}
+    </span>
+  )
+}
+
+function ChannelHealthSummary({
+  denseSource,
+  mediaOnly,
+  groups,
+  range,
+  locale,
+  filter,
+  onFilter,
+  label,
+}: {
+  denseSource: 'group' | 'model'
+  mediaOnly: boolean
+  groups: GroupChannelStatusItem[]
+  range: ChannelStatusWindow
+  locale?: string
+  filter: StatusFilter
+  onFilter: (status: StatusFilter) => void
+  label: string
+}) {
+  const { t } = useTranslation()
+  const summary = useMemo(
+    () => buildScopedSummary(groups, mediaOnly),
+    [groups, mediaOnly]
+  )
+  const counts = [
+    ['operational', summary.operational_groups],
+    ['degraded', summary.degraded_groups],
+    ['outage', summary.outage_groups],
+    ['idle', summary.idle_groups],
+  ] as const
+  const total = summary.total_groups
+  const series = useMemo(() => groups.flatMap((item) => item.series), [groups])
+  const latency = useMemo(
+    () =>
+      buildTimelineBars(summary.timingSeries, range)
+        .filter((bar) => bar.latency > 0)
+        .map((bar) => bar.latency),
+    [summary, range]
+  )
+  let offset = 0
+  const segments = counts.map(([status, count]) => {
+    const start = offset
+    offset += total ? (100 * count) / total : 0
+    return `${getGroupStatusBadgeMeta(status).color} ${start}% ${offset}%`
+  })
+  return (
+    <section className='ch-stat-strip' aria-label={t('Group health')}>
+      <div
+        className='ch-stat-cell ch-stat-health'
+        role='group'
+        aria-label={t('Filter by status')}
       >
-        {t('Real user traffic only')}
-      </span>
-    )
-  } else if (item.recent_probe) {
-    const probeLatencyMs =
-      item.recent_probe.median_latency_ms &&
-      item.recent_probe.median_latency_ms > 0
-        ? item.recent_probe.median_latency_ms
-        : item.recent_probe.latency_ms
-    probeContent = (
-      <span
-        className='gm-probe-badge'
-        title={`${item.recent_probe.tested_model} · ${formatSeconds(probeLatencyMs)}`}
-      >
-        <span
-          className='gm-probe-badge-dot'
-          data-ok={item.recent_probe.success ? 'true' : 'false'}
+        <button
+          type='button'
+          className='ch-stat-cell-btn'
+          aria-label={`${t('Monitored groups')} · ${total}`}
+          aria-pressed={filter === 'all'}
+          title={t('All groups')}
+          onClick={() => onFilter('all')}
+        >
+          <span
+            className='ch-health-ring'
+            style={{
+              background: total
+                ? `conic-gradient(${segments.join(',')})`
+                : 'var(--grid-rule)',
+            }}
+          >
+            <span className='ch-stat-val'>{total}</span>
+          </span>
+          <span>{t('Monitored groups')}</span>
+        </button>
+        <div className='ch-health-legend'>
+          {counts.map(([status, count]) => {
+            const meta = getGroupStatusBadgeMeta(status)
+            return (
+              <button
+                key={status}
+                type='button'
+                aria-label={t(meta.label)}
+                aria-pressed={filter === status}
+                onClick={() => onFilter(filter === status ? 'all' : status)}
+              >
+                <span
+                  className='dash-gs-dot'
+                  aria-hidden='true'
+                  style={{ background: meta.color }}
+                />
+                <span>{t(meta.label)}</span>
+                <strong className='tabular-nums'>{count}</strong>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <div className='ch-stat-cell'>
+        <div className='ch-stat-label'>
+          <span>
+            {mediaOnly
+              ? t('Generation success rate')
+              : t('Overall success rate')}
+          </span>
+          <span className='ch-stat-window'>{label}</span>
+        </div>
+        <div className='ch-stat-val-row'>
+          <strong className='ch-stat-val'>
+            {summary.total_requests
+              ? formatUptimePct(summary.success_rate)
+              : '—'}
+          </strong>
+          <span>
+            {formatNumber(summary.total_requests, locale)} {t('req')}
+          </span>
+        </div>
+        <TimelineTrack
+          denseSource={denseSource}
+          series={series}
+          range={range}
+          groupName={t('All groups')}
+          locale={locale}
         />
-        <span className='truncate'>
-          {item.recent_probe.tested_model} · {formatSeconds(probeLatencyMs)}
+      </div>
+      <div className='ch-stat-cell'>
+        <div className='ch-stat-label'>
+          <span>
+            {mediaOnly ? t('Avg generation time') : t('Avg inference latency')}
+          </span>
+          <Activity className='size-4' aria-hidden='true' />
+        </div>
+        <div className='ch-stat-val-row'>
+          <strong className='ch-stat-val'>
+            {formatLatency(summary.avg_latency_ms)}
+          </strong>
+          {latency.length > 1 && <Sparkline values={latency} color='#6385e8' />}
+        </div>
+        <div className='ch-stat-extras'>
+          {mediaOnly ? (
+            <>
+              <span>
+                {t('Success')} {formatNumber(summary.total_success, locale)}
+              </span>
+              <span>
+                {t('Failed')}{' '}
+                {formatNumber(
+                  summary.total_requests - summary.total_success,
+                  locale
+                )}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                {t('TTFT')} {formatLatency(summary.avg_ttft_ms)}
+              </span>
+              <span>
+                {t('Throughput')} {formatThroughput(summary.avg_tps)}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+
+type GroupMonitorProps = {
+  item: GroupChannelStatusItem
+  range: ChannelStatusWindow
+  locale?: string
+  onSelect: (group: string) => void
+}
+
+function GroupName({ item }: Pick<GroupMonitorProps, 'item'>) {
+  const { t } = useTranslation()
+  return (
+    <span className='gm-title-row'>
+      <span
+        className='gm-group-name'
+        title={
+          item.description ? `${item.group} · ${item.description}` : item.group
+        }
+      >
+        {item.group}
+      </span>
+      <span
+        className='gm-count'
+        title={t('{{count}} models', { count: item.enabled_models })}
+      >
+        <Layers className='size-3' aria-hidden='true' />
+        {item.enabled_models}
+      </span>
+      <span className='gm-ratio' title={t('Ratio')}>
+        {item.is_auto ? t('Auto') : `${Number(item.ratio.toFixed(2))}×`}
+      </span>
+    </span>
+  )
+}
+
+function StatusColumns({
+  label,
+  mediaOnly,
+}: {
+  label: string
+  mediaOnly: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <li role='presentation' className='gm-columns gm-list-head'>
+      <span>{t('Group / model')}</span>
+      <span>{t('Status')}</span>
+      <span>
+        {t('Trend')} · {label}
+      </span>
+      <span className='gm-rate'>{t('Success rate')}</span>
+      <span className='gm-duration'>
+        {mediaOnly ? t('Avg Duration') : t('TTFT / duration')}
+      </span>
+      {mediaOnly ? (
+        <span className='gm-succeeded'>{t('Succeeded samples')}</span>
+      ) : (
+        <>
+          <span className='gm-speed'>{t('Throughput')}</span>
+          <span className='gm-cache'>{t('Cache')}</span>
+        </>
+      )}
+      <span className='gm-requests'>{t('Requests')}</span>
+    </li>
+  )
+}
+
+const StatusCells = memo(function StatusCells({
+  item,
+  mediaOnly,
+  range,
+  locale,
+}: {
+  item: GroupChannelStatusItem | GroupChannelStatusModel
+  mediaOnly: boolean
+  range: ChannelStatusWindow
+  locale?: string
+}) {
+  const { t } = useTranslation()
+  const isGroup = 'group' in item
+  const name = isGroup ? item.group : item.model_name
+  const useCache = isGroup ? groupUsesCache(item) : modelUsesCache(item)
+  const media = mediaOnly || (isGroup ? item.media_only : !useCache)
+  const measured = item.request_count > 0
+  const tone = successTone(item)
+  const timingLabel = media ? t('Avg duration') : t('First token')
+  const duration = formatLatency(media ? item.avg_latency_ms : item.avg_ttft_ms)
+  return (
+    <>
+      <HealthPill status={channelHealth(item)} />
+      {measured && !item.series ? (
+        <span className='gm-probe-track'>—</span>
+      ) : (
+        <TimelineTrack
+          groupName={name}
+          series={item.series ?? []}
+          range={range}
+          locale={locale}
+        />
+      )}
+      <span
+        className='gm-rate gm-model-rate'
+        data-tone={tone}
+        title={
+          measured
+            ? `${t('Success rate')} · ${item.success_count}/${item.request_count}`
+            : t('No samples')
+        }
+      >
+        {measured ? formatUptimePct(item.success_rate) : '—'}
+      </span>
+      <span className='gm-duration' title={timingLabel}>
+        {duration !== '—' && (
+          <span className='gm-inline-label'>
+            {media ? t('Duration') : t('TTFT')}
+          </span>
+        )}
+        {duration}
+      </span>
+      {mediaOnly ? (
+        <span
+          className='gm-succeeded'
+          title={formatNumber(item.success_count, locale)}
+        >
+          {formatCompactNumber(item.success_count, locale)}
         </span>
+      ) : (
+        <>
+          <span
+            className='gm-speed'
+            title={
+              item.tps_insufficient
+                ? t('Insufficient samples')
+                : t('Throughput')
+            }
+          >
+            {media ? '—' : formatThroughput(item.avg_tps)}
+          </span>
+          <span className='gm-cache' title={t('Cache hit rate')}>
+            {useCache ? formatCacheHitRate(item.cache_hit_rate) : '—'}
+          </span>
+        </>
+      )}
+      <span
+        className='gm-requests'
+        title={`${t('Valid samples')} · ${formatNumber(item.request_count, locale)}`}
+      >
+        {formatCompactNumber(item.request_count, locale)}
+      </span>
+    </>
+  )
+})
+
+function GroupMonitorRow({
+  item,
+  mediaOnly,
+  range,
+  locale,
+  onSelect,
+  expanded,
+  onToggle,
+}: GroupMonitorProps & {
+  mediaOnly: boolean
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation()
+  const id = useId()
+  const details = t('View model details for {{group}}', { group: item.group })
+  return (
+    <>
+      <div className='gm-row-shell'>
+        <button
+          type='button'
+          className='group-monitor-row gm-columns'
+          aria-label={t('Model status for {{group}}', { group: item.group })}
+          aria-expanded={expanded}
+          aria-controls={expanded ? id : undefined}
+          aria-describedby={`${id}-metrics`}
+          onClick={onToggle}
+        >
+          <span className='gm-identity'>
+            <ChevronRight className='gm-chevron size-4' aria-hidden='true' />
+            <GroupName item={item} />
+          </span>
+          <span id={`${id}-metrics`} className='contents'>
+            <StatusCells
+              item={item}
+              range={range}
+              locale={locale}
+              mediaOnly={mediaOnly}
+            />
+          </span>
+        </button>
+        <Button
+          type='button'
+          size='icon-sm'
+          variant='ghost'
+          className='gm-details'
+          aria-label={details}
+          title={t('View details')}
+          onClick={() => onSelect(item.group)}
+        >
+          <PanelRightOpen className='size-4' aria-hidden='true' />
+        </Button>
+      </div>
+      {expanded && (
+        <div
+          id={id}
+          role='group'
+          aria-label={t('Model status for {{group}}', { group: item.group })}
+          className='gm-inline-models'
+        >
+          {item.top_models.length ? (
+            item.top_models.map((model) => (
+              <div className='gm-columns gm-model-row' key={model.model_name}>
+                <span className='gm-identity'>
+                  <CornerDownRight
+                    className='size-3.5 shrink-0'
+                    aria-hidden='true'
+                  />
+                  <span className='gm-model-name' title={model.model_name}>
+                    {model.model_name}
+                  </span>
+                </span>
+                <StatusCells
+                  item={model}
+                  range={range}
+                  locale={locale}
+                  mediaOnly={mediaOnly}
+                />
+              </div>
+            ))
+          ) : (
+            <p className='publication-state'>
+              {t('No real user model samples in this time window.')}
+            </p>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+function CardMetric({
+  label,
+  shortLabel,
+  children,
+  title,
+}: {
+  label: string
+  shortLabel?: string
+  children: ReactNode
+  title?: string
+}) {
+  return (
+    <span className='gm-card-metric' title={title ?? label}>
+      <span className='gm-metric-label' aria-label={label}>
+        {shortLabel ?? label}
+      </span>
+      <span className='gm-metric-value'>{children}</span>
+    </span>
+  )
+}
+
+const GroupMonitorCard = memo(function GroupMonitorCard({
+  item,
+  locale,
+  range,
+  onSelect,
+  denseSource,
+}: GroupMonitorProps & { denseSource: 'group' | 'model' }) {
+  const { t } = useTranslation()
+  const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
+  const useCacheRate = groupUsesCache(item)
+  const media = item.media_only
+  const probe = item.recent_probe
+  let probeValue: ReactNode = '—'
+  let probeTitle = t('Latest probe')
+  if (media) {
+    probeValue = t('Live requests')
+    probeTitle = t(
+      'Non-chat media models skip active probes and show real user metrics only'
+    )
+  } else if (probe) {
+    const duration = formatSeconds(
+      probe.median_latency_ms && probe.median_latency_ms > 0
+        ? probe.median_latency_ms
+        : probe.latency_ms
+    )
+    probeTitle = `${probe.tested_model} · ${duration}`
+    probeValue = (
+      <span className='gm-probe-badge'>
+        <span className='gm-probe-badge-dot' data-ok={probe.success} />
+        <span className='gm-probe-model'>{probe.tested_model}</span>
+        {duration}
       </span>
     )
   } else if (item.request_count > 0) {
-    probeContent = (
-      <span
-        className='gm-submetric-val'
-        title={t(
-          'Active real user traffic verified this group; idle probing waits until traffic cools down'
-        )}
-      >
-        {t('Active user traffic')}
-      </span>
+    probeValue = t('Active traffic')
+    probeTitle = t(
+      'Active real user traffic verified this group; idle probing waits until traffic cools down'
     )
   }
-
   return (
     <article
       className='group-monitor-card'
       role='button'
       tabIndex={0}
       aria-label={t('View model details for {{group}}', { group: item.group })}
-      onClick={() => onSelect(item)}
+      onClick={() => onSelect(item.group)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          onSelect(item)
+          onSelect(item.group)
         }
       }}
     >
       <div className='gm-card-head'>
-        <div className='gm-head-left'>
-          <div className='gm-title-row'>
-            <span className='gm-group-name'>{item.group}</span>
-            <span className='dash-gs-ratio'>{ratioLabel}</span>
-            <span className='dash-gs-ratio'>
-              {t('{{count}} models', { count: item.enabled_models })}
-            </span>
-          </div>
-          {item.description && (
-            <p className='gm-group-desc'>{item.description}</p>
-          )}
-        </div>
-        <span className='channel-status-pill' data-tone={meta.tone}>
-          <span aria-hidden='true' className='dash-gs-dot' />
-          <span>{t(meta.label)}</span>
-        </span>
+        <GroupName item={item} />
+        <HealthPill status={item.status} />
       </div>
-
       <TimelineTrack
+        denseSource={denseSource}
         groupName={item.group}
         series={item.series}
-        windowStart={windowStart}
-        windowEnd={windowEnd}
-        bucketSeconds={bucketSeconds}
+        range={range}
         locale={locale}
-        rightLabel={t('Refresh in {{seconds}}s', { seconds: countdown })}
       />
-
-      {item.media_only ? (
-        <>
-          <div className='gm-curves-grid'>
-            <div className='gm-curve-item'>
-              <span
-                className='gm-curve-label'
-                title={t('Total duration of the most recent request')}
-              >
-                {t('Latest duration')}
-              </span>
-              <div className='gm-curve-main'>
-                <Sparkline
-                  values={latencySeries.length ? latencySeries : [0, 0]}
-                  color={latestLatencyMs > 0 ? '#0ea5e9' : '#a1a1aa'}
-                />
-                <span className='gm-curve-val tabular-nums'>
-                  {formatSeconds(latestLatencyMs)}
-                </span>
-              </div>
-            </div>
-            <div className='gm-curve-item'>
-              <span className='gm-curve-label'>{t('Success rate')}</span>
-              <div className='gm-curve-main'>
-                <Sparkline
-                  values={rateSeries.length ? rateSeries : [100, 100]}
-                  color={meta.color}
-                />
-                <span className='gm-curve-val tabular-nums'>
-                  {item.request_count > 0
-                    ? `${item.success_rate.toFixed(2)}%`
-                    : '—'}
-                </span>
-              </div>
-            </div>
-            <div className='gm-curve-item'>
-              <span className='gm-curve-label'>{t('Avg duration')}</span>
-              <div className='gm-curve-main'>
-                <Sparkline
-                  values={latencySeries.length ? latencySeries : [0, 0]}
-                  color={avgDurationSparkColor}
-                />
-                <span className='gm-curve-val tabular-nums'>
-                  {formatSeconds(item.avg_latency_ms)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className='gm-submetrics-row'>
-            <div className='gm-submetric'>
-              <span className='gm-submetric-label'>{t('Valid samples')}</span>
-              <span
-                className='gm-submetric-val tabular-nums'
-                title={t(
-                  'Real user requests and idle connectivity probes (probes affect availability only; TTFT, cache, and throughput are excluded)'
-                )}
-              >
-                {item.request_count > 0
-                  ? formatNumber(item.request_count, locale)
-                  : '0'}
-              </span>
-            </div>
-            <div className='gm-submetric'>
-              <span className='gm-submetric-label'>{t('Latest sample')}</span>
-              <span
-                className='gm-submetric-val truncate tabular-nums'
-                title={
-                  latestSampleAt > 0
-                    ? formatTimestampToDate(latestSampleAt)
-                    : undefined
-                }
-              >
-                {latestSampleAt > 0
-                  ? formatTimestampRelative(latestSampleAt, 'seconds', locale)
-                  : '—'}
-              </span>
-            </div>
-            <div className='gm-submetric'>
-              <span className='gm-submetric-label'>{t('Latest probe')}</span>
-              {probeContent}
-            </div>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className='gm-curves-grid'>
-            <div className='gm-curve-item'>
-              <span className='gm-curve-label'>{t('Throughput')}</span>
-              <div className='gm-curve-main'>
-                <Sparkline
-                  values={tpsSeries.length ? tpsSeries : [0, 0]}
-                  color={hasTps ? '#0ea5e9' : '#a1a1aa'}
-                />
-                <span className='gm-curve-val tabular-nums'>
-                  {hasTps ? `${item.avg_tps.toFixed(1)} tok/s` : '—'}
-                </span>
-              </div>
-            </div>
-            <div className='gm-curve-item'>
-              <span className='gm-curve-label'>{t('Success rate')}</span>
-              <div className='gm-curve-main'>
-                <Sparkline
-                  values={rateSeries.length ? rateSeries : [100, 100]}
-                  color={meta.color}
-                />
-                <span className='gm-curve-val tabular-nums'>
-                  {item.request_count > 0
-                    ? `${item.success_rate.toFixed(2)}%`
-                    : '—'}
-                </span>
-              </div>
-            </div>
-            <div className='gm-curve-item'>
-              <span className='gm-curve-label'>{t('First token')}</span>
-              <div className='gm-curve-main'>
-                <Sparkline
-                  values={hasTtft && ttftSeries.length ? ttftSeries : [0, 0]}
-                  color={ttftSparkColor}
-                />
-                <span className='gm-curve-val tabular-nums'>
-                  {formatSeconds(ttftValue)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className='gm-submetrics-row'>
-            <div className='gm-submetric'>
-              <span className='gm-submetric-label'>{t('Valid samples')}</span>
-              <span
-                className='gm-submetric-val tabular-nums'
-                title={t(
-                  'Real user requests and idle connectivity probes (probes affect availability only; TTFT, cache, and throughput are excluded)'
-                )}
-              >
-                {item.request_count > 0
-                  ? formatNumber(item.request_count, locale)
-                  : '0'}
-              </span>
-            </div>
-            <div className='gm-submetric'>
-              <span className='gm-submetric-label'>
-                {useCacheRate ? t('Cache hit rate') : t('Avg duration')}
-              </span>
-              <span className='gm-submetric-val tabular-nums'>
-                {useCacheRate
-                  ? formatPercent(item.cache_hit_rate)
-                  : formatSeconds(item.avg_latency_ms)}
-              </span>
-            </div>
-            <div className='gm-submetric'>
-              <span className='gm-submetric-label'>{t('Latest probe')}</span>
-              {probeContent}
-            </div>
-          </div>
-        </>
-      )}
+      <div className='gm-card-metrics'>
+        <div className='gm-metric-line'>
+          <CardMetric
+            label={t('Success rate')}
+            shortLabel={t('Success rate short')}
+          >
+            {item.request_count ? formatUptimePct(item.success_rate) : '—'}
+          </CardMetric>
+          <CardMetric
+            label={media ? t('Avg duration') : t('First token')}
+            shortLabel={media ? t('Avg') : t('TTFT')}
+          >
+            {formatSeconds(media ? item.avg_latency_ms : item.avg_ttft_ms)}
+          </CardMetric>
+          {media ? (
+            <CardMetric label={t('Latest duration')} shortLabel={t('Latest')}>
+              {formatSeconds(latestLatencyMs)}
+            </CardMetric>
+          ) : (
+            <CardMetric
+              label={t('Throughput')}
+              shortLabel={t('Throughput short')}
+              title={
+                item.tps_insufficient
+                  ? t('Insufficient samples')
+                  : t('Throughput')
+              }
+            >
+              {formatThroughput(item.avg_tps)}
+            </CardMetric>
+          )}
+        </div>
+        <div className='gm-metric-line'>
+          <CardMetric
+            label={t('Valid samples')}
+            shortLabel={t('Reqs')}
+            title={`${t('Valid samples')} · ${formatNumber(item.request_count, locale)}`}
+          >
+            {formatCompactNumber(item.request_count, locale)}
+          </CardMetric>
+          {media ? (
+            <CardMetric
+              label={t('Latest sample')}
+              shortLabel={t('Last sample')}
+              title={
+                latestSampleAt > 0
+                  ? formatTimestampToDate(latestSampleAt)
+                  : undefined
+              }
+            >
+              {latestSampleAt > 0
+                ? formatTimestampRelative(
+                    latestSampleAt,
+                    'seconds',
+                    locale,
+                    'narrow'
+                  )
+                : '—'}
+            </CardMetric>
+          ) : (
+            <CardMetric
+              label={useCacheRate ? t('Cache hit rate') : t('Avg duration')}
+              shortLabel={useCacheRate ? t('Cache') : t('Avg')}
+            >
+              {useCacheRate
+                ? formatPercent(item.cache_hit_rate)
+                : formatSeconds(item.avg_latency_ms)}
+            </CardMetric>
+          )}
+          <CardMetric
+            label={media ? t('Probe policy') : t('Latest probe')}
+            shortLabel={media ? t('Source') : t('Probe')}
+            title={probeTitle}
+          >
+            {probeValue}
+          </CardMetric>
+        </div>
+      </div>
     </article>
   )
-}
+})
 
 function GroupDetailSheet({
   item,
   open,
   onOpenChange,
   locale,
-  windowStart,
-  windowEnd,
-  bucketSeconds,
+  range,
 }: {
   item: GroupChannelStatusItem | null
   open: boolean
   onOpenChange: (open: boolean) => void
   locale?: string
-  windowStart?: number
-  windowEnd?: number
-  bucketSeconds?: number
+  range: ChannelStatusWindow
 }) {
   const { t } = useTranslation()
   const [modelSearch, setModelSearch] = useState('')
@@ -776,16 +879,11 @@ function GroupDetailSheet({
   }, [item, modelSearch])
 
   if (!item) return null
-  const meta = getGroupStatusBadgeMeta(item.status)
   const { latestLatencyMs, latestSampleAt } = resolveLatestMediaSample(item)
   const ratioLabel = item.is_auto
     ? t('Auto')
     : `${Number(item.ratio.toFixed(2))}x`
-  const useCacheRate =
-    !item.media_only &&
-    (resolveGroupCapabilities(item).includes('text') ||
-      item.metric_focus === 'cache_rate' ||
-      item.cache_hit_rate !== undefined)
+  const useCacheRate = groupUsesCache(item)
   let drawerProbeText = '—'
   if (item.media_only) {
     drawerProbeText = t('Real user traffic only')
@@ -805,10 +903,7 @@ function GroupDetailSheet({
             <span className='dash-gs-ratio'>
               {t('{{count}} models', { count: item.enabled_models })}
             </span>
-            <span className='channel-status-pill' data-tone={meta.tone}>
-              <span aria-hidden='true' className='dash-gs-dot' />
-              <span>{t(meta.label)}</span>
-            </span>
+            <HealthPill status={item.status} />
           </div>
           <SheetDescription>
             {item.description ||
@@ -836,9 +931,7 @@ function GroupDetailSheet({
           <TimelineTrack
             groupName={item.group}
             series={item.series}
-            windowStart={windowStart}
-            windowEnd={windowEnd}
-            bucketSeconds={bucketSeconds}
+            range={range}
             locale={locale}
             rightLabel={
               item.request_count > 0
@@ -979,16 +1072,8 @@ function GroupDetailSheet({
             {filteredModels.length > 0 ? (
               <div className='gm-drawer-model-list'>
                 {filteredModels.map((modelItem) => {
-                  const modelLevel = getSuccessRateLevel(modelItem.success_rate)
-                  let modelTone = 'healthy'
-                  if (modelLevel === 'good') modelTone = 'good'
-                  else if (modelLevel === 'warning') modelTone = 'warning'
-                  else if (modelLevel === 'critical') modelTone = 'error'
-                  const modelUsesCache =
-                    modelItem.model_kind === 'text' ||
-                    modelItem.metric_focus === 'cache_rate' ||
-                    (modelItem.metric_focus === undefined &&
-                      modelItem.cache_hit_rate !== undefined)
+                  const modelTone = successTone(modelItem)
+                  const useModelCache = modelUsesCache(modelItem)
                   const showTtft =
                     modelItem.model_kind !== 'image' &&
                     modelItem.model_kind !== 'video' &&
@@ -1013,7 +1098,9 @@ function GroupDetailSheet({
                           className='gm-model-rate text-xs font-medium tabular-nums'
                           data-tone={modelTone}
                         >
-                          {modelItem.success_rate.toFixed(2)}%
+                          {modelItem.request_count > 0
+                            ? formatUptimePct(modelItem.success_rate)
+                            : t('Awaiting data')}
                         </span>
                       </div>
                       <div className='gm-drawer-model-stats tabular-nums'>
@@ -1025,7 +1112,7 @@ function GroupDetailSheet({
                             {formatNumber(modelItem.request_count, locale)}
                           </span>
                         </div>
-                        {modelUsesCache ? (
+                        {useModelCache ? (
                           <>
                             <div className='gm-drawer-stat-cell'>
                               <span className='gm-drawer-stat-label'>
@@ -1176,6 +1263,8 @@ export function UptimePanel(props: { group?: string }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const userRole = useAuthStore((state) => state.auth.user?.role)
   const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
+  const [viewMode, setViewMode] = useDataTableViewMode()
+  const listView = viewMode === DATA_TABLE_VIEW_MODES.TABLE
   const [windowHours, setWindowHours] = useState<WindowHours>(24)
   const [selectedCapabilities, setSelectedCapabilities] = useState<
     ModelCapabilityCategory[]
@@ -1187,13 +1276,40 @@ export function UptimePanel(props: { group?: string }) {
   const [selectedGroupName, setSelectedGroupName] = useState<string | null>(
     null
   )
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [isReordering, setIsReordering] = useState(false)
   const [draftOrder, setDraftOrder] = useState<string[]>([])
   const [draftIsManual, setDraftIsManual] = useState(false)
 
   const { enabled, externalProbesEnabled, query, publication } =
     usePublicMonitoring()
-  const realStatus = useGroupChannelStatus(windowHours)
+  const realStatus = useGroupChannelStatus(windowHours, true)
+  const range = realStatus.query.data
+  const mediaOnly =
+    selectedCapabilities.length > 0 && !selectedCapabilities.includes('text')
+  const filteredRealGroupsByRoute = useMemo(() => {
+    const groups = range?.groups ?? []
+    return props.group
+      ? groups.filter((item) => item.group === props.group)
+      : groups
+  }, [range, props.group])
+  const capabilityFilteredGroups = useMemo(
+    () =>
+      filterChannelCapabilities(
+        filteredRealGroupsByRoute,
+        selectedCapabilities
+      ),
+    [filteredRealGroupsByRoute, selectedCapabilities]
+  )
+  const scopedRealGroups = useMemo(
+    () =>
+      vendorFilter === ALL_VENDORS_VALUE
+        ? capabilityFilteredGroups
+        : capabilityFilteredGroups.filter((item) =>
+            item.vendors?.includes(vendorFilter)
+          ),
+    [capabilityFilteredGroups, vendorFilter]
+  )
   const saveOrderMutation = useUpdateGroupChannelStatusOrder()
   const refetchUptime = query.refetch
   const refetchRealStatus = realStatus.query.refetch
@@ -1303,9 +1419,6 @@ export function UptimePanel(props: { group?: string }) {
       },
     })
   }
-  const filteredRealGroupsByRoute = allRealGroups.filter(
-    (item) => !props.group || item.group === props.group
-  )
   const uptimeGroups = externalProbesEnabled
     ? (query.data ?? []).filter(
         (group) => !props.group || group.categoryName === props.group
@@ -1332,14 +1445,6 @@ export function UptimePanel(props: { group?: string }) {
           )
     )
   }
-
-  const capabilityFilteredGroups = selectedCapabilities.length
-    ? filteredRealGroupsByRoute.filter((item) =>
-        resolveGroupCapabilities(item).some((cap) =>
-          selectedCapabilities.includes(cap)
-        )
-      )
-    : filteredRealGroupsByRoute
 
   const orderedVendorCatalog: GroupChannelStatusVendor[] = []
   const seenVendorNames = new Set<string>()
@@ -1370,13 +1475,8 @@ export function UptimePanel(props: { group?: string }) {
     }))
     .filter((vendor) => vendor.count > 0 || vendor.name === vendorFilter)
 
-  const scopedRealGroups =
-    vendorFilter !== ALL_VENDORS_VALUE
-      ? capabilityFilteredGroups.filter((item) =>
-          item.vendors?.includes(vendorFilter)
-        )
-      : capabilityFilteredGroups
-
+  // Capability filtering rebuilds mixed groups from coarser model histories.
+  const rawGroups = new Set(filteredRealGroupsByRoute)
   const normalizedSearch = searchQuery.trim().toLowerCase()
   const visibleRealGroups = scopedRealGroups.filter((item) => {
     if (statusFilter !== 'all' && item.status !== statusFilter) {
@@ -1398,6 +1498,23 @@ export function UptimePanel(props: { group?: string }) {
     return true
   })
 
+  const allExpanded =
+    visibleRealGroups.length > 0 &&
+    visibleRealGroups.every((item) => expandedGroups.has(item.group))
+  const setGroupsExpanded = (
+    items: GroupChannelStatusItem[],
+    expand: boolean
+  ) => {
+    setExpandedGroups((current) => {
+      const next = new Set(current)
+      for (const { group } of items) {
+        if (expand) next.add(group)
+        else next.delete(group)
+      }
+      return next
+    })
+  }
+
   const hasRealGroups = filteredRealGroupsByRoute.length > 0
   const hasUptimeGroups = externalProbesEnabled && uptimeGroups.length > 0
   const isPending =
@@ -1407,10 +1524,6 @@ export function UptimePanel(props: { group?: string }) {
   const isError = externalProbesEnabled
     ? query.isError && realStatus.query.isError
     : realStatus.query.isError
-  const summary =
-    selectedCapabilities.length > 0 || vendorFilter !== ALL_VENDORS_VALUE
-      ? buildScopedSummary(scopedRealGroups)
-      : realStatus.query.data?.summary
   const hasAnyFilter =
     selectedCapabilities.length > 0 ||
     vendorFilter !== ALL_VENDORS_VALUE ||
@@ -1449,7 +1562,8 @@ export function UptimePanel(props: { group?: string }) {
     )
   }
   const selectedGroupItem = selectedGroupName
-    ? (allRealGroups.find((item) => item.group === selectedGroupName) ?? null)
+    ? (scopedRealGroups.find((item) => item.group === selectedGroupName) ??
+      null)
     : null
 
   const windowLabel = (hours: WindowHours) => {
@@ -1488,7 +1602,7 @@ export function UptimePanel(props: { group?: string }) {
           onSave={handleSaveOrder}
         />
       )}
-      {hasRealGroups && !isReordering && (
+      {hasRealGroups && range && !isReordering && (
         <>
           <div className='ch-top-bar'>
             {!props.group && availableCapabilities.length > 0 ? (
@@ -1567,6 +1681,11 @@ export function UptimePanel(props: { group?: string }) {
                   {t('Reorder cards')}
                 </Button>
               )}
+              <DataTableViewModeToggle
+                tableAsList
+                value={viewMode}
+                onChange={setViewMode}
+              />
               <span className='ch-countdown-chip tabular-nums'>
                 <span aria-hidden='true' className='ch-autorefresh-dot' />
                 <span>
@@ -1584,98 +1703,21 @@ export function UptimePanel(props: { group?: string }) {
             </div>
           </div>
 
-          {summary && !props.group && (
-            <div className='ch-stat-strip'>
-              <button
-                type='button'
-                className='ch-stat-cell-btn'
-                aria-pressed={statusFilter === 'all'}
-                data-active-filter='false'
-                onClick={() => setStatusFilter('all')}
-              >
-                <span className='ch-stat-label'>{t('Monitored groups')}</span>
-                <div className='ch-stat-val-row'>
-                  <span className='ch-stat-val tabular-nums'>
-                    {summary.total_groups}
-                  </span>
-                  <span className='ch-stat-sub tabular-nums'>
-                    {summary.total_requests > 0
-                      ? `${summary.success_rate.toFixed(2)}% · ${formatNumber(summary.total_requests, locale)} ${t('req')}`
-                      : t('Awaiting data')}
-                  </span>
-                </div>
-              </button>
-              <button
-                type='button'
-                className='ch-stat-cell-btn'
-                aria-pressed={statusFilter === 'operational'}
-                data-active-filter={
-                  statusFilter === 'operational' ? 'true' : 'false'
-                }
-                onClick={() => setStatusFilter('operational')}
-              >
-                <span className='ch-stat-label'>{t('Operational')}</span>
-                <div className='ch-stat-val-row'>
-                  <span
-                    className='ch-stat-val tabular-nums'
-                    data-tone={
-                      summary.operational_groups > 0 ? 'healthy' : undefined
-                    }
-                  >
-                    {summary.operational_groups}
-                  </span>
-                  <span className='ch-stat-sub'>
-                    {t('Stable availability')}
-                  </span>
-                </div>
-              </button>
-              <button
-                type='button'
-                className='ch-stat-cell-btn'
-                aria-pressed={statusFilter === 'degraded'}
-                data-active-filter={
-                  statusFilter === 'degraded' ? 'true' : 'false'
-                }
-                onClick={() => setStatusFilter('degraded')}
-              >
-                <span className='ch-stat-label'>{t('Degraded')}</span>
-                <div className='ch-stat-val-row'>
-                  <span
-                    className='ch-stat-val tabular-nums'
-                    data-tone={
-                      summary.degraded_groups > 0 ? 'warning' : undefined
-                    }
-                  >
-                    {summary.degraded_groups}
-                  </span>
-                  <span className='ch-stat-sub'>
-                    {t('Elevated error or latency')}
-                  </span>
-                </div>
-              </button>
-              <button
-                type='button'
-                className='ch-stat-cell-btn'
-                aria-pressed={statusFilter === 'outage'}
-                data-active-filter={
-                  statusFilter === 'outage' ? 'true' : 'false'
-                }
-                onClick={() => setStatusFilter('outage')}
-              >
-                <span className='ch-stat-label'>{t('Outage')}</span>
-                <div className='ch-stat-val-row'>
-                  <span
-                    className='ch-stat-val tabular-nums'
-                    data-tone={summary.outage_groups > 0 ? 'error' : undefined}
-                  >
-                    {summary.outage_groups}
-                  </span>
-                  <span className='ch-stat-sub'>
-                    {t('Idle: {{count}}', { count: summary.idle_groups })}
-                  </span>
-                </div>
-              </button>
-            </div>
+          {!props.group && (
+            <ChannelHealthSummary
+              denseSource={
+                scopedRealGroups.every((item) => rawGroups.has(item))
+                  ? 'group'
+                  : 'model'
+              }
+              mediaOnly={mediaOnly}
+              groups={scopedRealGroups}
+              range={range}
+              label={windowLabel(windowHours)}
+              locale={locale}
+              filter={statusFilter}
+              onFilter={setStatusFilter}
+            />
           )}
 
           {!props.group && (
@@ -1762,49 +1804,71 @@ export function UptimePanel(props: { group?: string }) {
                   </Select>
                 )}
               </div>
-              <div
-                className='ch-filter-pills'
-                role='group'
-                aria-label={t('Filter by status')}
-              >
-                {(
-                  [
-                    ['all', 'All'],
-                    ['operational', 'Operational'],
-                    ['degraded', 'Degraded'],
-                    ['outage', 'Outage'],
-                    ['idle', 'Awaiting data'],
-                  ] as const
-                ).map(([value, labelKey]) => (
-                  <button
-                    key={value}
-                    type='button'
-                    className={`ch-filter-pill ${statusFilter === value ? 'is-active' : ''}`}
-                    aria-pressed={statusFilter === value}
-                    onClick={() => setStatusFilter(value)}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
-              </div>
+              {listView && visibleRealGroups.length > 0 && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='ghost'
+                  onClick={() =>
+                    setGroupsExpanded(visibleRealGroups, !allExpanded)
+                  }
+                >
+                  {allExpanded ? (
+                    <ChevronsDownUp aria-hidden='true' />
+                  ) : (
+                    <ChevronsUpDown aria-hidden='true' />
+                  )}
+                  {allExpanded
+                    ? t('Collapse all models')
+                    : t('Expand all models')}
+                </Button>
+              )}
             </div>
           )}
 
           {visibleRealGroups.length > 0 ? (
-            <div className='channel-groups-grid'>
-              {visibleRealGroups.map((item) => (
-                <GroupMonitorCard
-                  key={item.group}
-                  item={item}
-                  locale={locale}
-                  countdown={countdown}
-                  windowStart={realStatus.query.data?.window_start}
-                  windowEnd={realStatus.query.data?.window_end}
-                  bucketSeconds={realStatus.query.data?.bucket_seconds}
-                  onSelect={(selected) => setSelectedGroupName(selected.group)}
+            <ul
+              className={
+                listView ? 'channel-groups-list' : 'channel-groups-grid'
+              }
+              aria-label={t('Group status')}
+              data-media-only={mediaOnly || undefined}
+            >
+              {listView && (
+                <StatusColumns
+                  label={windowLabel(windowHours)}
+                  mediaOnly={mediaOnly}
                 />
+              )}
+              {visibleRealGroups.map((item) => (
+                <li key={item.group} className='min-w-0'>
+                  {listView ? (
+                    <GroupMonitorRow
+                      item={item}
+                      mediaOnly={mediaOnly}
+                      locale={locale}
+                      range={range}
+                      onSelect={setSelectedGroupName}
+                      expanded={expandedGroups.has(item.group)}
+                      onToggle={() =>
+                        setGroupsExpanded(
+                          [item],
+                          !expandedGroups.has(item.group)
+                        )
+                      }
+                    />
+                  ) : (
+                    <GroupMonitorCard
+                      denseSource={rawGroups.has(item) ? 'group' : 'model'}
+                      item={item}
+                      locale={locale}
+                      range={range}
+                      onSelect={setSelectedGroupName}
+                    />
+                  )}
+                </li>
               ))}
-            </div>
+            </ul>
           ) : (
             <p className='dash-panel publication-state'>
               {t('No matching group status records.')}
@@ -1818,9 +1882,7 @@ export function UptimePanel(props: { group?: string }) {
               if (!open) setSelectedGroupName(null)
             }}
             locale={locale}
-            windowStart={realStatus.query.data?.window_start}
-            windowEnd={realStatus.query.data?.window_end}
-            bucketSeconds={realStatus.query.data?.bucket_seconds}
+            range={range}
           />
         </>
       )}

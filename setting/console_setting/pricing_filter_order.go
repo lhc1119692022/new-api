@@ -27,6 +27,8 @@ var validPricingQuotaTypes = []string{
 	"token",
 	"request",
 	"task",
+	"second",
+	"video",
 }
 
 type PricingFilterOrder struct {

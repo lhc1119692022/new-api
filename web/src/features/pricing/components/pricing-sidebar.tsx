@@ -33,11 +33,12 @@ import { cn } from '@/lib/utils'
 import {
   ENDPOINT_TYPES,
   FILTER_ALL,
+  PRICING_QUOTA_FACETS,
   QUOTA_TYPES,
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
-import { getModelQuotaType, parseTags } from '../lib/filters'
+import { getModelQuotaTypes, parseTags } from '../lib/filters'
 import type { PricingModel, PricingVendor } from '../types'
 
 type FilterOption = {
@@ -155,7 +156,7 @@ export const PricingSidebar = memo(function PricingSidebar(
     const vendors = new Map<string, number>()
     const tags = new Map<string, number>()
     const endpoints = new Map<string, number>()
-    const quotas = { token: 0, request: 0, task: 0 }
+    const quotas = new Map<string, number>()
     for (const model of props.models) {
       if (model.vendor_name) {
         vendors.set(
@@ -171,11 +172,12 @@ export const PricingSidebar = memo(function PricingSidebar(
       for (const endpoint of new Set(model.supported_endpoint_types ?? [])) {
         endpoints.set(endpoint, (endpoints.get(endpoint) ?? 0) + 1)
       }
-      const quotaType = getModelQuotaType(model)
-      if (quotaType) quotas[quotaType]++
+      for (const quota of getModelQuotaTypes(model, props.groupFilter)) {
+        quotas.set(quota, (quotas.get(quota) ?? 0) + 1)
+      }
     }
     return { vendors, tags, endpoints, quotas }
-  }, [props.models])
+  }, [props.models, props.groupFilter])
   const quotaTypeLabels = getQuotaTypeLabels(t)
   const endpointTypeLabels = getEndpointTypeLabels(t)
 
@@ -213,21 +215,11 @@ export const PricingSidebar = memo(function PricingSidebar(
       label: quotaTypeLabels[QUOTA_TYPES.ALL],
       count: props.models.length,
     },
-    {
-      value: QUOTA_TYPES.TOKEN,
-      label: quotaTypeLabels[QUOTA_TYPES.TOKEN],
-      count: counts.quotas.token,
-    },
-    {
-      value: QUOTA_TYPES.REQUEST,
-      label: quotaTypeLabels[QUOTA_TYPES.REQUEST],
-      count: counts.quotas.request,
-    },
-    {
-      value: QUOTA_TYPES.TASK,
-      label: quotaTypeLabels[QUOTA_TYPES.TASK],
-      count: counts.quotas.task,
-    },
+    ...PRICING_QUOTA_FACETS.map((value) => ({
+      value,
+      label: quotaTypeLabels[value],
+      count: counts.quotas.get(value) ?? 0,
+    })),
   ]
 
   const tagOptions: FilterOption[] = [

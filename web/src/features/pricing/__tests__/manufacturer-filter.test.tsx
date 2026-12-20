@@ -175,14 +175,14 @@ it('supports keyboard navigation in the sort menu and restores focus on Escape w
   const menu = await screen.findByRole('menu')
   expect(trigger).toHaveAttribute('aria-expanded', 'true')
   expect(
-    within(menu).getByRole('menuitem', { name: 'Recommended' })
+    within(menu).getByRole('menuitem', { name: 'Most requests' })
   ).toHaveAttribute('aria-current', 'true')
   await user.keyboard('{End}')
   expect(within(menu).getAllByRole('menuitem').at(-1)).toHaveFocus()
   await user.keyboard('{Escape}')
   expect(trigger).toHaveFocus()
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
-  expect(trigger).toHaveTextContent('Recommended')
+  expect(trigger).toHaveTextContent('Most requests')
 })
 
 it('unions the selected manufacturers’ groups, drops an unsupported group and restores the old single-manufacturer link on history navigation', async () => {
@@ -275,8 +275,8 @@ it('collapses filters by default, excludes remark tags from filters, and renders
     ],
     usable_group: { shared: { desc: 'Shared', ratio: 0.5 } },
     model_order: {
-      recommended: ['Model B', 'Model A'],
-      requests: [],
+      recommended: ['Model A', 'Model B'],
+      requests: ['Model B', 'Model A'],
       tokens: [],
     },
   })
@@ -304,13 +304,13 @@ it('collapses filters by default, excludes remark tags from filters, and renders
 
   // Filters button sits directly after the sort dropdown in the top controls bar
   const sortTrigger = screen.getByRole('button', { name: '排序方式' })
-  expect(sortTrigger).toHaveTextContent('Recommended')
-  expect(sortTrigger).toHaveAttribute('title', 'Recommended')
+  expect(sortTrigger).toHaveTextContent('Most requests')
+  expect(sortTrigger).toHaveAttribute('title', 'Most requests')
   expect(sortTrigger.closest('.sort-dropdown-wrap')?.nextElementSibling).toBe(
     filtersToggle
   )
 
-  // Default sort follows upstream recommended model_order
+  // The initial card order comes from model_order.requests, not recommended.
   const cards = screen.getAllByRole('article')
   expect(cards).toHaveLength(2)
   expect(

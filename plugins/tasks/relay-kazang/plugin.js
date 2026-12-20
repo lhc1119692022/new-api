@@ -100,7 +100,7 @@ const MODEL_PROFILES = {
     allowOmniTaskType: true,
     allowReturnLastFrame: true,
   },
-  "seedance-2-5-face-视参免费-受限": {
+  "seedance-2-5-视参免费-受限": {
     resolutions: RES_480_720_1080_4K,
     defaultResolution: "720p",
     minDuration: 5,
@@ -126,7 +126,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
     usageKind: "sec_res",
   },
-  "seedance-2-5-face-按条-视参免费-受限": {
+  "seedance-2-5-按条-视参免费-受限": {
     resolutions: RES_720_1080,
     defaultResolution: "720p",
     minDuration: 4,
@@ -152,7 +152,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
     usageKind: "sec_res_has_ref",
   },
-  "seedance-2-0-face-按条-视参免费": {
+  "seedance-2-0-按条-视参免费": {
     resolutions: RES_720_ONLY,
     defaultResolution: "720p",
     minDuration: 4,
@@ -178,7 +178,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
     usageKind: "sec_res",
   },
-  "seedance-2-0-fast-face-按条-受限": {
+  "seedance-2-0-fast-按条-受限": {
     resolutions: RES_720_ONLY,
     defaultResolution: "720p",
     minDuration: 4,
@@ -433,17 +433,22 @@ const MODEL_PROFILES = {
   },
 };
 
+// 已提交任务保留旧 ID，轮询结算仍须命中原用量规则。
 const LEGACY_MODEL_ALIASES = {
+  "seedance-2-5-face-视参免费-受限": "seedance-2-5-视参免费-受限",
+  "seedance-2-5-face-按条-视参免费-受限": "seedance-2-5-按条-视参免费-受限",
+  "seedance-2-0-face-按条-视参免费": "seedance-2-0-按条-视参免费",
+  "seedance-2-0-fast-face-按条-受限": "seedance-2-0-fast-按条-受限",
   "doubao-seedance-2-6": "seedance-2-6",
   "doubao-seedance-2-6-flash": "seedance-2-6-flash",
   "doubao-seedance-2-5": "seedance-2-5",
-  "doubao-seedance-2-5-face-freevideo": "seedance-2-5-face-视参免费-受限",
+  "doubao-seedance-2-5-face-freevideo": "seedance-2-5-视参免费-受限",
   "doubao-seedance-2-5-flash-freevideo": "seedance-2-5-flash-视参免费",
-  "doubao-seedance-2-5-face-call-freevideo": "seedance-2-5-face-按条-视参免费-受限",
+  "doubao-seedance-2-5-face-call-freevideo": "seedance-2-5-按条-视参免费-受限",
   "doubao-seedance-2-0": "seedance-2-0",
-  "doubao-seedance-2-0-face-call-freevideo": "seedance-2-0-face-按条-视参免费",
+  "doubao-seedance-2-0-face-call-freevideo": "seedance-2-0-按条-视参免费",
   "doubao-seedance-2-0-fast-freevideo": "seedance-2-0-fast-视参免费",
-  "doubao-seedance-2-0-fast-face-call-novideo": "seedance-2-0-fast-face-按条-受限",
+  "doubao-seedance-2-0-fast-face-call-novideo": "seedance-2-0-fast-按条-受限",
   "doubao-seedance-2-0-mini-freevideo": "seedance-2-0-mini-视参免费",
   "wan-3.0-prime-freevideo": "wan-3.0-prime-视参免费",
   "kling-4.5-draft": "kling-4.5-draft-受限",
@@ -473,10 +478,11 @@ export const meta = {
     en: "Unified video adapter for Kazang video.v1 gateway with flat parameter mapping and media_inputs conversion",
     zh: "卡藏 video.v1 视频统一适配插件，将扁平参数转为 media_inputs 与精确计费事实",
   },
-  version: "1.2.0",
+  version: "1.3.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://newapi.prompt-hubs.com",
   models: Object.keys(MODEL_PROFILES),
+  relay: [{ incoming_path: "/v1/models", upstream_path: "/v1/models" }],
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
   usageSchema: {
@@ -528,7 +534,7 @@ export const meta = {
       ],
     },
     {
-      models: ["seedance-2-5-face-视参免费-受限"],
+      models: ["seedance-2-5-视参免费-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720_1080_4K, description: RESOLUTION_DESCRIPTION } },
       examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
@@ -538,7 +544,7 @@ export const meta = {
       examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
     },
     {
-      models: ["seedance-2-5-face-按条-视参免费-受限"],
+      models: ["seedance-2-5-按条-视参免费-受限"],
       schema: { calls: CALLS_FIELD, resolution: { enum: RES_720_1080, description: RESOLUTION_DESCRIPTION } },
       examples: [
         { label: "720p", facts: { calls: 1, resolution: "720p" } },
@@ -546,7 +552,7 @@ export const meta = {
       ],
     },
     {
-      models: ["seedance-2-0-face-按条-视参免费", "seedance-2-0-fast-face-按条-受限"],
+      models: ["seedance-2-0-按条-视参免费", "seedance-2-0-fast-按条-受限"],
       schema: { calls: CALLS_FIELD, resolution: { enum: RES_720_ONLY, description: RESOLUTION_DESCRIPTION } },
       examples: [{ label: "720p", facts: { calls: 1, resolution: "720p" } }],
     },

@@ -1374,21 +1374,27 @@ describe('Stage 2/2.5 unified relay-video and video-tool contracts', () => {
     expect(s25Limited.mediaCaps.refVideos).toBe(0)
     expect(s25Limited.mediaCaps.firstFrame).toBe(1)
 
-    const s25FaceFvLimited = resolveVideoModelProfile(
-      'seedance-2-5-face-视参免费-受限'
-    )
-    expect(s25FaceFvLimited.minDuration).toBe(5)
-    expect(s25FaceFvLimited.mediaCaps.firstFrame).toBe(1)
-    expect(s25FaceFvLimited.mediaCaps.refVideos).toBe(10)
+    for (const prefix of ['seedance-2-5', 'seedance-2-5-face']) {
+      const perSecond = resolveVideoModelProfile(`${prefix}-视参免费-受限`)
+      expect(perSecond.minDuration).toBe(5)
+      expect(perSecond.mediaCaps.firstFrame).toBe(1)
+      expect(perSecond.mediaCaps.refVideos).toBe(10)
 
-    const s25FaceCall = resolveVideoModelProfile(
-      'seedance-2-5-face-按条-视参免费-受限'
-    )
-    expect(s25FaceCall.minDuration).toBe(4)
-    expect(s25FaceCall.resolutions).toEqual(['720p', '1080p'])
-    expect(s25FaceCall.mediaCaps.firstFrame).toBe(0)
-    expect(s25FaceCall.mediaCaps.lastFrame).toBe(0)
-    expect(s25FaceCall.mediaCaps.refVideos).toBe(10)
+      const perVideo = resolveVideoModelProfile(`${prefix}-按条-视参免费-受限`)
+      expect(perVideo.minDuration).toBe(4)
+      expect(perVideo.resolutions).toEqual(['720p', '1080p'])
+      expect(perVideo.mediaCaps.firstFrame).toBe(0)
+      expect(perVideo.mediaCaps.lastFrame).toBe(0)
+      expect(perVideo.mediaCaps.refVideos).toBe(10)
+    }
+
+    expect(
+      resolveVideoModelProfile('seedance-2-0-按条-视参免费').mediaCaps.refVideos
+    ).toBe(3)
+    expect(
+      resolveVideoModelProfile('seedance-2-0-fast-按条-受限').mediaCaps
+        .refVideos
+    ).toBe(0)
 
     const pixverse = resolveVideoModelProfile('pixverse-v7-受限')
     expect(pixverse.protocol).toBe('relay-video')

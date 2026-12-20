@@ -112,6 +112,47 @@ func TestRelayVideoPluginsContracts(t *testing.T) {
 		require.ErrorContains(t, err, "reference_videos is not supported")
 	})
 
+	t.Run("renamed Seedance models share one route and retain their usage unit", func(t *testing.T) {
+		generation := jsplugin.DefaultRegistry.Generation()
+		plugin, found := generation.Get("relay-kazang")
+		require.True(t, found)
+		for _, tc := range []struct {
+			old, name, unit string
+			quantity        int
+		}{
+			{"seedance-2-5-face-视参免费-受限", "seedance-2-5-视参免费-受限", "seconds", 6},
+			{"seedance-2-5-face-按条-视参免费-受限", "seedance-2-5-按条-视参免费-受限", "calls", 1},
+			{"seedance-2-0-face-按条-视参免费", "seedance-2-0-按条-视参免费", "calls", 1},
+			{"seedance-2-0-fast-face-按条-受限", "seedance-2-0-fast-按条-受限", "calls", 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.NotContains(t, plugin.Meta.Models, tc.old)
+				served, declared, ok := model.ResolveTaskPluginModel(generation, tc.old, plugin.Meta.Models)
+				require.True(t, ok)
+				assert.Equal(t, tc.name, served)
+				assert.Equal(t, tc.name, declared)
+				for _, id := range []string{tc.old, tc.name} {
+					limit := (&model.Token{ModelLimits: id}).GetModelLimitsMap()
+					assert.Equal(t, map[string]bool{tc.name: true, tc.old: true}, limit)
+				}
+				require.NotEmpty(t, generation.LookupEndpointCandidates(http.MethodPost, "/v1/videos", served))
+				schema, _ := plugin.Meta.UsageForModel(served)
+				assert.Contains(t, schema, tc.unit)
+				for _, name := range []string{tc.name, tc.old} {
+					facts, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+						"model": name, "upstreamModel": "vendor-route",
+						"requestBody": map[string]any{"prompt": "ocean", "duration": 6, "resolution": "720p"},
+					})
+					require.NoError(t, err)
+					usage := facts.(map[string]any)
+					assert.Len(t, usage, 2)
+					assert.EqualValues(t, tc.quantity, usage[tc.unit])
+					assert.Equal(t, "720p", usage["resolution"])
+				}
+			})
+		}
+	})
+
 	t.Run("relay-kazang emits video.v1 media_inputs and exact billing facts", func(t *testing.T) {
 		plugin, found := jsplugin.DefaultRegistry.Generation().Get("relay-kazang")
 		require.True(t, found)

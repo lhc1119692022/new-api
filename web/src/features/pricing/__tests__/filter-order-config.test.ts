@@ -29,6 +29,37 @@ describe('pricing filter order config', () => {
     ).toEqual(['OpenAI', 'Google', 'Anthropic', 'DeepSeek'])
   })
 
+  it('retains the parent task facet and honors the configured order of video units', () => {
+    const order = parsePricingFilterOrderConfig({
+      quota_types: ['video', 'second', 'task', 'video', 'invalid'],
+    })
+    const task: PricingModel = {
+      id: 1,
+      model_name: 'video-model',
+      tags: '@mr:catalog:v1=video',
+      enable_groups: ['default'],
+      quota_type: 0,
+      model_ratio: 1,
+      completion_ratio: 1,
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("base", u("calls") * 2)',
+      billing_usage_schema: { calls: { type: 'number', unit: 'count' } },
+    }
+    const second: PricingModel = {
+      ...task,
+      id: 2,
+      model_name: 'video-seconds',
+      billing_expr: 'tier("video", fixed(0.4)) * video_seconds',
+      billing_usage_schema: undefined,
+    }
+    expect(
+      getCatalogFacets([task, second], {}, { filterOrder: order }).quotaTypes
+    ).toEqual(['video', 'second', 'task'])
+    expect(JSON.parse(serializePricingFilterOrderConfig(order))).toEqual({
+      quota_types: ['video', 'second', 'task'],
+    })
+  })
+
   it('applies manual order to groups, capabilities, and quota types while keeping defaults for remaining items', () => {
     const vendors: PricingVendor[] = [
       { id: 1, name: 'Anthropic' },

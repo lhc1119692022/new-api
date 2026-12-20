@@ -18,7 +18,7 @@ func loadBuiltinPluginForStageTest(t *testing.T, key string) *jsplugin.LoadedPlu
 func TestRelay808KivoVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-808")
 	meta := plugin.Meta
-	assert.Equal(t, "1.5.0", meta.Version)
+	assert.Equal(t, "1.6.0", meta.Version)
 	assert.Contains(t, meta.AllowedHosts, "img3.skylee9.cloudns.ch")
 	assert.Contains(t, meta.Models, "erase-subtitles")
 	assert.Contains(t, meta.Models, "video-upscale")
@@ -158,7 +158,7 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 func TestRelayKazangVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-kazang")
 	meta := plugin.Meta
-	assert.Equal(t, "1.2.0", meta.Version)
+	assert.Equal(t, "1.3.0", meta.Version)
 	assert.Contains(t, meta.Models, "relayvsr-upscale")
 	assert.Contains(t, meta.Models, "MiniMax-H3-upscale")
 	assert.Contains(t, meta.Models, "MiniMax-H3-motion")
@@ -186,7 +186,7 @@ func TestRelayKazangVideoTools(t *testing.T) {
 func TestRelayChipanAudioDubbing(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-chipan")
 	meta := plugin.Meta
-	assert.Equal(t, "1.2.0", meta.Version)
+	assert.Equal(t, "1.3.0", meta.Version)
 	assert.Contains(t, meta.Models, "seed-audio-1-5-video")
 
 	reqRaw, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{

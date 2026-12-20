@@ -399,6 +399,9 @@ func migrateDB() error {
 	if err := InitializeMediaArtifactStorage(time.Now()); err != nil {
 		return fmt.Errorf("initialize stored media objects: %w", err)
 	}
+	if err := MigrateMediaLimits(); err != nil {
+		return fmt.Errorf("migrate media storage and download limits: %w", err)
+	}
 	if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
 	}

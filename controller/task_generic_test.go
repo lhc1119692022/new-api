@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -601,7 +602,7 @@ func TestTaskMediaProxyOnlyMetersDeliveredMedia(t *testing.T) {
 	var usage model.MediaDailyTraffic
 	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
 	assert.Equal(t, int64(10), usage.DownloadBytes)
-	require.NoError(t, model.ReserveMediaDownload(task.UserId, (500<<20)-usage.DownloadBytes, time.Now()))
+	require.NoError(t, model.ReserveMediaDownload(task.UserId, operation_setting.DefaultMediaDownloadLimitMB*operation_setting.BytesPerMiB-usage.DownloadBytes, time.Now()))
 	for _, address := range []string{upstream.URL + "/", upstream.URL + "/chunked", "data:video/mp4;base64,dmlkZW8="} {
 		recorder := httptest.NewRecorder()
 		ctx, _ := gin.CreateTestContext(recorder)

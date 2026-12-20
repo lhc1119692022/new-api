@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -17,12 +18,20 @@ import type { MediaLimitValues } from './lib/media-limit-schema'
 
 export function MediaLimitFields(props: {
   form: UseFormReturn<MediaLimitValues>
+  showAssetLimit: boolean
 }) {
   const { t } = useTranslation()
   const fields = [
     {
       name: 'storage_limit_mb',
-      label: t('Storage limit per user (MiB)'),
+      label: t('Temporary storage limit per user (MiB)'),
+      min: 1,
+      max: 1048576,
+      step: 1,
+    },
+    {
+      name: 'asset_storage_limit_mb',
+      label: t('Cloud asset storage limit per user (MiB)'),
       min: 1,
       max: 1048576,
       step: 1,
@@ -49,6 +58,9 @@ export function MediaLimitFields(props: {
       step: 'any',
     },
   ] as const
+  const visibleFields = fields.filter(
+    (item) => item.name !== 'asset_storage_limit_mb' || props.showAssetLimit
+  )
 
   return (
     <SettingsCard
@@ -59,7 +71,7 @@ export function MediaLimitFields(props: {
     >
       <Form {...props.form}>
         <SettingsFormGrid>
-          {fields.map((item) => (
+          {visibleFields.map((item) => (
             <FormField
               key={item.name}
               control={props.form.control}
@@ -72,11 +84,18 @@ export function MediaLimitFields(props: {
                       min={item.min}
                       max={item.max}
                       step={item.step}
-                      value={field.value}
+                      value={field.value ?? ''}
                       onValueChange={field.onChange}
                       onBlur={field.onBlur}
                     />
                   </FormControl>
+                  {item.name === 'asset_storage_limit_mb' && (
+                    <FormDescription className='text-xs'>
+                      {t(
+                        'Personal cloud assets do not expire. They require a dedicated private bucket (MEDIA_ASSET_BUCKET).'
+                      )}
+                    </FormDescription>
+                  )}
                   <FormMessage />
                 </FormItem>
               )}

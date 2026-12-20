@@ -8,7 +8,7 @@ import (
 )
 
 func TestParsePricingFilterOrderValidAndInvalid(t *testing.T) {
-	valid := `{"vendors":["Anthropic","OpenAI","Anthropic"],"groups":["「限时」特惠","Claude Cursor"],"capabilities":["text","image"],"quota_types":["token","request"]}`
+	valid := `{"vendors":["Anthropic","OpenAI","Anthropic"],"groups":["「限时」特惠","Claude Cursor"],"capabilities":["text","image"],"quota_types":["token","request","task","second","video","second"]}`
 	parsed, err := ParsePricingFilterOrder(valid)
 	if err != nil {
 		t.Fatalf("expected valid pricing filter order, got error: %v", err)
@@ -22,7 +22,7 @@ func TestParsePricingFilterOrderValidAndInvalid(t *testing.T) {
 	if len(parsed.Capabilities) != 2 || parsed.Capabilities[1] != "image" {
 		t.Fatalf("unexpected capabilities: %#v", parsed.Capabilities)
 	}
-	if len(parsed.QuotaTypes) != 2 || parsed.QuotaTypes[1] != "request" {
+	if !slices.Equal(parsed.QuotaTypes, []string{"token", "request", "task", "second", "video"}) {
 		t.Fatalf("unexpected quota types: %#v", parsed.QuotaTypes)
 	}
 

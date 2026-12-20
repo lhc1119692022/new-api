@@ -423,6 +423,24 @@ func TestGetPerfMetricsGroupsAndUptimeHealth(t *testing.T) {
 		{Name: "OpenAI", Icon: "OpenAI"},
 	}, groupsPayload.Data.Vendors)
 
+	require.Len(t, groupsPayload.Data.Groups[0].TopModels, 1)
+	assert.Empty(t, groupsPayload.Data.Groups[0].TopModels[0].Series)
+	withModels := httptest.NewRecorder()
+	modelsCtx, _ := gin.CreateTestContext(withModels)
+	modelsCtx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/groups?hours=24&include_models=true", nil)
+	GetPerfMetricsGroups(modelsCtx)
+	require.Equal(t, http.StatusOK, withModels.Code)
+	require.NoError(t, common.Unmarshal(withModels.Body.Bytes(), &groupsPayload))
+	require.Equal(t, int64(3600), groupsPayload.Data.ModelBucketSeconds)
+	models := groupsPayload.Data.Groups[0].TopModels
+	require.Len(t, models, 2)
+	assert.Equal(t, "operational", models[0].Status)
+	require.Len(t, models[0].Series, 1)
+	assert.Equal(t, int64(20), models[0].Series[0].SuccessCount)
+	assert.Equal(t, "gpt-4o-mini", models[1].ModelName)
+	assert.Equal(t, "idle", models[1].Status)
+	assert.Empty(t, models[1].Series)
+
 	// 2. Zero-token Uptime Health API: healthy group returns 200
 	healthyRec := httptest.NewRecorder()
 	healthyCtx, _ := gin.CreateTestContext(healthyRec)
@@ -622,7 +640,7 @@ func TestGetPerfMetricsGroupsFiltersOfflineModelsAndUsesRecentTrend(t *testing.T
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/groups?hours=24", nil)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/groups?hours=24&include_models=true", nil)
 	GetPerfMetricsGroups(ctx)
 	require.Equal(t, http.StatusOK, recorder.Code)
 
@@ -643,7 +661,11 @@ func TestGetPerfMetricsGroupsFiltersOfflineModelsAndUsesRecentTrend(t *testing.T
 	assert.Equal(t, "operational", promo.Status)
 	assert.Equal(t, 2, promo.EnabledModels)
 	assert.Equal(t, int64(38), promo.RequestCount)
-	assert.Len(t, promo.TopModels, 2)
+	require.Len(t, promo.TopModels, 2)
+	assert.Equal(t, "deepseek-v4.1-flash-1017", promo.TopModels[0].ModelName)
+	assert.Equal(t, "deepseek-v4.1-flash", promo.TopModels[1].ModelName)
+	require.Len(t, promo.TopModels[0].Series, 1)
+	assert.Equal(t, int64(19), promo.TopModels[0].Series[0].SuccessCount)
 	assert.InDelta(t, 97.37, promo.SuccessRate, 0.01)
 	require.NotNil(t, promo.RecentProbe)
 	assert.Equal(t, []string{"deepseek-v4.1-flash"}, promo.RecentProbe.RecentModels)
@@ -653,6 +675,9 @@ func TestGetPerfMetricsGroupsFiltersOfflineModelsAndUsesRecentTrend(t *testing.T
 	require.True(t, ok)
 	assert.Equal(t, "operational", aws.Status)
 	assert.InDelta(t, 72.5, aws.SuccessRate, 0.01)
+	require.Len(t, aws.TopModels, 1)
+	assert.Equal(t, "operational", aws.TopModels[0].Status)
+	assert.Len(t, aws.TopModels[0].Series, 2)
 
 	// Uptime health for promo must ignore removed gpt-6-sol failures and return 200.
 	healthRec := httptest.NewRecorder()
@@ -660,6 +685,139 @@ func TestGetPerfMetricsGroupsFiltersOfflineModelsAndUsesRecentTrend(t *testing.T
 	healthCtx.Request = httptest.NewRequest(http.MethodGet, "/api/uptime/health?group=promo&hours=24&min_success_rate=95&min_requests=5", nil)
 	GetUptimeHealth(healthCtx)
 	assert.Equal(t, http.StatusOK, healthRec.Code)
+}
+
+func TestGetPerfMetricsGroupsKeepsAudioAlongsideOtherCapabilities(t *testing.T) {
+	setupChannelStatusTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}))
+	previousGroups, _ := common.Marshal(setting.GetUserUsableGroupsCopy())
+	previousRatios, _ := common.Marshal(ratio_setting.GetGroupRatioCopy())
+	t.Cleanup(func() {
+		_ = setting.UpdateUserUsableGroupsByJSONString(string(previousGroups))
+		_ = ratio_setting.UpdateGroupRatioByJSONString(string(previousRatios))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"studio":"Studio"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"studio":1}`))
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "studio", Model: "mixed-voice", ChannelId: 121, Enabled: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Model{ModelName: "mixed-voice", Tags: "@mr:catalog:v1=video+audio", Status: 1}).Error)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/groups?include_models=true", nil)
+	GetPerfMetricsGroups(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var payload struct {
+		Data groupChannelStatusResponse `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	require.Len(t, payload.Data.Groups, 1)
+	group := payload.Data.Groups[0]
+	require.Len(t, group.TopModels, 1)
+	require.Equal(t, []string{"video", "audio"}, group.TopModels[0].Capabilities)
+	assert.Equal(t, "video", group.TopModels[0].ModelKind)
+	assert.Equal(t, "idle", group.TopModels[0].Status)
+
+	// The same model in the same bucket must still have distinct channel histories.
+	require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{
+		ModelName: "mixed-voice", Group: "studio", BucketTs: time.Now().Unix() / 3600 * 3600,
+		RequestCount: 8, SuccessCount: 5, TotalLatencyMs: 370000,
+		TaskMetrics: map[string]model.PerfTaskCounters{
+			"audio": {Requests: 5, Successes: 5, LatencyMs: 10000},
+			"video": {Requests: 3, Successes: 0, LatencyMs: 360000},
+		},
+	}))
+	recorder = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/groups?include_models=true", nil)
+	GetPerfMetricsGroups(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	metric := payload.Data.Groups[0].TopModels[0]
+	require.Equal(t, int64(8), metric.RequestCount)
+	require.Len(t, metric.TaskMetrics, 2)
+	assert.Equal(t, "video", metric.TaskMetrics[0].ModelKind)
+	assert.Equal(t, "outage", metric.TaskMetrics[0].Status)
+	assert.Equal(t, "audio", metric.TaskMetrics[1].ModelKind)
+	assert.Equal(t, "operational", metric.TaskMetrics[1].Status)
+	assert.Equal(t, int64(2000), metric.TaskMetrics[1].AvgLatencyMs)
+}
+
+func TestGetPerfMetricsGroupsAutoOnlyShowsEligibleModels(t *testing.T) {
+	setupChannelStatusTestDB(t)
+	prevRatios, _ := common.Marshal(ratio_setting.GetGroupRatioCopy())
+	prevGroups, _ := common.Marshal(setting.GetUserUsableGroupsCopy())
+	prevAuto := setting.AutoGroups2JsonString()
+	t.Cleanup(func() {
+		_ = ratio_setting.UpdateGroupRatioByJSONString(string(prevRatios))
+		_ = setting.UpdateUserUsableGroupsByJSONString(string(prevGroups))
+		_ = setting.UpdateAutoGroupsByJsonString(prevAuto)
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"auto-a":1,"auto-b":1,"manual-only":1}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto","auto-a":"A","auto-b":"B","manual-only":"Manual"}`))
+	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["auto-a","auto-b"]`))
+	for idx, group := range []string{"auto-a", "auto-b", "manual-only"} {
+		name := "shared"
+		if group == "manual-only" {
+			name = "not-on-auto"
+		}
+		require.NoError(t, model.DB.Create(&model.Ability{Group: group, Model: name, ChannelId: 150 + idx, Enabled: true}).Error)
+	}
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/groups?include_models=true", nil)
+	GetPerfMetricsGroups(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var payload struct {
+		Data groupChannelStatusResponse `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	for _, group := range payload.Data.Groups {
+		if group.Group == "auto" {
+			require.Equal(t, 1, group.EnabledModels)
+			require.Len(t, group.TopModels, 1)
+			assert.Equal(t, "shared", group.TopModels[0].ModelName)
+			return
+		}
+	}
+	t.Fatal("auto group missing")
+}
+
+func TestGetPerfMetricsGroupsModelHistoryBeyondTop50(t *testing.T) {
+	setupChannelStatusTestDB(t)
+	group := "many-models"
+	current := time.Now().Unix() / 3600 * 3600
+	models := make([]string, 0, 51)
+	for i := 0; i < 51; i++ {
+		name := fmt.Sprintf("model-%02d", i)
+		models = append(models, name)
+		require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{
+			ModelName: name, Group: group, BucketTs: current, RequestCount: 2, SuccessCount: 1,
+		}))
+	}
+	require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{
+		ModelName: models[0], Group: group, BucketTs: current - 3600, RequestCount: 3, SuccessCount: 3,
+	}))
+	require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{
+		ModelName: models[1], Group: group, BucketTs: current - 3600, RequestCount: 100, SuccessCount: 100,
+	}))
+	require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{
+		ModelName: models[1], Group: group, BucketTs: current, RequestCount: 3, SuccessCount: 0,
+	}))
+	allowed := map[string][]string{group: models}
+	base, err := perfmetrics.QueryGroupStatusForModels(168, []string{group}, allowed)
+	require.NoError(t, err)
+	require.Len(t, base.Groups[group].TopModels, 50)
+	full, err := perfmetrics.QueryGroupStatusWithModelHistory(168, []string{group}, allowed, 24)
+	require.NoError(t, err)
+	assert.Equal(t, base.Groups[group].RequestCount, full.Groups[group].RequestCount)
+	assert.Equal(t, int64(7*3600), full.ModelBucketSeconds)
+	rows := completeGroupModels(full.Groups[group].TopModels, models, full.BucketSeconds)
+	require.Len(t, rows, 51)
+	require.Len(t, rows[0].Series, 1)
+	assert.Greater(t, rows[0].Series[0].SuccessRate, 95.0)
+	assert.Equal(t, "outage", rows[0].Status)
+	assert.Equal(t, int64(5), rows[1].Series[0].RequestCount)
+	assert.Equal(t, 80.0, rows[1].Series[0].SuccessRate)
+	assert.Equal(t, "model-50", rows[50].ModelName)
 }
 
 func TestClassifyGroupChannelStatus(t *testing.T) {

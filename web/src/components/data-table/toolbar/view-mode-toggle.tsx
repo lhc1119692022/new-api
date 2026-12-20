@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Grid2X2, Table2 } from 'lucide-react'
+import { Grid2X2, List, Table2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,8 @@ import {
 export type DataTableViewModeToggleProps = {
   value: DataTableViewMode
   onChange: (mode: DataTableViewMode) => void
+  /** Use the list icon and label for responsive rows without a table header. */
+  tableAsList?: boolean
   className?: string
 }
 
@@ -60,8 +62,8 @@ export function DataTableViewModeToggle(props: DataTableViewModeToggleProps) {
     },
     {
       value: DATA_TABLE_VIEW_MODES.TABLE,
-      icon: Table2,
-      tooltip: t('Table view'),
+      icon: props.tableAsList ? List : Table2,
+      tooltip: props.tableAsList ? t('List view') : t('Table view'),
     },
   ]
 

@@ -105,6 +105,19 @@ func TestBuildModelSquareOrder(t *testing.T) {
 		})
 	}
 
+	t.Run("Seedance usage before and after a rename shares one rank", func(t *testing.T) {
+		const name = "seedance-2-0-按条-视参免费"
+		require.NoError(t, database.Create(&[]model.QuotaData{
+			{ModelName: "seedance-2-0-face-按条-视参免费", CreatedAt: hourAgo, Count: 6},
+			{ModelName: name, CreatedAt: hourAgo, Count: 5},
+		}).Error)
+		common.DataExportEnabled = true
+		operation_setting.GetModelSquareSetting().SortDays = 7
+		modelUsageCache = map[int]modelUsageCacheItem{}
+		order := BuildModelSquareOrder([]model.Pricing{{ModelName: "beta"}, {ModelName: name}})
+		assert.Equal(t, []string{name, "beta"}, order.Requests)
+	})
+
 	// The public model square gets names only, never usage figures.
 	*operation_setting.GetModelSquareSetting() = operation_setting.ModelSquareSetting{SortMode: "usage", SortMetric: "requests", SortDays: 7}
 	common.DataExportEnabled = true

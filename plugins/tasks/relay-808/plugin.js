@@ -297,11 +297,12 @@ export const meta = {
     en: "Unified video adapter for 808relay endpoints with flat request normalization and short-clip routing",
     zh: "808 中转视频统一适配插件，规范扁平参数并自动路由 happywan 短视频端点",
   },
-  version: "1.5.0",
+  version: "1.6.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://va.808relay.com",
   allowedHosts: ["img3.skylee9.cloudns.ch"],
   models: Object.keys(MODEL_PROFILES),
+  relay: [{ incoming_path: "/v1/models", upstream_path: "/v1/models" }],
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
   usageSchema: {

@@ -37,7 +37,26 @@ func startMockMediaRelayOSS(t *testing.T) (*httptest.Server, func() map[string][
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/")
 		switch r.Method {
+		case http.MethodDelete:
+			mu.Lock()
+			delete(objects, key)
+			delete(mimes, key)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 		case http.MethodPut:
+			if source := strings.TrimPrefix(r.Header.Get("X-Amz-Copy-Source"), "/"); source != "" {
+				mu.Lock()
+				defer mu.Unlock()
+				original, ok := objects[source]
+				if !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				objects[key] = append([]byte(nil), original...)
+				mimes[key] = mimes[source]
+				_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"test"</ETag></CopyObjectResult>`)
+				return
+			}
 			body, err := io.ReadAll(r.Body)
 			require.NoError(t, err)
 			mu.Lock()
@@ -162,7 +181,7 @@ func TestPersistLegacyVideoTaskArtifactToOSSAndServeAfterUpstreamExpires(t *test
 	require.NoError(t, model.DB.Where("user_id = ?", task.UserId).First(&usage).Error)
 	assert.Equal(t, int64(len("mp4-video-payload")), usage.UsedBytes)
 	assert.Equal(t, 2*usage.UsedBytes, usage.DownloadBytes)
-	require.NoError(t, model.ReserveMediaDownload(task.UserId, 500*operation_setting.BytesPerMiB-usage.DownloadBytes, time.Now()))
+	require.NoError(t, model.ReserveMediaDownload(task.UserId, operation_setting.DefaultMediaDownloadLimitMB*operation_setting.BytesPerMiB-usage.DownloadBytes, time.Now()))
 	blocked := httptest.NewRecorder()
 	blockedCtx, _ := gin.CreateTestContext(blocked)
 	blockedCtx.Set("id", task.UserId)
@@ -277,7 +296,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	assert.Equal(t, totalBytes, usage.DownloadBytes)
 	second.ObjectKey = secondKey
 	require.NoError(t, model.DB.Save(task).Error)
-	remainingOneShort := 500*operation_setting.BytesPerMiB - totalBytes + 1
+	remainingOneShort := operation_setting.DefaultMediaDownloadLimitMB*operation_setting.BytesPerMiB - totalBytes + 1
 	require.NoError(t, model.ReserveMediaDownload(task.UserId, remainingOneShort-usage.DownloadBytes, time.Now()))
 	blocked := httptest.NewRecorder()
 	blockedCtx, _ := gin.CreateTestContext(blocked)

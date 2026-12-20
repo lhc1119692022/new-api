@@ -391,6 +391,11 @@ func InitResources() error {
 		if err := model.MigrateSensitiveWords(); err != nil {
 			common.SysError(common.LogText("failed to migrate sensitive words: %s", err.Error()))
 		}
+		// Never serve the new plugin IDs against a rolled-back price and routing table.
+		if err := model.MigrateSeedanceModelIDs(); err != nil {
+			common.SysError(common.LogText("failed to migrate Seedance model IDs: %s", err.Error()))
+			return err
+		}
 		if err := model.MigrateLegacyVendorMetadata(); err != nil {
 			common.SysError(common.LogText("failed to migrate legacy vendor metadata: %s", err.Error()))
 		}

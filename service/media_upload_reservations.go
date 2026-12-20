@@ -25,10 +25,18 @@ func reconcileMediaUploads(ctx context.Context, userID, afterID, limit int, now 
 			return afterID
 		}
 		afterID = object.Id
-		if !IsUserMediaRelayObjectKey(cfg.KeyPrefix, object.UserId, object.ObjectKey) {
+		storage := cfg
+		if object.AssetBucket != "" {
+			assets, enabled := cfg.AssetStorage()
+			if !enabled || assets.Bucket != object.AssetBucket {
+				continue
+			}
+			storage = assets
+		}
+		if !IsUserMediaRelayObjectKey(storage.KeyPrefix, object.UserId, object.ObjectKey) {
 			continue
 		}
-		exists, size, _, err := HeadMediaRelayObject(ctx, cfg, object.ObjectKey)
+		exists, size, _, err := HeadMediaRelayObject(ctx, storage, object.ObjectKey)
 		if err != nil {
 			continue
 		}
@@ -62,11 +70,14 @@ func StartMediaUploadReconciliation() {
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
-		cursor := 0
+		cursor, moveCursor := 0, 0
 		for now := range ticker.C {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			cursor = reconcileMediaUploads(ctx, 0, cursor, 100, now)
 			cancel()
+			moveCtx, stop := context.WithTimeout(context.Background(), 12*time.Second)
+			moveCursor = reconcileAssetMoves(moveCtx, moveCursor, 50, now)
+			stop()
 		}
 	}()
 }

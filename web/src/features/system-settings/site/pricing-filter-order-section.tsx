@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   EXCLUDED_GROUPS,
-  QUOTA_TYPES,
+  PRICING_QUOTA_FACETS,
   getQuotaTypeLabels,
 } from '@/features/pricing/constants'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
@@ -411,12 +411,7 @@ function PricingFilterOrderEditor(props: {
 
   const quotaTypeItems = useMemo<FilterOrderItem[]>(() => {
     const quotaLabels = getQuotaTypeLabels(t)
-    const defaultQuota: PricingQuotaFacet[] = [
-      QUOTA_TYPES.TOKEN,
-      QUOTA_TYPES.REQUEST,
-      QUOTA_TYPES.TASK,
-    ]
-    const ordered = applyManualOrder(defaultQuota, draft.quota_types)
+    const ordered = applyManualOrder(PRICING_QUOTA_FACETS, draft.quota_types)
     return ordered.map((quota) => ({
       id: quota,
       label: quotaLabels[quota],
@@ -509,7 +504,7 @@ function PricingFilterOrderEditor(props: {
         <OrderDimensionCard
           title={t('Pricing Type')}
           description={t(
-            'Default: token-based, per request, then task billing.'
+            'Default: token-based, per request, task billing, per second, then per video.'
           )}
           items={quotaTypeItems}
           isManual={draft.quota_types.length > 0}

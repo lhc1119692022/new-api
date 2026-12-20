@@ -19,7 +19,18 @@ func MediaDownloadURL(objectKey string) string {
 }
 
 func ServeMediaDownload(ctx *gin.Context, userID int, objectKey string, mimeType string, size int64) error {
-	cfg := operation_setting.GetMediaRelaySettingSnapshot()
+	return serveMediaDownload(ctx, operation_setting.GetMediaRelaySettingSnapshot(), userID, objectKey, mimeType, size)
+}
+
+// ServeMediaAsset uses the same metered transfer path, but never the public relay bucket.
+func ServeMediaAsset(ctx *gin.Context, cfg operation_setting.MediaRelaySetting, asset *model.MediaRelayObject) error {
+	if asset.AssetBucket == "" || asset.AssetBucket != cfg.Bucket || asset.UserId != ctx.GetInt("id") || !IsUserMediaRelayObjectKey(cfg.KeyPrefix, asset.UserId, asset.ObjectKey) {
+		return model.ErrMediaRelayObjectNotFound
+	}
+	return serveMediaDownload(ctx, cfg, asset.UserId, asset.ObjectKey, asset.ContentType, asset.SizeBytes)
+}
+
+func serveMediaDownload(ctx *gin.Context, cfg operation_setting.MediaRelaySetting, userID int, objectKey, mimeType string, size int64) error {
 	clientHeaders := make(map[string]string)
 	for _, name := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
 		clientHeaders[name] = ctx.GetHeader(name)

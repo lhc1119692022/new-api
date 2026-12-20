@@ -25,8 +25,9 @@ const (
 	DefaultMediaRelayRetentionDays  = 1
 	DefaultMediaRelayMaxFileSizeMB  = 200
 	DefaultMediaRelayDailyTrafficMB = 500
-	DefaultMediaStorageLimitMB      = 500
-	DefaultMediaDownloadLimitMB     = 500
+	DefaultMediaStorageLimitMB      = 2048
+	DefaultMediaAssetLimitMB        = 300
+	DefaultMediaDownloadLimitMB     = 2048
 	MaxMediaRelayPresignTTL         = 3600
 	MinMediaRelayPresignTTL         = 60
 	MaxMediaRelayRetentionDays      = 365
@@ -69,6 +70,7 @@ type MediaRelaySetting struct {
 	RetentionDays              int            `json:"retention_days"`
 	MaxFileSizeMB              int            `json:"max_file_size_mb"`
 	StorageLimitMB             int            `json:"storage_limit_mb"`
+	AssetStorageLimitMB        int            `json:"asset_storage_limit_mb"`
 	DailyDownloadLimitMB       int            `json:"daily_download_limit_mb"`
 	DownloadBonusesEnabled     bool           `json:"download_bonuses_enabled"`
 	StoragePriceUSDPerGiBMonth float64        `json:"storage_price_usd_per_gib_month"`
@@ -95,6 +97,7 @@ var mediaRelaySetting = MediaRelaySetting{
 	RetentionDays:         DefaultMediaRelayRetentionDays,
 	MaxFileSizeMB:         DefaultMediaRelayMaxFileSizeMB,
 	StorageLimitMB:        DefaultMediaStorageLimitMB,
+	AssetStorageLimitMB:   DefaultMediaAssetLimitMB,
 	DailyDownloadLimitMB:  DefaultMediaDownloadLimitMB,
 	DefaultDailyTrafficMB: DefaultMediaRelayDailyTrafficMB,
 	GroupDailyBonusMB:     map[string]int{},
@@ -162,6 +165,9 @@ func (s MediaRelaySetting) Normalized() MediaRelaySetting {
 	if out.StorageLimitMB == 0 {
 		out.StorageLimitMB = DefaultMediaStorageLimitMB
 	}
+	if out.AssetStorageLimitMB == 0 {
+		out.AssetStorageLimitMB = DefaultMediaAssetLimitMB
+	}
 	if out.DailyDownloadLimitMB == 0 {
 		out.DailyDownloadLimitMB = DefaultMediaDownloadLimitMB
 	}
@@ -203,8 +209,10 @@ func (s MediaRelaySetting) Validate() error {
 	if cfg.MaxFileSizeMB < 1 || cfg.MaxFileSizeMB > MaxMediaRelayFileSizeMB {
 		return common.NewMessage("Max file size must be between 1 and 2048 MB")
 	}
-	if cfg.StorageLimitMB < 1 || cfg.StorageLimitMB > MaxMediaRelayDailyTrafficMB || cfg.DailyDownloadLimitMB < 1 || cfg.DailyDownloadLimitMB > MaxMediaRelayDailyTrafficMB {
-		return common.NewMessage("Storage and download limits must be between 1 and 1048576 MiB")
+	for _, limit := range []int{cfg.StorageLimitMB, cfg.AssetStorageLimitMB, cfg.DailyDownloadLimitMB} {
+		if limit < 1 || limit > MaxMediaRelayDailyTrafficMB {
+			return common.NewMessage("Storage and download limits must be between 1 and 1048576 MiB")
+		}
 	}
 	for _, price := range []float64{cfg.StoragePriceUSDPerGiBMonth, cfg.DownloadPriceUSDPerGiB} {
 		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > 1000000 {
@@ -289,6 +297,25 @@ func (s MediaRelaySetting) IsReady() bool {
 		cfg.AccessKeySecret != ""
 }
 
+// AssetStorage 复用签名和地域配置，但永久原件只能写入单独启用的私有桶，不能回退到日清桶。
+func (s MediaRelaySetting) AssetStorage() (MediaRelaySetting, bool) {
+	cfg := s.Normalized()
+	bucket := strings.TrimSpace(os.Getenv("MEDIA_ASSET_BUCKET"))
+	if !cfg.IsReady() || len(bucket) < 3 || len(bucket) > 63 || strings.EqualFold(bucket, cfg.Bucket) ||
+		strings.Trim(bucket, ".-") != bucket || strings.Contains(bucket, "..") {
+		return MediaRelaySetting{}, false
+	}
+	for _, c := range bucket {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
+			return MediaRelaySetting{}, false
+		}
+	}
+	cfg.Bucket = bucket
+	cfg.KeyPrefix = "magicanva/assets"
+	cfg.PublicBaseURL = ""
+	return cfg, true
+}
+
 // ActiveGlobalTempBonusBytes 返回当前时刻有效的全站临时每日流量增量（字节）
 func (s MediaRelaySetting) ActiveGlobalTempBonusBytes(now time.Time) (int64, int64, string) {
 	if s.TempGlobalBonusMB <= 0 {
@@ -335,6 +362,7 @@ func (s MediaRelaySetting) ToOptionMap() (map[string]string, error) {
 		"media_relay_setting.retention_days":                  strconv.Itoa(cfg.RetentionDays),
 		"media_relay_setting.max_file_size_mb":                strconv.Itoa(cfg.MaxFileSizeMB),
 		"media_relay_setting.storage_limit_mb":                strconv.Itoa(cfg.StorageLimitMB),
+		"media_relay_setting.asset_storage_limit_mb":          strconv.Itoa(cfg.AssetStorageLimitMB),
 		"media_relay_setting.daily_download_limit_mb":         strconv.Itoa(cfg.DailyDownloadLimitMB),
 		"media_relay_setting.download_bonuses_enabled":        strconv.FormatBool(cfg.DownloadBonusesEnabled),
 		"media_relay_setting.storage_price_usd_per_gib_month": strconv.FormatFloat(cfg.StoragePriceUSDPerGiBMonth, 'f', -1, 64),

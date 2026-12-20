@@ -211,11 +211,13 @@ export function formatTimestampToDate(
  * @param timestamp - Timestamp in seconds or milliseconds
  * @param unit - Unit of the timestamp ('seconds' or 'milliseconds')
  * @param locales - Locale passed to Intl.RelativeTimeFormat
+ * @param style - Use narrow units in compact metric rows.
  */
 export function formatTimestampRelative(
   timestamp?: number,
   unit: 'seconds' | 'milliseconds' = 'seconds',
-  locales?: Intl.LocalesArgument
+  locales?: Intl.LocalesArgument,
+  style: Intl.RelativeTimeFormatOptions['style'] = 'long'
 ): string {
   if (!timestamp || timestamp === -1 || timestamp === 0) {
     return '-'
@@ -225,6 +227,7 @@ export function formatTimestampRelative(
   const diffSeconds = Math.round((ms - Date.now()) / 1000)
   const absSeconds = Math.abs(diffSeconds)
   const formatter = new Intl.RelativeTimeFormat(locales, {
+    style,
     numeric: 'always',
   })
 

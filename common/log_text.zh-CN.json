@@ -546,6 +546,7 @@
   "failed to migrate options primary key: %s": "为 options 表补主键失败: %s",
   "failed to migrate retired frontend options: %s": "迁移旧前端的配置项失败: %s",
   "failed to migrate sensitive words: %s": "迁移敏感词设置失败: %s",
+  "failed to migrate Seedance model IDs: %s": "迁移 Seedance 模型 ID 失败: %s",
   "failed to migrate legacy vendor metadata: %s": "迁移历史供应商资料失败: %s",
   "failed to open log file": "打开日志文件失败",
   "failed to parse %s: %s, using default value: %d": "环境变量 %s 解析失败: %s，已使用默认值: %d",

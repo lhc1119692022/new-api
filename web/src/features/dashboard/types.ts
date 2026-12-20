@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ModelCapabilityCategory } from '@/lib/model-task-capabilities'
 import type { TimeGranularity } from '@/lib/time'
 
 // ============================================================================
@@ -307,7 +308,12 @@ export interface GroupChannelStatusPoint {
 
 export interface GroupChannelStatusModel {
   model_name: string
-  model_kind?: 'text' | 'image' | 'video' | 'audio' | 'transcription' | 'other'
+  status?: GroupChannelHealthStatus
+  series?: GroupChannelStatusPoint[]
+  model_kind?: ModelCapabilityCategory
+  capabilities?: ModelCapabilityCategory[]
+  /** Per-request output kinds for models with more than one catalog capability. */
+  task_metrics?: GroupChannelStatusModel[]
   metric_focus?: 'cache_rate' | 'duration'
   request_count: number
   success_count: number
@@ -343,9 +349,7 @@ export interface GroupChannelStatusItem {
   ratio: number
   is_auto?: boolean
   status: GroupChannelHealthStatus
-  capabilities?: Array<
-    'text' | 'image' | 'video' | 'audio' | 'transcription' | 'other'
-  >
+  capabilities?: ModelCapabilityCategory[]
   vendors?: string[]
   media_only?: boolean
   metric_focus?: 'cache_rate' | 'duration'
@@ -385,6 +389,7 @@ export interface GroupChannelStatusResponse {
   window_start: number
   window_end: number
   bucket_seconds: number
+  model_bucket_seconds?: number
   summary: GroupChannelStatusSummary
   groups: GroupChannelStatusItem[]
   vendors?: GroupChannelStatusVendor[]

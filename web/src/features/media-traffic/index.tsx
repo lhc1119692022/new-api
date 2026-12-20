@@ -219,6 +219,8 @@ export function MediaTraffic() {
 
   const report = analyticsQuery.data
   const config = report?.config
+  const assetLimit = config?.asset_storage_limit_mb
+  const hasAssetLimit = assetLimit != null && assetLimit > 0
   const summary = report?.summary
   const bonusesEnabled = config?.download_bonuses_enabled === true
 
@@ -353,16 +355,29 @@ export function MediaTraffic() {
                       {config.region ? ` (${config.region})` : ''}
                     </span>
                     <span className='text-muted-foreground'>
-                      {t('Storage per user')}:{' '}
+                      {t('Temporary storage per user')}:{' '}
                       <span className='text-foreground font-medium'>
-                        {formatNumber(config.storage_limit_mb, locale)} MiB
+                        {formatBytes(
+                          config.storage_limit_mb * BYTES_PER_MIB,
+                          locale
+                        )}
                       </span>
                     </span>
+                    {hasAssetLimit && (
+                      <span className='text-muted-foreground'>
+                        {t('Cloud asset storage per user')}:{' '}
+                        <span className='text-foreground font-medium'>
+                          {formatBytes(assetLimit * BYTES_PER_MIB, locale)}
+                        </span>
+                      </span>
+                    )}
                     <span className='text-muted-foreground'>
                       {t('Daily downloads per user')}:{' '}
                       <span className='text-foreground font-medium'>
-                        {formatNumber(config.daily_download_limit_mb, locale)}{' '}
-                        MiB
+                        {formatBytes(
+                          config.daily_download_limit_mb * BYTES_PER_MIB,
+                          locale
+                        )}
                       </span>
                     </span>
                     <span className='text-muted-foreground'>
@@ -372,7 +387,7 @@ export function MediaTraffic() {
                       </strong>
                     </span>
                     <span className='text-muted-foreground'>
-                      {t('Retention')}:{' '}
+                      {t('Temporary file retention')}:{' '}
                       <strong className='text-foreground'>
                         {t('{{days}}d', { days: config.retention_days })}
                       </strong>
@@ -390,7 +405,7 @@ export function MediaTraffic() {
                       )}
                   </div>
                   <span className='text-muted-foreground tabular-nums'>
-                    {t('Next daily reset')}:{' '}
+                    {t('Next download allowance reset')}:{' '}
                     {formatDateTime(config.reset_at, locale)}
                   </span>
                 </CardContent>
@@ -713,7 +728,12 @@ export function MediaTraffic() {
                         <TableHeader>
                           <TableRow>
                             <TableHead>{t('User')}</TableHead>
-                            <TableHead>{t('Storage used')}</TableHead>
+                            <TableHead>{t('Temporary storage used')}</TableHead>
+                            {hasAssetLimit && (
+                              <TableHead>
+                                {t('Cloud asset storage used')}
+                              </TableHead>
+                            )}
                             <TableHead>{t('Today’s downloads')}</TableHead>
                             <TableHead className='text-right'>
                               {t('Range download volume')}
@@ -764,6 +784,13 @@ export function MediaTraffic() {
                                   config.storage_limit_mb > 0 &&
                                   ` / ${formatBytes(config.storage_limit_mb * BYTES_PER_MIB, locale)}`}
                               </TableCell>
+                              {hasAssetLimit && (
+                                <TableCell className='tabular-nums'>
+                                  {user.asset_storage_used_bytes != null
+                                    ? `${formatBytes(user.asset_storage_used_bytes, locale)} / ${formatBytes(assetLimit * BYTES_PER_MIB, locale)}`
+                                    : '—'}
+                                </TableCell>
+                              )}
                               <TableCell className='min-w-36'>
                                 <div className='flex items-center justify-between gap-2 text-xs tabular-nums'>
                                   <span>

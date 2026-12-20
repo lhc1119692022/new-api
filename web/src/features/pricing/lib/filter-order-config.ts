@@ -3,7 +3,7 @@ import {
   type ModelCapabilityCategory,
 } from '@/lib/model-task-capabilities'
 
-import { QUOTA_TYPES, type QuotaTypeOption } from '../constants'
+import { PRICING_QUOTA_FACETS, type QuotaTypeOption } from '../constants'
 import type { PricingVendor } from '../types'
 
 export const PRICING_FILTER_ORDER_OPTION_KEY =
@@ -19,11 +19,7 @@ export interface PricingFilterOrderConfig {
 }
 
 const VALID_CAPABILITIES = new Set<string>(MODEL_CAPABILITY_CATEGORIES)
-const VALID_QUOTA_TYPES = new Set<string>([
-  QUOTA_TYPES.TOKEN,
-  QUOTA_TYPES.REQUEST,
-  QUOTA_TYPES.TASK,
-])
+const VALID_QUOTA_TYPES = new Set<string>(PRICING_QUOTA_FACETS)
 
 export const EMPTY_PRICING_FILTER_ORDER: PricingFilterOrderConfig = {
   vendors: [],

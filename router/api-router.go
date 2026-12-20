@@ -18,6 +18,10 @@ func SetApiRouter(router *gin.Engine) {
 	mediaContent := router.Group("/api/media/content", middleware.RouteTag("api"), middleware.CORS(), middleware.GlobalAPIRateLimit())
 	mediaContent.GET("/*object_key", controller.DownloadMediaObject)
 	mediaContent.HEAD("/*object_key", controller.DownloadMediaObject)
+	// Byte ranges must bypass JSON gzip middleware, but private assets still require a login session.
+	privateContent := router.Group("/api/user/media/assets", middleware.RouteTag("api"), middleware.AccessTokenAudit(), middleware.GlobalAPIRateLimit(), middleware.DisableCache(), middleware.UserAuth())
+	privateContent.GET("/:id/content", controller.DownloadMediaAsset)
+	privateContent.HEAD("/:id/content", controller.DownloadMediaAsset)
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
@@ -166,6 +170,10 @@ func SetApiRouter(router *gin.Engine) {
 
 				// Session-authenticated direct media relay upload (used by video studio)
 				selfRoute.GET("/media/quota", controller.GetMediaQuota)
+				selfRoute.GET("/media/assets", controller.ListMediaAssets)
+				selfRoute.POST("/media/assets", middleware.UserCriticalRateLimit("media-assets"), controller.SaveMediaAsset)
+				selfRoute.POST("/media/assets/move", middleware.UserCriticalRateLimit("media-assets"), controller.MoveMediaAssets)
+				selfRoute.DELETE("/media/assets/:id", middleware.UserCriticalRateLimit("media-assets"), controller.DeleteMediaAsset)
 				selfRoute.POST("/media/presign", middleware.CriticalRateLimit(), controller.PresignMediaUpload)
 				selfRoute.POST("/media/complete", controller.CompleteMediaUpload)
 				selfRoute.POST("/media/abort", controller.AbortMediaUpload)

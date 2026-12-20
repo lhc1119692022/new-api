@@ -33,6 +33,7 @@ import {
   EXCLUDED_GROUPS,
   MODEL_ORDER_SORTS,
   FILTER_ALL,
+  PRICING_QUOTA_FACETS,
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
   ENDPOINT_TYPES,
@@ -40,6 +41,7 @@ import {
   type SortOption,
 } from '../constants'
 import type {
+  BillingUsageFieldSchema,
   ModelOrder,
   PriceMode,
   PricingModel,
@@ -61,10 +63,19 @@ import {
 import {
   applyManualOrder,
   type PricingFilterOrderConfig,
+  type PricingQuotaFacet,
 } from './filter-order-config'
-import { getDisplayGroupRatio, isTokenBasedModel } from './model-helpers'
-import { withBasePricing } from './plugin-pricing'
+import { withGroupPricing } from './group-pricing'
+import {
+  getDisplayGroupRatio,
+  isTokenBasedModel,
+  resolveDisplayGroup,
+} from './model-helpers'
+import { withBasePricing, withPluginPricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
+import { getTaskNumberFields } from './task-expr'
+import { getTaskPricingDisplayTiers } from './task-matrix-display'
+import { taskUsageUnitLabel } from './task-price-display'
 
 // ----------------------------------------------------------------------------
 // Filter Utilities
@@ -156,15 +167,91 @@ export function getModelQuotaType(
   return undefined
 }
 
-/**
- * Filter models by quota type
- */
+/** Input footage and reference images are surcharges, not the output unit. */
+export function getVideoOutputUnit(
+  field: string,
+  definition: Pick<BillingUsageFieldSchema, 'unitLabel'> & { unit?: string }
+): typeof QUOTA_TYPES.SECOND | typeof QUOTA_TYPES.VIDEO | undefined {
+  if (
+    definition.unit === 'second' &&
+    /^(?:seconds|duration|duration_seconds|video_seconds|output_video_seconds)$/.test(
+      field
+    )
+  ) {
+    return QUOTA_TYPES.SECOND
+  }
+  if (
+    definition.unit === 'count' &&
+    (/^(?:calls|videos|video_count|clips)$/.test(field) ||
+      taskUsageUnitLabel(definition, 'en', '') === 'video')
+  ) {
+    return QUOTA_TYPES.VIDEO
+  }
+  return undefined
+}
+
+/** Metering facets refine, rather than replace, the model's billing category. */
+export function getModelQuotaTypes(
+  listedModel: PricingModel,
+  selectedGroup?: string
+): PricingQuotaFacet[] {
+  const base = withBasePricing(listedModel)
+  const model =
+    selectedGroup && base.group_billing_exprs
+      ? withGroupPricing(base, resolveDisplayGroup(base, selectedGroup).group)
+      : base
+  const category = getModelQuotaType(model)
+  if (!category) return []
+  if (!getModelCategories(model).includes('video')) return [category]
+  if (category === QUOTA_TYPES.REQUEST) return [category, QUOTA_TYPES.VIDEO]
+  if (category !== QUOTA_TYPES.TASK) return [category]
+  // Non-plugin task pricing uses the fixed price × video_seconds preset.
+  if (!hasTaskUsageSchema(model)) return [category, QUOTA_TYPES.SECOND]
+
+  const facets = new Set<PricingQuotaFacet>([category])
+  const providers = model.billing_plugin_variants?.length
+    ? model.billing_plugin_variants.map((variant) =>
+        withPluginPricing(model, variant)
+      )
+    : [model]
+  for (const provider of providers) {
+    if (provider.billing_mode !== 'tiered_expr' || !provider.billing_expr) {
+      continue
+    }
+    const schema = provider.billing_usage_schema
+    const { billingExpr } = splitBillingExprAndRequestRules(
+      provider.billing_expr
+    )
+    const compiled = compileBillingExpression(billingExpr)
+    if (compiled.status !== 'ready') continue
+    if (compiled.functions.has('fixed')) {
+      facets.add(
+        compiled.variables.has('video_seconds')
+          ? QUOTA_TYPES.SECOND
+          : QUOTA_TYPES.VIDEO
+      )
+      continue
+    }
+    const tiers = getTaskPricingDisplayTiers(billingExpr, schema)
+    for (const [field, definition] of getTaskNumberFields(schema)) {
+      const unit = getVideoOutputUnit(field, definition)
+      if (unit && tiers.some((tier) => Object.hasOwn(tier.unitPrices, field))) {
+        facets.add(unit)
+      }
+    }
+  }
+  return [...facets]
+}
+
 export function filterByQuotaType(
   models: PricingModel[],
-  quotaType: string
+  quotaType: string,
+  selectedGroup: string = FILTER_ALL
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
-  return models.filter((model) => getModelQuotaType(model) === quotaType)
+  return models.filter((model) =>
+    getModelQuotaTypes(model, selectedGroup).some((type) => type === quotaType)
+  )
 }
 
 /**
@@ -523,7 +610,7 @@ export function filterAndSortModels(
     result = filterByTasks(result, filters.tasks)
   }
   result = filterByGroup(result, filters.group)
-  result = filterByQuotaType(result, filters.quotaType)
+  result = filterByQuotaType(result, filters.quotaType, filters.group)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
   result = sortModels(result, filters.sortBy, {
@@ -646,6 +733,7 @@ export function filterByTasks(
 const GROUP_SERIES_DELIMITER = /[\s\-_/「」【】[\]()（）·:：|]+/
 
 export type CatalogFacetsOptions = {
+  selectedGroup?: string
   groupRatio?: Record<string, number>
   vendors?: readonly PricingVendor[]
   filterOrder?: PricingFilterOrderConfig
@@ -815,8 +903,12 @@ export function getCatalogFacets(
   for (const model of models) {
     for (const category of getModelCategories(model)) categories.add(category)
     for (const group of model.enable_groups ?? []) groups.add(group)
-    const quota = getModelQuotaType(model)
-    if (quota) quotaTypes.add(quota)
+    for (const quota of getModelQuotaTypes(
+      model,
+      options?.selectedGroup ?? FILTER_ALL
+    )) {
+      quotaTypes.add(quota)
+    }
   }
   const visibleGroups = Object.keys(usableGroups).filter(
     (group) => !EXCLUDED_GROUPS.includes(group) && groups.has(group)
@@ -825,11 +917,9 @@ export function getCatalogFacets(
     categories.has(category)
   )
   const defaultGroups = sortCatalogGroups(visibleGroups, models, options)
-  const defaultQuotaTypes = [
-    QUOTA_TYPES.TOKEN,
-    QUOTA_TYPES.REQUEST,
-    QUOTA_TYPES.TASK,
-  ].filter((quota) => quotaTypes.has(quota))
+  const defaultQuotaTypes = PRICING_QUOTA_FACETS.filter((quota) =>
+    quotaTypes.has(quota)
+  )
   return {
     categories: applyManualOrder(
       defaultCategories,

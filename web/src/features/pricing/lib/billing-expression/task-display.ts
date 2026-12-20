@@ -294,7 +294,11 @@ export function readConditionalTaskPricing(
       return null
     }
     for (const branch of branches) {
-      if (branch.label === undefined) return null
+      // A flat usage price may omit tier(). Do not infer missing labels
+      // for individual branches of an explicitly tiered expression.
+      if (branch.label === undefined && compiled.functions.has('tier')) {
+        return null
+      }
       const unitPrices: Record<string, number> = {}
       for (const field of fields) {
         const definition = schema[field]
@@ -315,7 +319,7 @@ export function readConditionalTaskPricing(
         )
         .join(' && ')
       tiers.push({
-        label: branch.label,
+        label: branch.label ?? 'base',
         conditions: Object.entries(facts).map(([field, value]) => ({
           field,
           value: String(value),
