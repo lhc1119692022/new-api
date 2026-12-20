@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -384,6 +385,120 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 		quantities[key] = quantity
 	}
 	return quantities, logs.Err()
+}
+
+// UpstreamCostEvent describes a single settled consumption or refund event used to
+// deduct or restore a manually tracked upstream balance.
+type UpstreamCostEvent struct {
+	ChannelID int
+	ModelName string
+	UseGroup  string
+	Quota     int
+	OtherJSON string
+	IsRefund  bool
+}
+
+// CalculateChannelUpstreamCostCNY computes the procurement cost delta in CNY for a
+// single request or refund event using the same rule precedence as profit analytics.
+// Returns known=false when pricing is pending, invalid, or does not represent an
+// upstream bill (such as a local violation fee).
+func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (float64, bool) {
+	if ch == nil || event.ChannelID <= 0 {
+		return 0, false
+	}
+	var eventMeta struct {
+		ViolationFee bool `json:"violation_fee"`
+		ActualQuota  *int `json:"actual_quota"`
+		PreQuota     *int `json:"pre_consumed_quota"`
+	}
+	isSettlementDelta := false
+	if strings.TrimSpace(event.OtherJSON) != "" && common.UnmarshalJsonStr(event.OtherJSON, &eventMeta) == nil {
+		if eventMeta.ViolationFee {
+			return 0, false
+		}
+		isSettlementDelta = eventMeta.ActualQuota != nil && eventMeta.PreQuota != nil
+	}
+
+	groupRatios, defaultGroupRatio := loadProfitGroupRatios()
+	pricing := ProfitPricingReference{
+		GroupRatios:       groupRatios,
+		DefaultGroupRatio: defaultGroupRatio,
+	}
+	currency := profitCurrencyMeta()
+	cfg := operation_setting.GetProfitAnalyticsSettingSnapshot()
+	book := newProfitPriceBook(cfg, map[int]channelUpstreamRatioInfo{
+		ch.Id: parseChannelUpstreamRatio(ch.Setting, ch.Group),
+	}, pricing)
+	book.currencyRate = currency.USDToCurrencyRate
+
+	rule, source := book.resolve(ProfitRoute{
+		ChannelID: ch.Id,
+		ModelName: strings.TrimSpace(event.ModelName),
+		UseGroup:  strings.TrimSpace(event.UseGroup),
+	})
+	if source == ProfitCostSourcePending {
+		return 0, false
+	}
+	if rule.PricingMode == operation_setting.ProfitPricingModeFree {
+		return 0, true
+	}
+
+	var costLocal float64
+	switch rule.PricingMode {
+	case operation_setting.ProfitPricingModeSecond:
+		if event.IsRefund && isSettlementDelta {
+			return 0, true
+		}
+		if rule.UpstreamValue == nil {
+			return 0, false
+		}
+		seconds, ok := profitLogSeconds(event.OtherJSON)
+		if !ok {
+			return 0, false
+		}
+		costLocal = seconds * *rule.UpstreamValue
+	case operation_setting.ProfitPricingModeRequest:
+		if event.IsRefund && isSettlementDelta {
+			return 0, true
+		}
+		if rule.UpstreamValue == nil {
+			return 0, false
+		}
+		units, _ := profitLogUnits(event.OtherJSON, false)
+		costLocal = float64(units) * *rule.UpstreamValue
+	case operation_setting.ProfitPricingModeOutput:
+		if event.IsRefund && isSettlementDelta {
+			return 0, true
+		}
+		if rule.UpstreamValue == nil {
+			return 0, false
+		}
+		units, _ := profitLogUnits(event.OtherJSON, true)
+		costLocal = float64(units) * *rule.UpstreamValue
+	default:
+		if rule.CostRatio == nil {
+			return 0, false
+		}
+		absQuota := int64(max(0, event.Quota))
+		_, billedLocal := quotaToUSDAndLocal(absQuota, currency)
+		costLocal = billedLocal * *rule.CostRatio
+	}
+
+	localToCNY := 1.0
+	if currency.DisplayType != operation_setting.QuotaDisplayTypeCNY {
+		if currency.USDToCurrencyRate <= 0 {
+			return 0, false
+		}
+		localToCNY = operation_setting.EffectiveUSDExchangeRate() / currency.USDToCurrencyRate
+	}
+	costCNY := costLocal * localToCNY
+	if math.IsNaN(costCNY) || math.IsInf(costCNY, 0) || costCNY < 0 {
+		return 0, false
+	}
+	if event.IsRefund {
+		costCNY = -costCNY
+	}
+	return costCNY, true
 }
 
 func (row profitUsageRow) upstreamCost(book profitPriceBook, billed float64, quantities map[ProfitUsageKey]profitQuantity) (float64, ProfitCoverage) {

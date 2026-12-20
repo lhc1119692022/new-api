@@ -92,6 +92,9 @@ type detectChannelUpstreamModelUpdatesResult struct {
 	RemoveModels    []string `json:"remove_models"`
 	LastCheckTime   int64    `json:"last_check_time"`
 	AutoAddedModels int      `json:"auto_added_models"`
+	RatioStatus     string   `json:"ratio_status,omitempty"`
+	RatioUpdated    bool     `json:"ratio_updated,omitempty"`
+	CurrentRatio    *float64 `json:"current_ratio,omitempty"`
 }
 
 type upstreamModelUpdateChannelSummary struct {
@@ -776,12 +779,15 @@ func buildUpstreamModelUpdateTaskNotificationContent(
 }
 
 type upstreamModelUpdateSummary struct {
-	CheckedChannels      int `json:"checked_channels"`
-	ChangedChannels      int `json:"changed_channels"`
-	DetectedAddModels    int `json:"detected_add_models"`
-	DetectedRemoveModels int `json:"detected_remove_models"`
-	FailedChannels       int `json:"failed_channels"`
-	AutoAddedModels      int `json:"auto_added_models"`
+	CheckedChannels           int `json:"checked_channels"`
+	ChangedChannels           int `json:"changed_channels"`
+	DetectedAddModels         int `json:"detected_add_models"`
+	DetectedRemoveModels      int `json:"detected_remove_models"`
+	FailedChannels            int `json:"failed_channels"`
+	AutoAddedModels           int `json:"auto_added_models"`
+	CheckedRatioChannels      int `json:"checked_ratio_channels"`
+	UpdatedRatioChannels      int `json:"updated_ratio_channels"`
+	UndetectableRatioChannels int `json:"undetectable_ratio_channels"`
 }
 
 // runChannelUpstreamModelUpdateTaskOnce runs one synchronous upstream model
@@ -804,6 +810,7 @@ func runChannelUpstreamModelUpdateTaskOnce(ctx context.Context, force bool, allo
 	addModelSamples := make([]string, 0)
 	removeModelSamples := make([]string, 0)
 	refreshNeeded := false
+	ratioChannels := make([]*model.Channel, 0)
 	beforeModels := captureModelAvailabilitySnapshot()
 
 	// Count the enabled channels up front so progress can be reported as a
@@ -853,6 +860,9 @@ scanLoop:
 			}
 
 			settings := channel.GetOtherSettings()
+			if settings.UpstreamRatioUpdateCheckEnabled {
+				ratioChannels = append(ratioChannels, channel)
+			}
 			if !settings.UpstreamModelUpdateCheckEnabled {
 				continue
 			}
@@ -904,6 +914,11 @@ scanLoop:
 		}
 	}
 
+	checkedRatioChannels, updatedRatioChannels, undetectableRatioChannels, ratioSettingChanged := checkChannelsUpstreamRatiosBatch(ctx, ratioChannels, force)
+	if ratioSettingChanged {
+		refreshNeeded = true
+	}
+
 	if report != nil && (ctx == nil || ctx.Err() == nil) {
 		report(int(totalChannels), int(totalChannels)) // mark complete only when the full scan finished
 	}
@@ -914,12 +929,15 @@ scanLoop:
 	}
 
 	summary := upstreamModelUpdateSummary{
-		CheckedChannels:      checkedChannels,
-		ChangedChannels:      changedChannels,
-		DetectedAddModels:    detectedAddModels,
-		DetectedRemoveModels: detectedRemoveModels,
-		FailedChannels:       failedChannels,
-		AutoAddedModels:      autoAddedModels,
+		CheckedChannels:           checkedChannels,
+		ChangedChannels:           changedChannels,
+		DetectedAddModels:         detectedAddModels,
+		DetectedRemoveModels:      detectedRemoveModels,
+		FailedChannels:            failedChannels,
+		AutoAddedModels:           autoAddedModels,
+		CheckedRatioChannels:      checkedRatioChannels,
+		UpdatedRatioChannels:      updatedRatioChannels,
+		UndetectableRatioChannels: undetectableRatioChannels,
 	}
 
 	if checkedChannels > 0 || common.DebugEnabled {
@@ -1067,7 +1085,16 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if modelsChanged {
+	var ratioOutcome channelUpstreamRatioCheckOutcome
+	ratioChanged := false
+	if settings.UpstreamRatioUpdateCheckEnabled {
+		var ratioErr error
+		ratioOutcome, ratioChanged, ratioErr = checkChannelUpstreamRatioOnce(c.Request.Context(), channel, true)
+		if ratioErr != nil {
+			common.SysLog(common.LogText("upstream ratio update check failed: channel_id=%d err=%v", channel.Id, ratioErr))
+		}
+	}
+	if modelsChanged || ratioChanged {
 		refreshChannelRuntimeCache()
 	}
 
@@ -1081,6 +1108,9 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 			RemoveModels:    normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels),
 			LastCheckTime:   settings.UpstreamModelUpdateLastCheckTime,
 			AutoAddedModels: autoAdded,
+			RatioStatus:     ratioOutcome.Status,
+			RatioUpdated:    ratioOutcome.Updated,
+			CurrentRatio:    ratioOutcome.CurrentRatio,
 		},
 	})
 }

@@ -215,10 +215,22 @@ export interface ChannelOtherSettings {
   upstream_model_update_ignored_models?: string[]
   upstream_model_update_last_check_time?: number
   upstream_model_update_last_detected_models?: string[]
+  upstream_ratio_update_check_enabled?: boolean
+  upstream_ratio_update_last_check_time?: number
+  upstream_ratio_update_last_status?: UpstreamRatioUpdateStatus
+  upstream_ratio_update_last_updated_at?: number
+  upstream_ratio_update_previous_ratio?: number
   advanced_custom?: AdvancedCustomConfig
   /** The values of the bound plugin's channel settings (type 61). */
   plugin_config?: Record<string, unknown>
 }
+
+export type UpstreamRatioUpdateStatus =
+  | 'ok'
+  | 'updated'
+  | 'unsupported'
+  | 'unmatched'
+  | 'unreachable'
 
 export interface AdvancedCustomConfig {
   advanced_routes?: AdvancedCustomRoute[]

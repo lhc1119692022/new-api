@@ -36,8 +36,8 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
   const { t } = useTranslation()
   const [providerOverride, setProviderOverride] =
     useState<UpstreamChannelProviderOverride>('')
-  const [manualDebitCNY, setManualDebitCNY] = useState('')
   const [manualBalanceCNY, setManualBalanceCNY] = useState('')
+  const [initialManualBalance, setInitialManualBalance] = useState('')
   const [referenceTotalCNY, setReferenceTotalCNY] = useState('')
   const [alertEnabled, setAlertEnabled] = useState(true)
   const [minBalanceCNY, setMinBalanceCNY] = useState('')
@@ -54,8 +54,16 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
         ? ''
         : override
     )
-    setManualBalanceCNY(formatEditableNumber(cfg.manual_balance_cny))
-    setManualDebitCNY(formatEditableNumber(cfg.manual_debit_cny))
+    const isManualActive =
+      props.channel.effective_provider === 'manual' &&
+      cfg.manual_balance_cny != null
+    const liveBalance =
+      isManualActive && props.channel.snapshot.balance_cny != null
+        ? props.channel.snapshot.balance_cny
+        : cfg.manual_balance_cny
+    const formattedBalance = formatEditableNumber(liveBalance)
+    setManualBalanceCNY(formattedBalance)
+    setInitialManualBalance(formattedBalance)
     setReferenceTotalCNY(formatEditableNumber(cfg.reference_total_cny))
     setAlertEnabled(cfg.alert_enabled ?? true)
     setMinBalanceCNY(formatEditableNumber(cfg.min_balance_cny))
@@ -71,14 +79,26 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
       parsedManualBalance !== null && providerOverride !== 'ignore'
         ? 'manual'
         : providerOverride
+    const cfg = props.channel.config
+    const wasManualActive =
+      props.channel.effective_provider === 'manual' &&
+      cfg.manual_balance_cny != null
+    const balanceEdited =
+      manualBalanceCNY.trim() !== initialManualBalance.trim()
+    let nextManualBalance: number | null = null
+    let resetManualSpent = false
+    if (resolvedOverride === 'manual') {
+      if (wasManualActive && !balanceEdited) {
+        nextManualBalance = cfg.manual_balance_cny ?? null
+      } else {
+        nextManualBalance = parsedManualBalance
+        resetManualSpent = parsedManualBalance !== null
+      }
+    }
     await props.onSave(props.channel.channel_id, {
       provider_override: resolvedOverride,
-      manual_debit_cny:
-        resolvedOverride === 'manual' && parsedManualBalance !== null
-          ? parseOptionalNumber(manualDebitCNY)
-          : null,
-      manual_balance_cny:
-        resolvedOverride === 'manual' ? parsedManualBalance : null,
+      manual_balance_cny: nextManualBalance,
+      reset_manual_spent: resetManualSpent,
       reference_total_cny: parseOptionalNumber(referenceTotalCNY),
       alert_enabled: alertEnabled,
       min_balance_cny: parseOptionalNumber(minBalanceCNY),
@@ -235,35 +255,9 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
             />
             <p className='text-muted-foreground text-xs'>
               {t(
-                'For channels whose balance cannot be queried automatically. Leave blank if this channel shares its upstream site balance.'
+                'For channels whose balance cannot be queried automatically. Deducts automatically by channel procurement cost rules, pauses routing at zero, and recalibrates when edited. Leave blank if this channel shares its upstream site balance.'
               )}
             </p>
-            {manualBalanceCNY.trim() && (
-              <div className='space-y-1.5 pt-2'>
-                <Label htmlFor='ub-ch-manual-debit'>
-                  {t('Budget per attempt (CNY ¥)')}
-                </Label>
-                <Input
-                  id='ub-ch-manual-debit'
-                  type='number'
-                  min='0.000001'
-                  max='100000000'
-                  step='0.000001'
-                  value={manualDebitCNY}
-                  onChange={(event) => setManualDebitCNY(event.target.value)}
-                  placeholder={t('Leave blank for monitoring only')}
-                />
-                <p className='text-muted-foreground text-xs'>
-                  {manualDebitCNY.trim()
-                    ? t(
-                        'The balance becomes a cumulative limit. Each attempt, including failures and retries, uses this amount. Routing stops before the next attempt exceeds the limit. Raise the limit to add funds.'
-                      )
-                    : t(
-                        'Monitoring only. Set a maximum amount per attempt to enable automatic cutoff.'
-                      )}
-                </p>
-              </div>
-            )}
           </div>
         ) : null}
 

@@ -555,7 +555,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
-	if err := model.DebitUpstreamAttempt(channel.UpstreamSiteKey(), channel.Id); err != nil {
+	if err := model.CheckUpstreamBudget(channel.UpstreamSiteKey(), channel.Id); err != nil {
 		return testResult{context: c, localErr: model.ErrUpstreamBudget, newAPIError: types.NewOpenAIError(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable)}
 	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)

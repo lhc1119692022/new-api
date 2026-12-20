@@ -138,6 +138,14 @@ const (
 	AwsApiTypeMantle      AwsApiType = "mantle"
 )
 
+const (
+	UpstreamRatioUpdateStatusOK          = "ok"
+	UpstreamRatioUpdateStatusUpdated     = "updated"
+	UpstreamRatioUpdateStatusUnsupported = "unsupported"
+	UpstreamRatioUpdateStatusUnmatched   = "unmatched"
+	UpstreamRatioUpdateStatusUnreachable = "unreachable"
+)
+
 type ChannelOtherSettings struct {
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
@@ -160,6 +168,11 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateLastDetectedModels []string              `json:"upstream_model_update_last_detected_models,omitempty"` // 上次检测到的可加入模型
 	UpstreamModelUpdateLastRemovedModels  []string              `json:"upstream_model_update_last_removed_models,omitempty"`  // 上次检测到的可删除模型
 	UpstreamModelUpdateIgnoredModels      []string              `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
+	UpstreamRatioUpdateCheckEnabled       bool                  `json:"upstream_ratio_update_check_enabled,omitempty"`        // 是否检测并自动更新上游分组倍率
+	UpstreamRatioUpdateLastCheckTime      int64                 `json:"upstream_ratio_update_last_check_time,omitempty"`      // 上次倍率检测时间
+	UpstreamRatioUpdateLastStatus         string                `json:"upstream_ratio_update_last_status,omitempty"`          // 上次倍率检测状态
+	UpstreamRatioUpdateLastUpdatedAt      int64                 `json:"upstream_ratio_update_last_updated_at,omitempty"`      // 上次倍率自动更新时间
+	UpstreamRatioUpdatePreviousRatio      *float64              `json:"upstream_ratio_update_previous_ratio,omitempty"`       // 上次自动更新前的倍率
 	AdvancedCustom                        *AdvancedCustomConfig `json:"advanced_custom,omitempty"`
 	// OllamaOpenAIChat routes Ollama chat completions to the OpenAI-compatible
 	// /v1/chat/completions endpoint. When unset, chat completions keep using

@@ -38,7 +38,7 @@ export interface UpstreamBalanceSiteConfig {
   provider_type: UpstreamProviderType
   cny_rate?: number | null
   manual_balance_cny?: number | null
-  manual_debit_cny?: number | null
+  reset_manual_spent?: boolean
   reference_total_cny?: number | null
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
@@ -53,7 +53,7 @@ export interface UpstreamBalanceSiteConfig {
 export interface UpstreamBalanceChannelConfig {
   provider_override?: UpstreamChannelProviderOverride
   manual_balance_cny?: number | null
-  manual_debit_cny?: number | null
+  reset_manual_spent?: boolean
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
   min_percent?: number | null

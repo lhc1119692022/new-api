@@ -51,6 +51,7 @@ import type {
   SearchChannelsResponse,
   TagOperationParams,
   UpstreamModelPrice,
+  UpstreamRatioUpdateStatus,
 } from './types'
 
 const channelActionConfig = (
@@ -775,6 +776,34 @@ export async function fetchChannelUpstreamRatios(data: {
   const res = await api.post(
     '/api/channel/fetch_upstream_ratios',
     data,
+    channelActionConfig()
+  )
+  return res.data
+}
+
+export interface DetectChannelUpstreamRatioResponse {
+  success: boolean
+  message?: string
+  data?: {
+    channel_id: number
+    channel_name: string
+    status: UpstreamRatioUpdateStatus
+    updated: boolean
+    previous_ratio?: number
+    current_ratio?: number
+    upstream_group_name?: string
+    last_check_time: number
+    setting?: string
+    settings?: string
+  }
+}
+
+export async function detectChannelUpstreamRatio(
+  id: number
+): Promise<DetectChannelUpstreamRatioResponse> {
+  const res = await api.post(
+    '/api/channel/upstream_ratio/detect',
+    { id },
     channelActionConfig()
   )
   return res.data

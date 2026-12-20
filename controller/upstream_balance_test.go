@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -117,66 +118,164 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 				t.Skip("set " + dialect.env)
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.Log{}, &model.QuotaData{}))
 			if dialect.kind == "sqlite" {
 				sqlDB, err := db.DB()
 				require.NoError(t, err)
 				sqlDB.SetMaxOpenConns(1)
 			}
-			first := model.Channel{Name: "limited", Type: constant.ChannelTypeVertexAi, Status: common.ChannelStatusEnabled, Key: "fake", Group: "default", Models: "m"}
+			origDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
+			origRate := operation_setting.USDExchangeRate
+			origProfit := operation_setting.GetProfitAnalyticsSettingSnapshot()
+			origQuotaPerUnit := common.QuotaPerUnit
+			origLogConsume := common.LogConsumeEnabled
+			origMemCache := common.MemoryCacheEnabled
+			t.Cleanup(func() {
+				operation_setting.GetGeneralSetting().QuotaDisplayType = origDisplayType
+				operation_setting.USDExchangeRate = origRate
+				common.QuotaPerUnit = origQuotaPerUnit
+				common.LogConsumeEnabled = origLogConsume
+				common.MemoryCacheEnabled = origMemCache
+				if optMap, err := origProfit.ToOptionMap(); err == nil {
+					_ = model.UpdateOptionsBulk(optMap)
+				}
+				model.ClearManualSpentCache()
+			})
+			operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+			operation_setting.USDExchangeRate = 7.0
+			common.QuotaPerUnit = 500_000
+			common.LogConsumeEnabled = false
+			common.MemoryCacheEnabled = false
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1.0}`))
+
+			secondSetting := `{"upstream_group_ratio":0.5}`
+			first := model.Channel{Name: "limited", Type: constant.ChannelTypeVertexAi, Status: common.ChannelStatusEnabled, Key: "fake", Group: "default", Models: "m", Setting: &secondSetting}
 			second := first
 			second.Name = "shared"
+			second.Models = "ratio-model,req-model,out-model,sec-model,free-model,fx-model"
+			pendingCh := model.Channel{Name: "pending", Type: constant.ChannelTypeVertexAi, Status: common.ChannelStatusEnabled, Key: "fake", Group: "default", Models: "m"}
 			require.NoError(t, db.Create(&first).Error)
 			require.NoError(t, db.Create(&second).Error)
+			require.NoError(t, db.Create(&pendingCh).Error)
+
+			reqPrice, outPrice, secPrice := 0.2, 0.5, 0.25
+			fxUp, fxSell := 6.0, 8.0
+			profitCfg := operation_setting.ProfitAnalyticsSetting{
+				RouteCosts: []operation_setting.ProfitRouteCost{
+					{ChannelID: second.Id, ModelName: "req-model", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: operation_setting.ProfitPricingModeRequest, UpstreamValue: &reqPrice}},
+					{ChannelID: second.Id, ModelName: "out-model", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: operation_setting.ProfitPricingModeOutput, UpstreamValue: &outPrice}},
+					{ChannelID: second.Id, ModelName: "sec-model", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: operation_setting.ProfitPricingModeSecond, UpstreamValue: &secPrice}},
+					{ChannelID: second.Id, ModelName: "free-model", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: operation_setting.ProfitPricingModeFree}},
+					{ChannelID: second.Id, ModelName: "fx-model", ProfitChannelCostConfig: operation_setting.ProfitChannelCostConfig{PricingMode: operation_setting.ProfitPricingModeExchange, UpstreamValue: &fxUp, PlatformValue: &fxSell}},
+				},
+			}
+			profitOptions, err := profitCfg.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(profitOptions))
+
 			site := first.UpstreamSiteKey()
-			capCNY, debit, zero := 1.0, 0.25, 0.0
+			capCNY, zero := 10.0, 0.0
 			cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
-			cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{site: {ProviderType: "manual", ManualBalanceCNY: &capCNY, ManualDebitCNY: &debit}}
-			cfg.Channels = map[string]operation_setting.UpstreamBalanceChannelConfig{strconv.Itoa(first.Id): {ProviderOverride: "manual", ManualBalanceCNY: &zero, ManualDebitCNY: &debit}}
-			save := func() {
-				require.NoError(t, cfg.Validate())
-				values, err := cfg.ToOptionMap()
-				require.NoError(t, err)
-				require.NoError(t, model.UpdateOptionsBulk(values))
+			cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{site: {ProviderType: "manual", ManualBalanceCNY: &capCNY}}
+			cfg.Channels = map[string]operation_setting.UpstreamBalanceChannelConfig{strconv.Itoa(first.Id): {ProviderOverride: "manual", ManualBalanceCNY: &zero}}
+			saveSetting := func(body operation_setting.UpstreamBalanceSetting) {
+				raw, mErr := common.Marshal(body)
+				require.NoError(t, mErr)
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPut, "/api/option/upstream_balance", bytes.NewReader(raw))
+				c.Request.Header.Set("Content-Type", "application/json")
+				UpdateUpstreamBalanceSettings(c)
+				require.Equal(t, http.StatusOK, w.Code)
 			}
-			save()
-			require.ErrorIs(t, model.DebitUpstreamAttempt(site, first.Id), model.ErrUpstreamBudget)
-			// Rejected channel cannot use up the shared site allowance.
-			var workers sync.WaitGroup
-			results := make(chan error, 12)
-			for range cap(results) {
-				workers.Go(func() { results <- model.DebitUpstreamAttempt(site, second.Id) })
-			}
-			workers.Wait()
-			close(results)
-			success := 0
-			for err := range results {
-				if err == nil {
-					success++
-				} else {
-					require.ErrorIs(t, err, model.ErrUpstreamBudget)
-				}
-			}
-			require.Equal(t, 4, success)
-			save()
-			require.ErrorIs(t, model.DebitUpstreamAttempt(site, second.Id), model.ErrUpstreamBudget)
-			ok, _ := model.ChannelSatisfiesFilters(&second, "m", nil)
+			saveSetting(cfg)
+
+			// Zero-balance independent channel is blocked immediately.
+			require.ErrorIs(t, model.CheckUpstreamBudget(site, first.Id), model.ErrUpstreamBudget)
+			ok, _ := model.ChannelSatisfiesFilters(&first, "m", nil)
 			require.False(t, ok)
+
+			// Pending channel skips deduction.
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: pendingCh.Id, ModelName: "m", Group: "default", Quota: 500_000})
+			// Violation fee skips deduction.
+			vfOther := model.NewLogOther()
+			vfOther.SetPublic("violation_fee", true)
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "ratio-model", Group: "default", Quota: 500_000, Other: vfOther})
+
+			// Verify cost rules:
+			// 1. ratio-model: 500k quota = ¥7 * 0.5 = ¥3.50
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "ratio-model", Group: "default", Quota: 500_000})
+			// 2. req-model: ¥0.20 (and settlement delta must not double-deduct)
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "req-model", Group: "default", Quota: 100})
+			deltaOther := model.NewLogOther()
+			deltaOther.SetPublic("pre_consumed_quota", 100)
+			deltaOther.SetPublic("actual_quota", 200)
+			model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: 1, LogType: model.LogTypeConsume, ChannelId: second.Id, ModelName: "req-model", Group: "default", Quota: 100, Other: deltaOther})
+			model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: 1, LogType: model.LogTypeRefund, ChannelId: second.Id, ModelName: "req-model", Group: "default", Quota: 50, Other: deltaOther})
+			// 3. out-model: 3 * ¥0.50 = ¥1.50
+			outOther := model.NewLogOther()
+			outOther.SetPublic("image_count", 3)
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "out-model", Group: "default", Quota: 100, Other: outOther})
+			// 4. sec-model: 4 * ¥0.25 = ¥1.00
+			secOther := model.NewLogOther()
+			secOther.SetPublic("video_seconds", 4.0)
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "sec-model", Group: "default", Quota: 100, Other: secOther})
+			// 5. free-model: ¥0
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "free-model", Group: "default", Quota: 500_000})
+			// 6. fx-model: 200k quota = ¥2.80 * (6/8) = ¥2.10
+			model.RecordConsumeLog(ctx, 1, model.RecordConsumeLogParams{ChannelId: second.Id, ModelName: "fx-model", Group: "default", Quota: 200_000})
+			// 7. Full refund of 1 req-model (-¥0.20)
+			model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: 1, LogType: model.LogTypeRefund, ChannelId: second.Id, ModelName: "req-model", Group: "default", Quota: 100})
+
+			// Total spent so far = 3.50 + 0.20 + 1.50 + 1.00 + 0 + 2.10 - 0.20 = 8.10 CNY; remaining = 1.90 CNY.
 			overview, err := service.BuildUpstreamBalanceOverview()
 			require.NoError(t, err)
 			require.Len(t, overview.Sites, 1)
+			require.InDelta(t, 1.9, *overview.Sites[0].Snapshot.BalanceCNY, 1e-4)
+			require.NotNil(t, overview.Sites[0].Snapshot.UsedUSD)
+			assert.InDelta(t, 8.1/7.0, *overview.Sites[0].Snapshot.UsedUSD, 0.01)
+			require.False(t, overview.Sites[0].BudgetStopped)
+
+			// Saving unrelated site metadata preserves the spent counter.
+			cfg.Sites[site] = operation_setting.UpstreamBalanceSiteConfig{ProviderType: "manual", ManualBalanceCNY: &capCNY, Note: "unchanged balance"}
+			saveSetting(cfg)
+			overview, err = service.BuildUpstreamBalanceOverview()
+			require.NoError(t, err)
+			require.InDelta(t, 1.9, *overview.Sites[0].Snapshot.BalanceCNY, 1e-4)
+
+			// Concurrent procurement cost deductions never lose updates.
+			var workers sync.WaitGroup
+			for range 10 {
+				workers.Go(func() {
+					require.NoError(t, model.RecordUpstreamManualCost(site, second.Id, 0.25))
+				})
+			}
+			workers.Wait()
+
+			// 8.10 + 2.50 = 10.60 >= 10.0 -> exhausted & routing paused.
+			require.ErrorIs(t, model.CheckUpstreamBudget(site, second.Id), model.ErrUpstreamBudget)
+			ok, _ = model.ChannelSatisfiesFilters(&second, "ratio-model", nil)
+			require.False(t, ok)
+			overview, err = service.BuildUpstreamBalanceOverview()
+			require.NoError(t, err)
 			require.True(t, overview.Sites[0].BudgetStopped)
 			require.Zero(t, *overview.Sites[0].Snapshot.BalanceCNY)
-			require.Equal(t, 1.0, *overview.Settings.Sites[site].ManualBalanceCNY)
+			require.InDelta(t, 10.6/7.0, *overview.Sites[0].Snapshot.UsedUSD, 0.01)
 			require.True(t, overview.Sites[0].Channels[1].BudgetStopped)
-			capCNY = 1.3
-			save()
-			ok, _ = model.ChannelSatisfiesFilters(&second, "m", nil)
+
+			// Recalibrating the manual balance resets spent and resumes routing.
+			recalibrated := 12.0
+			cfg.Sites[site] = operation_setting.UpstreamBalanceSiteConfig{ProviderType: "manual", ManualBalanceCNY: &recalibrated, ResetManualSpent: true}
+			saveSetting(cfg)
+			require.NoError(t, model.CheckUpstreamBudget(site, second.Id))
+			ok, _ = model.ChannelSatisfiesFilters(&second, "ratio-model", nil)
 			require.True(t, ok)
-			require.NoError(t, model.DebitUpstreamAttempt(site, second.Id))
-			require.ErrorIs(t, model.DebitUpstreamAttempt(site, second.Id), model.ErrUpstreamBudget)
-			debit = 0
-			require.Error(t, cfg.Validate())
+			overview, err = service.BuildUpstreamBalanceOverview()
+			require.NoError(t, err)
+			require.False(t, overview.Sites[0].BudgetStopped)
+			require.InDelta(t, 12.0, *overview.Sites[0].Snapshot.BalanceCNY, 1e-4)
 		})
 	}
 }

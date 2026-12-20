@@ -264,7 +264,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
-		if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
+		if err := model.CheckUpstreamBudget(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
 			newAPIError = types.NewErrorWithStatusCode(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			break
 		}
@@ -996,7 +996,7 @@ func executeTaskSubmissionWith(
 		c.Request.Body = io.NopCloser(bodyStorage)
 
 		stage = "submit"
-		if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
+		if err := model.CheckUpstreamBudget(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
 			taskErr = service.TaskErrorWrapperLocal(model.ErrUpstreamBudget, "upstream_budget_unavailable", http.StatusServiceUnavailable)
 			break
 		}

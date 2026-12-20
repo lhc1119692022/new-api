@@ -1049,6 +1049,7 @@ func pickProxyChannel(channels []*model.Channel) *model.Channel {
 func buildManualSiteSnapshot(
 	siteKey string,
 	siteCfg operation_setting.UpstreamBalanceSiteConfig,
+	spentCNY float64,
 	cnyRate float64,
 	alertEnabled bool,
 	minCNY *float64,
@@ -1075,6 +1076,10 @@ func buildManualSiteSnapshot(
 	if cnyRate > 0 {
 		balUSD := roundMoney(balCNY / cnyRate)
 		snap.BalanceUSD = &balUSD
+		if spentCNY > 0 {
+			usedUSD := roundMoney(spentCNY / cnyRate)
+			snap.UsedUSD = &usedUSD
+		}
 	}
 	if siteCfg.ReferenceTotalCNY != nil && *siteCfg.ReferenceTotalCNY > 0 {
 		refTotal := roundMoney(*siteCfg.ReferenceTotalCNY)
@@ -1103,6 +1108,7 @@ func buildManualChannelSnapshot(
 	channel *model.Channel,
 	siteKey string,
 	chCfg operation_setting.UpstreamBalanceChannelConfig,
+	spentCNY float64,
 	siteSnap UpstreamBalanceSiteSnapshot,
 	cnyRate float64,
 	alertEnabled bool,
@@ -1152,6 +1158,10 @@ func buildManualChannelSnapshot(
 		balUSD := roundMoney(balCNY / cnyRate)
 		snap.BalanceUSD = &balUSD
 		snap.EffectiveBalanceUSD = floatPtr(balUSD)
+		if spentCNY > 0 {
+			usedUSD := roundMoney(spentCNY / cnyRate)
+			snap.UsedUSD = &usedUSD
+		}
 	}
 	if siteSnap.BalanceCNY != nil && *siteSnap.BalanceCNY < balCNY {
 		effCNY := roundMoney(*siteSnap.BalanceCNY)
@@ -1185,6 +1195,8 @@ func probeSiteGroup(
 	ctx context.Context,
 	group siteChannelGroup,
 	cfg operation_setting.UpstreamBalanceSetting,
+	siteSpentCNY map[string]float64,
+	channelSpentCNY map[string]float64,
 	defaultRate float64,
 	now int64,
 	onlyChannelID int,
@@ -1223,7 +1235,7 @@ func probeSiteGroup(
 		siteAlertEnabled := resolveEffectiveAlertEnabled(siteCfg.AlertEnabled)
 		siteMinCNY := resolveEffectiveThreshold(siteCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
 		siteMinPct := resolveEffectiveThreshold(siteCfg.MinPercent, cfg.DefaultMinPercent)
-		siteSnap := buildManualSiteSnapshot(siteKey, siteCfg, cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, prevSite, now)
+		siteSnap := buildManualSiteSnapshot(siteKey, siteCfg, siteSpentCNY[siteKey], cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, prevSite, now)
 		for _, channel := range group.channels {
 			idKey := strconv.Itoa(channel.Id)
 			chCfg := cfg.Channels[idKey]
@@ -1241,7 +1253,7 @@ func probeSiteGroup(
 			chAlertEnabled := resolveEffectiveAlertEnabled(chCfg.AlertEnabled)
 			chMinCNY := resolveEffectiveThreshold(chCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
 			chMinPct := resolveEffectiveThreshold(chCfg.MinPercent, cfg.DefaultMinPercent)
-			channelResults[idKey] = buildManualChannelSnapshot(channel, siteKey, chCfg, siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, prevState.Channels[idKey], now)
+			channelResults[idKey] = buildManualChannelSnapshot(channel, siteKey, chCfg, channelSpentCNY[idKey], siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, prevState.Channels[idKey], now)
 		}
 		return siteSnap, channelResults
 	}
@@ -1354,7 +1366,7 @@ func probeSiteGroup(
 			chAlertEnabled := resolveEffectiveAlertEnabled(chCfg.AlertEnabled)
 			chMinCNY := resolveEffectiveThreshold(chCfg.MinBalanceCNY, cfg.DefaultMinBalanceCNY)
 			chMinPct := resolveEffectiveThreshold(chCfg.MinPercent, cfg.DefaultMinPercent)
-			channelResults[idKey] = buildManualChannelSnapshot(channel, siteKey, chCfg, prevSite, cnyRate, chAlertEnabled, chMinCNY, chMinPct, prevCh, now)
+			channelResults[idKey] = buildManualChannelSnapshot(channel, siteKey, chCfg, channelSpentCNY[idKey], prevSite, cnyRate, chAlertEnabled, chMinCNY, chMinPct, prevCh, now)
 			continue
 		}
 		if chProvider == "" {
@@ -1799,7 +1811,8 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 		return UpstreamBalanceRefreshSummary{}, err
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
-	if err := model.ApplyManualBudgetUsage(&cfg); err != nil {
+	siteSpentCNY, channelSpentCNY, err := model.ApplyManualBudgetUsage(&cfg)
+	if err != nil {
 		return UpstreamBalanceRefreshSummary{}, err
 	}
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
@@ -1846,7 +1859,7 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			siteSnap, chSnaps := probeSiteGroup(ctx, group, cfg, defaultRate, now, opts.ChannelID, prevState)
+			siteSnap, chSnaps := probeSiteGroup(ctx, group, cfg, siteSpentCNY, channelSpentCNY, defaultRate, now, opts.ChannelID, prevState)
 			outcomes[i] = probeOutcome{
 				siteKey:  group.siteKey,
 				siteName: group.displayName(cfg.Sites[group.siteKey].Name),
@@ -2046,10 +2059,11 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
 	configured := cfg.Redacted()
-	if err := model.ApplyManualBudgetUsage(&cfg); err != nil {
+	siteSpentCNY, channelSpentCNY, err := model.ApplyManualBudgetUsage(&cfg)
+	if err != nil {
 		return UpstreamBalanceOverview{}, err
 	}
-	stopped := func(remaining, debit *float64) bool { return debit != nil && (remaining == nil || *remaining < *debit) }
+	stopped := func(active bool, remaining *float64) bool { return active && (remaining == nil || *remaining <= 0) }
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
 	groups := groupChannelsByUpstreamSite(channels)
 
@@ -2093,7 +2107,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 			if checkedAt == 0 && siteCfg.ManualBalanceCNY != nil {
 				checkedAt = state.LastCheckedAt
 			}
-			siteSnap = buildManualSiteSnapshot(siteKey, siteCfg, cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, siteSnap, checkedAt)
+			siteSnap = buildManualSiteSnapshot(siteKey, siteCfg, siteSpentCNY[siteKey], cnyRate, siteAlertEnabled, siteMinCNY, siteMinPct, siteSnap, checkedAt)
 		} else if !hasSiteSnap || effectiveProvider == operation_setting.UpstreamBalanceProviderIgnore {
 			status := UpstreamBalanceStatusUnconfigured
 			if effectiveProvider == operation_setting.UpstreamBalanceProviderIgnore {
@@ -2149,7 +2163,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		}
 
 		siteView := UpstreamBalanceSiteView{
-			BudgetStopped:          stopped(siteCfg.ManualBalanceCNY, siteCfg.ManualDebitCNY),
+			BudgetStopped:          stopped(operation_setting.IsSiteManualBalanceActive(configured.Sites[siteKey]), siteCfg.ManualBalanceCNY),
 			SiteKey:                siteKey,
 			OfficialProvider:       group.officialProvider,
 			DisplayName:            group.displayName(siteCfg.Name),
@@ -2182,7 +2196,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				if chCheckedAt == 0 {
 					chCheckedAt = siteSnap.CheckedAt
 				}
-				chSnap = buildManualChannelSnapshot(ch, siteKey, chCfg, siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, chSnap, chCheckedAt)
+				chSnap = buildManualChannelSnapshot(ch, siteKey, chCfg, channelSpentCNY[idKey], siteSnap, cnyRate, chAlertEnabled, chMinCNY, chMinPct, chSnap, chCheckedAt)
 			} else if !hasChSnap || chProvider == operation_setting.UpstreamBalanceProviderIgnore {
 				status := UpstreamBalanceStatusUnconfigured
 				if chProvider == operation_setting.UpstreamBalanceProviderIgnore {
@@ -2283,7 +2297,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				KeyCount:               keyCount,
 				EffectiveProvider:      chProvider,
 				Config:                 configured.Channels[idKey],
-				BudgetStopped:          siteView.BudgetStopped || stopped(chCfg.ManualBalanceCNY, chCfg.ManualDebitCNY),
+				BudgetStopped:          siteView.BudgetStopped || stopped(operation_setting.IsChannelManualBalanceActive(configured.Sites[siteKey], configured.Channels[idKey]), chCfg.ManualBalanceCNY),
 				EffectiveAlertEnabled:  chAlertEnabled,
 				EffectiveMinBalanceCNY: chMinCNY,
 				EffectiveMinPercent:    chMinPct,

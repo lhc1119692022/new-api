@@ -102,6 +102,7 @@ const CONFIGURATION_BLOCKS = {
       'upstream_model_update_check_enabled',
       'upstream_model_update_auto_sync_enabled',
       'upstream_model_update_ignored_models',
+      'upstream_ratio_update_check_enabled',
     ],
   },
   internalNotes: { section: 'other', fields: ['tag', 'remark'] },
@@ -202,13 +203,14 @@ export function getChannelConfigurationState(
       values.disable_task_polling_sleep
     ),
     upstreamModelDetection:
-      (MODEL_FETCHABLE_TYPES.has(values.type) ||
+      Boolean(values.upstream_ratio_update_check_enabled) ||
+      ((MODEL_FETCHABLE_TYPES.has(values.type) ||
         (pluginChannel && plugin?.provider === true)) &&
-      Boolean(
-        values.upstream_model_update_check_enabled ||
-        values.upstream_model_update_auto_sync_enabled ||
-        values.upstream_model_update_ignored_models?.trim()
-      ),
+        Boolean(
+          values.upstream_model_update_check_enabled ||
+          values.upstream_model_update_auto_sync_enabled ||
+          values.upstream_model_update_ignored_models?.trim()
+        )),
     internalNotes: Boolean(values.tag?.trim() || values.remark?.trim()),
   }
   const blocks = {} as Record<

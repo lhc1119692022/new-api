@@ -499,3 +499,80 @@ test('a group-specific model purchase price requires a value and preserves a zer
     )
   )
 })
+
+test('explicitly fetching upstream group ratios binds both group name and ratio, and toggling ratio update detection saves cleanly', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url: string) => {
+    if (url === '/api/channel/fetch_upstream_ratios') {
+      return {
+        data: {
+          success: true,
+          data: {
+            supported: true,
+            groups: [{ group: 'vip', ratio: 0.65 }],
+          },
+        },
+      }
+    }
+    if (url === '/api/channel/upstream_ratio/detect') {
+      return {
+        data: {
+          success: true,
+          data: {
+            channel_id: 18,
+            channel_name: 'GPT Pro',
+            status: 'ok',
+            updated: false,
+            last_check_time: 1700000000,
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected POST ${url}`)
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+
+  render(<DrawerHarness initialChannelId={18} />)
+  expect(
+    await screen.findByDisplayValue('0.08', {}, { timeout: 5000 })
+  ).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+
+  await user.click(
+    screen.getByRole('button', { name: 'Fetch upstream group ratios' })
+  )
+  await user.click(await screen.findByRole('button', { name: /vip.*0\.65x/ }))
+  expect(screen.getByLabelText('Upstream Group Ratio *')).toHaveValue(0.65)
+  expect(screen.getByText('Upstream group: vip')).toBeVisible()
+
+  const quick = within(screen.getByRole('group', { name: 'Quick options' }))
+  const ratioSwitch = quick.getByRole('switch', {
+    name: 'Detect ratio updates',
+  })
+  expect(ratioSwitch).not.toBeChecked()
+  await user.click(ratioSwitch)
+  expect(ratioSwitch).toBeChecked()
+
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as {
+    setting: string
+    settings: string
+  }
+  expect(JSON.parse(payload.setting)).toMatchObject({
+    upstream_group_ratio: 0.65,
+    upstream_group_name: 'vip',
+  })
+  expect(JSON.parse(payload.settings)).toMatchObject({
+    upstream_ratio_update_check_enabled: true,
+  })
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/upstream_ratio/detect',
+      { id: 18 },
+      expect.anything()
+    )
+  )
+})

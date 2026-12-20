@@ -73,22 +73,30 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
   const id = useId()
   const formContext = useFormContext<ChannelFormValues>()
   const form = props.form ?? formContext
-  const [passthrough, headerOverride, autoBan, modelCheck, websocket] =
-    useWatch({
-      control: form.control,
-      name: [
-        'pass_through_body_enabled',
-        'header_override',
-        'auto_ban',
-        'upstream_model_update_check_enabled',
-        'responses_websocket_enabled',
-      ],
-    })
+  const [
+    passthrough,
+    headerOverride,
+    autoBan,
+    modelCheck,
+    ratioCheck,
+    websocket,
+  ] = useWatch({
+    control: form.control,
+    name: [
+      'pass_through_body_enabled',
+      'header_override',
+      'auto_ban',
+      'upstream_model_update_check_enabled',
+      'upstream_ratio_update_check_enabled',
+      'responses_websocket_enabled',
+    ],
+  })
   const sensitiveDisabled = props.sensitiveLocked || props.disabled
   const setOption = (
     name:
       | 'pass_through_body_enabled'
       | 'upstream_model_update_check_enabled'
+      | 'upstream_ratio_update_check_enabled'
       | 'responses_websocket_enabled',
     value: boolean
   ) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
@@ -164,6 +172,20 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       checked: modelCheck === true,
       onCheckedChange: (value) =>
         setOption('upstream_model_update_check_enabled', value),
+      disabled: sensitiveDisabled,
+    })
+  }
+  if (
+    props.channelType !== CHANNEL_TYPE_TASK_PLUGIN ||
+    props.modelFetchable === true
+  ) {
+    options.push({
+      key: 'ratio-check',
+      label: t('Detect ratio updates'),
+      description: t('Auto-update upstream group ratio when supported'),
+      checked: ratioCheck === true,
+      onCheckedChange: (value) =>
+        setOption('upstream_ratio_update_check_enabled', value),
       disabled: sensitiveDisabled,
     })
   }

@@ -24,6 +24,7 @@ import {
   ArrowRightLeft,
   PanelLeftOpen,
   AlertCircle,
+  AlertTriangle,
   Puzzle,
   ChevronDown,
   ClipboardPaste,
@@ -122,6 +123,7 @@ import {
 } from '@/lib/channel-connection-info'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
+import { toIntlLocale } from '@/i18n/languages'
 import { ROLE } from '@/lib/roles'
 import {
   requireServerSuccess,
@@ -133,12 +135,15 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  detectChannelUpstreamRatio,
+  fetchChannelUpstreamRatios,
   getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
   getPrefillGroups,
   getTaskPluginOptions,
   refreshCodexCredential,
+  type UpstreamGroupRatioOption,
 } from '../../api'
 import {
   ADD_MODE_OPTIONS,
@@ -198,6 +203,7 @@ import {
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
 import { channelCostPayload } from '../../lib/channel-cost'
+import { formatChannelRatio } from '../../lib/channel-ratio'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -212,6 +218,7 @@ import {
   assessBaseUrlTrust,
   nextTaskPluginBaseUrl,
 } from '../../lib/task-plugin-base-url'
+import { parseUpstreamRatioUpdateMeta } from '../../lib/upstream-update-utils'
 import type { Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
@@ -365,6 +372,7 @@ const SENSITIVE_FORM_FIELDS = [
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
+  'upstream_ratio_update_check_enabled',
   'plugin_config',
   'plugin_routes',
   'plugin_config_draft',
@@ -537,6 +545,15 @@ export function ChannelMutateDrawer({
   const [pendingErrorFocus, setPendingErrorFocus] = useState<string | null>(
     null
   )
+  const [isFetchingUpstreamRatios, setIsFetchingUpstreamRatios] =
+    useState(false)
+  const [upstreamRatioOptions, setUpstreamRatioOptions] = useState<
+    UpstreamGroupRatioOption[]
+  >([])
+  const [upstreamRatioFetchState, setUpstreamRatioFetchState] = useState<
+    'idle' | 'supported' | 'unsupported'
+  >('idle')
+  const [isDetectingRatio, setIsDetectingRatio] = useState(false)
   const [mappingDraftRequest, setMappingDraftRequest] =
     useState<ModelMappingDraftRequest | null>(null)
   const mappingDraftTokenRef = useRef(0)
@@ -1127,6 +1144,12 @@ export function ChannelMutateDrawer({
     }
   }, [currentSettings])
 
+  const upstreamRatioMeta = useMemo(
+    () => parseUpstreamRatioUpdateMeta(currentSettings),
+    [currentSettings]
+  )
+  const intlLocale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+
   const upstreamDetectedModelsPreview = upstreamUpdateMeta.detectedModels.slice(
     0,
     UPSTREAM_DETECTED_MODEL_PREVIEW_LIMIT
@@ -1145,6 +1168,10 @@ export function ChannelMutateDrawer({
       setChoosingProvider(true)
       setConfigurationSection('connection')
       setPendingErrorFocus(null)
+      setUpstreamRatioOptions([])
+      setUpstreamRatioFetchState('idle')
+      setIsFetchingUpstreamRatios(false)
+      setIsDetectingRatio(false)
       resetModelMappingSync()
       return
     }
@@ -1980,12 +2007,31 @@ export function ChannelMutateDrawer({
             plugin: loginPlugin,
           })
         }
+        const savedChannelId = channelId ?? result.channelId
+        if (data.upstream_ratio_update_check_enabled && savedChannelId) {
+          void detectChannelUpstreamRatio(savedChannelId)
+            .then(async () => {
+              await Promise.all([
+                queryClient.invalidateQueries({
+                  queryKey: channelsQueryKeys.lists(),
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: channelsQueryKeys.detail(savedChannelId),
+                }),
+              ])
+            })
+            .catch(() => {
+              // Undetectable or unreachable upstream ratios are non-fatal.
+            })
+        }
       } catch {
         // The mutation reports the server error; keep the draft open for correction.
       }
     },
     [
       isEditing,
+      channelId,
+      queryClient,
       pluginLogin,
       boundTaskPlugin,
       pluginConfigSchema,
@@ -2578,17 +2624,127 @@ export function ChannelMutateDrawer({
     </div>
   )
 
-  const upstreamModelDetectionFields = modelFetchable && (
+  const ratioWarningMessage = (status: string) => {
+    switch (status) {
+      case 'unmatched':
+        return t(
+          'Could not match an upstream group automatically; fetch and select a group in channel settings'
+        )
+      case 'unreachable':
+        return t(
+          'Upstream ratio endpoint could not be reached during the last check'
+        )
+      default:
+        return t(
+          'Upstream does not expose public group ratios for auto-detection'
+        )
+    }
+  }
+
+  const canFetchUpstreamRatios =
+    !sensitiveLocked &&
+    !currentBaseUrl?.trim().toLowerCase().startsWith('plugin://') &&
+    (Boolean(currentBaseUrl?.trim()) || Boolean(defaultBaseURLs?.[currentType]))
+
+  const handleFetchUpstreamRatios = async () => {
+    if (!canFetchUpstreamRatios || isFetchingUpstreamRatios) return
+    setIsFetchingUpstreamRatios(true)
+    try {
+      const response = await fetchChannelUpstreamRatios({
+        channel_id: channelId ?? undefined,
+        type: currentType,
+        base_url: currentBaseUrl?.trim() || undefined,
+        proxy: currentProxy?.trim() || undefined,
+        include_model_prices: false,
+      })
+      const groups = response.data?.groups ?? []
+      if (response.success && response.data?.supported && groups.length > 0) {
+        setUpstreamRatioOptions(groups)
+        setUpstreamRatioFetchState('supported')
+      } else {
+        setUpstreamRatioOptions([])
+        setUpstreamRatioFetchState('unsupported')
+      }
+    } catch {
+      setUpstreamRatioOptions([])
+      setUpstreamRatioFetchState('unsupported')
+    } finally {
+      setIsFetchingUpstreamRatios(false)
+    }
+  }
+
+  const handleApplyUpstreamRatioOption = (option: UpstreamGroupRatioOption) => {
+    form.setValue('upstream_group_ratio', String(option.ratio), {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+    form.setValue('upstream_group_name', option.group, {
+      shouldDirty: true,
+    })
+    form.clearErrors('upstream_group_ratio')
+  }
+
+  const handleDetectRatioNow = async () => {
+    if (!channelId || isDetectingRatio) return
+    setIsDetectingRatio(true)
+    try {
+      const response = await detectChannelUpstreamRatio(channelId)
+      const outcome = response.data
+      if (outcome?.settings) {
+        form.setValue('settings', outcome.settings, { shouldDirty: false })
+      }
+      if (outcome?.updated && outcome.current_ratio != null) {
+        form.setValue('upstream_group_ratio', String(outcome.current_ratio), {
+          shouldDirty: false,
+          shouldValidate: true,
+        })
+        if (outcome.upstream_group_name != null) {
+          form.setValue('upstream_group_name', outcome.upstream_group_name, {
+            shouldDirty: false,
+          })
+        }
+        toast.success(
+          t('Upstream group ratio updated to {{ratio}}x', {
+            ratio: outcome.current_ratio,
+          })
+        )
+      } else if (outcome?.status === 'ok') {
+        toast.info(t('Upstream group ratio is up to date'))
+      } else {
+        toast.warning(t('Unable to auto-detect ratio for this upstream'))
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() }),
+        queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.detail(channelId),
+        }),
+      ])
+    } catch {
+      toast.warning(t('Unable to auto-detect ratio for this upstream'))
+    } finally {
+      setIsDetectingRatio(false)
+    }
+  }
+
+  const upstreamModelDetectionFields = (
     <div
       role='group'
-      aria-label={t('Upstream Model Detection Settings')}
+      aria-label={
+        modelFetchable
+          ? t('Upstream Model Detection Settings')
+          : t('Upstream Ratio Detection Settings')
+      }
       className={channelConfigurationBlockClassName(
         configuration.blocks.upstreamModelDetection,
         'flex flex-col gap-4'
       )}
     >
       <CardHeading
-        title={t('Upstream Model Detection Settings')}
+        title={
+          modelFetchable
+            ? t('Upstream Model Detection Settings')
+            : t('Upstream Ratio Detection Settings')
+        }
         status={configuration.blocks.upstreamModelDetection}
         icon={<RefreshCw className='h-4 w-4' />}
         iconTone='info'
@@ -2598,15 +2754,68 @@ export function ChannelMutateDrawer({
         className='space-y-4 disabled:opacity-60'
       >
         <div className='divide-border space-y-0 divide-y border-y'>
+          {modelFetchable && (
+            <>
+              <FormField
+                control={form.control}
+                name='upstream_model_update_check_enabled'
+                render={({ field }) => (
+                  <FormItem className='flex items-center justify-between px-4 py-3'>
+                    <div className='space-y-0.5'>
+                      <FormLabel>{t('Upstream Model Update Check')}</FormLabel>
+                      <FormDescription>
+                        {t('Periodically check for upstream model changes')}
+                      </FormDescription>
+                      <FormMessage />
+                    </div>
+                    <FormControl>
+                      <Switch
+                        disabled={sensitiveLocked}
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='upstream_model_update_auto_sync_enabled'
+                render={({ field }) => (
+                  <FormItem className='flex items-center justify-between px-4 py-3'>
+                    <div className='space-y-0.5'>
+                      <FormLabel>{t('Auto Sync Upstream Models')}</FormLabel>
+                      <FormDescription>
+                        {t(
+                          'Automatically sync model list when upstream changes are detected'
+                        )}
+                      </FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        disabled={
+                          sensitiveLocked || !upstreamModelUpdateCheckEnabled
+                        }
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+            </>
+          )}
           <FormField
             control={form.control}
-            name='upstream_model_update_check_enabled'
+            name='upstream_ratio_update_check_enabled'
             render={({ field }) => (
               <FormItem className='flex items-center justify-between px-4 py-3'>
                 <div className='space-y-0.5'>
-                  <FormLabel>{t('Upstream Model Update Check')}</FormLabel>
+                  <FormLabel>{t('Upstream Ratio Update Check')}</FormLabel>
                   <FormDescription>
-                    {t('Periodically check for upstream model changes')}
+                    {t(
+                      'Periodically check upstream group ratio and update automatically; undetectable upstreams show a warning icon without raising errors'
+                    )}
                   </FormDescription>
                   <FormMessage />
                 </div>
@@ -2620,84 +2829,112 @@ export function ChannelMutateDrawer({
               </FormItem>
             )}
           />
-          <FormField
-            control={form.control}
-            name='upstream_model_update_auto_sync_enabled'
-            render={({ field }) => (
-              <FormItem className='flex items-center justify-between px-4 py-3'>
-                <div className='space-y-0.5'>
-                  <FormLabel>{t('Auto Sync Upstream Models')}</FormLabel>
+        </div>
+        {modelFetchable && (
+          <>
+            <FormField
+              control={form.control}
+              name='upstream_model_update_ignored_models'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Ignored upstream models')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder={t(
+                        'e.g., gpt-4.1-nano,regex:^claude-.*$,regex:^sora-.*$'
+                      )}
+                      {...field}
+                    />
+                  </FormControl>
                   <FormDescription>
                     {t(
-                      'Automatically sync model list when upstream changes are detected'
+                      'Comma-separated exact model names. Prefix with regex: to ignore by regular expression.'
                     )}
                   </FormDescription>
-                </div>
-                <FormControl>
-                  <Switch
-                    checked={field.value}
-                    disabled={
-                      sensitiveLocked || !upstreamModelUpdateCheckEnabled
-                    }
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
-          />
-        </div>
-        <FormField
-          control={form.control}
-          name='upstream_model_update_ignored_models'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('Ignored upstream models')}</FormLabel>
-              <FormControl>
-                <Input
-                  placeholder={t(
-                    'e.g., gpt-4.1-nano,regex:^claude-.*$,regex:^sora-.*$'
-                  )}
-                  {...field}
-                />
-              </FormControl>
-              <FormDescription>
-                {t(
-                  'Comma-separated exact model names. Prefix with regex: to ignore by regular expression.'
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className='text-muted-foreground space-y-2 border-t pt-3 text-xs'>
+              <div>
+                <span className='text-foreground font-medium'>
+                  {t('Last check time')}:
+                </span>{' '}
+                {formatUnixTime(upstreamUpdateMeta.lastCheckTime)}
+              </div>
+              <div>
+                <span className='text-foreground font-medium'>
+                  {t('Last detected addable models')}:
+                </span>{' '}
+                {upstreamUpdateMeta.detectedModels.length === 0 ? (
+                  t('None')
+                ) : (
+                  <>
+                    <span className='break-all'>
+                      {upstreamDetectedModelsPreview.join(', ')}
+                    </span>
+                    {upstreamDetectedModelsOmittedCount > 0 && (
+                      <span className='ml-1'>
+                        {t('({{total}} total, {{omit}} omitted)', {
+                          total: upstreamUpdateMeta.detectedModels.length,
+                          omit: upstreamDetectedModelsOmittedCount,
+                        })}
+                      </span>
+                    )}
+                  </>
                 )}
-              </FormDescription>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+              </div>
+            </div>
+          </>
+        )}
         <div className='text-muted-foreground space-y-2 border-t pt-3 text-xs'>
-          <div>
-            <span className='text-foreground font-medium'>
-              {t('Last check time')}:
-            </span>{' '}
-            {formatUnixTime(upstreamUpdateMeta.lastCheckTime)}
-          </div>
-          <div>
-            <span className='text-foreground font-medium'>
-              {t('Last detected addable models')}:
-            </span>{' '}
-            {upstreamUpdateMeta.detectedModels.length === 0 ? (
-              t('None')
-            ) : (
-              <>
-                <span className='break-all'>
-                  {upstreamDetectedModelsPreview.join(', ')}
-                </span>
-                {upstreamDetectedModelsOmittedCount > 0 && (
-                  <span className='ml-1'>
-                    {t('({{total}} total, {{omit}} omitted)', {
-                      total: upstreamUpdateMeta.detectedModels.length,
-                      omit: upstreamDetectedModelsOmittedCount,
-                    })}
-                  </span>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <div>
+              <span className='text-foreground font-medium'>
+                {t('Last ratio check time')}:
+              </span>{' '}
+              {formatUnixTime(upstreamRatioMeta.lastCheckTime)}
+            </div>
+            {isEditing && channelId ? (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={sensitiveLocked || isDetectingRatio}
+                onClick={() => void handleDetectRatioNow()}
+              >
+                {isDetectingRatio ? (
+                  <Loader2 className='mr-1.5 h-3.5 w-3.5 animate-spin' />
+                ) : (
+                  <RefreshCw className='mr-1.5 h-3.5 w-3.5' />
                 )}
-              </>
-            )}
+                {t('Detect ratio now')}
+              </Button>
+            ) : null}
           </div>
+          {upstreamRatioMeta.isWarning ? (
+            <div className='flex items-start gap-1.5 text-amber-700 dark:text-amber-400'>
+              <AlertTriangle
+                className='mt-0.5 size-3.5 shrink-0'
+                aria-hidden='true'
+              />
+              <span>{ratioWarningMessage(upstreamRatioMeta.lastStatus)}</span>
+            </div>
+          ) : null}
+          {upstreamRatioMeta.lastStatus === 'updated' &&
+          upstreamRatioMeta.previousRatio != null ? (
+            <div>
+              {t('Auto-updated from {{prev}}', {
+                prev: formatChannelRatio(
+                  upstreamRatioMeta.previousRatio,
+                  intlLocale
+                ),
+              })}
+            </div>
+          ) : null}
+          {upstreamRatioMeta.lastStatus === 'ok' ? (
+            <div>{t('Upstream group ratio is up to date')}</div>
+          ) : null}
         </div>
       </fieldset>
     </div>
@@ -3870,30 +4107,107 @@ export function ChannelMutateDrawer({
               name='upstream_group_ratio'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel required={!pluginLogin && !sensitiveLocked}>
-                    {t('Upstream Group Ratio')}
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={0}
-                      max={MAX_UPSTREAM_GROUP_RATIO}
-                      step='any'
-                      className='max-w-xs'
-                      placeholder={t('Required, e.g. 1 or 0.7')}
-                      disabled={sensitiveLocked || isSubmitting}
-                      {...field}
-                      value={field.value ?? ''}
-                      onChange={(event) => {
-                        field.onChange(event.target.value)
-                        if (currentUpstreamGroupName) {
-                          form.setValue('upstream_group_name', '', {
-                            shouldDirty: true,
-                          })
-                        }
-                      }}
-                    />
-                  </FormControl>
+                  <div className='flex flex-wrap items-center justify-between gap-2'>
+                    <FormLabel required={!pluginLogin && !sensitiveLocked}>
+                      {t('Upstream Group Ratio')}
+                    </FormLabel>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      disabled={
+                        !canFetchUpstreamRatios ||
+                        isFetchingUpstreamRatios ||
+                        isSubmitting
+                      }
+                      onClick={() => void handleFetchUpstreamRatios()}
+                    >
+                      {isFetchingUpstreamRatios ? (
+                        <Loader2 className='mr-1.5 h-3.5 w-3.5 animate-spin' />
+                      ) : (
+                        <RefreshCw className='mr-1.5 h-3.5 w-3.5' />
+                      )}
+                      {t('Fetch upstream group ratios')}
+                    </Button>
+                  </div>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={MAX_UPSTREAM_GROUP_RATIO}
+                        step='any'
+                        className='max-w-xs'
+                        placeholder={t('Required, e.g. 1 or 0.7')}
+                        disabled={sensitiveLocked || isSubmitting}
+                        {...field}
+                        value={field.value ?? ''}
+                        onChange={(event) => {
+                          field.onChange(event.target.value)
+                          if (currentUpstreamGroupName) {
+                            form.setValue('upstream_group_name', '', {
+                              shouldDirty: true,
+                            })
+                          }
+                        }}
+                      />
+                    </FormControl>
+                    {currentUpstreamGroupName && (
+                      <Badge variant='secondary' className='text-xs'>
+                        {t('Upstream group: {{group}}', {
+                          group: currentUpstreamGroupName,
+                        })}
+                      </Badge>
+                    )}
+                  </div>
+                  {upstreamRatioFetchState === 'supported' &&
+                    upstreamRatioOptions.length > 0 && (
+                      <div className='bg-muted/30 space-y-2 rounded-md border p-2.5'>
+                        <p className='text-muted-foreground text-xs'>
+                          {t(
+                            'Select the upstream group used by this channel key:'
+                          )}
+                        </p>
+                        <div className='flex flex-wrap gap-1.5'>
+                          {upstreamRatioOptions.map((option) => {
+                            const selected =
+                              currentUpstreamGroupName === option.group &&
+                              Number(field.value) === option.ratio
+                            return (
+                              <Button
+                                key={option.group}
+                                type='button'
+                                size='sm'
+                                variant={selected ? 'default' : 'outline'}
+                                className='h-7 text-xs'
+                                disabled={sensitiveLocked || isSubmitting}
+                                onClick={() =>
+                                  handleApplyUpstreamRatioOption(option)
+                                }
+                              >
+                                <span>{option.group}</span>
+                                <span className='ml-1 opacity-80'>
+                                  · {option.ratio}x
+                                </span>
+                              </Button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  {upstreamRatioFetchState === 'unsupported' && (
+                    <p className='flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400'>
+                      <AlertTriangle
+                        className='mt-0.5 size-3.5 shrink-0'
+                        aria-hidden='true'
+                      />
+                      <span>
+                        {t(
+                          'Upstream did not return public group ratios (common for official APIs or private relays). Enter the actual upstream billing ratio manually (e.g. 1 for official direct pricing, or your discounted relay ratio).'
+                        )}
+                      </span>
+                    </p>
+                  )}
                   <FormDescription>
                     {t('Applies only to token and ratio-based costs.')}
                   </FormDescription>

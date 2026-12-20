@@ -328,6 +328,7 @@ export const channelFormSchema = z
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
     upstream_model_update_ignored_models: z.string().optional(),
+    upstream_ratio_update_check_enabled: z.boolean().optional(),
     // The bound plugin's channel settings (type 61, stored in settings JSON)
     plugin_config: z.record(z.string(), z.unknown()).optional(),
     // Switches of the bound plugin's relay routes that differ from their
@@ -536,6 +537,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
+  upstream_ratio_update_check_enabled: false,
   advanced_custom: '',
   plugin_config: {},
   plugin_routes: {},
@@ -636,6 +638,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
+  let upstreamRatioUpdateCheckEnabled = false
   let advancedCustom = ''
   let pluginConfig: Record<string, unknown> = {}
   let pluginRoutes: Record<string, boolean> = {}
@@ -669,6 +672,8 @@ export function transformChannelToFormDefaults(
       )
         ? parsed.upstream_model_update_ignored_models.join(',')
         : ''
+      upstreamRatioUpdateCheckEnabled =
+        parsed.upstream_ratio_update_check_enabled === true
       if (parsed.advanced_custom) {
         advancedCustom = stringifyAdvancedCustomConfig(parsed.advanced_custom)
       }
@@ -736,6 +741,7 @@ export function transformChannelToFormDefaults(
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
+    upstream_ratio_update_check_enabled: upstreamRatioUpdateCheckEnabled,
     advanced_custom: advancedCustom,
     plugin_config: pluginConfig,
     plugin_routes: pluginRoutes,
@@ -953,6 +959,15 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     if (typeof settingsObj.upstream_model_update_last_check_time !== 'number') {
       settingsObj.upstream_model_update_last_check_time = 0
     }
+  }
+
+  settingsObj.upstream_ratio_update_check_enabled =
+    formData.upstream_ratio_update_check_enabled === true
+  if (settingsObj.upstream_ratio_update_check_enabled !== true) {
+    delete settingsObj.upstream_ratio_update_last_status
+    delete settingsObj.upstream_ratio_update_last_check_time
+    delete settingsObj.upstream_ratio_update_last_updated_at
+    delete settingsObj.upstream_ratio_update_previous_ratio
   }
 
   if (formData.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {

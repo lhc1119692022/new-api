@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -123,11 +124,45 @@ type upstreamPricingSource struct {
 }
 
 type upstreamPricingCatalog struct {
-	source string
-	groups []UpstreamGroupRatioOption
-	rows   map[string][]common.RawMessage
-	fields map[string]map[string]common.RawMessage
-	plaza  map[string][]plazaOffer
+	source      string
+	groups      []UpstreamGroupRatioOption
+	groupModels map[string]map[string]struct{}
+	rows        map[string][]common.RawMessage
+	fields      map[string]map[string]common.RawMessage
+	plaza       map[string][]plazaOffer
+}
+
+func (catalog *upstreamPricingCatalog) indexPricingGroupModels(raw common.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var items []struct {
+		ModelName    string   `json:"model_name"`
+		EnableGroups []string `json:"enable_groups"`
+	}
+	if err := common.Unmarshal(raw, &items); err != nil {
+		return
+	}
+	groupModels := make(map[string]map[string]struct{})
+	for _, item := range items {
+		modelName := strings.TrimSpace(item.ModelName)
+		if modelName == "" {
+			continue
+		}
+		for _, rawGroup := range item.EnableGroups {
+			groupName := strings.TrimSpace(rawGroup)
+			if groupName == "" {
+				continue
+			}
+			if groupModels[groupName] == nil {
+				groupModels[groupName] = make(map[string]struct{})
+			}
+			groupModels[groupName][modelName] = struct{}{}
+		}
+	}
+	if len(groupModels) > 0 {
+		catalog.groupModels = groupModels
+	}
 }
 
 var errUpstreamPricingBlocked = common.NewMessage("Request blocked by SSRF protection")
@@ -280,6 +315,7 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 		if groups := payload.groups(); len(groups) > 0 && result.groups == nil {
 			result.groups = groups
 			result.source = candidateURL
+			result.indexPricingGroupModels(payload.Data)
 		}
 		if fetchModels && result.indexModelPrices(payload.Data) {
 			result.source = candidateURL
@@ -339,4 +375,313 @@ func FetchChannelUpstreamRatios(c *gin.Context) {
 		result.UnsupportedModels = list.UnsupportedModels
 	}
 	common.ApiSuccess(c, result)
+}
+
+type channelUpstreamRatioCheckOutcome struct {
+	ChannelID         int      `json:"channel_id"`
+	ChannelName       string   `json:"channel_name"`
+	Status            string   `json:"status"`
+	Updated           bool     `json:"updated"`
+	PreviousRatio     *float64 `json:"previous_ratio,omitempty"`
+	CurrentRatio      *float64 `json:"current_ratio,omitempty"`
+	UpstreamGroupName string   `json:"upstream_group_name,omitempty"`
+	LastCheckTime     int64    `json:"last_check_time"`
+	Setting           string   `json:"setting,omitempty"`
+	Settings          string   `json:"settings,omitempty"`
+}
+
+func channelCandidateUpstreamModels(channel *model.Channel) map[string]struct{} {
+	if channel == nil {
+		return nil
+	}
+	models := make(map[string]struct{})
+	for _, rawModel := range channel.GetModels() {
+		name := strings.TrimSpace(rawModel)
+		if name != "" {
+			models[name] = struct{}{}
+		}
+	}
+	for _, target := range normalizeChannelModelMapping(channel) {
+		name := strings.TrimSpace(target)
+		if name != "" {
+			models[name] = struct{}{}
+		}
+	}
+	return models
+}
+
+func matchUpstreamGroupOption(catalog upstreamPricingCatalog, channel *model.Channel, boundGroup string, currentRatio *float64) (UpstreamGroupRatioOption, bool) {
+	groups := catalog.groups
+	trimmedGroup := strings.TrimSpace(boundGroup)
+	if trimmedGroup != "" {
+		for _, opt := range groups {
+			if opt.Group == trimmedGroup {
+				return opt, true
+			}
+		}
+		return UpstreamGroupRatioOption{}, false
+	}
+	if len(groups) == 1 {
+		return groups[0], true
+	}
+	if currentRatio == nil {
+		return UpstreamGroupRatioOption{}, false
+	}
+	candidates := groups
+	if channel != nil && len(catalog.groupModels) > 0 {
+		channelModels := channelCandidateUpstreamModels(channel)
+		if len(channelModels) > 0 {
+			filtered := make([]UpstreamGroupRatioOption, 0, len(groups))
+			for _, opt := range groups {
+				groupModels := catalog.groupModels[opt.Group]
+				if len(groupModels) == 0 {
+					continue
+				}
+				for modelName := range channelModels {
+					if _, ok := groupModels[modelName]; ok {
+						filtered = append(filtered, opt)
+						break
+					}
+				}
+			}
+			if len(filtered) == 0 {
+				return UpstreamGroupRatioOption{}, false
+			}
+			candidates = filtered
+		}
+	}
+	var matched UpstreamGroupRatioOption
+	found := false
+	for _, opt := range candidates {
+		if !nearlyEqual(opt.Ratio, *currentRatio) {
+			continue
+		}
+		if found {
+			return UpstreamGroupRatioOption{}, false
+		}
+		matched = opt
+		found = true
+	}
+	return matched, found
+}
+
+func applyUpstreamRatioCatalogCheck(channel *model.Channel, catalog upstreamPricingCatalog, fetchErr error, now int64) (channelUpstreamRatioCheckOutcome, bool, error) {
+	channelSetting := channel.GetSetting()
+	otherSettings := channel.GetOtherSettings()
+	otherSettings.UpstreamRatioUpdateLastCheckTime = now
+
+	outcome := channelUpstreamRatioCheckOutcome{
+		ChannelID:         channel.Id,
+		ChannelName:       channel.Name,
+		UpstreamGroupName: strings.TrimSpace(channelSetting.UpstreamGroupName),
+		LastCheckTime:     now,
+	}
+	if channelSetting.UpstreamGroupRatio != nil {
+		prev := *channelSetting.UpstreamGroupRatio
+		outcome.CurrentRatio = &prev
+	}
+
+	settingChanged := false
+	switch {
+	case fetchErr != nil && len(catalog.groups) == 0:
+		if errors.Is(fetchErr, errUpstreamPricingBlocked) {
+			otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnsupported
+		} else {
+			otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnreachable
+		}
+	case len(catalog.groups) == 0:
+		otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnsupported
+	default:
+		opt, matched := matchUpstreamGroupOption(catalog, channel, channelSetting.UpstreamGroupName, channelSetting.UpstreamGroupRatio)
+		if !matched {
+			otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnmatched
+		} else {
+			nextRatio := math.Round(opt.Ratio*1e6) / 1e6
+			if strings.TrimSpace(channelSetting.UpstreamGroupName) != opt.Group {
+				channelSetting.UpstreamGroupName = opt.Group
+				settingChanged = true
+			}
+			if channelSetting.UpstreamGroupRatio == nil || !nearlyEqual(*channelSetting.UpstreamGroupRatio, nextRatio) {
+				if channelSetting.UpstreamGroupRatio != nil {
+					prev := *channelSetting.UpstreamGroupRatio
+					otherSettings.UpstreamRatioUpdatePreviousRatio = &prev
+					outcome.PreviousRatio = &prev
+				} else {
+					otherSettings.UpstreamRatioUpdatePreviousRatio = nil
+				}
+				channelSetting.UpstreamGroupRatio = &nextRatio
+				otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUpdated
+				otherSettings.UpstreamRatioUpdateLastUpdatedAt = now
+				outcome.Updated = true
+				settingChanged = true
+			} else {
+				otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusOK
+			}
+			outcome.UpstreamGroupName = opt.Group
+			outcome.CurrentRatio = &nextRatio
+		}
+	}
+
+	outcome.Status = otherSettings.UpstreamRatioUpdateLastStatus
+	channel.SetOtherSettings(otherSettings)
+	updates := map[string]any{
+		"settings": channel.OtherSettings,
+	}
+	if settingChanged {
+		channel.SetSetting(channelSetting)
+		updates["setting"] = channel.Setting
+		if channel.Setting != nil {
+			outcome.Setting = *channel.Setting
+		}
+	}
+	outcome.Settings = channel.OtherSettings
+	if err := model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error; err != nil {
+		return outcome, false, err
+	}
+	if settingChanged {
+		model.BumpSyncTopic(model.SyncTopicChannels)
+	}
+	return outcome, settingChanged, nil
+}
+
+func checkChannelUpstreamRatioOnce(ctx context.Context, channel *model.Channel, force bool) (channelUpstreamRatioCheckOutcome, bool, error) {
+	now := common.GetTimestamp()
+	otherSettings := channel.GetOtherSettings()
+	if !force {
+		minInterval := getUpstreamModelUpdateMinCheckIntervalSeconds()
+		if otherSettings.UpstreamRatioUpdateLastCheckTime > 0 && now-otherSettings.UpstreamRatioUpdateLastCheckTime < minInterval {
+			return channelUpstreamRatioCheckOutcome{
+				ChannelID:         channel.Id,
+				ChannelName:       channel.Name,
+				Status:            otherSettings.UpstreamRatioUpdateLastStatus,
+				UpstreamGroupName: strings.TrimSpace(channel.GetSetting().UpstreamGroupName),
+				LastCheckTime:     otherSettings.UpstreamRatioUpdateLastCheckTime,
+			}, false, nil
+		}
+	}
+	var req fetchChannelUpstreamRatiosRequest
+	source, err := req.resolveSource(channel)
+	if err != nil {
+		return applyUpstreamRatioCatalogCheck(channel, upstreamPricingCatalog{}, errUpstreamPricingBlocked, now)
+	}
+	catalog, fetchErr := source.fetch(ctx, false)
+	return applyUpstreamRatioCatalogCheck(channel, catalog, fetchErr, now)
+}
+
+func checkChannelsUpstreamRatiosBatch(ctx context.Context, channels []*model.Channel, force bool) (checked, updated, undetectable int, settingChangedAny bool) {
+	if len(channels) == 0 {
+		return 0, 0, 0, false
+	}
+	now := common.GetTimestamp()
+	minInterval := getUpstreamModelUpdateMinCheckIntervalSeconds()
+	sources := make(map[upstreamPricingSource][]*model.Channel)
+	var immediate []*model.Channel
+
+	for _, ch := range channels {
+		if ch == nil {
+			continue
+		}
+		if !force {
+			other := ch.GetOtherSettings()
+			if other.UpstreamRatioUpdateLastCheckTime > 0 && now-other.UpstreamRatioUpdateLastCheckTime < minInterval {
+				continue
+			}
+		}
+		var req fetchChannelUpstreamRatiosRequest
+		source, err := req.resolveSource(ch)
+		if err != nil {
+			immediate = append(immediate, ch)
+			continue
+		}
+		sources[source] = append(sources[source], ch)
+	}
+
+	recordOutcome := func(outcome channelUpstreamRatioCheckOutcome, changed bool, err error) {
+		if err != nil {
+			common.SysLog(common.LogText("upstream ratio update persist failed: channel_id=%d err=%v", outcome.ChannelID, err))
+			return
+		}
+		checked++
+		if changed {
+			settingChangedAny = true
+		}
+		if outcome.Updated {
+			updated++
+		} else if outcome.Status == dto.UpstreamRatioUpdateStatusUnsupported ||
+			outcome.Status == dto.UpstreamRatioUpdateStatusUnmatched ||
+			outcome.Status == dto.UpstreamRatioUpdateStatusUnreachable {
+			undetectable++
+		}
+	}
+
+	for _, ch := range immediate {
+		outcome, changed, err := applyUpstreamRatioCatalogCheck(ch, upstreamPricingCatalog{}, errUpstreamPricingBlocked, now)
+		recordOutcome(outcome, changed, err)
+	}
+
+	type batchResult struct {
+		catalog  upstreamPricingCatalog
+		fetchErr error
+		channels []*model.Channel
+	}
+	sourceList := make([]upstreamPricingSource, 0, len(sources))
+	channelGroups := make([][]*model.Channel, 0, len(sources))
+	for source, group := range sources {
+		sourceList = append(sourceList, source)
+		channelGroups = append(channelGroups, group)
+	}
+	results := make([]batchResult, len(sourceList))
+	slots := make(chan struct{}, maxConcurrentFetches)
+	var workers sync.WaitGroup
+	for i := range sourceList {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		slots <- struct{}{}
+		workers.Go(func() {
+			defer func() { <-slots }()
+			fetchCtx := ctx
+			if fetchCtx == nil {
+				fetchCtx = context.Background()
+			}
+			catalog, err := sourceList[i].fetch(fetchCtx, false)
+			results[i] = batchResult{catalog: catalog, fetchErr: err, channels: channelGroups[i]}
+		})
+	}
+	workers.Wait()
+
+	for _, res := range results {
+		for _, ch := range res.channels {
+			if ctx != nil && ctx.Err() != nil {
+				return checked, updated, undetectable, settingChangedAny
+			}
+			outcome, changed, err := applyUpstreamRatioCatalogCheck(ch, res.catalog, res.fetchErr, now)
+			recordOutcome(outcome, changed, err)
+		}
+	}
+	return checked, updated, undetectable, settingChangedAny
+}
+
+func DetectChannelUpstreamRatio(c *gin.Context) {
+	var req struct {
+		ID int `json:"id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.ID <= 0 {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	channel, err := model.GetChannelById(req.ID, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	outcome, changed, err := checkChannelUpstreamRatioOnce(c.Request.Context(), channel, true)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if changed {
+		refreshChannelRuntimeCache()
+	}
+	common.ApiSuccess(c, outcome)
 }

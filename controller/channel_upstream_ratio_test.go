@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -734,4 +735,194 @@ func TestProfitAnalyticsAndSiteOverviewAutoChannelUpstreamRatio(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.InDelta(t, 14.5, overview.Finance.UpstreamVariableCost, 0.01)
+}
+
+func TestChannelUpstreamRatioDetectionAndAutoUpdate(t *testing.T) {
+	setupUpstreamBalanceControllerTest(t)
+	fetchSetting := system_setting.GetFetchSetting()
+	oldFetchSetting := *fetchSetting
+	t.Cleanup(func() {
+		*fetchSetting = oldFetchSetting
+	})
+	fetchSetting.EnableSSRFProtection = false
+
+	var pricingHits atomic.Int32
+	vipRatio := `0.8`
+	pricingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/pricing" {
+			pricingHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"group_ratio":{"default":1,"vip":` + vipRatio + `}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer pricingServer.Close()
+
+	plazaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/model-plaza" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":0,"data":{"groups":[{"name":"solo","rate_multiplier":0.65,"models":[]}]}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer plazaServer.Close()
+
+	unsupportedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer unsupportedServer.Close()
+
+	unreachableServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer unreachableServer.Close()
+
+	boundSetting := `{"upstream_group_name":"vip","upstream_group_ratio":0.5}`
+	ratioCheckEnabled := `{"upstream_ratio_update_check_enabled":true}`
+	chBound := &model.Channel{Name: "Bound VIP", Type: 1, Key: "sk-1", BaseURL: &pricingServer.URL, Group: "default", Models: "gpt-4o", Status: common.ChannelStatusEnabled, Setting: &boundSetting, OtherSettings: ratioCheckEnabled}
+	ambiguousSetting := `{"upstream_group_ratio":1.23}`
+	chUnmatched := &model.Channel{Name: "Unmatched", Type: 1, Key: "sk-2", BaseURL: &pricingServer.URL, Group: "default", Models: "gpt-4o", Status: common.ChannelStatusEnabled, Setting: &ambiguousSetting, OtherSettings: ratioCheckEnabled}
+	chPlaza := &model.Channel{Name: "Plaza Solo", Type: 1, Key: "sk-3", BaseURL: &plazaServer.URL, Group: "default", Models: "gpt-4o", Status: common.ChannelStatusEnabled, OtherSettings: ratioCheckEnabled}
+	chUnsupported := &model.Channel{Name: "Unsupported", Type: 1, Key: "sk-4", BaseURL: &unsupportedServer.URL, Group: "default", Models: "gpt-4o", Status: common.ChannelStatusEnabled, OtherSettings: ratioCheckEnabled}
+	chUnreachable := &model.Channel{Name: "Unreachable", Type: 1, Key: "sk-5", BaseURL: &unreachableServer.URL, Group: "default", Models: "gpt-4o", Status: common.ChannelStatusEnabled, OtherSettings: ratioCheckEnabled}
+	for _, ch := range []*model.Channel{chBound, chUnmatched, chPlaza, chUnsupported, chUnreachable} {
+		require.NoError(t, model.DB.Create(ch).Error)
+	}
+
+	// Scheduled/batch check deduplicates requests to the same upstream origin and
+	// treats undetectable upstreams as warnings, never failures.
+	summary := runChannelUpstreamModelUpdateTaskOnce(t.Context(), true, true, nil)
+	assert.Equal(t, int32(1), pricingHits.Load())
+	assert.Equal(t, 5, summary.CheckedRatioChannels)
+	assert.Equal(t, 2, summary.UpdatedRatioChannels)
+	assert.Equal(t, 3, summary.UndetectableRatioChannels)
+	assert.Zero(t, summary.FailedChannels)
+
+	reloadedBound, err := model.GetChannelById(chBound.Id, false)
+	require.NoError(t, err)
+	require.NotNil(t, reloadedBound.GetSetting().UpstreamGroupRatio)
+	assert.InDelta(t, 0.8, *reloadedBound.GetSetting().UpstreamGroupRatio, 1e-6)
+	assert.Equal(t, dto.UpstreamRatioUpdateStatusUpdated, reloadedBound.GetOtherSettings().UpstreamRatioUpdateLastStatus)
+	require.NotNil(t, reloadedBound.GetOtherSettings().UpstreamRatioUpdatePreviousRatio)
+	assert.InDelta(t, 0.5, *reloadedBound.GetOtherSettings().UpstreamRatioUpdatePreviousRatio, 1e-6)
+
+	reloadedPlaza, err := model.GetChannelById(chPlaza.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "solo", reloadedPlaza.GetSetting().UpstreamGroupName)
+	require.NotNil(t, reloadedPlaza.GetSetting().UpstreamGroupRatio)
+	assert.InDelta(t, 0.65, *reloadedPlaza.GetSetting().UpstreamGroupRatio, 1e-6)
+
+	for _, tc := range []struct {
+		id     int
+		status string
+	}{
+		{chUnmatched.Id, dto.UpstreamRatioUpdateStatusUnmatched},
+		{chUnsupported.Id, dto.UpstreamRatioUpdateStatusUnsupported},
+		{chUnreachable.Id, dto.UpstreamRatioUpdateStatusUnreachable},
+	} {
+		var resp struct {
+			Success bool                             `json:"success"`
+			Data    channelUpstreamRatioCheckOutcome `json:"data"`
+		}
+		rec := modelManagementRequest(t, DetectChannelUpstreamRatio, http.MethodPost, "/api/channel/upstream_ratio/detect", gin.H{"id": tc.id}, &resp)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.True(t, resp.Success)
+		assert.Equal(t, tc.status, resp.Data.Status)
+		assert.False(t, resp.Data.Updated)
+	}
+}
+
+func TestMatchUpstreamGroupOptionModelOverlap(t *testing.T) {
+	setupUpstreamBalanceControllerTest(t)
+	fetchSetting := system_setting.GetFetchSetting()
+	oldFetchSetting := *fetchSetting
+	t.Cleanup(func() {
+		*fetchSetting = oldFetchSetting
+	})
+	fetchSetting.EnableSSRFProtection = false
+
+	pricingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/pricing" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"success": true,
+			"group_ratio": {"gpt-fast": 0.055, "cn-pack": 0.055, "openai-cheap": 0.08},
+			"data": [
+				{"model_name": "gpt-5", "enable_groups": ["gpt-fast", "openai-cheap"]},
+				{"model_name": "deepseek-r1", "enable_groups": ["cn-pack"]}
+			]
+		}`))
+	}))
+	defer pricingServer.Close()
+
+	plazaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/model-plaza" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"code": 0,
+			"data": {
+				"groups": [
+					{"name": "gpt-promax", "rate_multiplier": 0.12, "models": [{"name": "gpt-5-pro"}]},
+					{"name": "grok-ultra", "rate_multiplier": 0.12, "models": [{"name": "grok-4"}]}
+				]
+			}
+		}`))
+	}))
+	defer plazaServer.Close()
+
+	minimalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/pricing" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success": true, "group_ratio": {"default": 1, "vip": 0.7}}`))
+	}))
+	defer minimalServer.Close()
+
+	r055 := `{"upstream_group_ratio":0.055}`
+	r080 := `{"upstream_group_ratio":0.08}`
+	r012 := `{"upstream_group_ratio":0.12}`
+	r070 := `{"upstream_group_ratio":0.7}`
+	mapping := `{"my-gpt":"gpt-5"}`
+	ratioCheckEnabled := `{"upstream_ratio_update_check_enabled":true}`
+
+	chGPT := &model.Channel{Name: "GPT Alias", Type: 1, Key: "sk-1", BaseURL: &pricingServer.URL, Group: "default", Models: "my-gpt", ModelMapping: &mapping, Status: common.ChannelStatusEnabled, Setting: &r055, OtherSettings: ratioCheckEnabled}
+	chCN := &model.Channel{Name: "CN Pack", Type: 1, Key: "sk-2", BaseURL: &pricingServer.URL, Group: "default", Models: "deepseek-r1", Status: common.ChannelStatusEnabled, Setting: &r055, OtherSettings: ratioCheckEnabled}
+	chCross := &model.Channel{Name: "DS Cross", Type: 1, Key: "sk-3", BaseURL: &pricingServer.URL, Group: "default", Models: "deepseek-r1", Status: common.ChannelStatusEnabled, Setting: &r080, OtherSettings: ratioCheckEnabled}
+	chPlazaGPT := &model.Channel{Name: "Plaza GPT", Type: 1, Key: "sk-4", BaseURL: &plazaServer.URL, Group: "default", Models: "gpt-5-pro", Status: common.ChannelStatusEnabled, Setting: &r012, OtherSettings: ratioCheckEnabled}
+	chPlazaGrok := &model.Channel{Name: "Plaza Grok", Type: 1, Key: "sk-5", BaseURL: &plazaServer.URL, Group: "default", Models: "grok-4", Status: common.ChannelStatusEnabled, Setting: &r012, OtherSettings: ratioCheckEnabled}
+	chMinimal := &model.Channel{Name: "Minimal VIP", Type: 1, Key: "sk-6", BaseURL: &minimalServer.URL, Group: "default", Models: "anything", Status: common.ChannelStatusEnabled, Setting: &r070, OtherSettings: ratioCheckEnabled}
+
+	for _, ch := range []*model.Channel{chGPT, chCN, chCross, chPlazaGPT, chPlazaGrok, chMinimal} {
+		require.NoError(t, model.DB.Create(ch).Error)
+	}
+
+	summary := runChannelUpstreamModelUpdateTaskOnce(t.Context(), true, false, nil)
+	assert.Equal(t, 6, summary.CheckedRatioChannels)
+	assert.Zero(t, summary.UpdatedRatioChannels)
+	assert.Equal(t, 1, summary.UndetectableRatioChannels)
+	assert.Zero(t, summary.FailedChannels)
+
+	assertBound := func(id int, wantGroup, wantStatus string) {
+		t.Helper()
+		ch, err := model.GetChannelById(id, false)
+		require.NoError(t, err)
+		assert.Equal(t, wantGroup, ch.GetSetting().UpstreamGroupName, ch.Name)
+		assert.Equal(t, wantStatus, ch.GetOtherSettings().UpstreamRatioUpdateLastStatus, ch.Name)
+	}
+	assertBound(chGPT.Id, "gpt-fast", dto.UpstreamRatioUpdateStatusOK)
+	assertBound(chCN.Id, "cn-pack", dto.UpstreamRatioUpdateStatusOK)
+	assertBound(chCross.Id, "", dto.UpstreamRatioUpdateStatusUnmatched)
+	assertBound(chPlazaGPT.Id, "gpt-promax", dto.UpstreamRatioUpdateStatusOK)
+	assertBound(chPlazaGrok.Id, "grok-ultra", dto.UpstreamRatioUpdateStatusOK)
+	assertBound(chMinimal.Id, "vip", dto.UpstreamRatioUpdateStatusOK)
 }

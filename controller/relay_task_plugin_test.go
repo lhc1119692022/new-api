@@ -173,11 +173,11 @@ func TestExecuteTaskSubmissionStopsBeforeSendingIfSharedBudgetExhausted(t *testi
 	site := info.LockedChannel.(*model.Channel).UpstreamSiteKey()
 	amount := 0.5
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
-	cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{site: {ProviderType: "manual", ManualBalanceCNY: &amount, ManualDebitCNY: &amount}}
+	cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{site: {ProviderType: "manual", ManualBalanceCNY: &amount}}
 	options, err := cfg.ToOptionMap()
 	require.NoError(t, err)
 	require.NoError(t, model.UpdateOptionsBulk(options))
-	require.NoError(t, model.DebitUpstreamAttempt(site, 2))
+	require.NoError(t, model.RecordUpstreamManualCost(site, 2, amount))
 	outcome, taskErr := executeTaskSubmissionWith(taskSubmissionTestContext(), info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
 		t.Fatal("exhausted channel contacted the upstream")
 		return nil, nil

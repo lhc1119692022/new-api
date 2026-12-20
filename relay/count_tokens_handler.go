@@ -82,7 +82,7 @@ func ProxyCountTokens(c *gin.Context, info *relaycommon.RelayInfo, request dto.R
 	}
 	defer closer.Close()
 
-	if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
+	if err := model.CheckUpstreamBudget(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
 		return false, nil
 	}
 	resp, err := adaptor.DoRequest(c, info, body)

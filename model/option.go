@@ -877,6 +877,8 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "group_ratio_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()
+	} else if configName == "upstream_balance_setting" {
+		ClearManualSpentCache()
 	}
 
 	return true // 已处理

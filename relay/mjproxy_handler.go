@@ -252,7 +252,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	requestURL := getMjRequestPath(c.Request.URL.String())
 	baseURL := c.GetString("base_url")
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
-	if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
+	if err := model.CheckUpstreamBudget(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjErrorUnknown, model.ErrUpstreamBudget.Error())
 	}
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, info.UsingGroup)
@@ -580,7 +580,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 
-	if err := model.DebitUpstreamAttempt(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
+	if err := model.CheckUpstreamBudget(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), c.GetInt("channel_id")); err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjErrorUnknown, model.ErrUpstreamBudget.Error())
 	}
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, relayInfo.UsingGroup)

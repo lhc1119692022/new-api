@@ -50,6 +50,7 @@ func (catalog *upstreamPricingCatalog) indexModelPlaza(body []byte) bool {
 		return false
 	}
 	groups := upstreamPricingEnvelope{GroupRatio: make(map[string]*float64)}
+	groupModels := make(map[string]map[string]struct{})
 	offers := make(map[string][]plazaOffer)
 	for _, group := range payload.Data.Groups {
 		name := strings.TrimSpace(group.Name)
@@ -59,12 +60,19 @@ func (catalog *upstreamPricingCatalog) indexModelPlaza(body []byte) bool {
 		groups.GroupRatio[name] = group.Ratio
 		for _, item := range group.Models {
 			offers[item.Name] = append(offers[item.Name], plazaOffer{name, *group.Ratio, item.Basis, item.Pricing})
+			if modelName := strings.TrimSpace(item.Name); modelName != "" {
+				if groupModels[name] == nil {
+					groupModels[name] = make(map[string]struct{})
+				}
+				groupModels[name][modelName] = struct{}{}
+			}
 		}
 	}
 	if len(groups.GroupRatio) == 0 {
 		return false
 	}
 	catalog.groups = groups.groups()
+	catalog.groupModels = groupModels
 	catalog.plaza = offers
 	return true
 }

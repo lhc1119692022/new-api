@@ -36,6 +36,7 @@ import {
 } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
@@ -59,6 +60,7 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { detectChannelUpstreamRatio } from '../api'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -71,6 +73,7 @@ import {
   isChannelEnabled,
   isMultiKeyChannel,
 } from '../lib'
+import { parseUpstreamRatioUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
@@ -91,6 +94,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+  const [isDetectingRatio, setIsDetectingRatio] = useState(false)
+  const ratioMeta = parseUpstreamRatioUpdateMeta(channel.settings)
 
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
@@ -156,6 +161,32 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       await handleToggleChannelStatus(channel.id, channel.status, queryClient)
     } finally {
       setIsTogglingStatus(false)
+    }
+  }
+
+  const handleDetectUpstreamRatio = async () => {
+    setIsDetectingRatio(true)
+    try {
+      const response = await detectChannelUpstreamRatio(channel.id)
+      const outcome = response.data
+      await queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      if (outcome?.updated && outcome.current_ratio != null) {
+        toast.success(
+          t('Upstream group ratio updated to {{ratio}}x', {
+            ratio: outcome.current_ratio,
+          })
+        )
+      } else if (outcome?.status === 'ok') {
+        toast.info(t('Upstream group ratio is up to date'))
+      } else {
+        toast.warning(t('Unable to auto-detect ratio for this upstream'))
+      }
+    } catch {
+      toast.warning(t('Unable to auto-detect ratio for this upstream'))
+    } finally {
+      setIsDetectingRatio(false)
     }
   }
 
@@ -309,6 +340,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               onClick={() => upstream.detectChannelUpdates(channel)}
             >
               {t('Upstream Updates')}
+              <DropdownMenuShortcut>
+                <RefreshCw size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+
+          {/* Detect Upstream Ratio (when ratio update check is enabled) */}
+          {ratioMeta.enabled && (
+            <DropdownMenuItem
+              disabled={isDetectingRatio}
+              onClick={() => void handleDetectUpstreamRatio()}
+            >
+              {t('Detect Upstream Ratio')}
               <DropdownMenuShortcut>
                 <RefreshCw size={16} />
               </DropdownMenuShortcut>

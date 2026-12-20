@@ -9,20 +9,20 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-// These private rows are counters, never editable settings. Saving the balance
-// form cannot overwrite concurrent debits. Raising the cap adds capacity.
+// These private rows are cumulative procurement-cost counters, never editable settings.
+// Saving unrelated balance settings cannot overwrite concurrent deductions.
 const manualSpentPrefix = "upstream-spent:"
 const microsPerCNY = 1_000_000
 
 var ErrUpstreamBudget = errors.New("upstream budget unavailable")
 
-// Only a routing hint. Each admitted attempt also checks the database under
-// lock, including pinned requests and requests on another instance.
+// Routing hint cache. Each admitted request also checks the database.
 var manualSpentCache sync.Map
 
 func (ch *Channel) UpstreamSiteKey() string {
@@ -38,45 +38,57 @@ func (ch *Channel) UpstreamSiteKey() string {
 type manualBudget struct {
 	key   string
 	limit int64
-	debit int64
 }
 
-func makeManualBudget(scope string, balance, debit *float64) manualBudget {
-	if debit == nil {
+func manualSpentKey(scope string) string {
+	return fmt.Sprintf("%s%x", manualSpentPrefix, sha256.Sum256([]byte(scope)))
+}
+
+func makeManualBudget(scope string, balance *float64) manualBudget {
+	if balance == nil || *balance < 0 || *balance > operation_setting.MaxUpstreamCNYThreshold || math.IsNaN(*balance) || math.IsInf(*balance, 0) {
 		return manualBudget{}
 	}
-	b := manualBudget{key: fmt.Sprintf("%s%x", manualSpentPrefix, sha256.Sum256([]byte(scope)))}
-	if balance != nil && *balance >= 0 && *balance <= operation_setting.MaxUpstreamCNYThreshold &&
-		*debit >= 0.000001 && *debit <= operation_setting.MaxUpstreamCNYThreshold {
-		b.limit = int64(math.Round(*balance * microsPerCNY))
-		b.debit = int64(math.Round(*debit * microsPerCNY))
+	return manualBudget{
+		key:   manualSpentKey(scope),
+		limit: int64(math.Round(*balance * microsPerCNY)),
 	}
-	return b
 }
 
 func manualBudgets(siteKey string, channelID int) [2]manualBudget {
-	site, siteDebit, channel, channelDebit := operation_setting.ManualBudgetRules(siteKey, channelID)
+	site, channel := operation_setting.ManualBalanceLimits(siteKey, channelID)
 	return [2]manualBudget{
-		makeManualBudget("site:"+siteKey, site, siteDebit),
-		makeManualBudget("channel:"+strconv.Itoa(channelID), channel, channelDebit),
+		makeManualBudget("site:"+siteKey, site),
+		makeManualBudget("channel:"+strconv.Itoa(channelID), channel),
 	}
 }
 
 func (b manualBudget) blocked(spent int64) bool {
-	return b.key != "" && (b.debit <= 0 || b.limit-spent < b.debit)
+	return b.key != "" && spent >= b.limit
 }
 
 func manualBudgetBlocked(ch *Channel) bool {
 	for _, b := range manualBudgets(ch.UpstreamSiteKey(), ch.Id) {
-		if b.key != "" {
-			value, _ := manualSpentCache.Load(b.key)
-			spent, _ := value.(int64)
-			if b.blocked(spent) {
-				return true
-			}
+		if b.key == "" {
+			continue
+		}
+		if b.limit <= 0 {
+			return true
+		}
+		value, _ := manualSpentCache.Load(b.key)
+		spent, _ := value.(int64)
+		if b.blocked(spent) {
+			return true
 		}
 	}
 	return false
+}
+
+// ClearManualSpentCache drops all cached spent hints after settings reload or recalibration.
+func ClearManualSpentCache() {
+	manualSpentCache.Range(func(key, _ any) bool {
+		manualSpentCache.Delete(key)
+		return true
+	})
 }
 
 func readManualSpent(row Option) (int64, error) {
@@ -87,22 +99,63 @@ func readManualSpent(row Option) (int64, error) {
 	return spent, nil
 }
 
-// Debit once per attempt, even if the provider later times out. The operator
-// specifies the maximum exposure per attempt independently of retail pricing.
-func DebitUpstreamAttempt(siteKey string, channelID int) error {
+// CheckUpstreamBudget checks whether the shared site or independent channel manual
+// balance still has remaining funds before dispatching an upstream attempt.
+func CheckUpstreamBudget(siteKey string, channelID int) error {
 	budgets := manualBudgets(siteKey, channelID)
 	if budgets[0].key == "" && budgets[1].key == "" {
 		return nil
 	}
+	for _, b := range budgets {
+		if b.key == "" {
+			continue
+		}
+		if b.limit <= 0 {
+			manualSpentCache.Store(b.key, int64(0))
+			return ErrUpstreamBudget
+		}
+		var row Option
+		err := DB.Where(&Option{Key: b.key}).Take(&row).Error
+		var spent int64
+		if err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		} else {
+			spent, err = readManualSpent(row)
+			if err != nil {
+				return err
+			}
+		}
+		manualSpentCache.Store(b.key, spent)
+		if b.blocked(spent) {
+			return ErrUpstreamBudget
+		}
+	}
+	return nil
+}
+
+// RecordUpstreamManualCost adds (or subtracts on refund) the actual procurement cost
+// in CNY against every active manual balance covering the channel.
+func RecordUpstreamManualCost(siteKey string, channelID int, deltaCNY float64) error {
+	if DB == nil || math.IsNaN(deltaCNY) || math.IsInf(deltaCNY, 0) {
+		return nil
+	}
+	budgets := manualBudgets(siteKey, channelID)
+	if budgets[0].key == "" && budgets[1].key == "" {
+		return nil
+	}
+	deltaMicros := int64(math.Round(deltaCNY * microsPerCNY))
+	if deltaMicros == 0 {
+		return nil
+	}
 	var after [2]int64
+	var updated [2]bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		// Always lock site before channel. A channel refusal rolls back both.
+		// Always lock site before channel for consistent lock ordering.
 		for i, b := range budgets {
 			if b.key == "" {
 				continue
-			}
-			if b.blocked(0) {
-				return ErrUpstreamBudget
 			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Option{Key: b.key, Value: "0"}).Error; err != nil {
 				return err
@@ -115,20 +168,18 @@ func DebitUpstreamAttempt(siteKey string, channelID int) error {
 			if err != nil {
 				return err
 			}
-			if b.blocked(spent) {
-				manualSpentCache.Store(b.key, spent)
-				return ErrUpstreamBudget
-			}
-			after[i] = spent + b.debit
-			if err := tx.Model(&row).Update("value", strconv.FormatInt(after[i], 10)).Error; err != nil {
+			next := max(int64(0), spent+deltaMicros)
+			if err := tx.Model(&row).Update("value", strconv.FormatInt(next, 10)).Error; err != nil {
 				return err
 			}
+			after[i] = next
+			updated[i] = true
 		}
 		return nil
 	})
 	if err == nil {
 		for i, b := range budgets {
-			if b.blocked(after[i]) {
+			if updated[i] {
 				manualSpentCache.Store(b.key, after[i])
 			}
 		}
@@ -136,58 +187,146 @@ func DebitUpstreamAttempt(siteKey string, channelID int) error {
 	return err
 }
 
-// Give the monitor a copy with remaining balances. Preserve configured caps
-// separately for editing and for later settings updates.
-func ApplyManualBudgetUsage(cfg *operation_setting.UpstreamBalanceSetting) error {
+// RecordUpstreamManualCostForEvent resolves the channel and procurement cost for a
+// settled consume/refund event and applies the delta to active manual balances.
+func RecordUpstreamManualCostForEvent(event UpstreamCostEvent) {
+	if DB == nil || event.ChannelID <= 0 {
+		return
+	}
+	var ch *Channel
+	var err error
+	if common.MemoryCacheEnabled {
+		ch, err = CacheGetChannel(event.ChannelID)
+	}
+	if ch == nil || err != nil {
+		ch, err = GetChannelById(event.ChannelID, false)
+	}
+	if err != nil || ch == nil {
+		return
+	}
+	siteKey := ch.UpstreamSiteKey()
+	if siteLimit, chLimit := operation_setting.ManualBalanceLimits(siteKey, ch.Id); siteLimit == nil && chLimit == nil {
+		return
+	}
+	costCNY, known := CalculateChannelUpstreamCostCNY(ch, event)
+	if !known || costCNY == 0 {
+		return
+	}
+	if err := RecordUpstreamManualCost(siteKey, ch.Id, costCNY); err != nil {
+		common.SysError(common.LogText("failed to record upstream manual cost: channel_id=%d, delta_cny=%.6f, error=%v", ch.Id, costCNY, err))
+	}
+}
+
+// ResetManualBudgetSpent clears persisted spent counters and cache hints for
+// recalibrated or deactivated manual balances.
+func ResetManualBudgetSpent(siteKeys []string, channelIDs []string) error {
+	keys := make([]string, 0, len(siteKeys)+len(channelIDs))
+	seen := make(map[string]struct{}, len(siteKeys)+len(channelIDs))
+	add := func(key string) {
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	for _, siteKey := range siteKeys {
+		normalized := operation_setting.NormalizeUpstreamSiteKey(siteKey)
+		if normalized != "" {
+			add(manualSpentKey("site:" + normalized))
+		}
+	}
+	for _, id := range channelIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			add(manualSpentKey("channel:" + trimmed))
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := DB.Where(clause.IN{Column: clause.Column{Name: "key"}, Values: toAnySlice(keys)}).Delete(&Option{}).Error; err != nil {
+		return err
+	}
+	for _, key := range keys {
+		manualSpentCache.Delete(key)
+	}
+	return nil
+}
+
+// ApplyManualBudgetUsage replaces manual balance caps on the given copy with live
+// remaining balances and returns accumulated spent amounts in CNY by site key and channel ID.
+func ApplyManualBudgetUsage(cfg *operation_setting.UpstreamBalanceSetting) (siteSpentCNY map[string]float64, channelSpentCNY map[string]float64, err error) {
+	siteSpentCNY = make(map[string]float64)
+	channelSpentCNY = make(map[string]float64)
 	budgets := make(map[string]manualBudget)
 	for key, site := range cfg.Sites {
-		if site.ManualDebitCNY != nil {
-			b := makeManualBudget("site:"+key, site.ManualBalanceCNY, site.ManualDebitCNY)
-			budgets[b.key] = b
+		if operation_setting.IsSiteManualBalanceActive(site) {
+			b := makeManualBudget("site:"+key, site.ManualBalanceCNY)
+			if b.key != "" {
+				budgets[b.key] = b
+			}
 		}
 	}
 	for id, ch := range cfg.Channels {
-		if ch.ManualDebitCNY != nil {
-			b := makeManualBudget("channel:"+id, ch.ManualBalanceCNY, ch.ManualDebitCNY)
-			budgets[b.key] = b
+		// Check whether this channel belongs to an ignored site before counting it.
+		if ch.ManualBalanceCNY != nil &&
+			ch.ProviderOverride != operation_setting.UpstreamBalanceProviderIgnore &&
+			ch.ProviderOverride != operation_setting.UpstreamBalanceProviderNewAPI &&
+			ch.ProviderOverride != operation_setting.UpstreamBalanceProviderSub2API {
+			b := makeManualBudget("channel:"+id, ch.ManualBalanceCNY)
+			if b.key != "" {
+				budgets[b.key] = b
+			}
 		}
 	}
 	if len(budgets) == 0 {
-		return nil
+		return siteSpentCNY, channelSpentCNY, nil
 	}
 	var rows []Option
 	if err := DB.Where(clause.Like{Column: clause.Column{Name: "key"}, Value: manualSpentPrefix + "%"}).Find(&rows).Error; err != nil {
-		return err
+		return nil, nil, err
 	}
 	spent := make(map[string]int64, len(rows))
 	for _, row := range rows {
 		if _, active := budgets[row.Key]; !active {
 			continue
 		}
-		value, err := readManualSpent(row)
-		if err != nil {
-			return err
+		value, parseErr := readManualSpent(row)
+		if parseErr != nil {
+			return nil, nil, parseErr
 		}
 		spent[row.Key] = value
 	}
-	remaining := func(b manualBudget) *float64 {
-		value := float64(max(0, b.limit-spent[b.key])) / microsPerCNY
-		if b.blocked(spent[b.key]) {
-			manualSpentCache.Store(b.key, spent[b.key])
-		}
-		return &value
+	remaining := func(b manualBudget) (*float64, float64) {
+		used := spent[b.key]
+		manualSpentCache.Store(b.key, used)
+		value := float64(max(int64(0), b.limit-used)) / microsPerCNY
+		return &value, float64(used) / microsPerCNY
 	}
 	for key, site := range cfg.Sites {
-		if site.ManualDebitCNY != nil {
-			site.ManualBalanceCNY = remaining(makeManualBudget("site:"+key, site.ManualBalanceCNY, site.ManualDebitCNY))
-			cfg.Sites[key] = site
+		if operation_setting.IsSiteManualBalanceActive(site) {
+			b := makeManualBudget("site:"+key, site.ManualBalanceCNY)
+			if b.key != "" {
+				rem, usedCNY := remaining(b)
+				site.ManualBalanceCNY = rem
+				siteSpentCNY[key] = usedCNY
+				cfg.Sites[key] = site
+			}
 		}
 	}
 	for id, ch := range cfg.Channels {
-		if ch.ManualDebitCNY != nil {
-			ch.ManualBalanceCNY = remaining(makeManualBudget("channel:"+id, ch.ManualBalanceCNY, ch.ManualDebitCNY))
-			cfg.Channels[id] = ch
+		if ch.ManualBalanceCNY != nil &&
+			ch.ProviderOverride != operation_setting.UpstreamBalanceProviderIgnore &&
+			ch.ProviderOverride != operation_setting.UpstreamBalanceProviderNewAPI &&
+			ch.ProviderOverride != operation_setting.UpstreamBalanceProviderSub2API {
+			b := makeManualBudget("channel:"+id, ch.ManualBalanceCNY)
+			if b.key != "" {
+				rem, usedCNY := remaining(b)
+				ch.ManualBalanceCNY = rem
+				channelSpentCNY[id] = usedCNY
+				cfg.Channels[id] = ch
+			}
 		}
 	}
-	return nil
+	return siteSpentCNY, channelSpentCNY, nil
 }

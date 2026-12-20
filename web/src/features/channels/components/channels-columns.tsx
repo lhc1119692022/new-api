@@ -95,7 +95,10 @@ import {
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
 import { formatChannelRatio } from '../lib/channel-ratio'
-import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
+import {
+  parseUpstreamRatioUpdateMeta,
+  parseUpstreamUpdateMeta,
+} from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
@@ -353,6 +356,21 @@ function ChannelRatioCell(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
+  const getRatioWarningText = (status: string) => {
+    switch (status) {
+      case 'unmatched':
+        return t(
+          'Could not match an upstream group automatically; fetch and select a group in channel settings'
+        )
+      case 'unreachable':
+        return t(
+          'Upstream ratio endpoint could not be reached during the last check'
+        )
+      default:
+        return t('Upstream does not expose public group ratios for auto-detection')
+    }
+  }
+
   if (isTagAggregateRow(props.channel)) {
     const ratios = props.channel.children
       .map((child) => parseChannelSettings(child.setting).upstream_group_ratio)
@@ -360,8 +378,45 @@ function ChannelRatioCell(props: {
         (value): value is number =>
           typeof value === 'number' && Number.isFinite(value) && value >= 0
       )
+    const warningCount = props.channel.children.filter(
+      (child) => parseUpstreamRatioUpdateMeta(child.settings).isWarning
+    ).length
+    const warningIcon =
+      warningCount > 0 ? (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  role='img'
+                  tabIndex={0}
+                  aria-label={t(
+                    '{{count}} channel(s) cannot auto-detect upstream ratio',
+                    { count: warningCount }
+                  )}
+                  className='inline-flex shrink-0 items-center text-amber-500'
+                />
+              }
+            >
+              <AlertTriangle className='size-3.5' aria-hidden='true' />
+            </TooltipTrigger>
+            <TooltipContent side='top'>
+              <span>
+                {t('{{count}} channel(s) cannot auto-detect upstream ratio', {
+                  count: warningCount,
+                })}
+              </span>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : null
     if (ratios.length === 0) {
-      return <span className='text-muted-foreground text-xs'>—</span>
+      return (
+        <div className='inline-flex items-center gap-1'>
+          <span className='text-muted-foreground text-xs'>—</span>
+          {warningIcon}
+        </div>
+      )
     }
     const minRatio = Math.min(...ratios)
     const maxRatio = Math.max(...ratios)
@@ -371,59 +426,110 @@ function ChannelRatioCell(props: {
         ? minimum
         : `${minimum} ~ ${formatChannelRatio(maxRatio, locale)}`
     return (
-      <StatusBadge
-        label={label}
-        variant='neutral'
-        size='sm'
-        copyable={false}
-        className='-ml-1.5 font-mono tabular-nums'
-      />
+      <div className='inline-flex items-center gap-1'>
+        <StatusBadge
+          label={label}
+          variant='neutral'
+          size='sm'
+          copyable={false}
+          className='-ml-1.5 font-mono tabular-nums'
+        />
+        {warningIcon}
+      </div>
     )
   }
 
   const settings = parseChannelSettings(props.channel.setting)
-  const label = formatChannelRatio(settings.upstream_group_ratio, locale)
-  if (!label) {
-    return <span className='text-muted-foreground text-xs'>—</span>
-  }
-
-  const groupName = settings.upstream_group_name?.trim()
-
-  if (!groupName) {
-    return (
-      <StatusBadge
-        label={label}
-        variant='neutral'
-        size='sm'
-        copyable={false}
-        className='-ml-1.5 font-mono tabular-nums'
-      />
-    )
-  }
-
-  return (
+  const ratioMeta = parseUpstreamRatioUpdateMeta(props.channel.settings)
+  const warningText = ratioMeta.isWarning
+    ? getRatioWarningText(ratioMeta.lastStatus)
+    : ''
+  const warningIcon = ratioMeta.isWarning ? (
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger
           render={
-            <StatusBadge
-              label={label}
-              variant='neutral'
-              size='sm'
-              copyable={false}
-              className='-ml-1.5 cursor-pointer font-mono tabular-nums'
+            <span
+              role='img'
+              tabIndex={0}
+              aria-label={warningText}
+              className='inline-flex shrink-0 items-center text-amber-500'
             />
           }
-        />
-        <TooltipContent side='top'>
-          <span>
-            {t('Upstream group: {{group}}', {
-              group: props.sensitiveVisible ? groupName : SENSITIVE_MASK,
-            })}
-          </span>
+        >
+          <AlertTriangle className='size-3.5' aria-hidden='true' />
+        </TooltipTrigger>
+        <TooltipContent side='top' className='max-w-xs'>
+          <span>{warningText}</span>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  ) : null
+
+  const label = formatChannelRatio(settings.upstream_group_ratio, locale)
+  if (!label) {
+    return (
+      <div className='inline-flex items-center gap-1'>
+        <span className='text-muted-foreground text-xs'>—</span>
+        {warningIcon}
+      </div>
+    )
+  }
+
+  const groupName = settings.upstream_group_name?.trim()
+  const updatedText =
+    ratioMeta.lastStatus === 'updated' && ratioMeta.previousRatio != null
+      ? t('Auto-updated from {{prev}}', {
+          prev: formatChannelRatio(ratioMeta.previousRatio, locale),
+        })
+      : ''
+
+  if (!groupName && !updatedText) {
+    return (
+      <div className='inline-flex items-center gap-1'>
+        <StatusBadge
+          label={label}
+          variant='neutral'
+          size='sm'
+          copyable={false}
+          className='-ml-1.5 font-mono tabular-nums'
+        />
+        {warningIcon}
+      </div>
+    )
+  }
+
+  return (
+    <div className='inline-flex items-center gap-1'>
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <StatusBadge
+                label={label}
+                variant='neutral'
+                size='sm'
+                copyable={false}
+                className='-ml-1.5 cursor-pointer font-mono tabular-nums'
+              />
+            }
+          />
+          <TooltipContent side='top'>
+            <div className='space-y-0.5'>
+              {groupName ? (
+                <div>
+                  {t('Upstream group: {{group}}', {
+                    group: props.sensitiveVisible ? groupName : SENSITIVE_MASK,
+                  })}
+                </div>
+              ) : null}
+              {updatedText ? <div>{updatedText}</div> : null}
+            </div>
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+      {warningIcon}
+    </div>
   )
 }
 

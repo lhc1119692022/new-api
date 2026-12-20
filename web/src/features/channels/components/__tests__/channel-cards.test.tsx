@@ -47,6 +47,8 @@ beforeEach(() => {
     group: 'primary,backup',
     models: 'gpt-4o',
     setting: '{"upstream_group_ratio":0.0000125}',
+    settings:
+      '{"upstream_ratio_update_check_enabled":true,"upstream_ratio_update_last_status":"unsupported"}',
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/channel') {
@@ -129,9 +131,19 @@ test('a small upstream multiplier keeps its precision in both views', async () =
   const user = userEvent.setup()
   const card = await renderCards()
   expect(within(card).getByText('0.0000125x')).toBeVisible()
+  expect(
+    within(card).getByRole('img', {
+      name: 'Upstream does not expose public group ratios for auto-detection',
+    })
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Table view' }))
   const table = await screen.findByRole('table')
   expect(within(table).getAllByText('0.0000125x')).toHaveLength(2)
+  expect(
+    within(table).getAllByRole('img', {
+      name: 'Upstream does not expose public group ratios for auto-detection',
+    })
+  ).toHaveLength(2)
 })
 
 test('card controls remain editable and selection carries through view switches', async () => {

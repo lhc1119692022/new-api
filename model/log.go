@@ -374,6 +374,15 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// Request plugin report hooks read what the request settled, whether or
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
+	rawOtherStr := params.Other.JSONString()
+	RecordUpstreamManualCostForEvent(UpstreamCostEvent{
+		ChannelID: params.ChannelId,
+		ModelName: params.ModelName,
+		UseGroup:  params.Group,
+		Quota:     params.Quota,
+		OtherJSON: rawOtherStr,
+		IsRefund:  false,
+	})
 	if !common.LogConsumeEnabled {
 		return
 	}
@@ -462,6 +471,16 @@ type RecordTaskBillingLogParams struct {
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
+	if params.LogType == LogTypeConsume || params.LogType == LogTypeRefund {
+		RecordUpstreamManualCostForEvent(UpstreamCostEvent{
+			ChannelID: params.ChannelId,
+			ModelName: params.ModelName,
+			UseGroup:  params.Group,
+			Quota:     params.Quota,
+			OtherJSON: params.Other.JSONString(),
+			IsRefund:  params.LogType == LogTypeRefund,
+		})
+	}
 	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled {
 		return
 	}

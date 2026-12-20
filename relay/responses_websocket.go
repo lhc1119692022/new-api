@@ -324,7 +324,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			recordResponsesWSPluginError(c, info, apiErr)
 			return apiErr
 		}
-		if err := appmodel.DebitUpstreamAttempt(common.GetContextKeyString(c, appconstant.ContextKeyUpstreamSiteKey), s.lockedChannelID); err != nil {
+		if err := appmodel.CheckUpstreamBudget(common.GetContextKeyString(c, appconstant.ContextKeyUpstreamSiteKey), s.lockedChannelID); err != nil {
 			return types.NewErrorWithStatusCode(appmodel.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
@@ -396,7 +396,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			adaptor := GetAdaptor(info.ApiType)
 			adaptor.Init(info)
-			if err := appmodel.DebitUpstreamAttempt(channel.UpstreamSiteKey(), channel.Id); err != nil {
+			if err := appmodel.CheckUpstreamBudget(channel.UpstreamSiteKey(), channel.Id); err != nil {
 				return types.NewErrorWithStatusCode(appmodel.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			}
 			dialStart := time.Now()
