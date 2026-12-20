@@ -31,8 +31,8 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 		specialGroups.AddAll(originalSpecial)
 	})
 	specialGroups.Clear()
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","aliases":"Aliases","stale":"Stale","auto":"Automatic"}`))
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"aliases":1}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","aliases":"Aliases","stale":"Stale","empty":"Empty","auto":"Automatic"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2,"aliases":1,"hidden":1,"empty":1}`))
 	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["default","vip"]`))
 
 	for _, dialect := range []struct{ name, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
@@ -47,13 +47,14 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 			require.NoError(t, db.Create(&owner).Error)
 			require.NoError(t, db.Create(&other).Error)
 			route := model.Channel{Name: "fixture", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
-				Group:        "default,aliases,vip",
+				Group:        "default,aliases,vip,hidden",
 				ModelMapping: common.GetPointer(`{"scope-chat":"gpt-4.1","scope-other-chat":"hidden-mapping-target"}`)}
 			require.NoError(t, db.Create(&route).Error)
 			require.NoError(t, db.Create(&[]model.Ability{
 				{Group: "default", Model: "scope-chat", ChannelId: route.Id, Enabled: true},
 				{Group: "default", Model: "scope-other-chat", ChannelId: route.Id, Enabled: true},
 				{Group: "vip", Model: "scope-vip", ChannelId: route.Id, Enabled: true},
+				{Group: "hidden", Model: "scope-hidden", ChannelId: route.Id, Enabled: true},
 				{Group: "default", Model: "scope-disabled", ChannelId: route.Id, Enabled: false},
 				{Group: "aliases", Model: "gpt-4-gizmo-demo", ChannelId: route.Id, Enabled: true},
 				{Group: "aliases", Model: "qwen3-max@thinking:on", ChannelId: route.Id, Enabled: true},
@@ -78,6 +79,8 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 			emptyLimit := newKey("empty-limit", model.Token{ModelLimitsEnabled: true, UnlimitedQuota: true})
 			badAuto := newKey("bad-auto", model.Token{Group: "auto", AutoGroups: "[invalid", UnlimitedQuota: true})
 			staleGroup := newKey("stale-group", model.Token{Group: "stale", UnlimitedQuota: true})
+			hiddenGroup := newKey("hidden-group", model.Token{Group: "hidden", UnlimitedQuota: true})
+			emptyGroup := newKey("empty-group", model.Token{Group: "empty", UnlimitedQuota: true})
 			expired := newKey("expired", model.Token{ExpiredTime: common.GetTimestamp() - 1, UnlimitedQuota: true})
 			disabled := newKey("disabled", model.Token{Status: common.TokenStatusDisabled, UnlimitedQuota: true})
 			exhausted := newKey("exhausted", model.Token{})
@@ -92,12 +95,15 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 			require.Empty(t, projection.Name)
 
 			type result struct {
-				Success  bool                                    `json:"success"`
-				Group    string                                  `json:"group"`
-				KeyID    *int                                    `json:"billing_key_id"`
-				Data     []string                                `json:"data"`
-				Aliases  map[string][]string                     `json:"model_limit_names"`
-				Controls map[string]model.PlaygroundChatControls `json:"chat_controls"`
+				Success       bool                                    `json:"success"`
+				Message       string                                  `json:"message"`
+				MessageKey    string                                  `json:"message_key"`
+				MessageParams map[string]any                          `json:"message_params"`
+				Group         string                                  `json:"group"`
+				KeyID         *int                                    `json:"billing_key_id"`
+				Data          []string                                `json:"data"`
+				Aliases       map[string][]string                     `json:"model_limit_names"`
+				Controls      map[string]model.PlaygroundChatControls `json:"chat_controls"`
 			}
 			read := func(query, target string) result {
 				t.Helper()
@@ -160,7 +166,7 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 				{"billing_key_id=", ""}, {"billing_key_id=0", ""}, {"billing_key_id=-2", ""}, {"billing_key_id=x", ""}, {"billing_key_id=%zz", ""},
 				{keyQuery(limited) + "&" + keyQuery(foreign), ""}, {keyQuery(limited) + "&group=default&group=vip", ""},
 			}
-			for _, id := range []int{foreign, badAuto, staleGroup, expired, disabled, exhausted, ipRestricted, deleted, deleted + 100000} {
+			for _, id := range []int{foreign, badAuto, staleGroup, hiddenGroup, emptyGroup, expired, disabled, exhausted, ipRestricted, deleted, deleted + 100000} {
 				denied = append(denied, struct{ query, target string }{keyQuery(id), ""})
 			}
 			for _, request := range denied {
@@ -172,6 +178,27 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 				require.Nil(t, response.Aliases)
 				require.Nil(t, response.Controls)
 			}
+			hiddenDenied := read(keyQuery(hiddenGroup), "")
+			require.Equal(t, "Group {{group}} is unavailable or unauthorized", hiddenDenied.MessageKey)
+			require.Equal(t, "hidden", hiddenDenied.MessageParams["group"])
+			emptyDenied := read(keyQuery(emptyGroup), "")
+			require.Equal(t, `Group "{{group}}" has no channels assigned. Edit this key to switch groups or wait for channels to be configured.`, emptyDenied.MessageKey)
+			require.Equal(t, "empty", emptyDenied.MessageParams["group"])
+			staleDenied := read(keyQuery(staleGroup), "")
+			require.Equal(t, `Group "{{group}}" has been deleted. Edit this key to select another group before enabling.`, staleDenied.MessageKey)
+			require.Equal(t, "stale", staleDenied.MessageParams["group"])
+			foreignDenied := read(keyQuery(foreign), "")
+			require.Equal(t, "Invalid parameters", foreignDenied.MessageKey)
+			beforeSpecial := specialGroups.ReadAll()
+			t.Cleanup(func() {
+				specialGroups.Clear()
+				specialGroups.AddAll(beforeSpecial)
+			})
+			specialGroups.Set("default", map[string]string{"+:hidden": "Hidden"})
+			hiddenAllowed := read(keyQuery(hiddenGroup), "")
+			require.True(t, hiddenAllowed.Success)
+			require.Equal(t, "hidden", hiddenAllowed.Group)
+			require.ElementsMatch(t, []string{"scope-hidden"}, hiddenAllowed.Data)
 		})
 	}
 }

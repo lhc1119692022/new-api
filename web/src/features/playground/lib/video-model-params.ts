@@ -4799,7 +4799,9 @@ export function validateVideoParams(input: {
     if (!hasFirstFrame) {
       return {
         valid: false,
-        reason: '首尾帧模式请先添加首帧图片链接。',
+        reason: profile.modes.includes('t2v')
+          ? '首尾帧模式请先添加首帧图片链接，或切换为「文生视频」模式直接生成。'
+          : '首尾帧模式请先添加首帧图片链接。',
       }
     }
   }
@@ -4828,7 +4830,9 @@ export function validateVideoParams(input: {
   if (params.videoTask === 'ref2v' && activeMedia.length === 0) {
     return {
       valid: false,
-      reason: '参考生成模式请至少添加 1 个参考素材。',
+      reason: profile.modes.includes('t2v')
+        ? '参考生成模式请至少添加 1 个参考素材，或切换为「文生视频」模式直接生成。'
+        : '参考生成模式请至少添加 1 个参考素材。',
     }
   }
 

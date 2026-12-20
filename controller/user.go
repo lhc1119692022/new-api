@@ -656,44 +656,54 @@ func generateDefaultSidebarConfig(userRole int) string {
 	return string(configBytes)
 }
 
-func playgroundBillingKeyGroups(token *model.Token, userGroup, requestedGroup string) (string, []string, bool) {
+func playgroundBillingKeyGroups(token *model.Token, userGroup, requestedGroup string) (string, []string, *common.Message) {
 	group := token.Group
 	routePolicy := token.GetRoutePolicy()
 	if group == "" {
 		group = userGroup
-	} else if group == "auto" && routePolicy != "" {
-		if !setting.GetSmartRoutingConfig().Enabled {
-			return "", nil, false
+		if ratio_setting.IsUserManagementGroup(group) {
+			return "", nil, common.NewMessage("Your account group is for user management only. Please select a billing group for this API key.")
 		}
-	} else if !service.GroupInUserUsableGroups(userGroup, group) || (group != "auto" && !ratio_setting.ContainsGroupRatio(group)) {
-		return "", nil, false
-	}
-	if ratio_setting.IsUserManagementGroup(group) {
-		return "", nil, false
+	} else {
+		if ratio_setting.IsUserManagementGroup(group) {
+			return "", nil, common.NewMessage("Group {{group}} is for user management only and cannot be used as a billing group", map[string]any{"group": group})
+		}
+		if group == "auto" && routePolicy != "" {
+			if !setting.GetSmartRoutingConfig().Enabled {
+				return "", nil, common.NewMessage("Smart routing is currently disabled")
+			}
+		} else {
+			if group != "auto" && !ratio_setting.ContainsGroupRatio(group) {
+				return "", nil, common.NewMessage(`Group "{{group}}" has been deleted. Edit this key to select another group before enabling.`, map[string]any{"group": group})
+			}
+			if !service.GroupInUserUsableGroups(userGroup, group) {
+				return "", nil, common.NewMessage("Group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
+			}
+		}
 	}
 	if group == "" || (requestedGroup != "" && requestedGroup != group) {
-		return "", nil, false
+		return "", nil, common.NewMessage("Invalid parameters")
 	}
 	if group != "auto" {
 		if token.Group != "" {
 			usedByChannel, hasChannelTable, err := model.HasChannelUsingGroup(group)
 			if err == nil && hasChannelTable && !usedByChannel {
-				return "", nil, false
+				return "", nil, common.NewMessage(`Group "{{group}}" has no channels assigned. Edit this key to switch groups or wait for channels to be configured.`, map[string]any{"group": group})
 			}
 		}
-		return group, []string{group}, true
+		return group, []string{group}, nil
 	}
 	if routePolicy != "" {
-		return group, service.GetSmartRoutingEligibleGroups(userGroup), true
+		return group, service.GetSmartRoutingEligibleGroups(userGroup), nil
 	}
 	groups, err := token.GetAutoGroups()
 	if err != nil {
-		return "", nil, false
+		return "", nil, common.NewMessage("Invalid parameters")
 	}
 	if len(groups) > 0 {
-		return group, service.FilterUserTokenAutoGroups(userGroup, groups), true
+		return group, service.FilterUserTokenAutoGroups(userGroup, groups), nil
 	}
-	return group, service.GetUserAutoGroup(userGroup), true
+	return group, service.GetUserAutoGroup(userGroup), nil
 }
 
 func GetUserModels(c *gin.Context) {
@@ -745,10 +755,14 @@ func GetUserModels(c *gin.Context) {
 	group := query.Get("group")
 	var groupsToQuery []string
 	if token != nil {
-		var allowed bool
-		group, groupsToQuery, allowed = playgroundBillingKeyGroups(token, user.Group, group)
-		if user.Status != common.UserStatusEnabled || !allowed {
+		if user.Status != common.UserStatusEnabled {
 			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		var denyMsg *common.Message
+		group, groupsToQuery, denyMsg = playgroundBillingKeyGroups(token, user.Group, group)
+		if denyMsg != nil {
+			common.ApiError(c, denyMsg)
 			return
 		}
 	} else {

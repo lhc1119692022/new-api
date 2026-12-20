@@ -43,6 +43,10 @@ import {
   getModelCategories,
 } from '@/lib/model-task-capabilities'
 import { ROLE } from '@/lib/roles'
+import {
+  getServerErrorMessage,
+  translateServerText,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PlaygroundChat } from './components/chat/playground-chat'
@@ -630,12 +634,24 @@ export function Playground(props: {
       )
     }
     if (modelsError) {
+      const rawModelsError = getServerErrorMessage(modelsError, '').trim()
+      const translatedModelsError = rawModelsError
+        ? translateServerText(t, rawModelsError)
+        : ''
+      const modelsErrorDetail =
+        translatedModelsError &&
+        translatedModelsError !== t('Failed to load models')
+          ? translatedModelsError
+          : ''
       return (
         <div className={compactClass} role='status'>
           <span className='pg-chat-gate-icon' aria-hidden='true'>
             <KeyRound size={18} />
           </span>
           <p className='pg-chat-gate-text'>{t('Failed to load models')}</p>
+          {modelsErrorDetail && (
+            <p className='pg-chat-gate-subtext'>{modelsErrorDetail}</p>
+          )}
           <div className='pg-chat-gate-actions'>
             <button
               type='button'

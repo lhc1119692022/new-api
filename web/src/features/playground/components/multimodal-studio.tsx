@@ -1403,14 +1403,7 @@ function MediaSession(
     setJsonDraft('')
   }
 
-  const presetRequiresReference =
-    mode === 'image' &&
-    props.inputView === 'form' &&
-    imagePreset?.imageTask === 'edit' &&
-    references.length === 0
-  const effectiveImageTask: 'generate' | 'edit' = presetRequiresReference
-    ? 'edit'
-    : effectiveImageRoute.task
+  const effectiveImageTask: 'generate' | 'edit' = effectiveImageRoute.task
 
   const layerNeedsSingleReference =
     mode === 'image' &&
@@ -1447,7 +1440,6 @@ function MediaSession(
     videoValidation.reason !== '请输入视频提示词。'
   )
   const insufficientReferences =
-    presetRequiresReference ||
     layerNeedsSingleReference ||
     geminiUpscaleNeedsReference ||
     videoParamBlocked
@@ -1526,9 +1518,7 @@ function MediaSession(
   if (jsonInvalid) {
     blockingReason = t(parsedJson.errorKey)
   } else if (!supportedSceneModel) {
-    if (props.preset) {
-      blockingReason = t('This model is not available for this preset.')
-    } else if (mode === 'image' || mode === 'video') {
+    if (mode === 'image' || mode === 'video') {
       blockingReason = t('This model does not have {{endpoint}} configured.', {
         endpoint: endpointPath,
       })
@@ -1545,10 +1535,6 @@ function MediaSession(
     )
   } else if (videoParamBlocked && videoValidation?.reason) {
     blockingReason = videoValidation.reason
-  } else if (insufficientReferences) {
-    blockingReason = t('Add reference materials first ({{count}} required).', {
-      count: 1,
-    })
   } else if (customPixelValidation && !customPixelValidation.valid) {
     if (customPixelValidation.reason === 'format') {
       blockingReason = t(

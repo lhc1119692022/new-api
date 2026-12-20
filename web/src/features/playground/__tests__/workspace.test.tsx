@@ -708,7 +708,8 @@ it('opening a scene prefills an editable prompt without revealing a key or start
   expect(await screen.findByRole('button', { name: '2 image(s)' })).toHaveClass(
     'is-active'
   )
-  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  expect(screen.queryByText(/Add reference materials first/)).toBeNull()
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
   expect(reveal).not.toHaveBeenCalled()
   expect(gateway).not.toHaveBeenCalled()
 })
@@ -2172,5 +2173,99 @@ it('offers inline key creation inside the media status notice when the selected 
   )
   expect(
     await screen.findByRole('dialog', { name: 'Create API Key' })
+  ).toBeVisible()
+})
+
+it('routes an imageTask edit preset to generations without references and to edits once a reference is added', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'preset-live-key' } },
+  })
+  const gateway = vi.fn().mockImplementation(async () =>
+    new Response(
+      JSON.stringify({
+        data: [{ url: 'https://cdn.example.test/out.png' }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  )
+  vi.stubGlobal('fetch', gateway)
+  await renderPlayground('catalog-image', {
+    id: 'tool-image-edit',
+    title: 'Image edit',
+    model: 'catalog-image',
+    mode: 'image',
+    prompt: 'Studio backdrop prompt',
+    parameters: { imageTask: 'edit', quality: 'high', imageCount: 1 },
+  })
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'API Key' })).toHaveTextContent(
+      'Alternative key'
+    )
+  )
+  const generateBtn = screen.getByRole('button', { name: /^Generate/ })
+  expect(screen.queryByText(/Add reference materials first/)).toBeNull()
+  expect(generateBtn).toBeEnabled()
+  await user.click(generateBtn)
+  await waitFor(() => expect(gateway).toHaveBeenCalledTimes(1))
+  expect(gateway.mock.calls[0]?.[0]).toBe('/v1/images/generations')
+
+  await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+  await user.type(
+    screen.getByPlaceholderText('Paste image URL and press Enter'),
+    'https://cdn.example.test/ref.png{Enter}'
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+  )
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await waitFor(() => expect(gateway).toHaveBeenCalledTimes(2))
+  expect(gateway.mock.calls[1]?.[0]).toBe('/v1/images/edits')
+})
+
+it('allows switching a video i2v preset to text-to-video to generate without a first frame', async () => {
+  const user = userEvent.setup()
+  await renderPlayground('site-video', {
+    id: 'tool-video-i2v',
+    title: 'First frame video',
+    model: 'site-video',
+    mode: 'video',
+    prompt: 'Gentle camera glide through pines',
+    parameters: { videoTask: 'i2v', resolution: '1080p', duration: 5 },
+  })
+  expect(
+    await screen.findByText('首尾帧模式请先添加首帧图片链接，或切换为「文生视频」模式直接生成。')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: '文生视频' }))
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+})
+
+it('shows the server group denial reason alongside retry when Playground fails to load models for a billing key', async () => {
+  await renderPlayground('catalog-image', undefined, ['catalog-image'])
+  const baseGet = vi.mocked(api.get).getMockImplementation()
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (
+      url === '/api/user/models' &&
+      (options?.params as Record<string, unknown> | undefined)?.billing_key_id !=
+        null
+    ) {
+      return {
+        data: {
+          success: false,
+          message_key: 'Group {{group}} is unavailable or unauthorized',
+          message_params: { group: '测试' },
+          message: 'Group 测试 is unavailable or unauthorized',
+        },
+      }
+    }
+    return baseGet ? baseGet(url, options) : { data: { success: true } }
+  })
+  await chooseWorkspaceOption(userEvent.setup(), 'API Key', 'Test key')
+  expect(
+    await screen.findByRole('button', { name: /Failed to load models/ })
+  ).toBeVisible()
+  expect(
+    await screen.findByText('Group 测试 is unavailable or unauthorized')
   ).toBeVisible()
 })

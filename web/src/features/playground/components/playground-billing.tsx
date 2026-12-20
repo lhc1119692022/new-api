@@ -14,6 +14,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import type { PricingModel } from '@/features/pricing/types'
+import {
+  getServerErrorMessage,
+  translateServerText,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -89,6 +93,16 @@ export function PlaygroundBilling(props: {
   const keyPlaceholder = missing
     ? t('Selected key is unavailable')
     : t('Select an API key')
+  const rawModelsError = props.modelsError
+    ? getServerErrorMessage(props.modelsError, '').trim()
+    : ''
+  const translatedModelsError = rawModelsError
+    ? translateServerText(t, rawModelsError)
+    : ''
+  const modelsErrorDetail =
+    translatedModelsError && translatedModelsError !== t('Failed to load models')
+      ? translatedModelsError
+      : ''
 
   const handleCreateKey = () => {
     props.onKeyPickerOpenChange?.(false)
@@ -291,14 +305,21 @@ export function PlaygroundBilling(props: {
         </Button>
       )}
       {!!props.modelsError && (
-        <Button
-          type='button'
-          variant='ghost'
-          size='xs'
-          onClick={props.retryModels}
-        >
-          {t('Failed to load models')} · {t('Retry')}
-        </Button>
+        <>
+          <Button
+            type='button'
+            variant='ghost'
+            size='xs'
+            onClick={props.retryModels}
+          >
+            {t('Failed to load models')} · {t('Retry')}
+          </Button>
+          {modelsErrorDetail && (
+            <p role='status' className='pg-billing-status'>
+              {modelsErrorDetail}
+            </p>
+          )}
+        </>
       )}
       {missing && (
         <p role='status' className='pg-billing-status'>

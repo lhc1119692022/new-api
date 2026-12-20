@@ -288,10 +288,11 @@ func TestAddAndUpdateTokenEnforceExplicitBillingGroup(t *testing.T) {
 	assert.False(t, uResp.Success)
 
 	// Playground billing key scope rejects legacy empty-group token under user-management-only account group.
-	_, _, allowedLegacy := playgroundBillingKeyGroups(&model.Token{Group: ""}, "default", "")
-	assert.False(t, allowedLegacy)
-	group, groups, allowedBilling := playgroundBillingKeyGroups(&model.Token{Group: "standard"}, "default", "")
-	assert.True(t, allowedBilling)
+	_, _, legacyDeny := playgroundBillingKeyGroups(&model.Token{Group: ""}, "default", "")
+	require.NotNil(t, legacyDeny)
+	assert.Equal(t, "Your account group is for user management only. Please select a billing group for this API key.", legacyDeny.Key)
+	group, groups, billingDeny := playgroundBillingKeyGroups(&model.Token{Group: "standard"}, "default", "")
+	assert.Nil(t, billingDeny)
 	assert.Equal(t, "standard", group)
 	assert.Equal(t, []string{"standard"}, groups)
 }

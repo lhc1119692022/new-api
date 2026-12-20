@@ -169,14 +169,15 @@ func TestTokenAddUpdateAndListModelsWithSmartRoutePolicy(t *testing.T) {
 	assert.NotContains(t, ids, "gpt-image-1")
 
 	// Playground billing-key model scoping resolves smart-policy eligible groups and rejects when disabled.
-	pgGroup, pgGroups, pgAllowed := playgroundBillingKeyGroups(&created, "default", "")
-	assert.True(t, pgAllowed)
+	pgGroup, pgGroups, pgDeny := playgroundBillingKeyGroups(&created, "default", "")
+	assert.Nil(t, pgDeny)
 	assert.Equal(t, "auto", pgGroup)
 	assert.ElementsMatch(t, []string{"standard", "fast"}, pgGroups)
 
 	require.NoError(t, setting.UpdateSmartRoutingConfigByJSONString(`{"enabled":false,"short_window_hours":1,"long_window_hours":24}`))
-	_, _, pgAllowedDisabled := playgroundBillingKeyGroups(&created, "default", "")
-	assert.False(t, pgAllowedDisabled)
+	_, _, pgDenyDisabled := playgroundBillingKeyGroups(&created, "default", "")
+	require.NotNil(t, pgDenyDisabled)
+	assert.Equal(t, "Smart routing is currently disabled", pgDenyDisabled.Key)
 	require.NoError(t, setting.UpdateSmartRoutingConfigByJSONString(`{"enabled":true,"short_window_hours":1,"long_window_hours":24}`))
 
 	// PreviewSmartRouting returns ranked candidates for both policies.
