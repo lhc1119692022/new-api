@@ -16,6 +16,26 @@ import (
 	"golang.org/x/image/webp"
 )
 
+// ValidImageBase64 verifies the transport encoding without allocating a second
+// copy of a potentially large output. Accept the same padded, unpadded and
+// data-URI forms as asynchronous image storage.
+func ValidImageBase64(encoded string) bool {
+	encoded = strings.TrimSpace(encoded)
+	if strings.HasPrefix(encoded, "data:") {
+		var ok bool
+		_, encoded, ok = strings.Cut(encoded, ",")
+		if !ok {
+			return false
+		}
+	}
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if size, err := encoding.ValidateString(encoded); err == nil && size > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // return image.Config, format, clean base64 string, error
 func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
 	// 去除base64数据的URL前缀（如果有）

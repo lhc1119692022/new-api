@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -423,7 +424,7 @@ func profitLogSeconds(other string) (float64, bool) {
 
 // Tiered quotes require the actual usage vector. Do not treat a missing
 // reference fact as zero or charge a second time for a settlement log.
-func videoPurchaseCost(rates operation_setting.VideoRates, mode, other string) (float64, bool) {
+func videoPurchaseCost(rates operation_setting.VideoRates, mode, modelName, other string) (cost, seconds float64, known bool) {
 	var detail struct {
 		Failed bool `json:"task_failed"`
 		Actual *int `json:"actual_quota"`
@@ -436,15 +437,43 @@ func videoPurchaseCost(rates operation_setting.VideoRates, mode, other string) (
 			Calls      float64  `json:"calls"`
 			Input      *float64 `json:"input_video_seconds"`
 			Extra      *float64 `json:"extra_reference_images"`
+			UploadGB   *float64 `json:"upload_gb"`
 		} `json:"usage_facts"`
 	}
 	if common.UnmarshalJsonStr(other, &detail) != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	if detail.Failed || detail.Actual != nil && detail.Pre != nil {
-		return 0, true
+		return 0, 0, true
 	}
 	facts := detail.Facts
+	if rate, input := rates["input"]; input {
+		// These quantities were measured at submission. An older log with
+		// no transfer measurement is unpriced, never a zero-byte upload.
+		if rate.UploadGB == nil || facts.UploadGB == nil || *facts.UploadGB <= 0 || *facts.UploadGB > pluginkit.MaxUsageCount || facts.Seconds <= 0 || facts.Seconds > billingexpr.MaxVideoSeconds {
+			return 0, 0, false
+		}
+		seconds = facts.Seconds
+		switch strings.TrimPrefix(modelName, "kivo-") {
+		case "video-extend":
+			if facts.Input == nil || *facts.Input <= 0 || *facts.Input > 60 || seconds < 4 || seconds > 30 || math.Trunc(seconds) != seconds {
+				return 0, 0, false
+			}
+			seconds += *facts.Input
+		case "video-upscale":
+			seconds = max(5, seconds)
+		case "video-edit":
+			if seconds > 60 {
+				return 0, 0, false
+			}
+		case "erase-subtitles":
+			seconds = math.Ceil(seconds)
+		default:
+			return 0, 0, false
+		}
+		transfer := *facts.UploadGB * *rate.UploadGB
+		return seconds*rate.Price + transfer, seconds, true
+	}
 	key := strings.ToLower(facts.Resolution)
 	if _, byDuration := rates["short"]; byDuration {
 		key = facts.Duration
@@ -453,10 +482,10 @@ func videoPurchaseCost(rates operation_setting.VideoRates, mode, other string) (
 	}
 	rate, found := rates[key]
 	if !found {
-		return 0, false
+		return 0, 0, false
 	}
 	if rate.ReferencePending && facts.Reference != "none" {
-		return 0, false
+		return 0, 0, false
 	}
 	unit := rate.Price
 	if rate.WithReference != nil {
@@ -465,33 +494,43 @@ func videoPurchaseCost(rates operation_setting.VideoRates, mode, other string) (
 			unit = *rate.WithReference
 		case "none":
 		default:
-			return 0, false
+			return 0, 0, false
 		}
 	}
 	quantity := facts.Seconds
 	if mode == operation_setting.ProfitPricingModeRequest {
 		if facts.Calls != 1 {
-			return 0, false
+			return 0, 0, false
 		}
 		quantity = 1
 	}
 	if quantity <= 0 || quantity > billingexpr.MaxVideoSeconds {
-		return 0, false
+		return 0, 0, false
 	}
-	cost := quantity * unit
+	cost = quantity * unit
 	if rate.InputSecond != nil {
-		if facts.Input == nil || *facts.Input < 0 || *facts.Input > billingexpr.MaxVideoSeconds {
-			return 0, false
+		// Older Seedance logs only recorded whether there was a reference.
+		// Only an explicit absence proves zero billable input seconds.
+		switch {
+		case facts.Reference == "none":
+			if facts.Input != nil && *facts.Input != 0 {
+				return 0, 0, false
+			}
+		case facts.Input == nil || *facts.Input < 0 || *facts.Input > billingexpr.MaxVideoSeconds:
+			return 0, 0, false
+		case facts.Reference == "video" && *facts.Input == 0:
+			return 0, 0, false
+		default:
+			cost += *facts.Input * *rate.InputSecond
 		}
-		cost += *facts.Input * *rate.InputSecond
 	}
 	if rate.ExtraImage != nil {
 		if facts.Extra == nil || *facts.Extra < 0 || *facts.Extra > dto.MaxImageN || math.Trunc(*facts.Extra) != *facts.Extra {
-			return 0, false
+			return 0, 0, false
 		}
 		cost += *facts.Extra * *rate.ExtraImage
 	}
-	return cost, true
+	return cost, facts.Seconds, true
 }
 
 // A missing tier or text unit is not one default-priced request. Only the
@@ -685,13 +724,12 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 			quantity.tierCost += cost
 			quantity.units += units
 		case quantity.videoRates != nil:
-			cost, known := videoPurchaseCost(quantity.videoRates, quantity.mode, log.Other)
+			cost, seconds, known := videoPurchaseCost(quantity.videoRates, quantity.mode, key.ModelName, log.Other)
 			if !known {
 				continue
 			}
 			quantity.tierCost += cost
 			if quantity.mode == operation_setting.ProfitPricingModeSecond {
-				seconds, _ := profitLogSeconds(log.Other)
 				quantity.seconds += seconds
 			} else {
 				units, _ := profitLogUnits(log.Other, false)
@@ -821,7 +859,7 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		}
 	case rule.VideoRates != nil:
 		var known bool
-		costLocal, known = videoPurchaseCost(rule.VideoRates, rule.PricingMode, event.OtherJSON)
+		costLocal, _, known = videoPurchaseCost(rule.VideoRates, rule.PricingMode, event.ModelName, event.OtherJSON)
 		if !known {
 			return 0, false
 		}

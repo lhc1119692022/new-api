@@ -173,13 +173,14 @@ export function ChannelCostRule(props: RuleProps) {
         price:
           mode === 'per_request' ? t('Cost per request') : t('Cost per second'),
         input_second: t('Input video / s'),
+        upload_gb: t('Upload / GB'),
         extra_image: t('Additional image'),
         with_reference: t('With reference video'),
       }
       return (Object.keys(labels) as (keyof typeof labels)[]).map((field) => {
         const value = rate[field]
         if (value == null) return null
-        const label = `${tier} · ${labels[field]}`
+        const label = `${tier === 'input' ? t('Input media') : tier} · ${labels[field]}`
         return (
           <Label key={label} className='grid min-w-0 gap-1 text-xs'>
             {label}

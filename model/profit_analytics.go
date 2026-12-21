@@ -1093,7 +1093,11 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 		}
 		return query
 	}
-	prevQuotaRows, err := loadProfitUsage(usageQuery(), prevStartBucket, prevEndBucket)
+	probes, err := loadProbeReport(prevStartBucket, endTime, "")
+	if err != nil {
+		return nil, err
+	}
+	prevQuotaRows, err := probes.billedRows(usageQuery(), prevStartBucket, prevEndBucket)
 	if err != nil {
 		return nil, err
 	}
@@ -1119,7 +1123,7 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 	}
 
 	// 4. Query aggregated usage from quota_data (hourly granularity, cross-DB portable).
-	quotaRows, err := loadProfitUsage(usageQuery(), startBucket, endTime)
+	quotaRows, err := probes.billedRows(usageQuery(), startBucket, endTime)
 	if err != nil {
 		return nil, err
 	}
@@ -1129,36 +1133,22 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 	}
 
 	// Distinct active user counts (total and per group).
-	var activeUserCount int64
-	activeUserQuery := DB.Model(&QuotaData{}).
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTime)
-	if excludeAdmins && len(adminUserIDs) > 0 {
-		activeUserQuery = activeUserQuery.Where("user_id NOT IN (?)", adminUserSubQuery())
-	}
-	if err := activeUserQuery.Distinct("user_id").Count(&activeUserCount).Error; err == nil {
-		summary.ActiveUsers = int(activeUserCount)
-	}
-	type groupUserRow struct {
-		UseGroup string
-		Users    int64
-	}
-	var groupUserRows []groupUserRow
+	activeUsers := make(map[int]struct{})
+	groupUsers := make(map[string]map[int]struct{})
 	groupActiveUsers := make(map[string]int)
-	groupUserQuery := DB.Model(&QuotaData{}).
-		Select("use_group, COUNT(DISTINCT user_id) AS users").
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTime)
-	if excludeAdmins && len(adminUserIDs) > 0 {
-		groupUserQuery = groupUserQuery.Where("user_id NOT IN (?)", adminUserSubQuery())
-	}
-	if err := groupUserQuery.Group("use_group").Scan(&groupUserRows).Error; err == nil {
-		for _, row := range groupUserRows {
-			groupName := strings.TrimSpace(row.UseGroup)
-			if groupName == "" {
-				groupName = "default"
-			}
-			groupActiveUsers[groupName] += int(row.Users)
+	for _, row := range quotaRows {
+		activeUsers[row.UserID] = struct{}{}
+		group := strings.TrimSpace(row.UseGroup)
+		if group == "" {
+			group = "default"
 		}
+		if groupUsers[group] == nil {
+			groupUsers[group] = make(map[int]struct{})
+		}
+		groupUsers[group][row.UserID] = struct{}{}
+		groupActiveUsers[group] = len(groupUsers[group])
 	}
+	summary.ActiveUsers = len(activeUsers)
 
 	channelBreakdownMap := make(map[int]*ProfitChannelBreakdown)
 	modelBreakdownMap := make(map[string]*ProfitModelBreakdown)

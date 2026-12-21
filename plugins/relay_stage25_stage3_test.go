@@ -18,8 +18,8 @@ func loadBuiltinPluginForStageTest(t *testing.T, key string) *jsplugin.LoadedPlu
 func TestRelay808KivoVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-808")
 	meta := plugin.Meta
-	assert.Equal(t, "1.6.0", meta.Version)
-	assert.Contains(t, meta.AllowedHosts, "img3.skylee9.cloudns.ch")
+	assert.Equal(t, "1.8.0", meta.Version)
+	assert.Empty(t, meta.AllowedHosts)
 	assert.Contains(t, meta.Models, "erase-subtitles")
 	assert.Contains(t, meta.Models, "video-upscale")
 	assert.Contains(t, meta.Models, "video-edit")
@@ -36,11 +36,12 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 		"model":         "video-edit",
 		"upstreamModel": "video-edit",
 		"requestBody": map[string]any{
-			"model":      "video-edit",
-			"prompt":     "Make the sky warmer",
-			"video_url":  "https://example.com/in.mp4",
-			"resolution": "720p",
-			"duration":   8,
+			"model":       "video-edit",
+			"prompt":      "Make the sky warmer",
+			"video_url":   "https://example.com/in.mp4",
+			"resolution":  "720p",
+			"duration":    8,
+			"input_bytes": 100000000,
 		},
 	})
 	require.NoError(t, err)
@@ -53,34 +54,38 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 	assert.Equal(t, "seedance-2.5-flash", body["engine"])
 	assert.EqualValues(t, 603, body["max_price_cents"])
 	assert.NotContains(t, body, "_duration_hint")
+	assert.NotContains(t, body, "input_bytes")
+	assert.NotContains(t, body, "upload_gb")
 
 	eraseUsageRaw, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
 		"model":         "erase-subtitles",
 		"upstreamModel": "erase-subtitles",
-		"requestBody":   map[string]any{"model": "erase-subtitles", "video_url": "https://example.com/in.mp4"},
+		"requestBody":   map[string]any{"model": "erase-subtitles", "video_url": "https://example.com/in.mp4", "input_video_seconds": 6.1, "input_bytes": 100000000},
 	})
 	require.NoError(t, err)
 	eraseUsage, ok := eraseUsageRaw.(map[string]any)
 	require.True(t, ok)
-	assert.Len(t, eraseUsage, 1)
-	assert.EqualValues(t, 60, eraseUsage["seconds"])
+	assert.Equal(t, 0.1, eraseUsage["upload_gb"])
+	assert.EqualValues(t, 7, eraseUsage["seconds"])
 
 	upscaleUsageRaw, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
 		"model":         "video-upscale",
 		"upstreamModel": "video-upscale",
 		"requestBody": map[string]any{
-			"model":      "video-upscale",
-			"video_url":  "https://example.com/in.mp4",
-			"resolution": "2k",
-			"mode":       "paz",
-			"fps":        0,
+			"model":               "video-upscale",
+			"video_url":           "https://example.com/in.mp4",
+			"resolution":          "2k",
+			"mode":                "paz",
+			"input_video_seconds": 2.1,
+			"input_bytes":         123456789,
+			"fps":                 0,
 		},
 	})
 	require.NoError(t, err)
 	upscaleUsage, ok := upscaleUsageRaw.(map[string]any)
 	require.True(t, ok)
-	assert.Len(t, upscaleUsage, 4)
-	assert.EqualValues(t, 30, upscaleUsage["seconds"])
+	assert.Equal(t, 0.123456789, upscaleUsage["upload_gb"])
+	assert.EqualValues(t, 5, upscaleUsage["seconds"])
 	assert.Equal(t, "2k", upscaleUsage["resolution"])
 	assert.Equal(t, "paz", upscaleUsage["mode"])
 	assert.Equal(t, "std", upscaleUsage["fps"])
@@ -89,18 +94,20 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 		"model":         "video-upscale",
 		"upstreamModel": "video-upscale",
 		"requestBody": map[string]any{
-			"model":      "video-upscale",
-			"video_url":  "https://example.com/in.mp4",
-			"resolution": "1080p",
-			"mode":       "cinema",
-			"fps":        60,
+			"model":               "video-upscale",
+			"video_url":           "https://example.com/in.mp4",
+			"resolution":          "1080p",
+			"mode":                "cinema",
+			"input_video_seconds": 8,
+			"input_bytes":         123456789,
+			"fps":                 60,
 		},
 	})
 	require.NoError(t, err)
 	upscaleCinema60, ok := upscaleCinema60Raw.(map[string]any)
 	require.True(t, ok)
-	assert.Len(t, upscaleCinema60, 4)
-	assert.EqualValues(t, 30, upscaleCinema60["seconds"])
+	assert.Equal(t, upscaleUsage["upload_gb"], upscaleCinema60["upload_gb"])
+	assert.EqualValues(t, 8, upscaleCinema60["seconds"])
 	assert.Equal(t, "1080p", upscaleCinema60["resolution"])
 	assert.Equal(t, "cinema", upscaleCinema60["mode"])
 	assert.Equal(t, "60fps", upscaleCinema60["fps"])
@@ -109,16 +116,18 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 		"model":         "video-edit",
 		"upstreamModel": "video-edit",
 		"requestBody": map[string]any{
-			"model":      "video-edit",
-			"prompt":     "Warm tone",
-			"video_url":  "https://example.com/in.mp4",
-			"resolution": "480p",
+			"model":               "video-edit",
+			"prompt":              "Warm tone",
+			"input_video_seconds": 10,
+			"input_bytes":         100000000,
+			"video_url":           "https://example.com/in.mp4",
+			"resolution":          "480p",
 		},
 	})
 	require.NoError(t, err)
 	editUsage, ok := editUsageRaw.(map[string]any)
 	require.True(t, ok)
-	assert.Len(t, editUsage, 3)
+	assert.Equal(t, 0.1, editUsage["upload_gb"])
 	assert.EqualValues(t, 10, editUsage["seconds"])
 	assert.Equal(t, "480p", editUsage["resolution"])
 	assert.Equal(t, "seedance-2.5-flash", editUsage["engine"])
@@ -127,39 +136,71 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 		"model":         "video-extend",
 		"upstreamModel": "video-extend",
 		"requestBody": map[string]any{
-			"model":      "video-extend",
-			"prompt":     "Continue",
-			"video_url":  "https://example.com/in.mp4",
-			"resolution": "720p",
-			"seconds":    4,
+			"model":               "video-extend",
+			"prompt":              "Continue",
+			"input_video_seconds": 10,
+			"input_bytes":         100000000,
+			"video_url":           "https://example.com/in.mp4",
+			"resolution":          "720p",
+			"seconds":             4,
 		},
 	})
 	require.NoError(t, err)
 	extendUsage, ok := extendUsageRaw.(map[string]any)
 	require.True(t, ok)
-	assert.Len(t, extendUsage, 4)
+	assert.Equal(t, 0.1, extendUsage["upload_gb"])
 	assert.EqualValues(t, 4, extendUsage["seconds"])
 	assert.Equal(t, "720p", extendUsage["resolution"])
 	assert.Equal(t, "seedance-2.5-flash", extendUsage["engine"])
 	assert.EqualValues(t, 10, extendUsage["input_video_seconds"])
 
-	settledRaw, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete",
-		map[string]any{"model": "video-upscale", "upstreamModel": "video-upscale"},
-		map[string]any{"status": "SUCCESS", "plugin_state": map[string]any{"measured_seconds": 5.056}},
-		map[string]any{"status": "completed"},
-	)
-	require.NoError(t, err)
-	settled, ok := settledRaw.(map[string]any)
-	require.True(t, ok)
-	assert.Len(t, settled, 1)
-	assert.EqualValues(t, 6, settled["seconds"])
+	for _, name := range []string{"erase-subtitles", "video-upscale", "video-edit", "video-extend"} {
+		ctx := map[string]any{"model": name, "upstreamModel": "kivo-" + name}
+		reply := map[string]any{"status": "completed", "seconds": 31, "resolution": "4k", "usage": map[string]any{"input_video_seconds": 3}}
+		settled, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", ctx,
+			map[string]any{"status": "SUCCESS", "plugin_state": map[string]any{"measured_seconds": 5.056}}, reply)
+		require.NoError(t, err)
+		assert.Nil(t, settled, name)
+		result, err := plugin.Engine.Call(t.Context(), "parseTaskResult", ctx, reply)
+		require.NoError(t, err)
+		assert.NotContains(t, result, "state")
+	}
+	for _, size := range []any{nil, -1, 0, 0.5, "1000", 1e17} {
+		_, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+			"model": "erase-subtitles", "requestBody": map[string]any{"video_url": "https://example.com/in.mp4", "input_video_seconds": 1, "input_bytes": size},
+		})
+		require.ErrorContains(t, err, "upload size")
+	}
+	for _, hint := range []any{0, -1, 3601, "bad"} {
+		_, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+			"model": "video-upscale", "requestBody": map[string]any{"video_url": "https://example.com/in.mp4", "input_video_seconds": hint},
+		})
+		require.ErrorContains(t, err, "input_video_seconds")
+	}
 }
 
 func TestRelayKazangVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-kazang")
 	meta := plugin.Meta
-	assert.Equal(t, "1.3.0", meta.Version)
+	assert.Equal(t, "1.4.0", meta.Version)
 	assert.Contains(t, meta.Models, "relayvsr-upscale")
+	for _, tc := range []struct{ name, upstream string }{{"seedance-2-6", "S-2.6-官转"}, {"seedance-2-6-flash", "S-2.6-flash-官转"}} {
+		input := map[string]any{"duration": 5, "resolution": "720p", "reference_videos": relayMediaURLs(2), "reference_video_durations": []any{1.5, 1.5}}
+		body, facts := relayVideoRequest(t, "relay-kazang", tc.name, tc.upstream, input)
+		assert.Contains(t, body, "referenceVideoDurations")
+		assert.EqualValues(t, 3, facts["input_video_seconds"])
+		assert.Equal(t, "video", facts["has_reference_video"])
+		input["resolution"] = "1080p"
+		_, facts = relayVideoRequest(t, "relay-kazang", tc.name, tc.upstream, input)
+		assert.EqualValues(t, 0, facts["input_video_seconds"])
+		assert.Equal(t, "video", facts["has_reference_video"])
+		_, facts = relayVideoRequest(t, "relay-kazang", tc.name, tc.upstream, map[string]any{"prompt": "daybreak"})
+		assert.EqualValues(t, 0, facts["input_video_seconds"])
+		input["resolution"] = "720p"
+		delete(input, "reference_video_durations")
+		_, facts = relayVideoRequest(t, "relay-kazang", tc.name, tc.upstream, input)
+		assert.NotContains(t, facts, "input_video_seconds")
+	}
 	assert.Contains(t, meta.Models, "MiniMax-H3-upscale")
 	assert.Contains(t, meta.Models, "MiniMax-H3-motion")
 

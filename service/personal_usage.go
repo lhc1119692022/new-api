@@ -9,8 +9,11 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -23,6 +26,8 @@ type PersonalUsageRow struct {
 	CreatedAt     int64    `json:"created_at"`
 	Count         int      `json:"count"`
 	Quota         int      `json:"quota"`
+	TextInference bool     `json:"text_inference"`
+	HasNonText    bool     `json:"has_non_text,omitempty"`
 	OfficialQuota *float64 `json:"official_quota,omitempty"`
 	TokenUsed     int      `json:"token_used"`
 	Input         *int     `json:"input_tokens,omitempty"`
@@ -33,7 +38,7 @@ type PersonalUsageRow struct {
 
 // Reprice each request before grouping: a context threshold applies to one
 // request, and input/output/cache prices need not scale together.
-func referenceUSD(row *PersonalUsageRow, ref *console_setting.OfficialModelPrice, usage *dto.Usage, input int, request billingexpr.RequestInput) (float64, bool) {
+func referenceUSD(row *PersonalUsageRow, ref *console_setting.OfficialModelPrice, usage *dto.Usage, input int) (float64, bool) {
 	if ref != nil {
 		if ref.USDPerRequest != nil {
 			return *ref.USDPerRequest, true
@@ -55,19 +60,8 @@ func referenceUSD(row *PersonalUsageRow, ref *console_setting.OfficialModelPrice
 		return 0, false
 	}
 	vars := billingexpr.UsedVars(expr)
-	if vars["video_seconds"] && request.VideoSeconds == nil {
-		return 0, false
-	}
-	if vars["img"] {
-		// Fixed-price image relays sometimes return only a placeholder
-		// prompt token. Image count cannot recover billable output tokens.
-		details := usage.PromptTokensDetails
-		if usage.CompletionTokens == 0 || details.CachedTokens > 0 && details.ImageTokens > 0 && details.CachedTokensDetails == nil {
-			return 0, false
-		}
-	}
 	params := BuildTieredTokenParams(usage, usage.UsageSemantic == "anthropic", vars)
-	raw, trace, err := billingexpr.RunExprWithRequest(expr, params, request)
+	raw, trace, err := billingexpr.RunExprWithRequest(expr, params, billingexpr.RequestInput{})
 	if err != nil || trace.BillingUnit == billingexpr.BillingUnitToken && input+usage.CompletionTokens == 0 {
 		return 0, false
 	}
@@ -91,6 +85,90 @@ type usageKey struct {
 	hour int64
 }
 
+type personalUsageDetail struct {
+	model.LogUsageDetail
+	RequestPath  string  `json:"request_path"`
+	ImageCount   int     `json:"image_count"`
+	VideoSeconds float64 `json:"video_seconds"`
+	Audio        bool    `json:"audio"`
+	Realtime     bool    `json:"ws"`
+	AudioOutput  int     `json:"audio_output"`
+}
+
+// A model may also serve independent tools and media on other routes. Input
+// attachments (including the historical image_output field) are not outputs.
+func (detail personalUsageDetail) textRequest() bool {
+	if detail.TaskID != "" || detail.ImageCount > 0 || detail.VideoSeconds > 0 || detail.Audio || detail.Realtime || detail.AudioOutput > 0 {
+		return false
+	}
+	if len(detail.Surcharges) > 0 {
+		var tools []ToolSurchargeItem
+		if common.Unmarshal(detail.Surcharges, &tools) == nil {
+			for _, tool := range tools {
+				if tool.Name == dto.BuildInToolImageGeneration && tool.Count > 0 {
+					return false
+				}
+			}
+		}
+	}
+	path, _, _ := strings.Cut(detail.RequestPath, "?")
+	if path == "" || path == "/v1/messages" {
+		return true
+	}
+	switch relayconstant.Path2RelayMode(path) {
+	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions, relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact, relayconstant.RelayModeGemini:
+		return true
+	}
+	return false
+}
+
+// textInferenceModels batches Model Plaza metadata lookups for the entire report.
+func textInferenceModels(names map[string]struct{}) map[string]struct{} {
+	hints := model.GetModelCapabilityHintsByNames(slices.Collect(maps.Keys(names)))
+	for name := range names {
+		hint := hints[name]
+		if name == constant.DeepSeekSearchModel || name == constant.DeepSeekFetchModel ||
+			common.IsImageGenerationModel(name) || common.IsGeminiNativeImageModel(name) ||
+			!perfmetrics.IsTextCapabilityModel(name, hint.Tags, hint.Endpoints) {
+			delete(names, name)
+			continue
+		}
+		// A shared Responses model can advertise search alongside inference.
+		// A standalone tool endpoint, on the other hand, never prices text.
+		if len(hint.Endpoints) > 0 && !slices.ContainsFunc(hint.Endpoints, func(endpoint string) bool {
+			switch constant.EndpointType(endpoint) {
+			case constant.EndpointTypeOpenAIAlphaSearch, constant.EndpointTypeDeepSeekToolsSearch, constant.EndpointTypeDeepSeekToolsFetch:
+				return false
+			}
+			return true
+		}) {
+			delete(names, name)
+			continue
+		}
+		if expr := billing_setting.GetReferenceExpr(name, 0); expr != "" {
+			vars := billingexpr.UsedVars(expr)
+			if vars["video_seconds"] || vars["image_count"] {
+				delete(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// FilterStandardPrices applies the same model scope to the admin hourly report.
+func FilterStandardPrices(rows []*model.QuotaData) {
+	names := make(map[string]struct{})
+	for _, row := range rows {
+		names[stripModelModifiers(row.ModelName)] = struct{}{}
+	}
+	textModels := textInferenceModels(names)
+	for _, row := range rows {
+		if _, ok := textModels[stripModelModifiers(row.ModelName)]; !ok {
+			row.OfficialQuota = 0
+		}
+	}
+}
+
 // PersonalUsage reads the same settlement records as the usage log. Keep old
 // hourly aggregates when their source logs have aged out, without inventing
 // an input/output split or inferring a list price from a discounted charge.
@@ -100,11 +178,11 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 	}
 	prices := console_setting.GetOfficialModelPrices()
 	rows := make(map[usageKey]*PersonalUsageRow)
-	tasks := make(map[string]*PersonalUsageRow)
+	names := make(map[string]struct{})
 	query := model.LOG_DB.WithContext(ctx).Model(&model.Log{}).
 		Select("username", "model_name", "created_at", "type", "quota", "prompt_tokens", "completion_tokens", "other").
 		Where("user_id = ? AND created_at >= ? AND created_at <= ? AND type IN ?", userID, start, end, []int{model.LogTypeConsume, model.LogTypeRefund}).
-		Where("NOT (COALESCE(token_id, 0) = 0 AND COALESCE(token_name, '') = ?)", "Model test")
+		Where("NOT (COALESCE(token_id, 0) = 0 AND COALESCE(token_name, '') = ?)", model.ChannelTestTokenName)
 	cursor, err := query.Rows()
 	if err != nil {
 		return nil, err
@@ -115,13 +193,15 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 		if err := model.LOG_DB.ScanRows(cursor, &log); err != nil {
 			return nil, err
 		}
+		var detail personalUsageDetail
+		valid := log.Other == "" || common.UnmarshalJsonStr(log.Other, &detail) == nil
 		key := usageKey{log.ModelName, log.CreatedAt - log.CreatedAt%3600}
 		row := rows[key]
 		if row == nil {
 			row = &PersonalUsageRow{
 				UserID: userID, Username: log.Username, ModelName: key.name,
 				CreatedAt: max(start, key.hour),
-				Input:     new(int), Output: new(int), OfficialQuota: new(float64),
+				Input:     new(int), Output: new(int),
 			}
 			rows[key] = row
 		}
@@ -129,8 +209,6 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 			row.Quota -= log.Quota
 			continue
 		}
-		var detail model.LogUsageDetail
-		valid := log.Other == "" || common.UnmarshalJsonStr(log.Other, &detail) == nil
 		row.Quota += log.Quota
 		// Task settlement deltas adjust the existing charge only.
 		if detail.Actual != nil {
@@ -143,6 +221,15 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 		row.TokenUsed += input + usage.CompletionTokens
 		row.CacheRead += int64(usage.PromptTokensDetails.CachedTokens)
 		row.CacheCreation += int64(usage.PromptTokensDetails.CacheCreationTokensTotal())
+		if !detail.textRequest() {
+			row.HasNonText = true
+			continue
+		}
+		if !row.TextInference {
+			row.TextInference = true
+			row.OfficialQuota = new(float64)
+			names[stripModelModifiers(key.name)] = struct{}{}
+		}
 		if !valid || len(detail.Surcharges) > 0 || detail.AudioInput > 0 {
 			row.OfficialQuota = nil
 			continue
@@ -150,17 +237,10 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 		if row.OfficialQuota == nil {
 			continue
 		}
-		if detail.TaskID != "" && prices[key.name] == nil && billingexpr.UsedVars(billing_setting.GetReferenceExpr(key.name, key.hour))["video_seconds"] {
-			tasks[detail.TaskID] = row
-			continue
-		}
-		usd, known := referenceUSD(row, prices[key.name], usage, input, billingexpr.RequestInput{})
+		usd, known := referenceUSD(row, prices[key.name], usage, input)
 		row.addReference(usd, known)
 	}
 	if err := cursor.Err(); err != nil {
-		return nil, err
-	}
-	if err := addVideoReferences(ctx, userID, tasks); err != nil {
 		return nil, err
 	}
 	var history []model.QuotaData
@@ -176,89 +256,26 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 		if rows[key] != nil {
 			continue
 		}
+		names[stripModelModifiers(key.name)] = struct{}{}
 		rows[key] = &PersonalUsageRow{
-			UserID: userID, Username: old.Username, ModelName: key.name, CreatedAt: key.hour,
+			TextInference: true,
+			UserID:        userID, Username: old.Username, ModelName: key.name, CreatedAt: key.hour,
 			Count: old.Count, Quota: old.Quota, TokenUsed: old.TokenUsed,
 			CacheRead: old.CacheReadTokens, CacheCreation: old.CacheCreationTokens,
 		}
 	}
+	textModels := textInferenceModels(names)
 	result := make([]*PersonalUsageRow, 0, len(rows))
 	for _, row := range rows {
+		if _, ok := textModels[stripModelModifiers(row.ModelName)]; row.TextInference && !ok {
+			row.HasNonText = true
+			row.TextInference = false
+			row.OfficialQuota = nil
+		}
 		result = append(result, row)
 	}
 	slices.SortFunc(result, func(a, b *PersonalUsageRow) int {
 		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), strings.Compare(a.ModelName, b.ModelName))
 	})
 	return result, nil
-}
-
-func addVideoReferences(ctx context.Context, userID int, pending map[string]*PersonalUsageRow) error {
-	ids := slices.Collect(maps.Keys(pending))
-	for batch := range slices.Chunk(ids, 300) {
-		var tasks []model.Task
-		err := model.DB.WithContext(ctx).Select("task_id", "status", "private_data").Where("user_id = ? AND task_id IN ?", userID, batch).Find(&tasks).Error
-		if err != nil {
-			return err
-		}
-		for _, task := range tasks {
-			row := pending[task.TaskID]
-			if row == nil {
-				continue
-			}
-			delete(pending, task.TaskID)
-			if task.Status == model.TaskStatusFailure {
-				continue
-			}
-			bc := task.PrivateData.BillingContext
-			if task.Status != model.TaskStatusSuccess || bc == nil || bc.TieredSnapshot == nil {
-				row.OfficialQuota = nil
-				continue
-			}
-			snap := bc.TieredSnapshot
-			resolution, ok := videoReferenceResolution(snap.TaskRequestBody)
-			if !ok {
-				row.OfficialQuota = nil
-				continue
-			}
-			normalized, err := common.Marshal(map[string]string{"resolution": resolution})
-			if err != nil {
-				row.OfficialQuota = nil
-				continue
-			}
-			usd, ok := referenceUSD(row, nil, &dto.Usage{}, 0, billingexpr.RequestInput{
-				VideoSeconds: snap.EstimatedVideoSeconds, Body: normalized,
-			})
-			row.addReference(usd, ok)
-		}
-	}
-	for _, row := range pending {
-		row.OfficialQuota = nil
-	}
-	return nil
-}
-
-func videoReferenceResolution(raw common.RawMessage) (string, bool) {
-	// Wan bills both input and output duration. The task snapshot only
-	// establishes output seconds, so a video input requires more usage data.
-	type videoParams struct {
-		Resolution string              `json:"resolution"`
-		Video      string              `json:"video"`
-		VideoURL   string              `json:"video_url"`
-		Videos     []common.RawMessage `json:"videos"`
-		References []common.RawMessage `json:"reference_videos"`
-	}
-	var body struct {
-		videoParams
-		Metadata videoParams `json:"metadata"`
-	}
-	if common.Unmarshal(raw, &body) != nil {
-		return "", false
-	}
-	for _, params := range []videoParams{body.videoParams, body.Metadata} {
-		if params.Video != "" || params.VideoURL != "" || len(params.Videos) > 0 || len(params.References) > 0 {
-			return "", false
-		}
-	}
-	resolution := strings.ToLower(cmp.Or(body.Resolution, body.Metadata.Resolution))
-	return resolution, resolution == "480p" || resolution == "720p" || resolution == "1080p"
 }

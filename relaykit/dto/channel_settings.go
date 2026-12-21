@@ -47,6 +47,10 @@ type ChannelSettings struct {
 	UpstreamGroupRatio *float64 `json:"upstream_group_ratio,omitempty"`
 	// UpstreamGroupName optionally records which upstream group the ratio came from.
 	UpstreamGroupName string `json:"upstream_group_name,omitempty"`
+	// A Model Plaza ID is stable only within its public catalogue. A name
+	// without this pair keeps the legacy, name-based selection semantics.
+	UpstreamGroupID     *int64 `json:"upstream_group_id,omitempty"`
+	UpstreamGroupSource string `json:"upstream_group_source,omitempty"`
 }
 
 // BindsTaskPlugin reports whether the channel is bound to the task plugin,
@@ -79,6 +83,7 @@ const (
 	HTTPProtocolHTTP1        = "http1"
 	MaxHTTP2ConnectionShards = 8
 	MaxUpstreamGroupRatio    = 10000.0
+	MaxUpstreamGroupID       = 1<<53 - 1 // Exact integer round-trip through the web console.
 )
 
 func (s *ChannelSettings) ValidateUpstreamGroupRatio() error {
@@ -93,6 +98,16 @@ func (s *ChannelSettings) ValidateUpstreamGroupRatio() error {
 	}
 	if utf8.RuneCountInString(strings.TrimSpace(s.UpstreamGroupName)) > 64 {
 		return fmt.Errorf("upstream_group_name must not exceed 64 characters")
+	}
+	if s.UpstreamGroupID != nil || s.UpstreamGroupSource != "" {
+		if s.UpstreamGroupID == nil || *s.UpstreamGroupID <= 0 || *s.UpstreamGroupID > MaxUpstreamGroupID || strings.TrimSpace(s.UpstreamGroupName) == "" {
+			return fmt.Errorf("invalid upstream_group_id or upstream_group_name")
+		}
+		u, err := url.Parse(s.UpstreamGroupSource)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil ||
+			strings.ContainsAny(s.UpstreamGroupSource, "?#") || !strings.HasSuffix(u.EscapedPath(), "/api/v1/model-plaza") {
+			return fmt.Errorf("invalid upstream_group_source")
+		}
 	}
 	return nil
 }

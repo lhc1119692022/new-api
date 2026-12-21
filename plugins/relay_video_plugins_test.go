@@ -220,14 +220,32 @@ func TestRelayVideoDecodeAndSubmit(t *testing.T) {
 		assert.NotContains(t, facts, "input_video_seconds")
 	})
 	t.Run("Kivo extended clip keeps its source hint through a second normalization", func(t *testing.T) {
-		body, facts := relayVideoRequest(t, "relay-808", "video-extend", "kivo-video-extend", map[string]any{
-			"prompt": "sunrise", "video_url": video, "input_video_seconds": 12.2, "duration": 4, "seed": 0, "cloud_fetch": false, "reference_videos": relayMediaURLs(4),
+		plugin, ok := jsplugin.DefaultRegistry.Generation().Get("relay-808")
+		require.True(t, ok)
+		decoded, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+			"model": "video-extend",
+			"body": map[string]any{"kind": "json", "value": map[string]any{
+				"prompt": "sunrise", "video_url": video, "input_video_seconds": 12.2, "input_bytes": 999, "duration": 4, "seed": 0, "cloud_fetch": false, "reference_videos": relayMediaURLs(4),
+			}},
 		})
+		require.NoError(t, err)
+		reqBody := decoded.(map[string]any)["requestBody"].(map[string]any)
+		assert.NotContains(t, reqBody, "input_bytes")
+		reqBody["input_bytes"] = 250000000
+		ctx := map[string]any{"model": "video-extend", "upstreamModel": "kivo-video-extend", "requestBody": reqBody}
+		factsRaw, err := plugin.Engine.Call(t.Context(), "extractUsage", ctx)
+		require.NoError(t, err)
+		facts := factsRaw.(map[string]any)
+		submitRaw, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", ctx)
+		require.NoError(t, err)
+		body := submitRaw.(map[string]any)["body"].(map[string]any)
 		assert.EqualValues(t, 13, facts["input_video_seconds"])
 		assert.EqualValues(t, 4, facts["seconds"])
+		assert.Equal(t, 0.25, facts["upload_gb"])
 		assert.Equal(t, "0", body["seed"])
 		assert.Equal(t, false, body["cloud_fetch"])
 		assert.NotContains(t, body, "input_video_seconds")
+		assert.NotContains(t, body, "input_bytes")
 	})
 }
 

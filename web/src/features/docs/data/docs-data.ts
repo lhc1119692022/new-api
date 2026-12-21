@@ -1,9 +1,10 @@
 import i18next from 'i18next'
 
 import { sortCatalogVendors } from '@/features/pricing/lib/filter-order-config'
+import { buildFlux3Guide } from '@/features/pricing/lib/flux-image-guide'
 import {
   buildVideoGuide,
-  videoSnippets,
+  videoSnippets as mediaSnippets,
   withVideoCatalogLimits,
   type VideoGuide,
 } from '@/features/pricing/lib/video-guide'
@@ -673,7 +674,7 @@ export function buildStaticDocs(
               [
                 '图像生成',
                 '文生图、多图参考编辑、海报设计',
-                '按张或分辨率分档',
+                '独立成图按张，固定整组按任务，按量分组按 Token；单价以模型和分组为准',
                 '直接出图 / 流式保活 / 异步查询',
               ],
               [
@@ -1478,6 +1479,8 @@ export function buildStaticDocs(
           paragraphs: [
             `文生图统一调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations），带参考图或蒙版编辑调用 /v1/images/edits。`,
             '画一张高清图通常需要十几到几十秒。为兼顾画质与兼容性，图像接口默认输出无损 PNG，按需显式指定 output_format 才切换为压缩格式。',
+            '请求数不等于计费张数。GPT Image 2 和 Grok Imagine Image 2.0 支持 n=1–10。n=4 时网关一次提交，不主动拆单；固定价按 4 张预扣，正常完成后只收实际成图费用。按 Token 的分组不另乘张数。',
+            'Seedream 5.0 Pro 连续出图用 sequential_image_generation="auto" 和 sequential_image_generation_options.max_images。FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 的 4 张候选图按整组收 1 份，放大另计。',
           ],
         },
         {
@@ -1601,7 +1604,7 @@ export function buildStaticDocs(
           },
         },
       ],
-      snippets: videoSnippets(video.payload, `${v1}/videos`, true),
+      snippets: mediaSnippets(video.payload, `${v1}/videos`, true),
       responseTitle: 'Response · Task Accepted',
       responseJson: `{\n  "id": "video_01mr9x8k",\n  "status": "queued",\n  "model": "${models.video}"\n}`,
     },
@@ -2008,6 +2011,21 @@ export function buildStaticDocs(
     },
   ]
 
+  // The general image guide may select FLUX from the live catalog. Its
+  // examples must not send the generic stream or output-format options.
+  if (models.image.toLowerCase() === 'flux-3-image') {
+    const article = defaults.find((item) => item.id === 'task-media-ops')
+    if (article) {
+      const flux = buildFlux3Guide(models.image, i18next.getFixedT('zhCN'))
+      article.snippets = mediaSnippets(
+        { ...flux.payload, async: true },
+        `${v1}/images/generations`
+      )
+      article.summary =
+        '下表介绍网关的通用交付模式。当前示例使用 FLUX 3 Image，仅支持同步和后台异步文生图，不使用流式输出或自定义图片格式。'
+    }
+  }
+
   const overrides = options?.config?.articles
   if (!overrides || overrides.length === 0) {
     return defaults
@@ -2230,13 +2248,7 @@ function buildModelRequestObject(
       }
     }
     if (lower === 'flux-3-image') {
-      return {
-        model: modelId,
-        prompt: '电影感产品图，柔和自然光，主体清晰',
-        resolution: '1k',
-        aspect_ratio: '1:1',
-        n: 1,
-      }
+      return buildFlux3Guide(modelId, i18next.getFixedT('zhCN')).payload
     }
     if (lower === 'flux-2-pro') {
       return {
@@ -2258,6 +2270,7 @@ function buildModelRequestObject(
     return {
       model: modelId,
       prompt: '极简黑白摄影风格，柔光静物构图',
+      ...(/^(gpt-image-2|grok-imagine-image)/.test(lower) ? { n: 1 } : {}),
     }
   }
   if (cap === 'audio') {
@@ -2407,7 +2420,7 @@ function buildModelParameterSection(
         paragraphs: [
           lower.includes('4k')
             ? 'midjourney-v9-4k 自动锁定 V9 与 4K 分辨率，按次计费且固定输出 1 张 4K 放大成图；U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。'
-            : `${modelId} 使用顶层扁平参数直调 /v1/images/generations，按次计费（生图固定输出 4 张，upscale 放大输出 1 张）；U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。`,
+            : `${modelId} 使用顶层扁平参数直调 /v1/images/generations。n 固定为 1，生图一次返回 4 张候选图，整组只计 1 次任务费，不要传 n=4。放大一次返回 1 张，另计 1 次任务费。U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。`,
         ],
         table: {
           headers: ['参数', '类型 / 取值', '说明'],
@@ -2441,20 +2454,13 @@ function buildModelParameterSection(
         id: 'model-params',
         title: '2. 分辨率分档与调用限制',
         paragraphs: [
-          'flux-3-image 为纯文生图模型，按分辨率档位固定计费，每次固定输出 1 张。请使用 resolution + aspect_ratio，不要传入像素 size 或参考图。',
+          'FLUX 3 Image 仅支持文生图，按请求的分辨率档位计费，每次生成 1 张。需要 4 张请提交 4 次请求。只传 model 和 prompt 时，默认使用 1k、1:1。',
+          '在 JSON 顶层用 resolution 选择档位，用 aspect_ratio 指定画幅。例如，生成 2K 横图时，传入 "resolution": "2k" 和 "aspect_ratio": "16:9"。画幅也可写作 aspectRatio 或 ratio，三种写法选一种即可。',
+          '同步请求成功后，从 data[0].url 读取图片地址。',
         ],
         table: {
           headers: ['参数', '可用值', '说明'],
-          rows: [
-            [
-              'resolution',
-              '768 / 1k / 2k / 4k',
-              '默认 1k；分别对应 4 档按次单价',
-            ],
-            ['aspect_ratio', '1:1 / 16:9 / 9:16 / 4:3 / 3:4', '默认 1:1'],
-            ['n', '固定 1', '不支持单次多张'],
-            ['images / size', '不支持', '纯文生图，传参考图或像素尺寸将被拒绝'],
-          ],
+          rows: buildFlux3Guide(modelId, i18next.getFixedT('zhCN')).rows,
         },
       }
     }
@@ -2463,7 +2469,7 @@ function buildModelParameterSection(
         id: 'model-params',
         title: '2. 参数与参考图说明',
         paragraphs: [
-          'flux-2-pro 通过 POST /v1/images/generations 统一支持文生图与参考图生成，按张计费。',
+          'flux-2-pro 通过 POST /v1/images/generations 支持文生图与参考图生成。每次只生成 1 张，需要 4 张请提交 4 次请求。参考图不算成图。',
         ],
         table: {
           headers: ['参数', '可用值', '说明'],
@@ -2514,6 +2520,7 @@ function buildModelParameterSection(
         title: '2. Gemini 原生端点与分组差异',
         paragraphs: [
           '该模型推荐使用 Gemini 原生端点 POST /v1beta/models/{model}:generateContent（支持 x-goog-api-key 或 Authorization: Bearer）。',
+          '原生接口不支持 n 指定张数；需要 4 张独立成图时请分 4 次提交。固定价分组按实际返回的最终图片计费，输入参考图和思考过程图不收费。',
         ],
         table: {
           headers: ['分组', '定位', '说明'],
@@ -2540,12 +2547,32 @@ function buildModelParameterSection(
     if (lower.startsWith('seedream')) {
       return {
         id: 'model-params',
-        title: '2. 分组分辨率边界',
+        title: '2. 出图数量与分辨率限制',
         paragraphs: [
-          lower === 'seedream-5-5'
-            ? '「生图」特惠分组仅开放 1K / 2K（提交 4K 或超清像素尺寸将被拒绝）；如需 4K 出图请使用「生图」专线分组密钥。'
-            : '可通过分组切换「生图」特惠或「生图」专线，在模型广场查看最新按张单价。',
+          'n 固定为 1。独立成图按张计费；分层拆解得到的底图和各图层合计为 1 份，不是多张独立成图。',
+          lower === 'seedream-5.0-pro'
+            ? '连续出图使用 sequential_image_generation="auto"，并用 sequential_image_generation_options.max_images 设置上限（1–15，参考图与生成图合计最多 15 张）。例如上限设为 4 时只提交 1 次，按可生成上限预扣，实际成功 2 张只收 2 份。不能与分层拆解同时使用。'
+            : '不支持连续出图，需要 4 张请提交 4 次请求。「生图」特惠仅开放 1K / 2K；4K 请使用「生图」专线。',
         ],
+      }
+    }
+    if (/^(gpt-image-2|grok-imagine-image)/.test(lower)) {
+      const gpt = lower.startsWith('gpt-image')
+      return {
+        id: 'model-params',
+        title: '2. 批量出图与结算',
+        paragraphs: [
+          '顶层 n 支持 1–10，默认 1。n=4 表示一次请求生成 4 张独立图片，网关不拆成 4 次请求。具体交付数量取决于所选线路。',
+          '固定价按张计费：先按 n 预扣，正常完成后按实际成功成图数结算，少出退差额，生成失败退回预扣。参考图、流式预览、GIF 帧数和异步查询不另计张数。',
+          ...(gpt && !lower.endsWith('-web')
+            ? ['「生图」官 Key 按 Token 用量计费，不再按图片数量乘算。']
+            : []),
+          ...(gpt ? ['支持 SVG 的型号在输出 SVG 时只能传 n=1。'] : []),
+        ],
+        table: {
+          headers: ['参数', '可用值', '说明'],
+          rows: [['n', '1–10', '遍历 data 中的 url 或 b64_json 读取成图']],
+        },
       }
     }
   }
@@ -2602,7 +2629,7 @@ function buildModelPythonSnippet(
     !modelId.toLowerCase().startsWith('flux-') &&
     !modelId.toLowerCase().startsWith('moss-image')
   ) {
-    return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.images.generate(model="${modelId}", prompt="极简黑白摄影风格，柔光静物构图")\nprint(res.data[0].url)`
+    return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.images.generate(model="${modelId}", prompt="极简黑白摄影风格，柔光静物构图")\nfor image in res.data:\n    print(image.url or image.b64_json)`
   }
   if (cap === 'text') {
     return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.chat.completions.create(\n    model="${modelId}",\n    messages=[{"role": "user", "content": "请简要分析这段架构设计的优缺点"}],\n)\nprint(res.choices[0].message.content)`
@@ -2661,7 +2688,7 @@ export function buildModelDocArticle(
   const video = isVideoLike
     ? buildVideoGuide(liveModel ?? modelId, i18next.getFixedT('zhCN'))
     : undefined
-  const snippets = video && videoSnippets(video.payload, targetUrl)
+  const snippets = video && mediaSnippets(video.payload, targetUrl)
   const curlSnippet =
     snippets?.curl ?? buildModelCurlSnippet(cap, root, v1, modelId)
   const pythonSnippet =
@@ -2672,7 +2699,7 @@ export function buildModelDocArticle(
     (isDeepSeekToolModel(modelId) ||
     (cap === 'audio' && !modelId.includes('whisper')) ||
     isGeminiNativeImageModel(modelId) ||
-    isMidjourneyModel(modelId) ||
+    cap === 'image' ||
     modelId.toLowerCase().startsWith('flux-') ||
     modelId.toLowerCase().startsWith('moss-image')
       ? `const res = await fetch('${targetUrl}', {\n  method: 'POST',\n  headers: { ${endpointPath.startsWith('/v1beta/') ? `'x-goog-api-key': process.env.MAGIROUTER_API_KEY` : `Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\``}, 'Content-Type': 'application/json' },\n  body: JSON.stringify(${reqJson}),\n})\nconsole.log(${cap === 'audio' && endpointPath === '/v1/audio/speech' ? 'await res.arrayBuffer()' : 'await res.json()'})`
@@ -2704,9 +2731,14 @@ export function buildModelDocArticle(
     : undefined
   // A custom introduction replaces the generated article, but cannot hide
   // the current request contract from readers or exported copies.
-  if (markdown && video && paramSection && !override?.endpoint_path) {
+  if (
+    markdown &&
+    (video || cap === 'image') &&
+    paramSection &&
+    !override?.endpoint_path
+  ) {
     const limits = renderSectionsToMarkdown([
-      { ...paramSection, title: '视频参数与限制' },
+      { ...paramSection, title: video ? '视频参数与限制' : '图片参数与限制' },
     ])
     if (!markdown.includes(limits)) {
       markdown = `${markdown.trimEnd()}\n\n${limits}`
@@ -2719,6 +2751,12 @@ export function buildModelDocArticle(
   let defaultResponseJson = `{\n  "id": "mr_01ok",\n  "model": "${modelId}",\n  "status": "ok"\n}`
   if (isVideoLike) {
     defaultResponseJson = `{\n  "id": "video_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
+  } else if (cap === 'image' && modelId.toLowerCase() === 'flux-3-image') {
+    defaultResponseJson = JSON.stringify(
+      { created: 1784300000, data: [{ url: 'https://example.com/image.png' }] },
+      null,
+      2
+    )
   } else if (isAsyncAudioTask) {
     defaultResponseJson = `{\n  "id": "audio_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
   }

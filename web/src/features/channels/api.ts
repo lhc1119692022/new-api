@@ -25,6 +25,7 @@ import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
+import { parseChannelSettings } from './lib/channel-utils'
 import type { InferenceStatus } from './lib/inference-status'
 import type {
   PluginCredentialSummary,
@@ -263,6 +264,19 @@ export async function updateChannel(
   id: number,
   data: Partial<Channel>
 ): Promise<{ success: boolean; message?: string; data?: Channel }> {
+  // Other channel editors signal a manually entered ratio by removing
+  // the name from the saved settings. Never retain the old ID in that case.
+  if (data.setting) {
+    const setting = parseChannelSettings(data.setting)
+    if (
+      !setting?.upstream_group_name &&
+      (setting?.upstream_group_id != null || setting?.upstream_group_source)
+    ) {
+      delete setting.upstream_group_id
+      delete setting.upstream_group_source
+      data = { ...data, setting: JSON.stringify(setting) }
+    }
+  }
   const res = await api.put(
     '/api/channel/',
     { id, ...data },
@@ -746,6 +760,7 @@ export async function fetchModels(data: {
 
 export interface UpstreamGroupRatioOption {
   group: string
+  group_id?: number
   ratio: number
   description?: string
 }

@@ -89,11 +89,29 @@ export default function ModelAnalytics() {
   const query = useAnalyticsQuery(
     'model-analytics',
     queryParams,
-    async (params) =>
-      requireServerSuccess(await getUserQuotaDates(params, isAdmin)).data ??
-      emptyRows
+    async (params) => {
+      const response = requireServerSuccess(
+        await getUserQuotaDates(params, isAdmin)
+      )
+      return [
+        {
+          rows: response.data ?? emptyRows,
+          probes: isAdmin ? response.probes : undefined,
+        },
+      ]
+    }
   )
-  const rows = query.data ?? emptyRows
+  const rows = useMemo(
+    () => query.data?.flatMap((batch) => batch.rows) ?? emptyRows,
+    [query.data]
+  )
+  const probes = useMemo(() => {
+    if (!isAdmin || !query.data?.some((batch) => batch.probes)) return undefined
+    const entries = query.data.flatMap((batch) => batch.probes ?? emptyRows)
+    return calculateDashboardStats(
+      model ? entries.filter((entry) => entry.model_name === model) : entries
+    )
+  }, [isAdmin, model, query.data])
   const byModel = useMemo(() => {
     const groups = new Map<string, QuotaDataItem[]>()
     for (const row of rows) {
@@ -355,10 +373,23 @@ export default function ModelAnalytics() {
             <section className='dash-panel analytics-model-table'>
               <div className='dash-panel-head'>
                 <h2 className='dash-panel-title'>{t('Model usage details')}</h2>
-                <span className='console-head-meta'>
-                  {t('{{count}} models', { count: models.length })} ·{' '}
-                  {t('Total')} {formatQuota(totals.totalQuota)}
-                </span>
+                <div className='console-head-meta flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums'>
+                  <span>
+                    {t('{{count}} models', { count: models.length })} ·{' '}
+                    {t('Total')} {formatQuota(totals.totalQuota)}
+                  </span>
+                  {probes && probes.totalCount > 0 && (
+                    <span>
+                      {t(
+                        'Probe consumption {{amount}} · {{requests}} requests',
+                        {
+                          amount: formatQuota(probes.totalQuota),
+                          requests: formatNumber(probes.totalCount, locale),
+                        }
+                      )}
+                    </span>
+                  )}
+                </div>
               </div>
               <Table
                 className='keys-table'

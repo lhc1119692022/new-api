@@ -379,7 +379,7 @@ func RelayAsyncImage(c *gin.Context) {
 	imageReq.PartialImages = nil
 	delete(imageReq.Extra, "async")
 
-	imageCount, err := imageReq.ImageCount(false)
+	imageCount, _, err := helper.RequestImageBatch(imageReq).Quantity(imageReq.Model, imageReq)
 	if err != nil {
 		newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		return
@@ -616,10 +616,22 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		}
 
 		attemptStart := relayInfo.EffectiveAttemptStartTime()
+		var result *service.OpenAIImageTaskResult
 		func() {
 			releaseInFlight := channelrouting.AcquireInFlight(channel.Id)
 			defer releaseInFlight()
-			attemptErr = relay.ImageHelper(bgCtx, relayInfo)
+			attemptErr = relay.ImageHelperWithDelivery(bgCtx, relayInfo, func() (int, error) {
+				images, err := service.ExtractOpenAIImageArtifacts(task.TaskID, recorder.Body.Bytes())
+				if err != nil || images == nil {
+					return 0, err
+				}
+				persistOpenAIImageTaskArtifacts(bgCtx.Request.Context(), task, images)
+				if err := service.RegisterLocalImageArtifacts(task.UserId, images); err != nil {
+					return 0, err
+				}
+				result = images
+				return len(images.Images), nil
+			})
 		}()
 
 		if attemptErr != nil && errors.Is(context.Cause(ctx), errAsyncImageServerShutdown) {
@@ -646,24 +658,6 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		if attemptErr == nil {
 			service.MarkRequestPolicySuccess(bgCtx, nil)
 			perfmetrics.RecordRelayResult(bgCtx.Request.Context(), relayInfo, nil)
-
-			result, extractErr := service.ExtractOpenAIImageArtifacts(task.TaskID, recorder.Body.Bytes())
-			if extractErr == nil && result != nil {
-				persistOpenAIImageTaskArtifacts(bgCtx.Request.Context(), task, result)
-				extractErr = service.RegisterLocalImageArtifacts(task.UserId, result)
-			}
-			if extractErr != nil || result == nil || len(result.Images) == 0 {
-				failMsg := "upstream returned no image data"
-				if extractErr != nil {
-					failMsg = extractErr.Error()
-				}
-				task.Status = model.TaskStatusFailure
-				task.Progress = "100%"
-				task.FinishTime = time.Now().Unix()
-				task.FailReason = failMsg
-				_, _ = task.UpdateWithStatus(model.TaskStatusInProgress)
-				return
-			}
 
 			task.ChannelId = relayInfo.ChannelId
 			// The successful attempt may have left the group selected at submission.

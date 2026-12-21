@@ -5304,14 +5304,12 @@ function validateRelayInput(
   ) {
     return 'regions ≤ 20'
   }
-  if (
-    profile.protocol === 'video-tool' &&
-    params.inputVideoSeconds !== undefined &&
-    (!Number.isFinite(params.inputVideoSeconds) ||
-      params.inputVideoSeconds <= 0 ||
-      params.inputVideoSeconds > 3600)
-  ) {
-    return '0 < input_video_seconds ≤ 3600'
+  if (profile.protocol === 'video-tool' && params.inputVideoSeconds != null) {
+    const seconds = params.inputVideoSeconds
+    const maximum = profile.toolEngines ? 60 : 3600
+    if (!Number.isFinite(seconds) || seconds <= 0 || seconds > maximum) {
+      return `0 < input_video_seconds ≤ ${maximum}`
+    }
   }
   if (profile.maxPromptLength) {
     const length =

@@ -165,6 +165,8 @@ beforeEach(() => {
             })),
           },
         }
+      case '/api/data':
+        return { data: { success: true, data: { count: 0, quota: 0 } } }
       case '/api/data/self':
         return { data: { success: true, data: [] } }
       default:

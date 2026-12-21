@@ -163,6 +163,54 @@ afterEach(() => {
 })
 
 describe('Image Playground Studio', () => {
+  it('offers only three FLUX 3 tiers and rejects unsupported edited JSON before submission', async () => {
+    const user = await renderImagePlayground('flux-3-image', {
+      supportedEndpointTypes: ['image-generation'],
+    })
+    const tiers = within(screen.getByRole('group', { name: 'Resolution tier' }))
+    expect(
+      tiers.getAllByRole('button').map((item) => item.textContent)
+    ).toEqual(['1k', '2k', '4k'])
+    expect(screen.queryByRole('group', { name: 'Quality' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Base64' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add image URL' })).toBeNull()
+    await user.click(tiers.getByRole('button', { name: '4k' }))
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'A vase')
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const request = JSON.parse(editor.value)
+    expect(request).toEqual({
+      model: 'flux-3-image',
+      prompt: 'A vase',
+      resolution: '4k',
+      aspect_ratio: '1:1',
+      n: 1,
+    })
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    for (const field of [
+      { resolution: '768' },
+      { quality: 'high' },
+      { size: '1024x1024' },
+      { images: ['ref'] },
+      { n: 2 },
+      { aspect_ratio: '3:2' },
+      { prompt: '画'.repeat(3501) },
+    ]) {
+      fireEvent.input(editor, {
+        target: { value: JSON.stringify({ ...request, ...field }) },
+      })
+      expect(screen.getByRole('alert')).toHaveTextContent(Object.keys(field)[0])
+      expect(generate).toBeDisabled()
+    }
+    fireEvent.input(editor, {
+      target: { value: JSON.stringify({ ...request, resolution: '2k' }) },
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(generate).toBeEnabled()
+  })
+
   it('renders clean sidebar without Parameters header/doc link/watermark/safety_id, places Save as preset right of Copy cURL, and shows minimal icon+price next to Generate', async () => {
     const user = await renderImagePlayground('seedream-5.5', { role: 100 })
 
@@ -1163,6 +1211,8 @@ describe('Image Playground Studio', () => {
     })
     const ssePayload = [
       ': keep-alive',
+      '',
+      'data: {"type":"image_generation.partial_image","b64_json":"YQ=="}',
       '',
       'data: {"error":{"message":"upstream image generation timed out"}}',
       '',

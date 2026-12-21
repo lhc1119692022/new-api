@@ -23,6 +23,8 @@ export interface SiteOverviewMeta {
 }
 
 export interface SiteOverviewUsageSummary {
+  probe_requests?: number
+  probe_local?: number
   total_requests: number
   prev_requests: number
   requests_change_pct?: number | null
@@ -160,6 +162,7 @@ export interface SiteOverviewChannelsSummary {
 }
 
 export interface SiteOverviewTrendPoint {
+  probe_local?: number
   ts: number
   label: string
   requests: number

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,12 +56,15 @@ func TestSiteOverviewPermissionsAndRuntimeVisibility(t *testing.T) {
 	router := gin.New()
 	router.GET("/api/data/site-overview", middleware.AdminAuth(), GetSiteOverview)
 
+	router.GET("/api/data/", middleware.AdminAuth(), GetAllQuotaDates)
 	for _, tc := range []struct {
 		name, path, credential string
 		status                 int
 	}{
 		{"anonymous rejected", "/api/data/site-overview", "", http.StatusUnauthorized},
 		{"normal user forbidden", "/api/data/site-overview", userSession, http.StatusForbidden},
+		{"normal user cannot request probe spend", "/api/data/?section=probes", userSession, http.StatusForbidden},
+		{"personal usage scope cannot request probe spend", "/api/data/?section=probes", usageReader, http.StatusForbidden},
 		{"usage:read PAT forbidden", "/api/data/site-overview", usageReader, http.StatusForbidden},
 		{"admin session allowed", "/api/data/site-overview", adminSession, http.StatusOK},
 		{"log:read PAT allowed", "/api/data/site-overview", logReader, http.StatusOK},
@@ -152,6 +156,10 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 				&model.UserSession{},
 				&model.TopUp{},
 				&model.SubscriptionOrder{},
+				&model.UserSubscription{},
+				&model.SubscriptionPlan{},
+				&model.Redemption{},
+				&model.Checkin{},
 				&model.QuotaData{},
 				&model.PerfMetric{},
 				&model.Log{},
@@ -402,11 +410,22 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			}
 			primaryChannelID := channels[0].Id
 
-			// Record upstream errors for primary channel: 2 user errors + 3 admin test errors + 1 old log (>30d).
+			// Legacy exports combined this probe and a real tokenless Playground call.
+			require.NoError(t, db.Create(&model.QuotaData{
+				UserID: admin.Id, Username: admin.Username, ModelName: "shared-probe", CreatedAt: currentBucket,
+				UseGroup: "default", ChannelID: primaryChannelID, Count: 2, Quota: 150000, TokenUsed: 60,
+			}).Error)
+			// A real key can also be named "Model test". A failed or out-of-range
+			// probe must not add to the period's recorded consumption.
 			logRows := []model.Log{
+				{UserId: admin.Id, Username: admin.Username, CreatedAt: currentBucket, Type: model.LogTypeConsume, ChannelId: primaryChannelID, Group: "default", ModelName: "shared-probe", TokenName: "Model test", Quota: 100000, PromptTokens: 30, CompletionTokens: 10},
+				{UserId: admin.Id, Username: admin.Username, CreatedAt: currentBucket, Type: model.LogTypeConsume, ChannelId: primaryChannelID, Group: "default", ModelName: "shared-probe", TokenName: "playground-default", Quota: 50000, PromptTokens: 10, CompletionTokens: 10},
+				{UserId: admin.Id, Username: admin.Username, CreatedAt: currentBucket, Type: model.LogTypeConsume, ChannelId: primaryChannelID, Group: "default", ModelName: "gpt-4o", TokenName: "Model test", TokenId: 9, Quota: 200000},
+				{UserId: admin.Id, Username: admin.Username, CreatedAt: prevWindowBucket, Type: model.LogTypeConsume, ChannelId: primaryChannelID, Group: "default", ModelName: "shared-probe", TokenName: "Model test", Quota: 300000},
+				{UserId: admin.Id, Username: admin.Username, CreatedAt: todayStart.AddDate(0, 0, -3).Unix(), Type: model.LogTypeConsume, ChannelId: primaryChannelID, Group: "default", ModelName: "archived-probe", TokenName: "Model test", Quota: 50000},
 				{UserId: oldUser.Id, Username: oldUser.Username, CreatedAt: now.Add(-15 * time.Minute).Unix(), Type: model.LogTypeError, ChannelId: primaryChannelID, ModelName: "gpt-4o", Content: "upstream 502"},
 				{UserId: newUser.Id, Username: newUser.Username, CreatedAt: now.Add(-10 * time.Minute).Unix(), Type: model.LogTypeError, ChannelId: primaryChannelID, ModelName: "gpt-4o", Content: "upstream timeout"},
-				{UserId: admin.Id, Username: admin.Username, CreatedAt: now.Add(-5 * time.Minute).Unix(), Type: model.LogTypeError, ChannelId: primaryChannelID, ModelName: "admin-only-test-model", Content: "admin test error"},
+				{UserId: admin.Id, Username: admin.Username, CreatedAt: now.Add(-5 * time.Minute).Unix(), Type: model.LogTypeError, ChannelId: primaryChannelID, ModelName: "admin-only-test-model", TokenName: "Model test", Content: "admin test error", Quota: 400000},
 				{UserId: oldUser.Id, Username: oldUser.Username, CreatedAt: now.AddDate(0, 0, -45).Unix(), Type: model.LogTypeConsume, ChannelId: primaryChannelID, ModelName: "gpt-4o"},
 			}
 			for idx := range logRows {
@@ -428,6 +447,36 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			_, adminSession := createAccessTokenTestSession(t, admin.Id, "overview-admin-"+dialect.kind)
 			router := gin.New()
 			router.GET("/api/data/site-overview", middleware.AdminAuth(), GetSiteOverview)
+			router.GET("/api/data/", middleware.AdminAuth(), GetAllQuotaDates)
+			window := fmt.Sprintf("/api/data/?start_timestamp=%d&end_timestamp=%d", currentBucket, now.Unix())
+			var adminUsage struct {
+				Data   []model.QuotaData  `json:"data"`
+				Probes []model.ProbeUsage `json:"probes"`
+			}
+			adminReport := accessTokenRequest(router, http.MethodGet, window+"&username="+admin.Username, adminSession, "", "")
+			require.NoError(t, common.Unmarshal(adminReport.Body.Bytes(), &adminUsage))
+			require.Len(t, adminUsage.Probes, 1)
+			assert.EqualValues(t, 100000, adminUsage.Probes[0].Quota)
+			require.Len(t, adminUsage.Data, 2)
+			assert.EqualValues(t, 5050000, adminUsage.Data[0].Quota+adminUsage.Data[1].Quota)
+			for _, who := range []struct {
+				username string
+				want     int64
+			}{{admin.Username, 100000}, {newUser.Username, 0}} {
+				var body struct {
+					Data struct {
+						Quota int64 `json:"quota"`
+					} `json:"data"`
+				}
+				probeResponse := accessTokenRequest(router, http.MethodGet, window+"&section=probes&username="+who.username, adminSession, "", "")
+				require.Equal(t, http.StatusOK, probeResponse.Code)
+				require.NoError(t, common.Unmarshal(probeResponse.Body.Bytes(), &body))
+				assert.Equal(t, who.want, body.Data.Quota)
+			}
+			userRows, err := model.GetQuotaDataGroupByUser(currentBucket, now.Unix())
+			require.NoError(t, err)
+			require.Len(t, userRows, 3)
+			assert.Equal(t, 6550000, userRows[0].Quota+userRows[1].Quota+userRows[2].Quota)
 
 			resp := accessTokenRequest(router, http.MethodGet, "/api/data/site-overview?range=7d&exclude_admins=true", rootSession, "", "")
 			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
@@ -450,6 +499,9 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			require.NotNil(t, data.Usage.RequestsChangePct)
 			assert.InDelta(t, 200.0, *data.Usage.RequestsChangePct, 0.1)
 			assert.Equal(t, int64(1_500_000), data.Usage.TotalQuota)
+			assert.EqualValues(t, 2, data.Usage.ProbeRequests)
+			assert.EqualValues(t, 150000, data.Usage.ProbeQuota)
+			assert.InDelta(t, 150000/data.Meta.Currency.QuotaPerUnit*data.Meta.Currency.USDToCurrencyRate, data.Usage.ProbeLocal, 1e-9)
 			assert.Equal(t, int64(150_000), data.Usage.TotalTokens)
 			assert.Equal(t, int64(25_000), data.Usage.CacheReadTokens)
 
@@ -517,7 +569,7 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 
 			require.NotNil(t, data.Runtime)
 			assert.True(t, data.Runtime.DBLogStatsReady)
-			assert.Equal(t, int64(4), data.Runtime.DBLogTotalCount)
+			assert.Equal(t, int64(9), data.Runtime.DBLogTotalCount)
 			assert.Equal(t, int64(1), data.Runtime.DBLogOlder30dCount)
 
 			require.Len(t, data.TopModels, 2)
@@ -539,7 +591,21 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "24h", inclBody.Data.Meta.Range)
 			assert.Equal(t, "hour", inclBody.Data.Meta.BucketUnit)
 			assert.Len(t, inclBody.Data.Trend, 24)
-			assert.Equal(t, int64(80), inclBody.Data.Usage.TotalRequests)
+			assert.Equal(t, int64(81), inclBody.Data.Usage.TotalRequests)
+			assert.EqualValues(t, 6_550_000, inclBody.Data.Usage.TotalQuota)
+			assert.EqualValues(t, 650020, inclBody.Data.Usage.TotalTokens)
+			assert.EqualValues(t, 1, inclBody.Data.Usage.ProbeRequests)
+			assert.EqualValues(t, 100000, inclBody.Data.Usage.ProbeQuota)
+			assert.EqualValues(t, 100000, inclBody.Data.Trend[23].ProbeQuota)
+			assert.EqualValues(t, 6_550_000, inclBody.Data.Trend[23].Quota)
+			require.Len(t, inclBody.Data.TopModels, 3)
+			assert.EqualValues(t, 50000, inclBody.Data.TopModels[2].Quota)
+			assert.EqualValues(t, 5_050_000, inclBody.Data.TopUsers[0].Quota)
+			assert.EqualValues(t, 5_550_000, inclBody.Data.Groups[0].Quota)
+			profit, err := model.GetProfitAnalytics(currentBucket, now.Unix(), model.ProfitAnalyticsOptions{ExcludeAdminUsers: common.GetPointer(false)})
+			require.NoError(t, err)
+			assert.EqualValues(t, 6_550_000, profit.Summary.BilledQuota)
+			assert.EqualValues(t, 81, profit.Summary.TotalRequests)
 			assert.Equal(t, int64(3), inclBody.Data.Users.ActiveUsers)
 			assert.InDelta(t, 280.0, inclBody.Data.Finance.CashRevenue, 0.01)
 			assert.Equal(t, int64(3), inclBody.Data.Channels.PeriodErrorLogs)

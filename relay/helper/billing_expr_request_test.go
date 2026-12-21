@@ -165,6 +165,15 @@ func TestBillingExprReadsPlusJSONAndCanonicalizesDuplicateKeys(t *testing.T) {
 	})
 }
 
+func TestNativeImageRequestRejectsUnsupportedBatchBeforeReservation(t *testing.T) {
+	for _, body := range []string{`{"n":4}`, `{"generationConfig":{"candidateCount":4}}`, `{"generation_config":{"candidate_count":2}}`} {
+		var request dto.GeminiChatRequest
+		require.NoError(t, common.UnmarshalJsonStr(body, &request))
+		_, err := ResolveImageBillingRequestInput(nil, &relaycommon.RelayInfo{Request: &request, OriginModelName: "gemini-nano-banana-3"}, billingexpr.RequestInput{})
+		require.Error(t, err, body)
+	}
+}
+
 func TestResolveGeminiNativeImageBillingRequestPreservesBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

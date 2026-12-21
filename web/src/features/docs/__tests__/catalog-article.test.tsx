@@ -674,6 +674,21 @@ it('applies docs_config overrides for hidden chapters, custom markdown articles,
   expect(document.body).toHaveTextContent('special-video-v2')
 })
 
+it('uses a non-streaming request when FLUX 3 is the catalog image example', async () => {
+  await showDocs('task-media-ops', async () => [
+    {
+      id: 1,
+      model_name: 'flux-3-image',
+      supported_endpoint_types: ['image-generation'],
+    },
+  ])
+  expect(await screen.findByText(/当前示例使用 FLUX 3 Image/)).toBeVisible()
+  expect(document.body).toHaveTextContent('"resolution": "1k"')
+  expect(document.body).toHaveTextContent('"aspect_ratio": "1:1"')
+  expect(document.body).toHaveTextContent('"async": true')
+  expect(document.body).not.toHaveTextContent('"stream":true')
+})
+
 it('documents lossless PNG default, minimal sync, stream keepalive, and async poll_url in image generation docs', async () => {
   await showDocs('task-media-ops', async () => [
     {
@@ -1019,8 +1034,26 @@ it('uses integer duration in async video docs and renders accurate model docs fo
       models: ['flux-3-image'],
     }
   )
-  expect(flux3Doc.snippets.json).toContain('"resolution": "1k"')
-  expect(flux3Doc.snippets.json).not.toContain('"size"')
+  expect(flux3Doc.urlValue).toBe('https://magirouter.com/v1/images/generations')
+  expect(JSON.parse(flux3Doc.snippets.json)).toEqual({
+    model: 'flux-3-image',
+    prompt: expect.any(String),
+    resolution: '1k',
+    aspect_ratio: '1:1',
+    n: 1,
+  })
+  for (const snippet of Object.values(flux3Doc.snippets)) {
+    expect(snippet).toContain('"resolution": "1k"')
+    expect(snippet).toContain('"aspect_ratio": "1:1"')
+    expect(snippet).not.toMatch(/"(size|quality|image|images|response_format)"/)
+  }
+  const fluxLimits = JSON.stringify(flux3Doc.sections)
+  expect(fluxLimits).toContain('1k / 2k / 4k')
+  expect(fluxLimits).toContain('1:1 / 16:9 / 9:16 / 4:3 / 3:4')
+  expect(fluxLimits).toContain('3500')
+  expect(fluxLimits).toContain('aspectRatio')
+  expect(fluxLimits).not.toMatch(/768|high/i)
+  expect(JSON.parse(flux3Doc.responseJson).data[0].url).toBeTruthy()
 
   const mossImgDoc = buildModelDocArticle(
     'moss-image-sft-1.0',
@@ -1048,6 +1081,32 @@ it('uses integer duration in async video docs and renders accurate model docs fo
     '/v1beta/models/gemini-nano-banana-3:generateContent'
   )
   expect(JSON.stringify(nb3Doc.sections)).not.toContain('池畔')
+  expect(JSON.stringify(nb3Doc.sections)).toContain('按张')
+  expect(JSON.stringify(nb3Doc.sections)).toContain('不支持 n')
+  expect(JSON.stringify(nb3Doc.sections)).toContain('按 Token')
+  for (const [id, hint] of [
+    ['seedream-5.0-pro', 'sequential_image_generation_options.max_images'],
+    ['seedream-5-5', '不支持连续出图'],
+    ['flux-2-pro', '4 次请求'],
+    ['gpt-image-2.6-flare', 'n=4'],
+    ['grok-imagine-image-2.0', 'n=4'],
+    ['midjourney-v9', '整组'],
+  ]) {
+    const article = buildModelDocArticle(id, 'https://magirouter.com', {
+      name: 'Image generation',
+      cap: 'image',
+      vendor: 'Test',
+      models: [id],
+    })
+    const sections = JSON.stringify(article.sections)
+    expect(sections).toContain(hint)
+    expect(sections).not.toContain('一次请求返回多张图片也只收一次费用')
+    if (hint === 'n=4') {
+      expect(sections).toContain('1–10')
+      expect(sections).toContain('实际')
+      expect(JSON.parse(article.snippets.json).n).toBe(1)
+    }
+  }
 
   const videoEditDoc = buildModelDocArticle(
     'video-edit',
@@ -1063,6 +1122,7 @@ it('uses integer duration in async video docs and renders accurate model docs fo
   expect(videoEditDoc.urlValue).toBe('https://magirouter.com/v1/videos')
   expect(videoEditDoc.snippets.json).toContain('"engine": "seedance-2.5-flash"')
   expect(videoEditDoc.snippets.json).toContain('"video_url"')
+  expect(JSON.stringify(videoEditDoc.sections)).toContain('input_video_seconds')
 
   const seedAudioDoc = buildModelDocArticle(
     'seed-audio-1-5',

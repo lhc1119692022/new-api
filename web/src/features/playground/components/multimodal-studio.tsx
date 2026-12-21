@@ -443,7 +443,9 @@ function extractGeneratedImagesFromPayload(
   if (!payload || typeof payload !== 'object') return []
   const record = payload as Record<string, unknown>
   const topLevelSize = extractRecordImageSize(record)
-  const items: unknown[] = Array.isArray(record.data) ? record.data : []
+  const items: unknown[] = Array.isArray(record.data)
+    ? record.data
+    : [record.data]
   const results: GeneratedImageItem[] = []
   for (const item of items) {
     if (!item || typeof item !== 'object') continue
@@ -505,7 +507,6 @@ function extractGeneratedImagesFromPayload(
 
   if (Array.isArray(record.candidates)) {
     const finalImages: GeneratedImageItem[] = []
-    const thoughtImages: GeneratedImageItem[] = []
     for (const candidate of record.candidates) {
       if (!candidate || typeof candidate !== 'object') continue
       const content = (candidate as Record<string, unknown>).content as
@@ -532,15 +533,15 @@ function extractGeneratedImagesFromPayload(
             ? rawMime.trim()
             : `image/${fallbackFormat.toLowerCase() === 'jpg' ? 'jpeg' : fallbackFormat.toLowerCase()}`
         const url = `data:${mimeType};base64,${inlineData.data.trim()}`
-        const target = entry.thought === true ? thoughtImages : finalImages
-        target.push({
-          id: `gemini-img-${url.slice(0, 64)}-${target.length + 1}`,
+        if (entry.thought === true || !mimeType.startsWith('image/')) continue
+        finalImages.push({
+          id: `gemini-img-${url.slice(0, 64)}-${finalImages.length + 1}`,
           url,
           size: topLevelSize,
         })
       }
     }
-    const resolved = finalImages.length > 0 ? finalImages : thoughtImages
+    const resolved = finalImages
     const hasSvg = resolved.some((item) => isSvgImageUrl(item.url))
     if (hasSvg && resolved.length > 1) {
       return resolved.map((item) => ({
@@ -559,7 +560,6 @@ function parseSseGeneratedImages(
   fallbackFormat: string
 ): GeneratedImageItem[] {
   const completedResults: GeneratedImageItem[] = []
-  const partialResults: GeneratedImageItem[] = []
   const otherResults: GeneratedImageItem[] = []
   for (const line of rawText.split(/\r?\n/)) {
     const trimmed = line.trim()
@@ -581,15 +581,11 @@ function parseSseGeneratedImages(
         const eventType = (parsed as Record<string, unknown>).type
         if (
           eventType === 'image_generation.completed' ||
+          eventType === 'image_generation.partial_succeeded' ||
           eventType === 'image_edit.completed'
         ) {
           completedResults.push(...single)
-        } else if (
-          eventType === 'image_generation.partial_image' ||
-          eventType === 'image_edit.partial_image'
-        ) {
-          partialResults.push(...single)
-        } else {
+        } else if (!eventType) {
           otherResults.push(...single)
         }
       }
@@ -598,8 +594,7 @@ function parseSseGeneratedImages(
     }
   }
   if (completedResults.length > 0) return completedResults
-  if (otherResults.length > 0) return otherResults
-  return partialResults
+  return otherResults
 }
 
 function extractSseErrorMessage(rawText: string): string | null {
@@ -1307,9 +1302,13 @@ function MediaSession(
 
   const activeJsonText =
     props.inputView === 'json' && jsonDirty ? jsonDraft : payloadJson
+  const editedImageProfile =
+    mode === 'image' && props.inputView === 'json' && jsonDirty
+      ? imageProfile
+      : undefined
   const parsedJson = useMemo(
-    () => parseEditedJsonPayload(activeJsonText),
-    [activeJsonText]
+    () => parseEditedJsonPayload(activeJsonText, editedImageProfile),
+    [activeJsonText, editedImageProfile]
   )
 
   const effectiveImageRoute = useMemo(() => {
@@ -1533,7 +1532,7 @@ function MediaSession(
 
   let blockingReason: string | undefined
   if (jsonInvalid) {
-    blockingReason = t(parsedJson.errorKey)
+    blockingReason = t(parsedJson.errorKey, { error: parsedJson.error })
   } else if (!supportedSceneModel) {
     if (mode === 'image' || mode === 'video') {
       blockingReason = t('This model does not have {{endpoint}} configured.', {
@@ -2662,7 +2661,7 @@ function MediaSession(
     imageStageSpec = [
       imageProfile.resolutionTiers.length > 0 ? imageParams.sizeTier : null,
       imageProfile.sizeSpec.aspectRatios.length > 0 ? ratioDisplay : null,
-      imageParams.responseFormat,
+      imageProfile.supportsResponseFormat ? imageParams.responseFormat : null,
     ]
       .filter(Boolean)
       .join(' · ')
@@ -2804,7 +2803,7 @@ function MediaSession(
 
       {!parsedJson.ok && (
         <p className='pg-field-error' role='alert'>
-          {t(parsedJson.errorKey)}
+          {blockingReason}
         </p>
       )}
     </div>

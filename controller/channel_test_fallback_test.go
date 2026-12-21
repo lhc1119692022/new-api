@@ -38,11 +38,23 @@ func TestHealthCheckFallbackAllModelsOnSingleModelFailure(t *testing.T) {
 	prevAutoDisable := common.AutomaticDisableChannelEnabled
 	prevAutoEnable := common.AutomaticEnableChannelEnabled
 	prevErrorLogEnabled := constant.ErrorLogEnabled
+	prevExport, prevConsume := common.DataExportEnabled, common.LogConsumeEnabled
+	common.DataExportEnabled, common.LogConsumeEnabled = true, true
+	model.CacheQuotaDataLock.Lock()
+	prevCacheData := model.CacheQuotaData
+	model.CacheQuotaData = make(map[string]*model.QuotaData)
+	model.CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		common.DataExportEnabled, common.LogConsumeEnabled = prevExport, prevConsume
+		model.CacheQuotaDataLock.Lock()
+		model.CacheQuotaData = prevCacheData
+		model.CacheQuotaDataLock.Unlock()
+	})
 	prevMonitor := *operation_setting.GetMonitorSetting()
 	prevModelRatio := ratio_setting.ModelRatio2JSONString()
 
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.PerfMetric{}))
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.PerfMetric{}, &model.QuotaData{}))
 	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4o-mini":0.075,"gpt-4o":1.25,"gpt-4.1":1.0}`))
 
 	common.MemoryCacheEnabled = false
@@ -142,6 +154,20 @@ func TestHealthCheckFallbackAllModelsOnSingleModelFailure(t *testing.T) {
 		mu.Lock()
 		assert.Equal(t, []string{"gpt-4o-mini"}, probedModels)
 		mu.Unlock()
+
+		// Count only the settled upstream call, not the per-group health samples.
+		model.SaveQuotaDataCache()
+		billed, probes, err := model.GetAdminUsage(0, common.GetTimestamp(), testUser.Username)
+		require.NoError(t, err)
+		assert.Empty(t, billed)
+		require.Len(t, probes, 1)
+		assert.Equal(t, pinned, probes[0].ModelName)
+		assert.EqualValues(t, 1, probes[0].Count)
+		assert.EqualValues(t, 3, probes[0].TokenUsed)
+		assert.Positive(t, probes[0].Quota)
+		var exported int64
+		require.NoError(t, db.Model(&model.QuotaData{}).Count(&exported).Error)
+		assert.Zero(t, exported)
 
 		// Reference sample populates connectivity/availability only, ignoring TTFT, cache, throughput, and real traffic.
 		assert.Equal(t, int64(0), perfmetrics.GetChannelLastTrafficTime(ch.Id))

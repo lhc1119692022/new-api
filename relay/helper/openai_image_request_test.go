@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +21,64 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFlux3ImageGenerationContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, resolution, ratio string
+	}{
+		{"default", `"prompt":"ink drawing"`, "1k", "1:1"},
+		{"square", `"prompt":"cat","resolution":"1k","aspect_ratio":"1:1","n":1`, "1k", "1:1"},
+		{"landscape", `"prompt":"cat","resolution":"2k","aspectRatio":"16:9"`, "2k", "16:9"},
+		{"portrait", `"prompt":"cat","resolution":"4K","ratio":"9:16"`, "4k", "9:16"},
+		{"legacy url", `"prompt":"cat","aspect_ratio":"4:3","response_format":"url"`, "1k", "4:3"},
+		{"maximum prompt", `"prompt":"` + strings.Repeat("画", 3500) + `","aspect_ratio":"3:4","async":true`, "1k", "3:4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"flux-3-image",`+tc.fields+`}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			req, err := GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+			require.NoError(t, err)
+			body, err := common.Marshal(req)
+			require.NoError(t, err)
+			assert.JSONEq(t, fmt.Sprintf(`{"model":"flux-3-image","prompt":%q,"resolution":%q,"aspect_ratio":%q,"n":1}`, req.Prompt, tc.resolution, tc.ratio), string(body))
+		})
+	}
+
+	for _, fields := range []string{
+		`"prompt":""`, `"prompt":"  "`, `"prompt":"` + strings.Repeat("画", 3501) + `"`,
+		`"prompt":"test","resolution":768`, `"prompt":"test","resolution":"768"`,
+		`"prompt":"test","resolution":"4k "`, `"prompt":"test","resolution":null`,
+		`"prompt":"test","resolution":"high 1k"`, `"prompt":"test","quality":"high"`,
+		`"prompt":"test","size":"1024x1024"`, `"prompt":"test","aspect_ratio":"2:1"`,
+		`"prompt":"test","aspect_ratio":"1:1","ratio":"4:3"`, `"prompt":"test","ratio":1`,
+		`"prompt":"test","image":"ref"`, `"prompt":"test","images":["ref"]`,
+		`"prompt":"test","n":0`, `"prompt":"test","n":2`, `"prompt":"test","parameters":{"n":2}`,
+		`"prompt":"test","metadata":{"resolution":"768"}`, `"prompt":"test","response_format":"b64_json"`,
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"flux-3-image",`+fields+`}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		_, err := GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+		assert.Error(t, err, "invalid request: %.100s", fields)
+	}
+
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	require.NoError(t, writer.WriteField("model", "flux-3-image"))
+	require.NoError(t, writer.WriteField("prompt", "a cat"))
+	require.NoError(t, writer.Close())
+	for contentType, body := range map[string]string{
+		"application/json":           `{"model":"flux-3-image","prompt":"a cat"}`,
+		writer.FormDataContentType(): form.String(),
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", contentType)
+		_, err := GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesEdits)
+		require.ErrorContains(t, err, "/v1/images/generations")
+	}
+}
 
 func TestLegacyDalleValidationAndPricesRemainCompatible(t *testing.T) {
 	for _, tc := range []struct {
@@ -127,6 +186,18 @@ func TestImageBillingRequestValidatesProviderCountWithoutOverriding(t *testing.T
 	}{
 		{`{"model":"z-image","n":2,"parameters":{"n":3,"prompt_extend":true}}`, 2, false},
 		{`{"model":"gpt-image-2","n":2,"parameters":{"n":3}}`, 2, false},
+		{`{"model":"gpt-image-2.6-flare-web","n":4}`, 4, false},
+		{`{"model":"gpt-image-2.6-flare","output_format":"svg","n":2}`, 0, true},
+		{`{"model":"grok-imagine-image-2.0","n":10}`, 10, false},
+		{`{"model":"grok-imagine-image-2.0","n":11}`, 0, true},
+		{`{"model":"midjourney-v9","n":4}`, 0, true},
+		{`{"model":"flux-2-pro","n":4}`, 0, true},
+		{`{"model":"seedream-5-5","n":2}`, 0, true},
+		{`{"model":"seedream-5.0-pro","sequential_image_generation":"auto","sequential_image_generation_options":{"max_images":4}}`, 4, false},
+		{`{"model":"seedream-5.0-pro","image":["a","b"],"sequential_image_generation":"auto"}`, 13, false},
+		{`{"model":"seedream-5.0-pro","sequential_image_generation":"auto","sequential_image_generation_options":{"max_images":16}}`, 0, true},
+		{`{"model":"seedream-5.0-pro","sequential_image_generation":"auto","layer_decomposition":true}`, 0, true},
+		{`{"model":"seedream-5-5","layer_decomposition":true,"layer_decomposition_options":{"max_images":12}}`, 1, false},
 		{`{"model":"z-image","n":2,"parameters":{"n":129}}`, 0, true},
 		{`{"model":"z-image","parameters":{"n":-1}}`, 0, true},
 		{`{"model":"z-image","n":2,"parameters":{}}`, 2, false},

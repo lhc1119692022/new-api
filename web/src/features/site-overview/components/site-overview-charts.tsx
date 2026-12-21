@@ -26,7 +26,11 @@ import {
   formatBucketAxisLabel,
   formatOverviewMoney,
 } from '../lib/format'
-import type { SiteOverviewTrendPoint, SiteOverviewUsersSummary } from '../types'
+import type {
+  SiteOverviewTrendPoint,
+  SiteOverviewUsageSummary,
+  SiteOverviewUsersSummary,
+} from '../types'
 
 type TrafficChartMode = 'usage' | 'latency'
 type UserChartMode = 'activity' | 'cumulative'
@@ -64,6 +68,7 @@ function useVChartThemeReady() {
 interface SiteOverviewChartsProps {
   trend: SiteOverviewTrendPoint[]
   users?: SiteOverviewUsersSummary
+  usage?: SiteOverviewUsageSummary
   bucketUnit: 'hour' | 'day'
   currencySymbol: string
 }
@@ -76,13 +81,16 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
   const [trafficMode, setTrafficMode] = useState<TrafficChartMode>('usage')
   const [userMode, setUserMode] = useState<UserChartMode>('activity')
 
+  const showProbes =
+    (props.usage?.probe_requests ?? 0) > 0 && props.usage?.probe_local != null
   const hasUsageData = useMemo(
     () =>
+      showProbes ||
       props.trend.some(
         (point) =>
           point.requests > 0 || point.billed_local > 0 || point.tokens > 0
       ),
-    [props.trend]
+    [props.trend, showProbes]
   )
 
   const hasPerfData = useMemo(
@@ -109,18 +117,30 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
     if (trafficMode === 'usage') {
       const reqLabel = t('Requests')
       const billedLabel = t('Billed consumption')
+      const probeLabel = t('Probe consumption')
       const barValues = props.trend.map((point) => ({
         bucket: formatBucketAxisLabel(point.label, props.bucketUnit),
         fullLabel: point.label,
         series: reqLabel,
         value: point.requests,
       }))
-      const lineValues = props.trend.map((point) => ({
-        bucket: formatBucketAxisLabel(point.label, props.bucketUnit),
-        fullLabel: point.label,
-        series: billedLabel,
-        value: point.billed_local,
-      }))
+      const lineValues = props.trend.flatMap((point) => {
+        const bucket = {
+          bucket: formatBucketAxisLabel(point.label, props.bucketUnit),
+          fullLabel: point.label,
+        }
+        const values = [
+          { ...bucket, series: billedLabel, value: point.billed_local },
+        ]
+        if (showProbes && point.probe_local != null) {
+          values.push({
+            ...bucket,
+            series: probeLabel,
+            value: point.probe_local,
+          })
+        }
+        return values
+      })
       return {
         type: 'common',
         background: 'transparent',
@@ -151,7 +171,7 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
             point: { style: { size: 3.5 } },
           },
         ],
-        color: CHART_COLORS.slice(0, 2),
+        color: CHART_COLORS.slice(0, showProbes ? 3 : 2),
         axes: [
           { orient: 'bottom', type: 'band', label: { autoHide: true } },
           {
@@ -187,6 +207,9 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
                   String(datum?.series ?? ''),
                 value: (datum?: Record<string, unknown>) => {
                   const num = Number(datum?.value ?? 0)
+                  if (datum?.series === probeLabel) {
+                    return formatAxisMoney(num, props.currencySymbol, locale)
+                  }
                   if (datum?.series === billedLabel) {
                     return formatOverviewMoney(
                       num,
@@ -314,6 +337,7 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
     props.bucketUnit,
     props.currencySymbol,
     props.trend,
+    showProbes,
     t,
     trafficMode,
   ])
@@ -526,6 +550,20 @@ export function SiteOverviewCharts(props: SiteOverviewChartsProps) {
               {t('Traffic & Performance Trend')}
             </CardTitle>
             <CardDescription>{trafficDescription}</CardDescription>
+            {trafficMode === 'usage' &&
+              showProbes &&
+              props.usage?.probe_local != null && (
+                <CardDescription className='tabular-nums'>
+                  {t('Probe consumption {{amount}} · {{requests}} requests', {
+                    amount: formatAxisMoney(
+                      props.usage.probe_local,
+                      props.currencySymbol,
+                      locale
+                    ),
+                    requests: formatNumber(props.usage.probe_requests, locale),
+                  })}
+                </CardDescription>
+              )}
           </div>
           <div
             role='group'

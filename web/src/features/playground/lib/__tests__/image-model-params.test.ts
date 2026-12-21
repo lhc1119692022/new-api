@@ -1714,6 +1714,37 @@ describe('lossless PNG defaults and image delivery mode', () => {
 })
 
 describe('Midjourney, FLUX, and MOSS Image profiles', () => {
+  it('uses the FLUX 3 default tier for obsolete presets and accepts both ratio aliases', () => {
+    const profile = resolveImageModelProfile('flux-3-image')
+    const defaults = createDefaultImageParams(profile, {
+      imageSize: '768',
+      quality: 'high',
+    })
+    expect(defaults.sizeTier).toBe('1k')
+    for (const alias of ['aspectRatio', 'ratio']) {
+      const params = syncImageParamsFromJson(
+        { resolution: '4K', [alias]: '3:4' },
+        profile,
+        defaults
+      )
+      expect(
+        buildImageRequestPayload({
+          model: 'flux-3-image',
+          prompt: 'A vase',
+          references: [],
+          profile,
+          params,
+        })
+      ).toEqual({
+        model: 'flux-3-image',
+        prompt: 'A vase',
+        resolution: '4k',
+        aspect_ratio: '3:4',
+        n: 1,
+      })
+    }
+  })
+
   it('resolves profiles, builds exact flat payloads, and round-trips JSON cleanly', () => {
     const mj9 = resolveImageModelProfile('midjourney-v9')
     expect(mj9.protocol).toBe('midjourney')
@@ -1773,7 +1804,6 @@ describe('Midjourney, FLUX, and MOSS Image profiles', () => {
       resolution: '2k',
       aspect_ratio: '16:9',
       n: 1,
-      response_format: 'url',
     })
     expect('size' in flux3Payload).toBe(false)
     const syncedFlux3 = syncImageParamsFromJson(

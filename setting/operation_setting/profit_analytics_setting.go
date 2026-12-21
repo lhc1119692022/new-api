@@ -34,6 +34,7 @@ type VideoRate struct {
 	Price            float64  `json:"price"`
 	WithReference    *float64 `json:"with_reference,omitempty"`
 	InputSecond      *float64 `json:"input_second,omitempty"`
+	UploadGB         *float64 `json:"upload_gb,omitempty"`
 	ExtraImage       *float64 `json:"extra_image,omitempty"`
 	ReferencePending bool     `json:"reference_pending,omitempty"`
 }
@@ -43,7 +44,9 @@ type VideoRates map[string]VideoRate
 // HasPendingTier distinguishes a partial quote from a complete schedule.
 func (rule ProfitChannelCostConfig) HasPendingTier() bool {
 	if _, resolutionTiers := rule.ImageRates["1k"]; resolutionTiers {
-		if _, quoted := rule.ImageRates["768"]; !quoted {
+		// The public FLUX schedule has three resolutions. Old 768 logs
+		// still need an explicit historical price, not a new sales tier.
+		if rule.ImageRates["2k"] == 0 || rule.ImageRates["4k"] == 0 {
 			return true
 		}
 	}
@@ -64,7 +67,13 @@ func (rates VideoRates) valid(mode string) bool {
 		return false
 	}
 	for tier, rate := range rates {
-		if duration {
+		if tier == "input" || rate.UploadGB != nil {
+			// One time rate for the entire input contract, independent of
+			// resolution, engine and frame rate. Transfer is never optional.
+			if tier != "input" || len(rates) != 1 || mode != ProfitPricingModeSecond || rate.UploadGB == nil || rate.WithReference != nil || rate.InputSecond != nil || rate.ExtraImage != nil || rate.ReferencePending {
+				return false
+			}
+		} else if duration {
 			if tier != "short" && tier != "long" {
 				return false
 			}
@@ -81,7 +90,7 @@ func (rates VideoRates) valid(mode string) bool {
 		if rate.WithReference != nil && rate.InputSecond != nil {
 			return false
 		}
-		for _, value := range []*float64{&rate.Price, rate.WithReference, rate.InputSecond, rate.ExtraImage} {
+		for _, value := range []*float64{&rate.Price, rate.WithReference, rate.InputSecond, rate.UploadGB, rate.ExtraImage} {
 			if value != nil && (*value <= 0 || *value > MaxProfitFixedCost || math.IsNaN(*value) || math.IsInf(*value, 0)) {
 				return false
 			}
@@ -244,6 +253,7 @@ func normalizeProfitCost(item ProfitChannelCostConfig) (ProfitChannelCostConfig,
 		for tier, rate := range item.VideoRates {
 			rate.WithReference = cloneFloatPtr(rate.WithReference)
 			rate.InputSecond = cloneFloatPtr(rate.InputSecond)
+			rate.UploadGB = cloneFloatPtr(rate.UploadGB)
 			rate.ExtraImage = cloneFloatPtr(rate.ExtraImage)
 			normalized.VideoRates[tier] = rate
 		}

@@ -13,6 +13,8 @@ import (
 // Only parse the documented, explicit fee disclosures. A changed format must
 // not silently drop an input charge or reuse yesterday's price.
 var (
+	kivoTransfer = regexp.MustCompile(`另计传输[¥￥]([0-9]+(?:\.[0-9]+)?)/GB`)
+	kivoSeconds  = regexp.MustCompile(`(?:每开始1秒|原片每秒|输入视频总时长加新增时长每秒)[¥￥]([0-9]+(?:\.[0-9]+)?)`)
 	h3ImageFee   = regexp.MustCompile(`第6[-–]9张每张([0-9]+(?:\.[0-9]+)?)元`)
 	omniImageFee = regexp.MustCompile(`前5张免费[，,]超出加收([0-9]+(?:\.[0-9]+)?)一张`)
 	omniVideoFee = regexp.MustCompile(`参考视频[^|]*[，,]([0-9]+(?:\.[0-9]+)?)元/秒`)
@@ -51,6 +53,42 @@ type videoQuoteSchedule struct {
 	Unit     string           `json:"unit"`
 	Price    *float64         `json:"request"`
 	Tiers    []videoQuoteTier `json:"tiers"`
+}
+
+// The four contracted tools share the transfer rate published with subtitle
+// removal. A standalone model_price is not sufficient evidence for either fee.
+func (catalog upstreamPricingCatalog) kivoInputQuote(item upstreamPricingItem, group string) (operation_setting.UpstreamModelPrice, bool) {
+	price := operation_setting.UpstreamModelPrice{UpstreamModel: item.ModelName}
+	switch item.ModelName {
+	case "kivo-erase-subtitles", "kivo-video-upscale", "kivo-video-edit", "kivo-video-extend":
+	default:
+		return price, false
+	}
+	if item.PriceUnconfigured || item.QuotaType == nil || *item.QuotaType != 1 || item.ModelPrice == nil || item.BillingExpr != "" || len(item.PluginVariants)+len(item.GroupBillingExprs)+len(item.BillingGroupExpr) != 0 {
+		return price, false
+	}
+	if group == "" {
+		if len(item.EnableGroups) != 1 {
+			return price, false
+		}
+		group = item.EnableGroups[0]
+	}
+	source, found := catalog.item("kivo-erase-subtitles", group)
+	if !found || source.PriceUnconfigured || source.ModelName == "" || len(source.EnableGroups) == 0 {
+		return price, false
+	}
+	transfer := videoFee(source.Description, kivoTransfer)
+	seconds := videoFee(item.Description, kivoSeconds)
+	if transfer == nil || seconds == nil || *seconds != *item.ModelPrice {
+		return price, false
+	}
+	if own := videoFee(item.Description, kivoTransfer); own != nil && *own != *transfer {
+		return price, false
+	}
+	price.Currency = "CNY"
+	price.PricingMode = operation_setting.ProfitPricingModeSecond
+	price.VideoRates = operation_setting.VideoRates{"input": {Price: *seconds, UploadGB: transfer}}
+	return price, price.Validate() == nil
 }
 
 // The same wire fields have different meanings on different upstreams. Never
@@ -161,9 +199,9 @@ func (item upstreamPricingItem) kazangVideoQuote(schedule videoQuoteSchedule, pu
 	default:
 		return price, false
 	}
-	// The 2.6 table and prose disagree only for 720p with reference video.
-	// Keep the verified base and higher tiers without guessing that input fee.
-	partial := item.ModelName == "S-2.6-官转" || item.ModelName == "S-2.6-flash-官转"
+	// Seedance 2.6 bills reference seconds at the base rate for 720p only.
+	// Higher resolutions use a single, inclusive price per output second.
+	seedance26 := item.ModelName == "S-2.6-官转" || item.ModelName == "S-2.6-flash-官转"
 	switch item.ModelName {
 	case "S-2.6-官转", "S-2.6-flash-官转":
 		if schedule.Unit != "second" {
@@ -209,14 +247,13 @@ func (item upstreamPricingItem) kazangVideoQuote(schedule videoQuoteSchedule, pu
 			return price, false
 		}
 		rate := operation_setting.VideoRate{Price: *tier.Price}
-		if partial {
-			if tier.Reference == nil || *tier.Reference <= 0 {
-				return price, false
-			}
+		if seedance26 {
 			if key == "720p" {
-				rate.ReferencePending = true
-			} else {
+				rate.InputSecond = tier.Price
+			} else if tier.Reference != nil && *tier.Reference > 0 {
 				rate.WithReference = tier.Reference
+			} else {
+				return price, false
 			}
 		} else if tier.Reference != nil && *tier.Reference != rate.Price {
 			if item.ModelName != "S-2.5-官转" && item.ModelName != "S-2.0-官转" {
@@ -247,7 +284,7 @@ func (item upstreamPricingItem) kazangVideoQuote(schedule videoQuoteSchedule, pu
 		}
 		price.VideoRates[key] = rate
 	}
-	if partial {
+	if seedance26 {
 		expected := []string{"720p", "1080p"}
 		if item.ModelName == "S-2.6-官转" {
 			expected = append(expected, "4k")

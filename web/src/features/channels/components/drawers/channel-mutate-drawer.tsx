@@ -360,6 +360,7 @@ const SENSITIVE_FORM_FIELDS = [
   'system_prompt_override',
   'upstream_group_ratio',
   'upstream_group_name',
+  'upstream_group_binding',
   'allow_service_tier',
   'disable_store',
   'allow_safety_identifier',
@@ -550,6 +551,7 @@ export function ChannelMutateDrawer({
   const [upstreamRatioOptions, setUpstreamRatioOptions] = useState<
     UpstreamGroupRatioOption[]
   >([])
+  const [upstreamRatioSource, setUpstreamRatioSource] = useState<string>()
   const [upstreamRatioFetchState, setUpstreamRatioFetchState] = useState<
     'idle' | 'supported' | 'unsupported'
   >('idle')
@@ -690,6 +692,10 @@ export function ChannelMutateDrawer({
   const currentAdvancedCustom = formValues.advanced_custom
   const currentHeaderOverride = formValues.header_override
   const currentProxy = formValues.proxy
+  useEffect(() => {
+    setUpstreamRatioOptions([])
+    setUpstreamRatioFetchState('idle')
+  }, [currentBaseUrl, currentType, currentProxy])
   const currentHttpProtocol = formValues.http_protocol
   const {
     unlocked: doubaoApiEditUnlocked,
@@ -2657,8 +2663,16 @@ export function ChannelMutateDrawer({
         proxy: currentProxy?.trim() || undefined,
         include_model_prices: false,
       })
+      if (
+        form.getValues('base_url') !== currentBaseUrl ||
+        form.getValues('type') !== currentType ||
+        form.getValues('proxy') !== currentProxy
+      ) {
+        return
+      }
       const groups = response.data?.groups ?? []
       if (response.success && response.data?.supported && groups.length > 0) {
+        setUpstreamRatioSource(response.data.source)
         setUpstreamRatioOptions(groups)
         setUpstreamRatioFetchState('supported')
       } else {
@@ -2681,6 +2695,17 @@ export function ChannelMutateDrawer({
     form.setValue('upstream_group_name', option.group, {
       shouldDirty: true,
     })
+    form.setValue(
+      'upstream_group_binding',
+      option.group_id && upstreamRatioSource
+        ? {
+            group: option.group,
+            id: option.group_id,
+            source: upstreamRatioSource,
+          }
+        : undefined,
+      { shouldDirty: true }
+    )
     form.clearErrors('upstream_group_ratio')
   }
 
@@ -2693,16 +2718,38 @@ export function ChannelMutateDrawer({
       if (outcome?.settings) {
         form.setValue('settings', outcome.settings, { shouldDirty: false })
       }
-      if (outcome?.updated && outcome.current_ratio != null) {
-        form.setValue('upstream_group_ratio', String(outcome.current_ratio), {
-          shouldDirty: false,
-          shouldValidate: true,
-        })
-        if (outcome.upstream_group_name != null) {
-          form.setValue('upstream_group_name', outcome.upstream_group_name, {
-            shouldDirty: false,
+      // Detection checks the saved channel, not an unsaved group choice.
+      if (
+        outcome?.setting &&
+        !form.getFieldState('upstream_group_name').isDirty &&
+        !form.getFieldState('upstream_group_ratio').isDirty &&
+        !form.getFieldState('upstream_group_binding').isDirty &&
+        !form.getFieldState('base_url').isDirty &&
+        !form.getFieldState('type').isDirty
+      ) {
+        const saved = parseSettingsRecord(outcome.setting)
+        const group = outcome.upstream_group_name
+        if (group) {
+          form.setValue('upstream_group_name', group)
+          form.setValue(
+            'upstream_group_binding',
+            typeof saved.upstream_group_id === 'number' &&
+              typeof saved.upstream_group_source === 'string'
+              ? {
+                  group,
+                  id: saved.upstream_group_id,
+                  source: saved.upstream_group_source,
+                }
+              : undefined
+          )
+        }
+        if (outcome.current_ratio != null) {
+          form.setValue('upstream_group_ratio', String(outcome.current_ratio), {
+            shouldValidate: true,
           })
         }
+      }
+      if (outcome?.updated && outcome.current_ratio != null) {
         toast.success(
           t('Upstream group ratio updated to {{ratio}}x', {
             ratio: outcome.current_ratio,
@@ -4148,6 +4195,9 @@ export function ChannelMutateDrawer({
                             form.setValue('upstream_group_name', '', {
                               shouldDirty: true,
                             })
+                            form.setValue('upstream_group_binding', undefined, {
+                              shouldDirty: true,
+                            })
                           }
                         }}
                       />
@@ -4170,7 +4220,11 @@ export function ChannelMutateDrawer({
                         </p>
                         <div className='flex flex-wrap gap-1.5'>
                           {upstreamRatioOptions.map((option) => {
+                            const binding = formValues.upstream_group_binding
                             const selected =
+                              (!binding ||
+                                (binding.id === option.group_id &&
+                                  binding.source === upstreamRatioSource)) &&
                               currentUpstreamGroupName === option.group &&
                               Number(field.value) === option.ratio
                             return (
@@ -4232,6 +4286,7 @@ export function ChannelMutateDrawer({
                         form.formState.dirtyFields.task_extend_plugin_keys ||
                         form.formState.dirtyFields.model_mapping ||
                         form.formState.dirtyFields.upstream_group_name ||
+                        form.formState.dirtyFields.upstream_group_binding ||
                         form.formState.dirtyFields.upstream_group_ratio
                       )}
                       draft={field.value}

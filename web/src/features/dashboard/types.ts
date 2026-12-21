@@ -36,6 +36,10 @@ export interface QuotaDataItem {
   token_used?: number
   count?: number
   quota?: number
+  /** Only inference rows participate in standard pricing; absent on older servers. */
+  text_inference?: boolean
+  /** The same hourly model aggregate can include both media and text. */
+  has_non_text?: boolean
   official_quota?: number
 }
 

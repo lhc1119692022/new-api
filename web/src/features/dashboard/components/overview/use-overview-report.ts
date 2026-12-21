@@ -5,9 +5,11 @@ import { useMemo, useState } from 'react'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import type { TrendBucket } from '@/features/dashboard/lib/trend'
 import type { QuotaDataItem } from '@/features/dashboard/types'
+import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { useStatus } from '@/hooks/use-status'
 import { CHART_COLORS, getChartSeriesColor } from '@/lib/colors'
 import { formatCompactNumber } from '@/lib/format'
+import { getModelCategories } from '@/lib/model-task-capabilities'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import type { TimeGranularity } from '@/lib/time'
 import { useAuthStore } from '@/stores/auth-store'
@@ -63,20 +65,41 @@ export type OverviewModelUsage = {
   token: number
 }
 
-export type OverviewModelSummary = OverviewModelUsage & {
-  name: string
-  color: string
+type StandardPricing = {
+  hasText?: boolean
+  hasNonText?: boolean
   officialQuota?: number
 }
 
-export type OverviewTrendBucket = TrendBucket & {
-  models: ReadonlyMap<string, OverviewModelUsage>
-  input: number | null
-  output: number | null
-  cacheRead: number | null
-  cacheCreation: number | null
-  officialQuota?: number
+// An unavailable text price invalidates the subtotal. An excluded request
+// never does, including when one model serves both kinds of request.
+function addStandardPrice(total: StandardPricing, row: QuotaDataItem): void {
+  if (row.has_non_text || !row.text_inference) total.hasNonText = true
+  if (!row.text_inference) return
+  if (!total.hasText) total.officialQuota = 0
+  total.hasText = true
+  const price = row.official_quota
+  if (price == null || !Number.isFinite(price) || price < 0) {
+    total.officialQuota = undefined
+  } else if (total.officialQuota != null) {
+    total.officialQuota += price
+  }
 }
+
+export type OverviewModelSummary = OverviewModelUsage &
+  StandardPricing & {
+    name: string
+    color: string
+  }
+
+export type OverviewTrendBucket = TrendBucket &
+  StandardPricing & {
+    models: ReadonlyMap<string, OverviewModelUsage>
+    input: number | null
+    output: number | null
+    cacheRead: number | null
+    cacheCreation: number | null
+  }
 
 export function formatUsageCount(value: number) {
   return formatCompactNumber(value, 'en-US')
@@ -89,14 +112,7 @@ const emptyRows: QuotaDataItem[] = []
 export function summarizeOverviewModels(
   rows: QuotaDataItem[]
 ): OverviewModelSummary[] {
-  const perModel = new Map<
-    string,
-    OverviewModelUsage & {
-      name: string
-      officialQuotaSum: number
-      hasOfficialQuota: boolean
-    }
-  >()
+  const perModel = new Map<string, Omit<OverviewModelSummary, 'color'>>()
   for (const row of rows) {
     const name = row.model_name?.trim() ?? ''
     const item = perModel.get(name) ?? {
@@ -104,21 +120,12 @@ export function summarizeOverviewModels(
       quota: 0,
       count: 0,
       token: 0,
-      officialQuotaSum: 0,
-      hasOfficialQuota: true,
     }
     const rowQuota = Number(row.quota) || 0
     item.quota += rowQuota
     item.count += Number(row.count) || 0
     item.token += Number(row.token_used) || 0
-    if (
-      typeof row.official_quota === 'number' &&
-      Number.isFinite(row.official_quota)
-    ) {
-      item.officialQuotaSum += Math.max(0, row.official_quota)
-    } else {
-      item.hasOfficialQuota = false
-    }
+    addStandardPrice(item, row)
     perModel.set(name, item)
   }
   return [...perModel.values()]
@@ -130,11 +137,7 @@ export function summarizeOverviewModels(
         left.name.localeCompare(right.name)
     )
     .map((item, index) => ({
-      name: item.name,
-      quota: item.quota,
-      count: item.count,
-      token: item.token,
-      officialQuota: item.hasOfficialQuota ? item.officialQuotaSum : undefined,
+      ...item,
       color: getChartSeriesColor(index),
     }))
 }
@@ -181,22 +184,19 @@ export function buildUsageBuckets(
   const last = dayjs.unix(end).startOf(unit)
   const count = Math.max(1, last.diff(first, unit) + 1)
   const stride = Math.ceil(count / maxBuckets)
-  const buckets = Array.from(
-    { length: Math.ceil(count / stride) },
-    (_, index) => ({
-      startedAt: first.add(index * stride, unit).unix(),
-      quota: 0,
-      count: 0,
-      token: 0,
-      input: 0 as number | null,
-      output: 0 as number | null,
-      cacheRead: 0 as number | null,
-      cacheCreation: 0 as number | null,
-      officialQuotaSum: 0,
-      hasOfficialQuota: true,
-      models: new Map<string, OverviewModelUsage>(),
-    })
-  )
+  const buckets: (Omit<OverviewTrendBucket, 'models'> & {
+    models: Map<string, OverviewModelUsage>
+  })[] = Array.from({ length: Math.ceil(count / stride) }, (_, index) => ({
+    startedAt: first.add(index * stride, unit).unix(),
+    quota: 0,
+    count: 0,
+    token: 0,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheCreation: 0,
+    models: new Map<string, OverviewModelUsage>(),
+  }))
   for (const row of rows) {
     if (row.created_at < start || row.created_at > end) continue
     const index = Math.floor(
@@ -220,14 +220,7 @@ export function buildUsageBuckets(
       bucket.cacheCreation,
       row.cache_creation_tokens
     )
-    if (
-      typeof row.official_quota === 'number' &&
-      Number.isFinite(row.official_quota)
-    ) {
-      bucket.officialQuotaSum += Math.max(0, row.official_quota)
-    } else {
-      bucket.hasOfficialQuota = false
-    }
+    addStandardPrice(bucket, row)
     const modelName = row.model_name?.trim() ?? ''
     const existing = bucket.models.get(modelName)
     if (existing) {
@@ -242,21 +235,7 @@ export function buildUsageBuckets(
       })
     }
   }
-  return buckets.map((bucket) => ({
-    startedAt: bucket.startedAt,
-    quota: bucket.quota,
-    count: bucket.count,
-    token: bucket.token,
-    input: bucket.input,
-    output: bucket.output,
-    cacheRead: bucket.cacheRead,
-    cacheCreation: bucket.cacheCreation,
-    officialQuota:
-      bucket.models.size > 0 && bucket.hasOfficialQuota
-        ? bucket.officialQuotaSum
-        : undefined,
-    models: bucket.models,
-  }))
+  return buckets
 }
 
 type UsageWindow = { start: number; end: number }
@@ -382,7 +361,25 @@ function usePersonalUsage(range: OverviewRange, days: number) {
   })
   const end = query.end ?? today
   const start = windows.at(-1)?.start || Math.max(0, end - maxDays * 86400)
-  const rows = query.rows
+  // During a rolling upgrade, never trust a legacy numeric reference alone.
+  // Resolve unclassified rows once so the pie and KPI use the same scope.
+  const needsCatalog = query.rows.some(
+    (row) => row.text_inference == null && row.official_quota != null
+  )
+  const catalog = usePricingData(needsCatalog)
+  const rows = useMemo(() => {
+    if (!needsCatalog || !catalog.models.length) return query.rows
+    const textModels = new Set(
+      catalog.models
+        .filter((model) => getModelCategories(model).includes('text'))
+        .map((model) => model.model_name)
+    )
+    return query.rows.map((row) =>
+      row.text_inference == null && textModels.has(row.model_name?.trim() ?? '')
+        ? { ...row, text_inference: true }
+        : row
+    )
+  }, [catalog.models, needsCatalog, query.rows])
   const buckets = useMemo(
     () => buildOverviewBuckets(rows, range, start, end),
     [range, rows, start, end]

@@ -121,7 +121,7 @@ export function SummaryCards(props: {
       ]
       if (bucket.officialQuota != null) {
         rows.push({
-          label: t('Standard'),
+          label: bucket.hasNonText ? t('Standard (text only)') : t('Standard'),
           value: formatQuotedAmount(
             bucket.officialQuota / quotaPerUnit,
             'USD',

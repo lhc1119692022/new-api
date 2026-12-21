@@ -61,6 +61,12 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 func ResolveImageBillingRequestInput(c *gin.Context, info *relaycommon.RelayInfo, input billingexpr.RequestInput) (billingexpr.RequestInput, error) {
 	request, ok := info.Request.(*dto.ImageRequest)
 	if !ok {
+		if native, isGemini := info.Request.(*dto.GeminiChatRequest); isGemini && common.IsGeminiNativeImageModel(info.OriginModelName) {
+			// These endpoints expose one native generation, not OpenAI's n.
+			if count := native.GenerationConfig.CandidateCount; count != nil && *count != 1 || native.Extra["n"] != nil || len(native.Requests) != 0 {
+				return input, fmt.Errorf("use one Gemini image request per generation; n and multiple candidates are not supported")
+			}
+		}
 		return input, nil
 	}
 	count, err := request.ImageCount(false)
@@ -68,6 +74,10 @@ func ResolveImageBillingRequestInput(c *gin.Context, info *relaycommon.RelayInfo
 		return input, err
 	}
 	body := map[string]any{"model": request.Model, "n": count, "size": request.Size, "quality": request.Quality}
+	count, _, err = RequestImageBatch(request).Quantity(request.Model, request)
+	if err != nil {
+		return input, err
+	}
 	if request.BillingParameters != nil {
 		body["parameters"] = request.BillingParameters
 	}

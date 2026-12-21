@@ -54,6 +54,8 @@ type TaskAdaptor struct {
 	routeRequest   *pluginruntime.RouteRequestContext
 	requestHeaders map[string]string
 	files          []map[string]any
+	// Only the selected attempt's driver and usage hooks see measured inputs.
+	meteredBody map[string]any
 	// hookRequestBody is hookRequestSource as hooks receive it.
 	hookRequestSource map[string]any
 	hookRequestBody   any
@@ -166,6 +168,15 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 			return taskErr
 		}
 	}
+	if a.plugin.Meta.Key == "relay-808" || a.plugin.Meta.Key == "relay-kazang" {
+		measured, err := a.measureVideoRequest(c, info, service.MeasureInputMedia)
+		if err != nil {
+			taskErr := service.TaskErrorWrapperLocal(err, "invalid_input_video", http.StatusBadRequest)
+			taskErr.NoRetry = true
+			return taskErr
+		}
+		a.meteredBody = measured
+	}
 	if _, err := a.buildSubmit(c, info); err != nil {
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
@@ -173,6 +184,11 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		taskErr := service.TaskErrorWrapper(err, "plugin_request_invalid", http.StatusBadRequest, append(common.UpstreamAddresses(c), a.plugin.Meta.AllowedHosts...)...)
 		taskErr.LocalError = true
 		return taskErr
+	}
+	if a.plugin.Meta.Key == "relay-808" && info.HasChannelMeta() && len(info.ParamOverride) != 0 && kivoTool(info) != "" {
+		if err := a.freezeKivoSubmitBody(c, info); err != nil {
+			return service.TaskErrorWrapperLocal(err, "channel_param_override_invalid", http.StatusBadRequest)
+		}
 	}
 	return nil
 }
@@ -499,6 +515,43 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		return nil, err
 	}
 	return bytes.NewReader(body), nil
+}
+
+// Channel overrides normally run after reservation. For Kivo, check the
+// actual wire body first; an override must not swap a verified source, bypass
+// task ownership, lower the upscale target or change a billing dimension.
+func (a *TaskAdaptor) freezeKivoSubmitBody(c *gin.Context, info *relaycommon.RelayInfo) error {
+	original, err := common.Marshal(a.submit.Body)
+	if err != nil {
+		return err
+	}
+	var before, after map[string]any
+	if err = common.Unmarshal(original, &before); err != nil {
+		return err
+	}
+	body, err := a.BuildRequestBody(c, info)
+	if err != nil {
+		return err
+	}
+	if body == nil {
+		return errors.New("missing video tool request")
+	}
+	wire, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	if err = common.Unmarshal(wire, &after); err != nil {
+		return err
+	}
+	for _, key := range []string{"model", "video_url", "source_task_id", "reference_videos", "reference_images", "reference_audios", "resolution", "mode", "fps", "engine", "seconds", "duration", "input_video_seconds", "input_bytes", "upload_gb"} {
+		if !reflect.DeepEqual(before[key], after[key]) {
+			return fmt.Errorf("video tool parameter overrides cannot change %s", key)
+		}
+	}
+	// BuildRequestBody sends a string descriptor verbatim, without applying
+	// an append, copy or header operation a second time.
+	a.submit.Body, a.submit.BodyText = string(wire), nil
+	return nil
 }
 
 func applyTaskSubmitParamOverride(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, error) {
@@ -1725,8 +1778,11 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 	// Hooks never write into the request body, so the same object normalizes
 	// to the same value on every hook call of this request.
 	requestBody := routeRequest.RequestBody
+	if a.meteredBody != nil {
+		requestBody = a.meteredBody
+	}
 	source, isObject := requestBody.(map[string]any)
-	if a.requestBodyText != nil {
+	if a.requestBodyText != nil && a.meteredBody == nil {
 		// Driver hooks read the request body, so the engine parses the text
 		// in place for each of them, members in order.
 		requestBody = pluginruntime.RawJSON(a.requestBodyText)

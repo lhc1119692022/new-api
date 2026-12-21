@@ -74,6 +74,20 @@ export function validChannelCostRule(
   }
   if (rule.video_rates) {
     const rates = Object.values(rule.video_rates)
+    const input = rule.video_rates.input
+    if (input || rates.some((rate) => rate.upload_gb != null)) {
+      if (
+        rates.length !== 1 ||
+        mode !== 'per_second' ||
+        input?.upload_gb == null ||
+        input.with_reference != null ||
+        input.input_second != null ||
+        input.extra_image != null ||
+        input.reference_pending
+      ) {
+        return false
+      }
+    }
     return (
       !isChannel &&
       (mode === 'per_request' || mode === 'per_second') &&
@@ -152,6 +166,9 @@ export function quotedChannelCost(
           ...(rate.reference_pending && { reference_pending: true }),
           ...(rate.input_second != null && {
             input_second: rate.input_second * factor,
+          }),
+          ...(rate.upload_gb != null && {
+            upload_gb: rate.upload_gb * factor,
           }),
           ...(rate.with_reference != null && {
             with_reference: rate.with_reference * factor,

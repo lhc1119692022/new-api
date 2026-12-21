@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -34,6 +35,9 @@ type SiteOverviewMeta struct {
 }
 
 type SiteOverviewUsageSummary struct {
+	ProbeRequests       int64    `json:"probe_requests"`
+	ProbeQuota          int64    `json:"probe_quota"`
+	ProbeLocal          float64  `json:"probe_local"`
 	TotalRequests       int64    `json:"total_requests"`
 	PrevRequests        int64    `json:"prev_requests"`
 	RequestsChangePct   *float64 `json:"requests_change_pct,omitempty"`
@@ -146,6 +150,8 @@ type SiteOverviewChannelsSummary struct {
 type SiteOverviewTrendPoint struct {
 	ProfitCoverage
 	Ts                  int64   `json:"ts"`
+	ProbeQuota          int64   `json:"probe_quota"`
+	ProbeLocal          float64 `json:"probe_local"`
 	Label               string  `json:"label"`
 	Requests            int64   `json:"requests"`
 	Quota               int64   `json:"quota"`
@@ -397,7 +403,12 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 	}
 	groupRatios, defaultGroupRatio := loadProfitGroupRatios()
 
-	quotaTrendRows, err := loadProfitUsage(applyQuotaAdminFilter(DB.Model(&QuotaData{})), startBucket, endTs)
+	// Probe logs are operational, not the executing administrator's personal spend.
+	probes, err := loadProbeReport(min(prevStartBucket, todayStart.AddDate(0, 0, -29).Unix()), endTs, "")
+	if err != nil {
+		return nil, err
+	}
+	quotaTrendRows, err := probes.billedRows(applyQuotaAdminFilter(DB.Model(&QuotaData{})), startBucket, endTs)
 	if err != nil {
 		return nil, err
 	}
@@ -413,6 +424,17 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 	}
 
 	var usage SiteOverviewUsageSummary
+	for _, entry := range probes.usage {
+		if entry.CreatedAt < startTs {
+			continue
+		}
+		usage.ProbeRequests += entry.Count
+		usage.ProbeQuota += entry.Quota
+		if point := trendMap[siteOverviewBucketLabel(entry.CreatedAt, bucketUnit, loc)]; point != nil {
+			point.ProbeQuota += entry.Quota
+		}
+	}
+	_, usage.ProbeLocal = quotaToUSDAndLocal(usage.ProbeQuota, currency)
 	var upstreamVariableCost float64
 	bucketUpstreamCost := make(map[string]float64, len(trendOrder))
 	channelRequests := make(map[int]int64)
@@ -456,6 +478,13 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		Scan(&prevUsage).Error; err != nil {
 		return nil, err
 	}
+	for _, probe := range probes.legacy {
+		if probe.CreatedAt >= prevStartBucket && probe.CreatedAt <= prevEndBucket && !isExcludedAdmin(probe.UserID) {
+			prevUsage.Requests -= probe.Count
+			prevUsage.Quota -= probe.Quota
+			prevUsage.Tokens -= probe.TokenUsed
+		}
+	}
 	usage.PrevRequests = prevUsage.Requests
 	usage.PrevQuota = prevUsage.Quota
 	usage.PrevTokens = prevUsage.Tokens
@@ -475,20 +504,9 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 
 	// 2. Active users per bucket and overall / DAU / WAU / MAU.
 	var usersSummary SiteOverviewUsersSummary
-	type bucketUserRow struct {
-		CreatedAt int64
-		UserID    int
-	}
-	var bucketUserRows []bucketUserRow
-	if err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-		Select("DISTINCT created_at, user_id").
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTs).
-		Scan(&bucketUserRows).Error; err != nil {
-		return nil, err
-	}
 	rangeActiveSet := make(map[int]struct{})
 	bucketActiveSets := make(map[string]map[int]struct{}, len(trendOrder))
-	for _, row := range bucketUserRows {
+	for _, row := range quotaTrendRows {
 		if row.UserID <= 0 {
 			continue
 		}
@@ -510,24 +528,43 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		}
 	}
 
-	var prevActiveUsers int64
-	if err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-		Where("created_at >= ? AND created_at <= ?", prevStartBucket, prevEndBucket).
-		Distinct("user_id").
-		Count(&prevActiveUsers).Error; err != nil {
+	countActive := func(start, end int64) (int64, error) {
+		query := applyQuotaAdminFilter(DB.Model(&QuotaData{})).Where("created_at >= ? AND created_at <= ?", start, end)
+		var count int64
+		if len(probes.legacy) == 0 {
+			err := query.Distinct("user_id").Count(&count).Error
+			return count, err
+		}
+		type activity struct {
+			UserID   int
+			Requests int64
+		}
+		var users []activity
+		if err := query.Select("user_id, SUM(count) AS requests").Group("user_id").Scan(&users).Error; err != nil {
+			return 0, err
+		}
+		tests := make(map[int]int64)
+		for _, probe := range probes.legacy {
+			if probe.CreatedAt >= start && probe.CreatedAt <= end {
+				tests[probe.UserID] += probe.Count
+			}
+		}
+		for _, user := range users {
+			if user.Requests > tests[user.UserID] {
+				count++
+			}
+		}
+		return count, nil
+	}
+	prevActiveUsers, err := countActive(prevStartBucket, prevEndBucket)
+	if err != nil {
 		return nil, err
 	}
 	usersSummary.PrevActiveUsers = prevActiveUsers
 	usersSummary.ActiveUsersChangePct = siteOverviewPctChange(float64(usersSummary.ActiveUsers), float64(usersSummary.PrevActiveUsers))
 
 	countActiveSince := func(sinceTs int64) (int64, error) {
-		sinceBucket := sinceTs - (sinceTs % 3600)
-		var cnt int64
-		err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-			Where("created_at >= ? AND created_at <= ?", sinceBucket, endTs).
-			Distinct("user_id").
-			Count(&cnt).Error
-		return cnt, err
+		return countActive(sinceTs-sinceTs%3600, endTs)
 	}
 	dau, err := countActiveSince(todayStart.Unix())
 	if err != nil {
@@ -843,13 +880,14 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		Quota     int64
 		Tokens    int64
 	}
-	var modelRows []modelBreakdownRow
-	if err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-		Select("model_name, COALESCE(SUM(count), 0) AS requests, COALESCE(SUM(quota), 0) AS quota, COALESCE(SUM(token_used), 0) AS tokens").
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTs).
-		Group("model_name").
-		Scan(&modelRows).Error; err != nil {
-		return nil, err
+	modelRows := make(map[string]modelBreakdownRow)
+	for _, row := range quotaTrendRows {
+		item := modelRows[row.ModelName]
+		item.ModelName = row.ModelName
+		item.Requests += row.Count
+		item.Quota += row.Quota
+		item.Tokens += row.TokenUsed
+		modelRows[row.ModelName] = item
 	}
 	topModels := make([]SiteOverviewModelItem, 0, len(modelRows))
 	allowedPerfModels := make(map[string]struct{}, len(modelRows))
@@ -897,14 +935,21 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		Tokens      int64
 		ActiveUsers int64
 	}
-	var groupRows []groupBreakdownRow
-	groupExpr := "CASE WHEN use_group IS NULL OR TRIM(use_group) = '' THEN 'default' ELSE TRIM(use_group) END"
-	if err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-		Select(groupExpr+" AS group_name, COALESCE(SUM(count), 0) AS requests, COALESCE(SUM(quota), 0) AS quota, COALESCE(SUM(token_used), 0) AS tokens, COUNT(DISTINCT user_id) AS active_users").
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTs).
-		Group(groupExpr).
-		Scan(&groupRows).Error; err != nil {
-		return nil, err
+	groupRows := make(map[string]groupBreakdownRow)
+	groupUsers := make(map[string]map[int]struct{})
+	for _, row := range quotaTrendRows {
+		name := cmp.Or(strings.TrimSpace(row.UseGroup), "default")
+		item := groupRows[name]
+		item.GroupName = name
+		item.Requests += row.Count
+		item.Quota += row.Quota
+		item.Tokens += row.TokenUsed
+		if groupUsers[name] == nil {
+			groupUsers[name] = make(map[int]struct{})
+		}
+		groupUsers[name][row.UserID] = struct{}{}
+		item.ActiveUsers = int64(len(groupUsers[name]))
+		groupRows[name] = item
 	}
 	groups := make([]SiteOverviewGroupItem, 0, len(groupRows))
 	for _, row := range groupRows {
@@ -941,16 +986,20 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		Quota    int64
 		Tokens   int64
 	}
-	var topUserRows []topUserRow
-	if err := applyQuotaAdminFilter(DB.Model(&QuotaData{})).
-		Select("user_id, MAX(username) AS username, COALESCE(SUM(count), 0) AS requests, COALESCE(SUM(quota), 0) AS quota, COALESCE(SUM(token_used), 0) AS tokens").
-		Where("created_at >= ? AND created_at <= ?", startBucket, endTs).
-		Group("user_id").
-		Order("SUM(quota) DESC, SUM(count) DESC").
-		Limit(10).
-		Scan(&topUserRows).Error; err != nil {
-		return nil, err
+	userRows := make(map[int]topUserRow)
+	for _, row := range quotaTrendRows {
+		item := userRows[row.UserID]
+		item.UserID = row.UserID
+		item.Username = max(item.Username, row.Username)
+		item.Requests += row.Count
+		item.Quota += row.Quota
+		item.Tokens += row.TokenUsed
+		userRows[row.UserID] = item
 	}
+	topUserRows := slices.SortedFunc(maps.Values(userRows), func(a, b topUserRow) int {
+		return cmp.Or(cmp.Compare(b.Quota, a.Quota), cmp.Compare(b.Requests, a.Requests), cmp.Compare(a.UserID, b.UserID))
+	})
+	topUserRows = topUserRows[:min(10, len(topUserRows))]
 	topUsers := make([]SiteOverviewUserItem, 0, len(topUserRows))
 	if len(topUserRows) > 0 {
 		userIDs := make([]int, 0, len(topUserRows))
@@ -1228,6 +1277,7 @@ func GetSiteOverviewBase(opts SiteOverviewOptions) (*SiteOverviewBaseReport, err
 		pFee := bucketPaymentFee[label]
 		pTotalCost := pUpstream + bucketFixedCost + pFee
 		pCashRevenue := point.CashRevenue
+		_, point.ProbeLocal = quotaToUSDAndLocal(point.ProbeQuota, currency)
 		point.BilledUSD = roundMoney(pUSD)
 		point.BilledLocal = roundMoney(pLocal)
 		point.CashRevenue = roundMoney(pCashRevenue)

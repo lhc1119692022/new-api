@@ -33,15 +33,26 @@ func GetAllQuotaDates(c *gin.Context) {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	username := c.Query("username")
-	dates, err := model.GetAllQuotaDates(startTimestamp, endTimestamp, username)
+	if c.Query("section") == "probes" {
+		total, err := model.GetProbeTotals(startTimestamp, endTimestamp, username)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, total)
+		return
+	}
+	dates, probes, err := model.GetAdminUsage(startTimestamp, endTimestamp, username)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	service.FilterStandardPrices(dates)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data":    dates,
+		"probes":  probes,
 	})
 	return
 }

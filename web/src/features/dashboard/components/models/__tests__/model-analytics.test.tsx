@@ -94,7 +94,20 @@ async function openModels(
             row.created_at >= params.start_timestamp &&
             row.created_at <= params.end_timestamp
         )
-        return { data: { success: true, data: rows } }
+        return {
+          data: {
+            success: true,
+            data: rows,
+            probes: [
+              {
+                model_name: 'large-paid',
+                created_at: now - 500,
+                quota: 125000,
+                count: 4,
+              },
+            ],
+          },
+        }
       }
       throw new Error(`Unexpected report request: ${url}`)
     })
@@ -147,6 +160,7 @@ it.each(['/dashboard/models', '/dashboard/users'])(
     const { request, router } = await openModels(1, false, path)
     await screen.findByRole('table', { name: 'Model usage details' })
     expect(router.state.location.pathname).toBe('/model-analytics')
+    expect(screen.queryByText(/Probe consumption/)).toBeNull()
     expect(request).toHaveBeenCalledWith('/api/data/self', expect.anything())
     expect(request).not.toHaveBeenCalledWith('/api/data', expect.anything())
   }
@@ -449,6 +463,20 @@ it('keeps saved preferences, advanced controls and user analytics for administra
     'href',
     '/dashboard/users'
   )
+})
+
+it('shows probe spend separately for administrators and filters it by model without adding it to user totals', async () => {
+  const user = userEvent.setup()
+  await openModels(10)
+  const table = await screen.findByRole('table', {
+    name: 'Model usage details',
+  })
+  expect(await screen.findByText(/Probe consumption.*\$0\.25/)).toBeVisible()
+  expect(screen.getByText('2 models · Total $1')).toBeVisible()
+  expect(within(table).getByText('$1')).toBeVisible()
+  await user.click(screen.getByRole('combobox', { name: 'Model' }))
+  await user.click(await screen.findByRole('option', { name: /small\/free/ }))
+  expect(screen.queryByText(/Probe consumption.*\$0\.25/)).toBeNull()
 })
 
 it('keeps the selected model across ranges and resets it only when the successful report no longer includes it', async () => {

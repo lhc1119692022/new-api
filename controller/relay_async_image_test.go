@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -264,6 +265,11 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
 	setupAsyncImageTestDB(t)
+	// SQLite :memory: creates an unrelated empty schema on each connection.
+	// The refund worker and the test must observe the same wallet.
+	walletDB, err := model.DB.DB()
+	require.NoError(t, err)
+	walletDB.SetMaxOpenConns(1)
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.UserSubscription{}, &model.Channel{}, &model.Ability{}, &model.Token{}, &model.Option{}, &model.Log{}, &model.QuotaData{}))
 
 	oldLogDB := model.LOG_DB
@@ -284,6 +290,14 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 		_ = ratio_setting.UpdateModelPriceByJSONString(oldModelPrices)
 	})
 
+	oldOptions := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(oldOptions)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"gpt-image-1":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"gpt-image-1":"tier(\"image\", fixed(0.138)) * image_count"}`,
+		"group_ratio_setting.group_ratio": `{"default":1}`,
+		"quota_setting.trust_quota_usd":   "0",
+	}))
 	var upstreamBody []byte
 	var upstreamPath string
 	var upstreamAccept string
@@ -295,7 +309,11 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 		upstreamAccept = r.Header.Get("Accept")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"created":1730000200,"data":[{"url":"https://cdn.example/async-done.png"}]}`)
+		if ojson.GetBytes(upstreamBody, "prompt").Str == "failed" {
+			_, _ = io.WriteString(w, `{"data":[{"b64_json":"!!!!"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"created":1730000200,"data":[{"url":"https://cdn.example/async-done.png"},{"url":"https://cdn.example/second.png"},{"b64_json":"invalid!!"},{"b64_json":"invalid!!"},{"b64_json":"invalid!!"}]}`)
 	}))
 	defer server.Close()
 
@@ -326,61 +344,82 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 	}).Error)
 	model.InitChannelCache()
 
-	raw := `{"model":"gpt-image-1","prompt":"neon city","async":true,"stream":true,"partial_images":2,"size":"1024x1024"}`
-	rec := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(rec)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(raw))
-	ctx.Request.Header.Set("Content-Type", "application/json")
-	ctx.Request.Header.Set("Accept", "text/event-stream")
-	ctx.Set("id", 6)
-	ctx.Set("group", "default")
-	ctx.Set("token_group", "default")
-	ctx.Set("token_unlimited_quota", true)
-	ctx.Set("channel_id", 42)
-	ctx.Set("channel_type", constant.ChannelTypeOpenAI)
-	ctx.Set("channel_name", channel.Name)
-	ctx.Set("channel_key", channel.Key)
-	ctx.Set("base_url", server.URL)
-	ctx.Set("channel_setting", channel.GetSetting())
-	ctx.Set("original_model", "gpt-image-1")
-	t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
+	for _, prompt := range []string{"neon city", "failed"} {
+		t.Run(prompt, func(t *testing.T) {
+			before, err := model.GetUserQuota(6, true)
+			require.NoError(t, err)
+			raw := `{"model":"gpt-image-1","prompt":"` + prompt + `","n":4,"async":true,"stream":true,"partial_images":2,"size":"1024x1024"}`
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(raw))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Request.Header.Set("Accept", "text/event-stream")
+			ctx.Set("id", 6)
+			ctx.Set("group", "default")
+			ctx.Set("token_group", "default")
+			ctx.Set("token_unlimited_quota", true)
+			ctx.Set("channel_id", 42)
+			ctx.Set("channel_type", constant.ChannelTypeOpenAI)
+			ctx.Set("channel_name", channel.Name)
+			ctx.Set("channel_key", channel.Key)
+			ctx.Set("base_url", server.URL)
+			ctx.Set("channel_setting", channel.GetSetting())
+			ctx.Set("original_model", "gpt-image-1")
+			t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
 
-	require.True(t, IsAsyncImageRequest(ctx))
-	RelayAsyncImage(ctx)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.True(t, IsAsyncImageRequest(ctx))
+			RelayAsyncImage(ctx)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	var submitResp struct {
-		ID             string `json:"id"`
-		TaskID         string `json:"task_id"`
-		Status         string `json:"status"`
-		Model          string `json:"model"`
-		CreatedAt      int64  `json:"created_at"`
-		PollURL        string `json:"poll_url"`
-		PollIntervalMs int    `json:"poll_interval_ms"`
+			var submitResp struct {
+				ID             string `json:"id"`
+				TaskID         string `json:"task_id"`
+				Status         string `json:"status"`
+				Model          string `json:"model"`
+				CreatedAt      int64  `json:"created_at"`
+				PollURL        string `json:"poll_url"`
+				PollIntervalMs int    `json:"poll_interval_ms"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &submitResp))
+			assert.NotEmpty(t, submitResp.ID)
+			assert.Equal(t, submitResp.ID, submitResp.TaskID)
+			assert.Equal(t, "queued", submitResp.Status)
+			assert.Equal(t, "gpt-image-1", submitResp.Model)
+			assert.Positive(t, submitResp.CreatedAt)
+			assert.Equal(t, "/v1/images/tasks/"+submitResp.TaskID, submitResp.PollURL)
+			assert.Equal(t, 2000, submitResp.PollIntervalMs)
+
+			waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			require.NoError(t, ShutdownAsyncImageTasks(waitCtx))
+
+			assert.Equal(t, "/v1/images/generations", upstreamPath)
+			assert.Equal(t, "application/json", upstreamAccept)
+			assert.False(t, ojson.GetBytes(upstreamBody, "async").Exists(), string(upstreamBody))
+			assert.False(t, ojson.GetBytes(upstreamBody, "stream").Exists(), string(upstreamBody))
+			assert.False(t, ojson.GetBytes(upstreamBody, "partial_images").Exists(), string(upstreamBody))
+			assert.Equal(t, "1024x1024", ojson.GetBytes(upstreamBody, "size").String())
+
+			var stored model.Task
+			require.NoError(t, model.DB.Where("task_id = ?", submitResp.TaskID).First(&stored).Error)
+			assert.EqualValues(t, 4, ojson.GetBytes(upstreamBody, "n").Int())
+			require.NoError(t, service.WaitPendingBillingRefunds(waitCtx))
+			want := 138000
+			if prompt == "failed" {
+				assert.EqualValues(t, model.TaskStatusFailure, stored.Status)
+				want = 0
+			} else {
+				assert.EqualValues(t, model.TaskStatusSuccess, stored.Status)
+				result, err := service.ParseOpenAIImageTaskResult(&stored)
+				require.NoError(t, err)
+				require.Len(t, result.Images, 2)
+			}
+			balance, err := model.GetUserQuota(6, true)
+			require.NoError(t, err)
+			assert.Equal(t, want, stored.Quota)
+			assert.Equal(t, want, before-balance, "only deliverable images are payable")
+		})
 	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &submitResp))
-	assert.NotEmpty(t, submitResp.ID)
-	assert.Equal(t, submitResp.ID, submitResp.TaskID)
-	assert.Equal(t, "queued", submitResp.Status)
-	assert.Equal(t, "gpt-image-1", submitResp.Model)
-	assert.Positive(t, submitResp.CreatedAt)
-	assert.Equal(t, "/v1/images/tasks/"+submitResp.TaskID, submitResp.PollURL)
-	assert.Equal(t, 2000, submitResp.PollIntervalMs)
-
-	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	require.NoError(t, ShutdownAsyncImageTasks(waitCtx))
-
-	assert.Equal(t, "/v1/images/generations", upstreamPath)
-	assert.Equal(t, "application/json", upstreamAccept)
-	assert.False(t, ojson.GetBytes(upstreamBody, "async").Exists(), string(upstreamBody))
-	assert.False(t, ojson.GetBytes(upstreamBody, "stream").Exists(), string(upstreamBody))
-	assert.False(t, ojson.GetBytes(upstreamBody, "partial_images").Exists(), string(upstreamBody))
-	assert.Equal(t, "1024x1024", ojson.GetBytes(upstreamBody, "size").String())
-
-	var stored model.Task
-	require.NoError(t, model.DB.Where("task_id = ?", submitResp.TaskID).First(&stored).Error)
-	assert.EqualValues(t, model.TaskStatusSuccess, stored.Status)
 }
 
 func setupImageBillingGroups(t *testing.T) {

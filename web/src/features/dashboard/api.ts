@@ -46,10 +46,26 @@ export async function getUserQuotaDates(
   signal?: AbortSignal
 ) {
   const endpoint = isAdmin ? '/api/data' : '/api/data/self'
-  const res = await api.get<{ success: boolean; data: QuotaDataItem[] }>(
-    endpoint,
-    { params, signal }
-  )
+  const res = await api.get<{
+    success: boolean
+    data: QuotaDataItem[]
+    probes?: QuotaDataItem[]
+  }>(endpoint, { params, signal })
+  return res.data
+}
+
+export async function getProbeTotals(
+  start: number,
+  end: number,
+  signal: AbortSignal
+) {
+  const res = await api.get<{
+    success: boolean
+    data: { count: number; quota: number }
+  }>('/api/data', {
+    params: { section: 'probes', start_timestamp: start, end_timestamp: end },
+    signal,
+  })
   return res.data
 }
 

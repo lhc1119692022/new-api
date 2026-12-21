@@ -319,9 +319,9 @@ body {
 }
 
 .mr-btn-white {
-  background: var(--btn-white-bg);
-  color: var(--btn-white-fg);
-  border: 1px solid var(--line-default);
+  background: transparent;
+  color: var(--ink-strong);
+  border: 1px solid transparent;
   padding: 10px 20px;
   border-radius: 9999px;
   font-weight: var(--font-title-ui);
@@ -547,6 +547,8 @@ body:is([data-theme-preset], [data-theme-radius]) {
 
 .site-header :is(.nav-icon-btn, .theme-toggle-btn) {
   width: 32px;
+  background: transparent;
+  box-shadow: none;
 }
 
 .site-header .header-search-btn {
@@ -589,8 +591,8 @@ body:is([data-theme-preset], [data-theme-radius]) {
 .auth-topbar .theme-toggle-btn {
   width: 32px;
   height: 32px;
-  background: var(--card);
-  box-shadow: var(--control-shadow);
+  background: transparent;
+  box-shadow: none;
 }
 
 .auth-topbar .theme-toggle-btn:hover {

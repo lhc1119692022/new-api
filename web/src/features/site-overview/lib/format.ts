@@ -34,7 +34,7 @@ export function formatAxisMoney(
     }).format(absVal)}`
   }
   return `${prefix}${new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 4,
+    maximumFractionDigits: absVal < 0.0001 ? 8 : 4,
   }).format(absVal)}`
 }
 

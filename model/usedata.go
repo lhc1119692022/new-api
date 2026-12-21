@@ -28,7 +28,7 @@ type QuotaData struct {
 	TokenUsed           int    `json:"token_used" gorm:"default:0"`
 	Count               int    `json:"count" gorm:"default:0"`
 	Quota               int    `json:"quota" gorm:"default:0"`
-	OfficialQuota       int    `json:"official_quota" gorm:"-"`
+	OfficialQuota       int    `json:"official_quota,omitempty" gorm:"-"`
 	CacheReadTokens     int64  `json:"cache_read_tokens" gorm:"default:0"`
 	CacheCreationTokens int64  `json:"cache_creation_tokens" gorm:"default:0"`
 }
@@ -425,7 +425,16 @@ func GetQuotaDataGroupByUser(startTime int64, endTime int64) (quotaData []*Quota
 		Where("created_at >= ? and created_at <= ?", startTime, endTime).
 		Group("username, created_at").
 		Find(&quotaDatas).Error
-	return quotaDatas, err
+	if err != nil {
+		return nil, err
+	}
+	probes, err := loadProbeReport(startTime, endTime, "")
+	if err != nil {
+		return nil, err
+	}
+	return probes.withoutExports(quotaDatas, func(row *QuotaData) quotaDataAggregateKey {
+		return quotaDataAggregateKey{Username: row.Username, CreatedAt: row.CreatedAt}
+	}), nil
 }
 
 func GetAllQuotaDates(startTime int64, endTime int64, username string) (quotaData []*QuotaData, err error) {

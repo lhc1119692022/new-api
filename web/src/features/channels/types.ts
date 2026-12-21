@@ -204,6 +204,8 @@ export interface ChannelSettings {
   tls_insecure_skip_verify?: boolean
   upstream_group_ratio?: number
   upstream_group_name?: string
+  upstream_group_id?: number
+  upstream_group_source?: string
 }
 
 export interface ChannelOtherSettings {

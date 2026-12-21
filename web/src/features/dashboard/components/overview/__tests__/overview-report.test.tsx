@@ -52,11 +52,16 @@ async function loadReport(
   showDistributions = true,
   editVendor = false,
   empty = false,
-  configuredTokens = 100
+  configuredTokens = 100,
+  categories: [string, string] = ['text', 'text'],
+  admin = false,
+  legacy = false
 ) {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 12, username: 'reader', role: editVendor ? 10 : 1 })
+  useAuthStore.getState().auth.setUser({
+    id: 12,
+    username: 'reader',
+    role: admin || editVendor ? 10 : 1,
+  })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['status'], {
     log_max_range_days: 365,
@@ -72,6 +77,17 @@ async function loadReport(
     version: 'sample-v1',
   }
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/data') {
+      if (!config?.params) throw new Error('Missing probe range')
+      const { start_timestamp, end_timestamp, section } = config.params as {
+        start_timestamp: number
+        end_timestamp: number
+        section: string
+      }
+      if (section !== 'probes') throw new Error('Expected only probe totals')
+      const quota = end_timestamp - start_timestamp > 86400 ? 250000 : 125000
+      return { data: { success: true, data: { quota, count: 3 } } }
+    }
     if (url === '/api/vendors/3' && editVendor) {
       return { data: { success: true, data: { ...vendor, name: vendorName } } }
     }
@@ -81,7 +97,13 @@ async function loadReport(
         data: {
           success: true,
           vendors: [{ id: 3, name: vendorName }],
-          data: [{ model_name: 'configured-model', vendor_id: 3 }],
+          data: [
+            {
+              model_name: 'configured-model',
+              vendor_id: 3,
+              tags: `@mr:catalog:v1=${categories[0]}`,
+            },
+          ],
         },
       }
     }
@@ -114,6 +136,7 @@ async function loadReport(
                 created_at: range.end_timestamp,
                 model_name: 'configured-model',
                 quota,
+                text_inference: legacy ? undefined : categories[0] === 'text',
                 official_quota: quota * 2,
                 count: 3,
                 token_used: configuredTokens,
@@ -122,6 +145,7 @@ async function loadReport(
                 created_at: range.end_timestamp,
                 model_name: 'retired-model',
                 quota: 500000,
+                text_inference: categories[1] === 'text',
                 official_quota: 1000000,
                 count: 2,
                 token_used: 50,
@@ -408,6 +432,129 @@ it('keeps compact units on model rows and totals when switching languages', asyn
   }
 })
 
+it('shows separately filtered probe spend to admins and never fetches it after switching to a reader', async () => {
+  const { get } = await loadReport(
+    true,
+    false,
+    false,
+    100,
+    ['text', 'text'],
+    true
+  )
+  const region = await screen.findByRole('region', {
+    name: 'Model spending share',
+  })
+  const panel = within(region)
+  expect(await panel.findByText(/Probe consumption.*\$0\.25/)).toBeVisible()
+  expect(panel.getByText('Total $2')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: '7 Days' }))
+  expect(await panel.findByText(/Probe consumption.*\$0\.5/)).toBeVisible()
+  act(() =>
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 12, username: 'reader', role: 1 })
+  )
+  expect(panel.queryByText(/Probe consumption/)).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: '30 days' }))
+  await panel.findByText('Total $2')
+  expect(get.mock.calls.filter(([url]) => url === '/api/data')).toHaveLength(2)
+})
+
+it('uses catalog categories for old unclassified rows without inferring a price from spend', async () => {
+  await loadReport(true, false, false, 100, ['text', 'audio'], false, true)
+  const report = within(
+    await screen.findByRole('region', { name: 'Model spending share' })
+  )
+  expect(await report.findByText('Standard $2')).toBeVisible()
+  expect(
+    await report.findByRole('button', { name: 'Standard pricing scope' })
+  ).toBeVisible()
+})
+
+it('keeps all actual spend but excludes non-text rows from the standard total, legend and focus details', async () => {
+  const user = userEvent.setup()
+  await loadReport(true, false, false, 100, ['image', 'text'])
+  const region = await screen.findByRole('region', {
+    name: 'Model spending share',
+  })
+  const panel = within(region)
+  const media = await panel.findByRole('link', { name: /configured-model/ })
+  expect(panel.getByText('Total $2')).toBeVisible()
+  expect(panel.getByText('Standard $2')).toBeVisible()
+  expect(within(media).queryByTitle(/Official pricing/)).toBeNull()
+  expect(within(media).queryByText(/—|\$2/)).toBeNull()
+  await user.hover(media)
+  expect(region.querySelector('.dash-pie-center-official')).toBeNull()
+  const segment = within(panel.getByRole('img')).getByText(
+    /^configured-model ·/
+  )
+  expect(segment).not.toHaveTextContent('Standard')
+  const warning = panel.getByRole('button', { name: 'Standard pricing scope' })
+  await user.hover(warning)
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(
+    /text inference only/i
+  )
+  await user.unhover(warning)
+  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  act(() => media.focus())
+  await user.tab({ shift: true })
+  expect(warning).toHaveFocus()
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(
+    /image, video, audio/i
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+})
+
+it('hides the entire standard price column and badge for a non-text report even with old numeric prices', async () => {
+  await loadReport(true, false, false, 100, ['video', 'audio'])
+  const region = await screen.findByRole('region', {
+    name: 'Model spending share',
+  })
+  const panel = within(region)
+  await panel.findByRole('link', { name: /configured-model/ })
+  expect(panel.getByText('Total $2')).toBeVisible()
+  expect(panel.queryByText(/Standard/)).toBeNull()
+  expect(panel.queryByRole('button')).toBeNull()
+  expect(region.querySelector('.dash-pie-legend')).not.toHaveClass(
+    'has-standard'
+  )
+  expect(region.querySelector('.dash-pie-official')).toBeNull()
+})
+
+it('includes only text inference in model and time bucket standard totals without losing mixed usage', async () => {
+  await loadReport()
+  const text = {
+    created_at: 1,
+    model_name: 'a',
+    quota: 15,
+    official_quota: 30,
+    text_inference: true,
+  }
+  const media = {
+    ...text,
+    quota: 25,
+    official_quota: 500,
+    text_inference: false,
+  }
+  for (const rows of [
+    [text, media],
+    [media, text],
+  ]) {
+    expect(summarizeOverviewModels(rows)[0]).toMatchObject({
+      quota: 40,
+      officialQuota: 30,
+    })
+    expect(buildOverviewBuckets(rows, '7d', 1, 2)[0]).toMatchObject({
+      quota: 40,
+      officialQuota: 30,
+    })
+  }
+  expect(
+    buildOverviewBuckets([media], '7d', 1, 2)[0].officialQuota
+  ).toBeUndefined()
+})
+
 it('never fills a missing standard charge with the actual charge in either order', async () => {
   await loadReport()
   const known = {
@@ -415,8 +562,14 @@ it('never fills a missing standard charge with the actual charge in either order
     model_name: 'a',
     quota: 15,
     official_quota: 30,
+    text_inference: true,
   }
-  const missing = { created_at: 2, model_name: 'a', quota: 25 }
+  const missing = {
+    created_at: 2,
+    model_name: 'a',
+    quota: 25,
+    text_inference: true,
+  }
   for (const rows of [
     [known, missing],
     [missing, known],

@@ -355,7 +355,7 @@ func TestVideoCatalogKeepsAllTiersAndCurrency(t *testing.T) {
 	assert.Equal(t, 0.2, *prices["wan-3.0"].VideoRates["720p"].InputSecond)
 }
 
-func TestVideoQuotesSeparateUnconfirmedReferenceTier(t *testing.T) {
+func TestVideoQuotesSeparateSeedanceReferenceSecondsFromInclusiveTiers(t *testing.T) {
 	catalog := upstreamPricingCatalog{source: videoCatalogKazang + "pricing"}
 	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
 		{"model_name":"S-2.6-官转","price":{"unit":"second","currency":"CNY","tiers":[{"unit":"second","label":"720P","request":0.44278,"reference_request":0.64714},{"unit":"second","label":"1080P","request":1.61785,"reference_request":3.2357},{"unit":"second","label":"4K","request":2.5545,"reference_request":5.109}]}},
@@ -365,11 +365,41 @@ func TestVideoQuotesSeparateUnconfirmedReferenceTier(t *testing.T) {
 		rates := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{Models: []string{name}}).UpstreamPrices[name].VideoRates
 		require.NotEmpty(t, rates)
 		assert.Nil(t, rates["720p"].WithReference)
-		assert.Nil(t, rates["720p"].InputSecond)
-		raw, err := common.Marshal(rates["720p"])
-		require.NoError(t, err)
-		assert.Contains(t, string(raw), `"reference_pending":true`)
+		require.NotNil(t, rates["720p"].InputSecond)
+		assert.Equal(t, rates["720p"].Price, *rates["720p"].InputSecond)
+		assert.False(t, rates["720p"].ReferencePending)
 		assert.NotNil(t, rates["1080p"].WithReference)
+		assert.Nil(t, rates["1080p"].InputSecond)
+		if name == "S-2.6-官转" {
+			require.NotNil(t, rates["4k"].WithReference)
+			assert.Equal(t, 5.109, *rates["4k"].WithReference)
+			assert.Nil(t, rates["4k"].InputSecond)
+		} else {
+			assert.NotContains(t, rates, "4k")
+		}
+	}
+}
+
+func TestKivoQuotesUseSharedUploadPriceFromSameGroup(t *testing.T) {
+	catalog := upstreamPricingCatalog{source: videoCatalog808 + "pricing"}
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"kivo-erase-subtitles","enable_groups":["sd2.0"],"quota_type":1,"model_price":0.01764,"description":"每开始 1 秒 ¥0.01764，另计传输 ¥3.33252/GB。"},
+		{"model_name":"kivo-video-upscale","enable_groups":["sd2.0"],"quota_type":1,"model_price":0.02532,"description":"原片每秒 ¥0.02532 起，5 秒起计"},
+		{"model_name":"kivo-video-edit","enable_groups":["sd2.0"],"quota_type":1,"model_price":0.17628,"description":"原片每秒 ¥0.17628 起。"},
+		{"model_name":"kivo-video-extend","enable_groups":["sd2.0"],"quota_type":1,"model_price":0.12336,"description":"输入视频总时长加新增时长每秒 ¥0.12336 起"}
+	]`)))
+	for modelName, price := range map[string]float64{"erase-subtitles": 0.01764, "video-upscale": 0.02532, "video-edit": 0.17628, "video-extend": 0.12336} {
+		req := fetchChannelUpstreamRatiosRequest{Models: []string{modelName}, ModelMapping: map[string]string{modelName: "kivo-" + modelName}, UpstreamGroupName: common.GetPointer("sd2.0")}
+		result := catalog.discoverChannelPrices(req)
+		quote := result.UpstreamPrices[modelName]
+		require.Equal(t, "per_second", quote.PricingMode, modelName)
+		require.Len(t, quote.VideoRates, 1)
+		rate := quote.VideoRates["input"]
+		assert.Equal(t, price, rate.Price)
+		require.NotNil(t, rate.UploadGB)
+		assert.Equal(t, 3.33252, *rate.UploadGB)
+		req.UpstreamGroupName = common.GetPointer("another")
+		assert.Empty(t, catalog.discoverChannelPrices(req).UpstreamPrices)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -662,6 +663,44 @@ func geminiInlineFrame(mimeType, data string) string {
 
 // pcm100ms is 4800 bytes of base64 PCM: 100 ms of 16-bit mono audio at 24 kHz.
 var pcm100ms = strings.Repeat("A", 6400)
+
+func TestGeminiLayeredSVGPreviewIsNotAnotherOutput(t *testing.T) {
+	req := &dto.GeminiChatRequest{}
+	req.GenerationConfig.ImageConfig = []byte(`{"task":"SVG_LAYERING"}`)
+	info := &relaycommon.RelayInfo{Request: req, TieredBillingSnapshot: &billingexpr.BillingSnapshot{EstimatedImageCount: common.GetPointer(1)}}
+	var media geminiInlineOutput
+	media.observe(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
+		{InlineData: &dto.GeminiInlineData{MimeType: "image/svg+xml", Data: "PHN2Zz4="}},
+		{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "YQ=="}},
+	}}}}})
+	media.recordDelivery(info)
+	require.NotNil(t, info.BillingImageCount)
+	assert.Equal(t, 1, *info.BillingImageCount)
+}
+
+func TestGeminiNativeImagePriceCountsOnlyDeliveredImages(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const body = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"intro"},{"inlineData":{"mimeType":"image/png","data":"YQ=="}},{"thought":true,"inlineData":{"mimeType":"image/png","data":"Yg=="}},{"inlineData":{"mimeType":"image/png","data":"!!!!"}},{"inlineData":{"mimeType":"image/png","data":"Yw=="}}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":100,"totalTokenCount":101}}`
+	for _, stream := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil)
+		info := &relaycommon.RelayInfo{OriginModelName: "gemini-nano-banana-3", IsStream: stream, ChannelMeta: &relaycommon.ChannelMeta{}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{EstimatedImageCount: common.GetPointer(1)}}
+		payload := body
+		handler := GeminiTextGenerationHandler
+		if stream {
+			payload = "data: " + body + "\n\ndata: [DONE]\n\n"
+			handler = GeminiTextGenerationStreamHandler
+		}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload))}
+		usage, apiErr := handler(c, info, resp)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 100, usage.CompletionTokens)
+		require.NotNil(t, info.BillingImageCount)
+		assert.Equal(t, 2, *info.BillingImageCount)
+	}
+}
 
 // Without billable usageMetadata, inline output is estimated from the payload:
 // 1400 tokens per image, and 25 tokens per second of PCM audio (the Gemini TTS

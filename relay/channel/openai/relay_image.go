@@ -40,7 +40,9 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	info.UpdateImageCount(openaiImageResponseCount(responseBody))
+	if err := recordImageDelivery(info, openaiImageResponseCount(responseBody, requiresImagePayload(info))); err != nil {
+		return nil, err
+	}
 
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
@@ -53,43 +55,91 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	return &usageResp.Usage, nil
 }
 
-// openaiImageResponseCount counts billable images in an OpenAI-format image
-// response body. An object-shaped data is one image when it carries url or
-// b64_json. For arrays the count is the larger of the url-bearing and the
-// b64_json-bearing entry counts: a standard response uses one response_format
-// so this equals the entry count, an upstream that splits one image into a url
-// entry and a b64_json entry bills once, and entries without any image payload
-// bill nothing. A zero result leaves the requested quantity in place because
-// UpdateImageCount ignores non-positive counts.
-func openaiImageResponseCount(responseBody []byte) int64 {
-	data := ojson.GetBytesNoCopy(responseBody, "data")
-	if data.IsObject() {
-		if openaiImageDataHasField(data, "url") || openaiImageDataHasField(data, "b64_json") {
-			return 1
-		}
-		return 0
-	}
-	if !data.IsArray() {
-		return 0
-	}
-	var urls, b64s int64
-	data.ForEach(func(_, item ojson.Result) bool {
-		if openaiImageDataHasField(item, "url") {
-			urls++
-		}
-		if openaiImageDataHasField(item, "b64_json") {
-			b64s++
-		}
-		return true
-	})
-	return max(urls, b64s)
+// Some custom API routes also use the image adaptor for non-image handles.
+// Enforce the payload contract on actual image generation models.
+func requiresImagePayload(info *relaycommon.RelayInfo) bool {
+	return info != nil && (common.IsImageGenerationModel(info.OriginModelName) || common.IsGeminiNativeImageModel(info.OriginModelName))
 }
 
-// openaiImageDataHasField reports whether an image data entry carries a
-// non-empty string value for field.
-func openaiImageDataHasField(item ojson.Result, field string) bool {
-	value := item.Get(field)
-	return value.Type == ojson.String && value.Raw != `""`
+// A completed, empty response on a per-image route is a failed generation,
+// not a successful request for the entire reservation. Other protocols may
+// return a task handle instead of image data and keep their original policy.
+func recordImageDelivery(info *relaycommon.RelayInfo, count int64) *types.NewAPIError {
+	if count == 0 && requiresImagePayload(info) && (info.PriceData.UsePrice || info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil) {
+		return types.NewErrorWithStatusCode(fmt.Errorf("upstream returned no completed image"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	if count > 0 && info != nil && info.ImageLayerTask {
+		count = 1
+	}
+	info.UpdateImageCount(count)
+	return nil
+}
+
+// Providers may split one image across URL and Base64 entries. A provider
+// index identifies the same output across representations and repeated SSE
+// events. Without identity, retain the conservative split-image fallback.
+type imageOutputCounter struct {
+	indexed [dto.MaxImageN]bool
+	unique  int64
+	urls    int64
+	base64s int64
+	outputs int64
+}
+
+func imagePayloadFields(item ojson.Result, validate bool) (bool, bool) {
+	url, b64 := item.Get("url"), item.Get("b64_json")
+	hasURL := url.Type == ojson.String && strings.TrimSpace(url.Str) != ""
+	hasB64 := b64.Type == ojson.String && b64.Str != "" && (!validate || service.ValidImageBase64(b64.Str))
+	return hasURL, hasB64
+}
+
+func (counter *imageOutputCounter) observe(item ojson.Result, validate bool) bool {
+	url, b64 := imagePayloadFields(item, validate)
+	if !url && !b64 {
+		return false
+	}
+	index := item.Get("image_index")
+	if index.Type == ojson.Number && index.Float() >= 0 && index.Float() < dto.MaxImageN && index.Float() == float64(index.Int()) {
+		i := index.Int()
+		if !counter.indexed[i] {
+			counter.indexed[i] = true
+			counter.unique++
+		}
+		return true
+	}
+	counter.outputs++
+	if url {
+		counter.urls++
+	}
+	if b64 {
+		counter.base64s++
+	}
+	return true
+}
+
+func openaiImageResponseCount(responseBody []byte, validate bool) int64 {
+	data := ojson.GetBytesNoCopy(responseBody, "data")
+	var counter imageOutputCounter
+	if data.IsObject() {
+		counter.observe(data, validate)
+	} else if data.IsArray() {
+		data.ForEach(func(_, item ojson.Result) bool {
+			counter.observe(item, validate)
+			return true
+		})
+	}
+	// Only accept a provider total that is supported by actual payloads.
+	// An unindexed mixed-format response may represent independent images.
+	count := counter.unique + max(counter.urls, counter.base64s)
+	if possible := counter.unique + counter.outputs; possible > count && possible <= dto.MaxImageN {
+		for _, path := range []string{"usage.image_count", "usage.output_image_count", "usage.generated_images"} {
+			total := ojson.GetBytesNoCopy(responseBody, path)
+			if total.Type == ojson.Number && total.Float() == float64(possible) {
+				return possible
+			}
+		}
+	}
+	return count
 }
 
 // normalizeOpenAIUsage maps the OpenAI Images usage shape (input_tokens /
@@ -143,7 +193,9 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// field (real OpenAI image events keep event == type).
 	usage := &dto.Usage{}
 	var lastStreamData []byte
-	var completedImages int64
+	var completed, sequence imageOutputCounter
+	var summaryImages int64
+	validate := requiresImagePayload(info)
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		raw := common.StringToByteSlice(data)
@@ -162,8 +214,18 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 			if service.ValidUsage(&chunk.Usage) {
 				usage = &chunk.Usage
 			}
-			if chunk.Type == "image_generation.completed" || chunk.Type == "image_edit.completed" {
-				completedImages++
+			// Seedream sends one success event per image, followed by a
+			// usage-only summary. A progressive preview is never a final image.
+			switch chunk.Type {
+			case "image_generation.completed", "image_edit.completed", "image_generation.partial_succeeded":
+				item := ojson.GetBytesNoCopy(raw, "@this")
+				counter := &completed
+				if chunk.Type == "image_generation.partial_succeeded" {
+					counter = &sequence
+				}
+				if !counter.observe(item, validate) {
+					summaryImages = max(summaryImages, openaiImageResponseCount(raw, validate))
+				}
 			}
 		}
 		if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
@@ -186,10 +248,11 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// guard only blocks lowering the charge: if completed events already
 	// exceed the recorded n, bill the higher actual count regardless.
 	if info.StreamStatus != nil {
-		upstreamFinished := info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone ||
-			info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF
-		if upstreamFinished || completedImages > int64(info.RequestedImageCount()) {
-			info.UpdateImageCount(completedImages)
+		count := max(completed.unique+completed.outputs, sequence.unique+sequence.outputs, summaryImages)
+		if info.ImageStreamFinished() || count > int64(info.RequestedImageCount()) {
+			if err := recordImageDelivery(info, count); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return usage, nil
@@ -280,7 +343,9 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	normalizeOpenAIUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
 
-	info.UpdateImageCount(openaiImageResponseCount(responseBody))
+	if err := recordImageDelivery(info, openaiImageResponseCount(responseBody, requiresImagePayload(info))); err != nil {
+		return nil, err
+	}
 
 	helper.SetEventStreamHeaders(c)
 	if !c.Writer.Written() {
@@ -311,7 +376,8 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	// not forwarded.
 	emitted := 0
 	for _, image := range ojson.GetBytesNoCopy(responseBody, "data").Array() {
-		if !openaiImageDataHasField(image, "url") && !openaiImageDataHasField(image, "b64_json") {
+		hasURL, hasB64 := imagePayloadFields(image, requiresImagePayload(info))
+		if !hasURL && !hasB64 {
 			continue
 		}
 		payload := ojson.NewDocString(`{"type":"image_generation.completed"}`)
@@ -327,7 +393,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		// the event once, so the large blob is copied only into the output.
 		for _, field := range []string{"url", "revised_prompt", "b64_json"} {
 			value := image.Get(field)
-			if value.Type != ojson.String || value.Raw == `""` {
+			if value.Type != ojson.String || value.Raw == `""` || field == "b64_json" && !hasB64 || field == "url" && !hasURL {
 				continue
 			}
 			if err := payload.SetRaw(field, value.Raw); err != nil {

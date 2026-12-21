@@ -355,6 +355,9 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	}
 }
 
+// ChannelTestTokenName identifies a probe only together with the absence of an API key.
+const ChannelTestTokenName = "Model test"
+
 type RecordConsumeLogParams struct {
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
@@ -392,6 +395,15 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	createdAt := common.GetTimestamp()
 	other := params.Other
+	probe := params.TokenId == 0 && params.TokenName == ChannelTestTokenName
+	if probe {
+		if other == nil {
+			other = NewLogOther()
+		}
+		// Legacy exports included probe rows in quota_data. Keep the source
+		// log for operations, but never credit this as user revenue.
+		other.SetAdmin("probe_log_only", true)
+	}
 	other = attachWalletRemain(userId, other)
 	content := other.setContent(params.Content)
 	otherStr := other.JSONString()
@@ -432,7 +444,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
-	if common.DataExportEnabled {
+	if common.DataExportEnabled && !probe {
 		var cacheReadTokens, cacheCreationTokens int
 		if other != nil {
 			cacheReadTokens, _ = other.public["cache_tokens"].(int)

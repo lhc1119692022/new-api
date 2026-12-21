@@ -2061,6 +2061,27 @@ describe('video tool request limits', () => {
     ).toBe(true)
   })
 
+  it.each(['video-edit', 'video-extend', 'video-upscale', 'erase-subtitles'])(
+    'validates the input duration limit for %s separately from output length',
+    (model) => {
+      const profile = resolveVideoModelProfile(model)
+      const maximum =
+        model === 'video-edit' || model === 'video-extend' ? 60 : 3600
+      const params = {
+        ...createDefaultVideoParams(profile),
+        inputVideoSeconds: maximum,
+      }
+      const input = { profile, params, media: [video], prompt: 'Continue' }
+      expect(validateVideoParams(input).valid).toBe(true)
+      expect(
+        validateVideoParams({
+          ...input,
+          params: { ...params, inputVideoSeconds: maximum + 1 },
+        }).valid
+      ).toBe(false)
+    }
+  )
+
   it('keeps processing hints, region selections and source aliases when rebuilding an erase request', () => {
     const model = 'erase-subtitles'
     const profile = resolveVideoModelProfile(model)

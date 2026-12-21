@@ -831,6 +831,16 @@ const OPENAI_DALLE3_SIZE_SPEC: ImageSizeSpec = {
   supportsCustomPixels: false,
 }
 
+const FLUX_3_SIZE_SPEC: ImageSizeSpec = {
+  strategy: 'tier_and_ratio',
+  resolutionTiers: ['1k', '2k', '4k'],
+  defaultTier: '1k',
+  aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
+  defaultAspectRatio: '1:1',
+  sizePresets: [],
+  supportsCustomPixels: false,
+}
+
 const XAI_IMAGINE_1_SIZE_SPEC: ImageSizeSpec = {
   strategy: 'tier_and_ratio',
   resolutionTiers: ['1k', '2k'],
@@ -2195,20 +2205,12 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     supportsLayerDecomposition: false,
     maxLayers: 0,
     supportsLayerDecompositionOptions: false,
-    sizeSpec: {
-      strategy: 'tier_and_ratio',
-      resolutionTiers: ['768', '1k', '2k', '4k'],
-      defaultTier: '1k',
-      aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4'],
-      defaultAspectRatio: '1:1',
-      sizePresets: [],
-      supportsCustomPixels: false,
-    },
-    resolutionTiers: ['768', '1k', '2k', '4k'],
+    sizeSpec: FLUX_3_SIZE_SPEC,
+    resolutionTiers: FLUX_3_SIZE_SPEC.resolutionTiers,
     layerResolutionTiers: [],
     defaultSizeMode: 'tier',
-    defaultSizeTier: '1k',
-    defaultAspectRatio: '1:1',
+    defaultSizeTier: FLUX_3_SIZE_SPEC.defaultTier,
+    defaultAspectRatio: FLUX_3_SIZE_SPEC.defaultAspectRatio,
     defaultPixelSize: '',
     defaultLayerSizeTier: '',
     sizePresets: [],
@@ -2230,7 +2232,7 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     styleOptions: [],
     defaultStyle: 'vivid',
     optimizePromptModes: [],
-    supportsResponseFormat: true,
+    supportsResponseFormat: false,
     supportsSequentialGeneration: false,
     supportsStream: false,
     maxPartialImages: 0,
@@ -3147,9 +3149,6 @@ export function buildImageRequestPayload(options: {
         resolution: safeTier,
         aspect_ratio: safeRatio,
         n: 1,
-        ...(profile.supportsResponseFormat
-          ? { response_format: params.responseFormat }
-          : {}),
         ...(params.asyncTask ? { async: true } : {}),
       }
     }
@@ -3339,12 +3338,66 @@ export function buildImageRequestPayload(options: {
   return payload
 }
 
+function flux3ParameterError(
+  payload: Record<string, unknown>,
+  profile: ImageModelProfile
+): string | undefined {
+  if (typeof payload.model !== 'string' || !payload.model.trim()) return 'model'
+  if (
+    typeof payload.prompt !== 'string' ||
+    !payload.prompt.trim() ||
+    [...payload.prompt].length > profile.maxPromptLength
+  ) {
+    return `prompt (1–${profile.maxPromptLength})`
+  }
+  const ratios = profile.sizeSpec.aspectRatios
+  const ratio = payload.aspect_ratio ?? payload.aspectRatio ?? payload.ratio
+  for (const [key, value] of Object.entries(payload)) {
+    switch (key) {
+      case 'model':
+      case 'prompt':
+        break
+      case 'resolution':
+        if (
+          !profile.resolutionTiers.some(
+            (tier) => value === tier || value === tier.toUpperCase()
+          )
+        ) {
+          return `resolution (${profile.resolutionTiers.join(' / ')})`
+        }
+        break
+      case 'aspect_ratio':
+      case 'aspectRatio':
+      case 'ratio':
+        if (value !== ratio || !ratios.some((choice) => choice === value)) {
+          return `${key} (${ratios.join(' / ')})`
+        }
+        break
+      case 'n':
+        if (value !== 1) return 'n = 1'
+        break
+      case 'async':
+        if (typeof value !== 'boolean') return 'async (boolean)'
+        break
+      case 'response_format':
+        if (value !== 'url') return 'response_format'
+        break
+      case 'stream':
+        if (value !== false) return 'stream'
+        break
+      default:
+        return key
+    }
+  }
+}
+
 export type ParsedJsonPayloadResult =
   | { ok: true; value: Record<string, unknown> }
-  | { ok: false; errorKey: string }
+  | { ok: false; errorKey: string; error?: string }
 
 export function parseEditedJsonPayload(
-  rawJson: string
+  rawJson: string,
+  imageProfile?: ImageModelProfile
 ): ParsedJsonPayloadResult {
   const trimmed = rawJson.trim()
   if (!trimmed) {
@@ -3358,7 +3411,18 @@ export function parseEditedJsonPayload(
         errorKey: 'Request body must be a valid JSON object.',
       }
     }
-    return { ok: true, value: parsed as Record<string, unknown> }
+    const value = parsed as Record<string, unknown>
+    if (imageProfile?.family === 'flux-3-image') {
+      const error = flux3ParameterError(value, imageProfile)
+      if (error !== undefined) {
+        return {
+          ok: false,
+          errorKey: 'Invalid request parameters: {{error}}',
+          error,
+        }
+      }
+    }
+    return { ok: true, value }
   } catch {
     return { ok: false, errorKey: 'Invalid JSON syntax.' }
   }
@@ -3481,6 +3545,22 @@ export function syncImageParamsFromJson(
   profile: ImageModelProfile,
   current: ImageStudioParams
 ): ImageStudioParams {
+  if (profile.family === 'flux-3-image') {
+    const ratio = payload.aspect_ratio ?? payload.aspectRatio ?? payload.ratio
+    return {
+      ...createDefaultImageParams(profile),
+      sizeTier:
+        profile.resolutionTiers.find(
+          (tier) =>
+            payload.resolution === tier ||
+            payload.resolution === tier.toUpperCase()
+        ) ?? profile.defaultSizeTier,
+      aspectRatio:
+        profile.sizeSpec.aspectRatios.find((choice) => choice === ratio) ??
+        profile.defaultAspectRatio,
+      asyncTask: payload.async === true,
+    }
+  }
   const next: ImageStudioParams = { ...current }
 
   if (profile.protocol === 'gemini-image') {

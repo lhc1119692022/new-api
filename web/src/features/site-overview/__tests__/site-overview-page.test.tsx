@@ -386,6 +386,41 @@ afterEach(() => {
 })
 
 describe('SiteOverview page', () => {
+  it('keeps probe consumption separate from user billing and updates it with the administrator’s range', async () => {
+    const user = userEvent.setup()
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 8, role: ROLE.ADMIN, username: 'admin' })
+    vi.spyOn(api, 'get').mockImplementation(async (_, config) => {
+      const daily =
+        (config?.params as { range: string } | undefined)?.range === '7d'
+      return {
+        data: {
+          success: true,
+          data: {
+            ...MOCK_REPORT,
+            runtime: undefined,
+            usage: {
+              ...MOCK_REPORT.usage,
+              probe_local: daily ? 1.75 : 0.0024,
+              probe_requests: daily ? 7 : 1,
+            },
+            trend: MOCK_REPORT.trend.map((point, index) => ({
+              ...point,
+              probe_local: index ? 0.0024 : 0,
+            })),
+          },
+        },
+      }
+    })
+    renderWithQuery(<SiteOverview />)
+    expect(await screen.findByText(/Probe consumption.*¥0\.0024/)).toBeVisible()
+    expect(screen.getByText(/Billed ¥700\.00/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '7d' }))
+    expect(await screen.findByText(/Probe consumption.*¥1\.75/)).toBeVisible()
+    expect(screen.queryByText(/Probe consumption.*¥0\.0024/)).toBeNull()
+  })
+
   it('polls only resources, hides failed readings and recovers with a gateway alert independent of host usage', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const runtime = { ...MOCK_REPORT.runtime, host: HOST_SAMPLE }

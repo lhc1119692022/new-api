@@ -59,10 +59,20 @@ const SCHEMA_SEC_RES_KLING_DRAFT = {
   seconds: SECONDS_FIELD,
   resolution: { enum: RESOLUTIONS_KLING_DRAFT, description: RESOLUTION_DESCRIPTION },
 };
+// The upstream quotes decimal GB, not GiB. Keep the fractional quantity:
+// rounding individual files or applying a minimum GB changes the invoice.
+const UPLOAD_GB_FIELD = {
+  type: "number",
+  unit: "count",
+  unitLabel: { en: "GB", zh: "GB" },
+  description: { en: "Input transfer unit price", zh: "素材上传传输单价" },
+};
 const SCHEMA_KIVO_ERASE = {
+  upload_gb: UPLOAD_GB_FIELD,
   seconds: VIDEO_PROCESS_SECONDS_FIELD,
 };
 const SCHEMA_KIVO_UPSCALE = {
+  upload_gb: UPLOAD_GB_FIELD,
   seconds: VIDEO_PROCESS_SECONDS_FIELD,
   resolution: { enum: RESOLUTIONS_KIVO_UPSCALE, description: RESOLUTION_DESCRIPTION },
   mode: {
@@ -84,6 +94,7 @@ const SCHEMA_KIVO_UPSCALE = {
   },
 };
 const SCHEMA_SEC_RES_KIVO_EDIT = {
+  upload_gb: UPLOAD_GB_FIELD,
   seconds: SECONDS_FIELD,
   resolution: { enum: RESOLUTIONS_KIVO_EDIT, description: RESOLUTION_DESCRIPTION },
   engine: {
@@ -93,6 +104,7 @@ const SCHEMA_SEC_RES_KIVO_EDIT = {
   },
 };
 const SCHEMA_SEC_RES_KIVO_EXTEND = {
+  upload_gb: UPLOAD_GB_FIELD,
   seconds: SECONDS_FIELD,
   resolution: { enum: RESOLUTIONS_KIVO_EDIT, description: RESOLUTION_DESCRIPTION },
   engine: {
@@ -306,10 +318,9 @@ export const meta = {
     en: "Unified video adapter for 808relay endpoints with flat request normalization and short-clip routing",
     zh: "808 中转视频统一适配插件，规范扁平参数并自动路由 happywan 短视频端点",
   },
-  version: "1.6.0",
+  version: "1.8.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://va.808relay.com",
-  allowedHosts: ["img3.skylee9.cloudns.ch"],
   models: Object.keys(MODEL_PROFILES),
   relay: [{ incoming_path: "/v1/models", upstream_path: "/v1/models" }],
   fetchMode: "per_task",
@@ -362,35 +373,35 @@ export const meta = {
       models: ["erase-subtitles"],
       schema: SCHEMA_KIVO_ERASE,
       examples: [
-        { label: "6秒", facts: { seconds: 6 } },
-        { label: "30秒", facts: { seconds: 30 } },
+        { label: "6秒", facts: { seconds: 6, upload_gb: 0.01 } },
+        { label: "30秒", facts: { seconds: 30, upload_gb: 0.05 } },
       ],
     },
     {
       models: ["video-upscale"],
       schema: SCHEMA_KIVO_UPSCALE,
       examples: [
-        { label: "1080p · 标准模式 · 10秒", facts: { seconds: 10, resolution: "1080p", mode: "standard", fps: "std" } },
-        { label: "1080p · 电影模式 · 10秒", facts: { seconds: 10, resolution: "1080p", mode: "cinema", fps: "std" } },
-        { label: "1080p · 60fps · 10秒", facts: { seconds: 10, resolution: "1080p", mode: "standard", fps: "60fps" } },
-        { label: "4k · 标准模式 · 10秒", facts: { seconds: 10, resolution: "4k", mode: "standard", fps: "std" } },
+        { label: "1080p · 标准模式 · 10秒", facts: { seconds: 10, upload_gb: 0.02, resolution: "1080p", mode: "standard", fps: "std" } },
+        { label: "1080p · 电影模式 · 10秒", facts: { seconds: 10, upload_gb: 0.02, resolution: "1080p", mode: "cinema", fps: "std" } },
+        { label: "1080p · 60fps · 10秒", facts: { seconds: 10, upload_gb: 0.02, resolution: "1080p", mode: "standard", fps: "60fps" } },
+        { label: "4k · 标准模式 · 10秒", facts: { seconds: 10, upload_gb: 0.02, resolution: "4k", mode: "standard", fps: "std" } },
       ],
     },
     {
       models: ["video-edit"],
       schema: SCHEMA_SEC_RES_KIVO_EDIT,
       examples: [
-        { label: "happywan · 480p 5秒", facts: { seconds: 5, resolution: "480p", engine: "happywan" } },
-        { label: "flash · 480p 5秒", facts: { seconds: 5, resolution: "480p", engine: "seedance-2.5-flash" } },
-        { label: "seedance-2.5 · 720p 5秒", facts: { seconds: 5, resolution: "720p", engine: "seedance-2.5" } },
+        { label: "happywan · 480p 5秒", facts: { seconds: 5, upload_gb: 0.01, resolution: "480p", engine: "happywan" } },
+        { label: "flash · 480p 5秒", facts: { seconds: 5, upload_gb: 0.01, resolution: "480p", engine: "seedance-2.5-flash" } },
+        { label: "seedance-2.5 · 720p 5秒", facts: { seconds: 5, upload_gb: 0.01, resolution: "720p", engine: "seedance-2.5" } },
       ],
     },
     {
       models: ["video-extend"],
       schema: SCHEMA_SEC_RES_KIVO_EXTEND,
       examples: [
-        { label: "flash · 480p · 输入5秒 + 生成5秒", facts: { seconds: 5, resolution: "480p", engine: "seedance-2.5-flash", input_video_seconds: 5 } },
-        { label: "seedance-2.5 · 720p · 输入5秒 + 生成5秒", facts: { seconds: 5, resolution: "720p", engine: "seedance-2.5", input_video_seconds: 5 } },
+        { label: "flash · 480p · 输入5秒 + 生成5秒", facts: { seconds: 5, upload_gb: 0.01, resolution: "480p", engine: "seedance-2.5-flash", input_video_seconds: 5 } },
+        { label: "seedance-2.5 · 720p · 输入5秒 + 生成5秒", facts: { seconds: 5, upload_gb: 0.01, resolution: "720p", engine: "seedance-2.5", input_video_seconds: 5 } },
       ],
     },
   ],
@@ -539,13 +550,13 @@ function parseKivoReferenceVideos(raw) {
 }
 
 function parseOptionalDurationHint(req, maxSec) {
-  const durHintRaw = req.input_video_seconds !== undefined ? req.input_video_seconds : req.duration !== undefined ? req.duration : req.seconds;
-  if (durHintRaw === undefined || durHintRaw === null || durHintRaw === "") return 0;
-  const hint = Number(durHintRaw);
-  if (Number.isFinite(hint) && hint > 0) {
-    return Math.min(maxSec, Math.max(1, Math.ceil(hint)));
+  const raw = req.input_video_seconds ?? req.duration ?? req.seconds;
+  if (raw === undefined || raw === null || raw === "") return 0;
+  const seconds = typeof raw === "string" ? Number(raw) : raw;
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > maxSec) {
+    throw new Error("input_video_seconds must be a positive duration up to " + maxSec + " seconds");
   }
-  return 0;
+  return Math.ceil(seconds);
 }
 
 function normalizeKivoRequest(req, modelName, profile) {
@@ -691,11 +702,9 @@ function normalizeKivoRequest(req, modelName, profile) {
   if (refImgs.length > 0) out.reference_images = refImgs;
   if (refVids.length > 0) out.reference_videos = refVids;
   if (refAuds.length > 0) out.reference_audios = refAuds;
-  const inHintRaw = req.input_video_seconds !== undefined ? req.input_video_seconds : req.source_duration;
-  if (inHintRaw !== undefined && inHintRaw !== null && inHintRaw !== "") {
-    const inHint = Number(inHintRaw);
-    if (Number.isFinite(inHint) && inHint > 0) out.input_video_seconds = Math.min(60, Math.max(1, Math.ceil(inHint)));
-  }
+  // The requested extension length is not the duration of the source clips.
+  const inputSeconds = parseOptionalDurationHint({ input_video_seconds: req.input_video_seconds ?? req.source_duration }, 60);
+  if (inputSeconds > 0) out.input_video_seconds = inputSeconds;
   return { action: "video_tool", requestBody: out };
 }
 
@@ -994,16 +1003,16 @@ export function buildSubmitRequest(ctx) {
       trimmed(ctx.upstreamModel) && trimmed(ctx.upstreamModel) !== modelName
         ? trimmed(ctx.upstreamModel)
         : profile.upstreamModel || targetModel;
+    if (!req.input_video_seconds) throw new Error("a verified source video duration is required before submission");
     const kivoBody = Object.assign({}, req, { model: upstreamToolModel });
     if (canonical === "video-edit") {
-      const reservedSec = req.input_video_seconds || 10;
+      const reservedSec = req.input_video_seconds;
       const engineRates = KIVO_EDIT_RETAIL_PER_SEC[req.engine] || KIVO_EDIT_RETAIL_PER_SEC["seedance-2.5"];
       const rate = engineRates[req.resolution] || 1.04;
       const autoCap = Math.max(100, Math.floor((reservedSec * rate * 100) / 1.06));
       kivoBody.max_price_cents = kivoBody.max_price_cents ? Math.min(kivoBody.max_price_cents, autoCap) : autoCap;
     }
-    // Duration hints are carried through decoder and driver for reservation
-    // only, and must never be serialized as vendor request parameters.
+    // Source duration is local pricing metadata, not a vendor parameter.
     delete kivoBody.input_video_seconds;
     return {
       url: ctx.baseUrl + profile.kivoPath,
@@ -1076,27 +1085,36 @@ export function extractUsage(ctx) {
   const profile = modelProfile(modelName, targetModel);
   const req = normalizeClientRequest(rawReq, modelName, targetModel).requestBody;
   if (profile.isKivoTool) {
+    if (!req.input_video_seconds) throw new Error("a verified source video duration is required for billing");
+    // Only the host's measured body carries input_bytes. normalizeKivoRequest
+    // never passes this internal field to the vendor.
+    if (!Number.isSafeInteger(rawReq.input_bytes) || rawReq.input_bytes <= 0 || rawReq.input_bytes > 128e9) {
+      throw new Error("a verified upload size is required for billing");
+    }
+    const uploadGB = rawReq.input_bytes / 1e9;
     if (profile.usageKind === "erase_sec") {
-      return { seconds: Math.max(60, req.input_video_seconds || 60) };
+      return { seconds: req.input_video_seconds, upload_gb: uploadGB };
     }
     if (profile.usageKind === "upscale_sec_res_mode_fps") {
       const modeTier = req.mode === "cinema" || req.mode === "paz" ? req.mode : "standard";
       const fpsTier = req.fps === 60 ? "60fps" : "std";
       return {
-        seconds: Math.max(30, req.input_video_seconds || 30),
+        seconds: Math.max(5, req.input_video_seconds),
+        upload_gb: uploadGB,
         resolution: req.resolution,
         mode: modeTier,
         fps: fpsTier,
       };
     }
     if (profile.usageKind === "edit_sec_res") {
-      return { seconds: req.input_video_seconds || 10, resolution: req.resolution, engine: req.engine };
+      return { seconds: req.input_video_seconds, upload_gb: uploadGB, resolution: req.resolution, engine: req.engine };
     }
     return {
-      seconds: req.seconds || 10,
+      seconds: req.seconds,
+      upload_gb: uploadGB,
       resolution: req.resolution,
       engine: req.engine,
-      input_video_seconds: req.input_video_seconds || 10,
+      input_video_seconds: req.input_video_seconds,
     };
   }
   const reservedSeconds = req.duration === -1 ? profile.maxDuration : req.duration;
@@ -1123,26 +1141,9 @@ export function extractUsageOnComplete(task, taskResult, body) {
   } catch (e) {
     return null;
   }
-  if (profile.isKivoTool) {
-    const status = trimmed(taskResult && taskResult.status) || mapStatus(root.status !== undefined ? root.status : data.status);
-    if (status !== "SUCCESS") return null;
-    const state = plainObject(taskResult && taskResult.plugin_state) || plainObject(task && task.state) || {};
-    const measured = Number(state.measured_seconds);
-    if (!Number.isFinite(measured) || measured <= 0) return null;
-    if (profile.usageKind === "erase_sec") {
-      return { seconds: Math.max(6, Math.min(3600, Math.ceil(measured))) };
-    }
-    if (profile.usageKind === "upscale_sec_res_mode_fps") {
-      return { seconds: Math.max(5, Math.min(3600, Math.ceil(measured))) };
-    }
-    if (profile.usageKind === "edit_sec_res") {
-      return { seconds: Math.max(5, Math.min(60, Math.ceil(measured))) };
-    }
-    if (profile.usageKind === "extend_sec_res") {
-      return { seconds: Math.max(4, Math.min(30, Math.ceil(measured))) };
-    }
-    return null;
-  }
+  // The Kivo purchase is fixed at submission. Neither the returned clip nor
+  // metadata from an older in-flight job may replace the input quantities.
+  if (profile.isKivoTool) return null;
   const facts = {};
   const secCandidates = [root.seconds, root.duration, data.seconds, data.duration, usage.video_seconds, usage.seconds, usage.duration, metadata.seconds, metadata.duration];
   for (let i = 0; i < secCandidates.length; i++) {
@@ -1183,186 +1184,6 @@ export function buildQueryRequest(ctx) {
   };
 }
 
-const PROBE_READ_BYTES = 64 * 1024;
-const PROBE_MAX_BYTES = 1024 * 1024;
-const PROBE_MAX_READS = 3;
-const KIVO_CDN_HOST = "img3.skylee9.cloudns.ch";
-
-function extractHost(rawUrl) {
-  const match = trimmed(rawUrl).match(/^https?:\/\/([^/:?#]+)(?::\d+)?(?:[/?#]|$)/i);
-  return match ? match[1].toLowerCase() : "";
-}
-
-function headerValue(headers, name) {
-  if (!headers) return "";
-  const lower = name.toLowerCase();
-  const keys = Object.keys(headers);
-  for (let i = 0; i < keys.length; i++) {
-    if (keys[i].toLowerCase() === lower) {
-      return trimmed(headers[keys[i]]);
-    }
-  }
-  return "";
-}
-
-function be32(bytes, offset) {
-  return bytes[offset] * 16777216 + bytes[offset + 1] * 65536 + bytes[offset + 2] * 256 + bytes[offset + 3];
-}
-
-function boxHeader(bytes, offset, end) {
-  if (offset + 8 > end) return null;
-  let size = be32(bytes, offset);
-  let header = 8;
-  if (size === 1) {
-    if (offset + 16 > end) return null;
-    size = be32(bytes, offset + 8) * 4294967296 + be32(bytes, offset + 12);
-    header = 16;
-  }
-  const open = size === 0;
-  if (open) size = end - offset;
-  if (size < header) return null;
-  return {
-    type: String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]),
-    size: size,
-    header: header,
-    open: open,
-  };
-}
-
-function parseMvhdDuration(bytes, start, end) {
-  let offset = start;
-  while (offset + 8 <= end) {
-    const box = boxHeader(bytes, offset, end);
-    if (!box) return 0;
-    const boxEnd = Math.min(offset + box.size, end);
-    if (box.type === "mvhd") {
-      const fields = offset + box.header;
-      if (fields >= boxEnd) return 0;
-      const version = bytes[fields];
-      if (version === 0) {
-        if (fields + 20 > boxEnd) return 0;
-        const timescale = be32(bytes, fields + 12);
-        const duration = be32(bytes, fields + 16);
-        if (timescale > 0 && duration > 0) {
-          const sec = duration / timescale;
-          return Number.isFinite(sec) && sec > 0 ? sec : 0;
-        }
-        return 0;
-      }
-      if (version === 1) {
-        if (fields + 32 > boxEnd) return 0;
-        const timescale = be32(bytes, fields + 20);
-        const duration = be32(bytes, fields + 24) * 4294967296 + be32(bytes, fields + 28);
-        if (timescale > 0 && duration > 0) {
-          const sec = duration / timescale;
-          return Number.isFinite(sec) && sec > 0 ? sec : 0;
-        }
-        return 0;
-      }
-      return 0;
-    }
-    if (offset + box.size > end) return 0;
-    offset += box.size;
-  }
-  return 0;
-}
-
-function readRangeBytes(url, start, length, extraHeaders) {
-  const reqHeaders = Object.assign({ Range: "bytes=" + start + "-" + (start + length - 1) }, extraHeaders || {});
-  const response = utils.fetch({ url: url, headers: reqHeaders, responseType: "bytes" });
-  if (response.status !== 206 && response.status !== 200) throw new Error("HTTP " + response.status);
-  const bytes = new Uint8Array(response.body);
-  let first = 0;
-  let totalBytes = 0;
-  if (response.status === 206) {
-    const contentRange = headerValue(response.headers, "Content-Range");
-    const match = /^bytes (\d+)-\d+\/(\d+|\*)/i.exec(contentRange);
-    first = match ? Number(match[1]) : start;
-    totalBytes = match && match[2] !== "*" ? Number(match[2]) : 0;
-  } else {
-    const contentLen = Number(headerValue(response.headers, "Content-Length"));
-    totalBytes = Number.isFinite(contentLen) && contentLen > 0 ? contentLen : bytes.length;
-  }
-  return { start: first, bytes: bytes, totalBytes: Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0 };
-}
-
-function probeMp4FromUrl(url, extraHeaders) {
-  let reads = 0;
-  let totalBytes = 0;
-  let chunk = { start: 0, bytes: new Uint8Array(0), totalBytes: 0 };
-  const read = function (start, length) {
-    if (reads >= PROBE_MAX_READS) throw new Error("too many reads");
-    reads++;
-    chunk = readRangeBytes(url, start, length, extraHeaders);
-    if (chunk.totalBytes > 0) totalBytes = chunk.totalBytes;
-  };
-  let offset = 0;
-  for (let i = 0; i < 32; i++) {
-    if (offset < chunk.start || offset + 16 > chunk.start + chunk.bytes.length) {
-      read(offset, PROBE_READ_BYTES);
-    }
-    let local = offset - chunk.start;
-    let box = local >= 0 ? boxHeader(chunk.bytes, local, chunk.bytes.length) : null;
-    if (!box) return null;
-    if (box.type !== "moov") {
-      offset += box.size;
-      if (totalBytes > 0 && offset >= totalBytes) return null;
-      continue;
-    }
-    const availableEnd = Math.min(local + box.size, chunk.bytes.length);
-    const firstDur = parseMvhdDuration(chunk.bytes, local + box.header, availableEnd);
-    if (firstDur > 0) {
-      return { durationSec: Math.round(firstDur * 1000) / 1000, totalBytes: totalBytes };
-    }
-    if (!box.open && local + box.size <= chunk.bytes.length) {
-      return null;
-    }
-    read(offset, box.open ? PROBE_MAX_BYTES : Math.min(box.size, PROBE_MAX_BYTES));
-    local = offset - chunk.start;
-    box = local >= 0 ? boxHeader(chunk.bytes, local, chunk.bytes.length) : null;
-    if (!box) return null;
-    const dur = parseMvhdDuration(chunk.bytes, local + box.header, Math.min(local + box.size, chunk.bytes.length));
-    if (dur > 0) {
-      return { durationSec: Math.round(dur * 1000) / 1000, totalBytes: totalBytes };
-    }
-    return null;
-  }
-  return null;
-}
-
-function probeKivoOutputMp4(ctx, resultUrl) {
-  try {
-    if (typeof utils === "undefined" || !utils || typeof utils.fetch !== "function") return null;
-    const baseOrigin = urlOrigin(ctx && ctx.baseUrl);
-    if (resultUrl) {
-      const host = extractHost(resultUrl);
-      if (host === KIVO_CDN_HOST || (baseOrigin && urlOrigin(resultUrl) === baseOrigin)) {
-        try {
-          const direct = probeMp4FromUrl(resultUrl, null);
-          if (direct && direct.durationSec > 0) return direct;
-        } catch (e) {}
-      }
-    }
-    if (ctx && ctx.baseUrl && ctx.taskId && ctx.apiKey) {
-      const contentUrl = ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.taskId) + "/content";
-      const authHeaders = { Authorization: "Bearer " + ctx.apiKey };
-      try {
-        const headResp = utils.fetch({ url: contentUrl, method: "HEAD", headers: authHeaders, responseType: "bytes" });
-        const acceptRanges = headerValue(headResp.headers, "Accept-Ranges").toLowerCase();
-        const contentLen = Number(headerValue(headResp.headers, "Content-Length"));
-        const safeFull = Number.isFinite(contentLen) && contentLen > 0 && contentLen <= 3500000;
-        if (headResp.status >= 200 && headResp.status < 300 && (acceptRanges.indexOf("bytes") !== -1 || safeFull)) {
-          const proxied = probeMp4FromUrl(contentUrl, authHeaders);
-          if (proxied && proxied.durationSec > 0) return proxied;
-        }
-      } catch (e) {}
-    }
-    return null;
-  } catch (e) {
-    return null;
-  }
-}
-
 export function parseTaskResult(ctx, body) {
   const root = plainObject(body) || {};
   const data = plainObject(root.data) || {};
@@ -1378,25 +1199,6 @@ export function parseTaskResult(ctx, body) {
   if (resultUrl) result.url = resultUrl;
   if (result.status === "FAILURE") {
     result.reason = extractErrorMessage(root);
-  }
-  if (result.status === "SUCCESS") {
-    let profile = null;
-    try {
-      const modelName = trimmed((ctx && ctx.model) || root.model);
-      const upstreamModel = trimmed((ctx && ctx.upstreamModel) || modelName);
-      profile = modelProfile(modelName, upstreamModel);
-    } catch (e) {
-      profile = null;
-    }
-    if (profile && profile.isKivoTool) {
-      const probed = probeKivoOutputMp4(ctx, resultUrl);
-      if (probed && probed.durationSec > 0) {
-        result.state = Object.assign({}, plainObject(ctx && ctx.state) || {}, {
-          measured_seconds: probed.durationSec,
-          measured_bytes: probed.totalBytes || 0,
-        });
-      }
-    }
   }
   return result;
 }

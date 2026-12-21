@@ -25,6 +25,7 @@ import (
 
 func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	info.BillingImageCount = nil
 
 	geminiReq, ok := info.Request.(*dto.GeminiChatRequest)
 	if !ok {

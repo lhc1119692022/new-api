@@ -84,6 +84,58 @@ func TestImageExpressionUsesCompletedCountAndProtectsAbortedStreams(t *testing.T
 	}
 }
 
+func TestIndependentImageSettlement(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct {
+		name, model, body string
+		stream, layered   bool
+		want              int
+	}{
+		{"partial batch", "gpt-image-2", `{"data":[{"url":"a"},{"error":"blocked"},{"url":"b"}]}`, false, false, 2},
+		{"empty success", "gpt-image-2", `{"data":[]}`, false, false, 0},
+		{"invalid base64", "gpt-image-2", `{"data":[{"b64_json":"!!!!"}]}`, false, false, 0},
+		{"valid subset", "gpt-image-2", `{"data":[{"b64_json":"YQ=="},{"b64_json":"!!!!"}]}`, true, false, 1},
+		{"invalid stream payload", "gpt-image-2", "data: {\"type\":\"image_generation.completed\",\"b64_json\":\"!!!!\"}\n\ndata: [DONE]\n\n", true, false, 0},
+		{"indexed mixed formats", "gpt-image-2", `{"data":[{"image_index":0,"url":"a"},{"image_index":1,"url":"b"},{"image_index":2,"b64_json":"YQ=="},{"image_index":3,"b64_json":"Yg=="}]}`, false, false, 4},
+		{"same output in two representations", "gpt-image-2", `{"data":[{"image_index":0,"url":"a"},{"image_index":0,"b64_json":"YQ=="}]}`, false, false, 1},
+		{"reported distinct outputs", "seedream-5.0-pro", `{"data":[{"url":"a"},{"url":"b"},{"b64_json":"YQ=="},{"b64_json":"Yg=="}],"usage":{"generated_images":4}}`, false, false, 4},
+		{"inconsistent total cannot inflate a split image", "seedream-5.0-pro", `{"data":[{"url":"a"},{"b64_json":"YQ=="}],"usage":{"generated_images":4}}`, false, false, 1},
+		{"repeated sequence event", "seedream-5.0-pro", "data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"a\"}\n\ndata: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"b64_json\":\"YQ==\"}\n\ndata: [DONE]\n\n", true, false, 1},
+		{"only prompt", "grok-imagine-image-2.0", `{"data":[{"revised_prompt":"x"}]}`, true, false, 0},
+		{"layers are one composition", "seedream-5-5", `{"data":[{"url":"a","z_index":0},{"url":"b","z_index":1}]}`, false, true, 1},
+		{"success events not summary", "seedream-5.0-pro", "data: {\"type\":\"image_generation.partial_succeeded\",\"url\":\"a\"}\n\ndata: {\"type\":\"image_generation.partial_failed\"}\n\ndata: {\"type\":\"image_generation.partial_succeeded\",\"url\":\"b\"}\n\ndata: {\"type\":\"image_generation.completed\"}\n\ndata: [DONE]\n\n", true, false, 2},
+		{"no final output", "gpt-image-2", "data: {\"type\":\"image_generation.partial_image\",\"b64_json\":\"preview\"}\n\ndata: {\"type\":\"image_generation.completed\"}\n\ndata: [DONE]\n\n", true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contentType := "application/json"
+			if strings.HasPrefix(tc.body, "data:") {
+				contentType = "text/event-stream"
+			}
+			c, _, resp, info := newImageTestContext(t, tc.body, contentType, tc.stream)
+			info.OriginModelName = tc.model
+			info.ImageLayerTask = tc.layered
+			reserved := 4
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{EstimatedImageCount: &reserved}
+			handler := OpenaiImageHandler
+			if tc.stream {
+				handler = OpenaiImageStreamHandler
+			}
+			_, apiErr := handler(c, info, resp)
+			if tc.want == 0 {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, info.BillingImageCount)
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, info.BillingImageCount)
+			assert.Equal(t, tc.want, *info.BillingImageCount)
+			assert.Equal(t, 4, reserved)
+		})
+	}
+}
+
 func TestImageCacheUsageAcrossResponseFormats(t *testing.T) {
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30

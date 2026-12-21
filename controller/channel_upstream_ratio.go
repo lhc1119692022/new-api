@@ -31,10 +31,12 @@ type fetchChannelUpstreamRatiosRequest struct {
 	ModelMapping       map[string]string `json:"model_mapping"`
 	UpstreamGroupName  *string           `json:"upstream_group_name"`
 	UpstreamGroupRatio *float64          `json:"upstream_group_ratio"`
+	discoverGroups     bool
 }
 
 type UpstreamGroupRatioOption struct {
 	Group       string  `json:"group"`
+	GroupID     int64   `json:"group_id,omitempty"`
 	Ratio       float64 `json:"ratio"`
 	Description string  `json:"description,omitempty"`
 }
@@ -121,6 +123,10 @@ type upstreamPricingSource struct {
 	protocol string
 	shards   int
 	insecure bool
+	// Price lookups using the saved name must not consume a different
+	// group's offers if the old name was reassigned before ratio detection.
+	groupID   int64
+	groupName string
 }
 
 type upstreamPricingCatalog struct {
@@ -166,6 +172,11 @@ func (catalog *upstreamPricingCatalog) indexPricingGroupModels(raw common.RawMes
 }
 
 var errUpstreamPricingBlocked = common.NewMessage("Request blocked by SSRF protection")
+var errUpstreamGroupUnmatched = errors.New("upstream group binding does not match the catalogue")
+
+func modelPlazaURL(pricingURL string) string {
+	return strings.TrimSuffix(pricingURL, "/pricing") + "/v1/model-plaza"
+}
 
 func (req *fetchChannelUpstreamRatiosRequest) resolveSource(existing *model.Channel) (upstreamPricingSource, error) {
 	var source upstreamPricingSource
@@ -190,6 +201,7 @@ func (req *fetchChannelUpstreamRatiosRequest) resolveSource(existing *model.Chan
 			}
 		}
 	}
+	useBinding := channelSettings.UpstreamGroupID != nil || channelSettings.UpstreamGroupSource != ""
 	if req.UpstreamGroupName == nil {
 		name := channelSettings.UpstreamGroupName
 		req.UpstreamGroupName = &name
@@ -222,7 +234,18 @@ func (req *fetchChannelUpstreamRatiosRequest) resolveSource(existing *model.Chan
 	}
 
 	source.endpoint = candidates[0]
-	if len(candidates) > 1 {
+	if useBinding && (!req.discoverGroups || channelSettings.UpstreamGroupSource == modelPlazaURL(source.endpoint)) {
+		// Never fetch a URL supplied by the binding. Re-derive the public
+		// endpoint from the channel, and do not fall back across catalogues.
+		source.endpoint = modelPlazaURL(source.endpoint)
+		if channelSettings.ValidateUpstreamGroupRatio() != nil || channelSettings.UpstreamGroupSource != source.endpoint {
+			return upstreamPricingSource{}, errUpstreamGroupUnmatched
+		}
+		if req.IncludeModelPrices {
+			source.groupID = *channelSettings.UpstreamGroupID
+			source.groupName = strings.TrimSpace(*req.UpstreamGroupName)
+		}
+	} else if len(candidates) > 1 {
 		source.fallback = candidates[1]
 	}
 	if channelSettings.Proxy != "" {
@@ -244,6 +267,7 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 	if source.fallback != "" {
 		candidates = append(candidates, source.fallback)
 	}
+	pinnedPlaza := strings.HasSuffix(source.endpoint, "/api/v1/model-plaza")
 	var client http.Client
 	if source.proxy != "" {
 		channelSettings := dto.ChannelSettings{HTTPProtocol: source.protocol, HTTP2ConnectionShards: source.shards, TLSInsecureSkipVerify: source.insecure}
@@ -256,7 +280,7 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 		client = *service.GetSSRFProtectedHTTPClient()
 	}
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 10 || next.URL.User != nil || !sameTaskMediaOrigin(via[0].URL, next.URL) {
+		if pinnedPlaza || len(via) >= 10 || next.URL.User != nil || !sameTaskMediaOrigin(via[0].URL, next.URL) {
 			return http.ErrUseLastResponse
 		}
 		return service.ValidateSSRFProtectedFetchURL(next.URL.String())
@@ -264,11 +288,13 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(defaultTimeoutSeconds)*time.Second)
 	defer cancel()
 
-	for _, pricingURL := range candidates {
-		if fetchModels {
-			candidates = append(candidates, strings.TrimSuffix(pricingURL, "/pricing")+"/ratio_config")
+	if !pinnedPlaza {
+		for _, pricingURL := range candidates {
+			if fetchModels {
+				candidates = append(candidates, strings.TrimSuffix(pricingURL, "/pricing")+"/ratio_config")
+			}
+			candidates = append(candidates, modelPlazaURL(pricingURL))
 		}
-		candidates = append(candidates, strings.TrimSuffix(pricingURL, "/pricing")+"/v1/model-plaza")
 	}
 	var fetchErr error
 	for _, candidateURL := range candidates {
@@ -304,6 +330,18 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 		if strings.HasSuffix(candidateURL, "/v1/model-plaza") {
 			if result.indexModelPlaza(bodyBytes) {
 				result.source = candidateURL
+				if source.groupID != 0 && !slices.ContainsFunc(result.groups, func(opt UpstreamGroupRatioOption) bool {
+					return opt.GroupID == source.groupID && opt.Group == source.groupName
+				}) {
+					return upstreamPricingCatalog{}, errUpstreamGroupUnmatched
+				}
+				// A fallback or redirected catalogue is a valid legacy lookup,
+				// but cannot identify a binding for the configured base path.
+				if !pinnedPlaza && (candidateURL != modelPlazaURL(source.endpoint) || resp.Request.URL.String() != candidateURL) {
+					for i := range result.groups {
+						result.groups[i].GroupID = 0
+					}
+				}
 				return result, nil
 			}
 			continue
@@ -325,6 +363,9 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 			return result, nil
 		}
 	}
+	if pinnedPlaza && fetchErr == nil {
+		return result, errUpstreamGroupUnmatched
+	}
 	return result, fetchErr
 }
 
@@ -343,6 +384,7 @@ func FetchChannelUpstreamRatios(c *gin.Context) {
 			return
 		}
 	}
+	req.discoverGroups = !req.IncludeModelPrices
 	source, err := req.resolveSource(existing)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
@@ -410,9 +452,21 @@ func channelCandidateUpstreamModels(channel *model.Channel) map[string]struct{} 
 	return models
 }
 
-func matchUpstreamGroupOption(catalog upstreamPricingCatalog, channel *model.Channel, boundGroup string, currentRatio *float64) (UpstreamGroupRatioOption, bool) {
+func matchUpstreamGroupOption(catalog upstreamPricingCatalog, channel *model.Channel, setting dto.ChannelSettings) (UpstreamGroupRatioOption, bool) {
 	groups := catalog.groups
-	trimmedGroup := strings.TrimSpace(boundGroup)
+	if setting.UpstreamGroupID != nil || setting.UpstreamGroupSource != "" {
+		if setting.ValidateUpstreamGroupRatio() != nil || setting.UpstreamGroupSource != catalog.source {
+			return UpstreamGroupRatioOption{}, false
+		}
+		for _, opt := range groups {
+			if opt.GroupID == *setting.UpstreamGroupID {
+				return opt, true
+			}
+		}
+		return UpstreamGroupRatioOption{}, false
+	}
+	currentRatio := setting.UpstreamGroupRatio
+	trimmedGroup := strings.TrimSpace(setting.UpstreamGroupName)
 	if trimmedGroup != "" {
 		for _, opt := range groups {
 			if opt.Group == trimmedGroup {
@@ -483,6 +537,8 @@ func applyUpstreamRatioCatalogCheck(channel *model.Channel, catalog upstreamPric
 
 	settingChanged := false
 	switch {
+	case errors.Is(fetchErr, errUpstreamGroupUnmatched):
+		otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnmatched
 	case fetchErr != nil && len(catalog.groups) == 0:
 		if errors.Is(fetchErr, errUpstreamPricingBlocked) {
 			otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnsupported
@@ -492,7 +548,7 @@ func applyUpstreamRatioCatalogCheck(channel *model.Channel, catalog upstreamPric
 	case len(catalog.groups) == 0:
 		otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnsupported
 	default:
-		opt, matched := matchUpstreamGroupOption(catalog, channel, channelSetting.UpstreamGroupName, channelSetting.UpstreamGroupRatio)
+		opt, matched := matchUpstreamGroupOption(catalog, channel, channelSetting)
 		if !matched {
 			otherSettings.UpstreamRatioUpdateLastStatus = dto.UpstreamRatioUpdateStatusUnmatched
 		} else {
@@ -523,6 +579,9 @@ func applyUpstreamRatioCatalogCheck(channel *model.Channel, catalog upstreamPric
 	}
 
 	outcome.Status = otherSettings.UpstreamRatioUpdateLastStatus
+	// Do not roll back a manual switch, source change, or disabled check
+	// made while the public catalogue was being fetched.
+	previousSetting, previousOtherSettings := channel.Setting, channel.OtherSettings
 	channel.SetOtherSettings(otherSettings)
 	updates := map[string]any{
 		"settings": channel.OtherSettings,
@@ -535,8 +594,17 @@ func applyUpstreamRatioCatalogCheck(channel *model.Channel, catalog upstreamPric
 		}
 	}
 	outcome.Settings = channel.OtherSettings
-	if err := model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error; err != nil {
-		return outcome, false, err
+	query := model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id)
+	if channelSetting.UpstreamGroupID != nil || channelSetting.UpstreamGroupSource != "" {
+		query = query.Where(map[string]any{"setting": previousSetting, "settings": previousOtherSettings, "base_url": channel.BaseURL, "type": channel.Type})
+	}
+	result := query.Updates(updates)
+	if result.Error != nil {
+		return outcome, false, result.Error
+	}
+	if result.RowsAffected == 0 && settingChanged {
+		channel.Setting, channel.OtherSettings = previousSetting, previousOtherSettings
+		return channelUpstreamRatioCheckOutcome{ChannelID: channel.Id, ChannelName: channel.Name, Status: dto.UpstreamRatioUpdateStatusUnmatched}, false, nil
 	}
 	if settingChanged {
 		model.BumpSyncTopic(model.SyncTopicChannels)
@@ -562,7 +630,10 @@ func checkChannelUpstreamRatioOnce(ctx context.Context, channel *model.Channel, 
 	var req fetchChannelUpstreamRatiosRequest
 	source, err := req.resolveSource(channel)
 	if err != nil {
-		return applyUpstreamRatioCatalogCheck(channel, upstreamPricingCatalog{}, errUpstreamPricingBlocked, now)
+		if !errors.Is(err, errUpstreamGroupUnmatched) {
+			err = errUpstreamPricingBlocked
+		}
+		return applyUpstreamRatioCatalogCheck(channel, upstreamPricingCatalog{}, err, now)
 	}
 	catalog, fetchErr := source.fetch(ctx, false)
 	return applyUpstreamRatioCatalogCheck(channel, catalog, fetchErr, now)
@@ -575,7 +646,7 @@ func checkChannelsUpstreamRatiosBatch(ctx context.Context, channels []*model.Cha
 	now := common.GetTimestamp()
 	minInterval := getUpstreamModelUpdateMinCheckIntervalSeconds()
 	sources := make(map[upstreamPricingSource][]*model.Channel)
-	var immediate []*model.Channel
+	immediate := make(map[*model.Channel]error)
 
 	for _, ch := range channels {
 		if ch == nil {
@@ -590,7 +661,10 @@ func checkChannelsUpstreamRatiosBatch(ctx context.Context, channels []*model.Cha
 		var req fetchChannelUpstreamRatiosRequest
 		source, err := req.resolveSource(ch)
 		if err != nil {
-			immediate = append(immediate, ch)
+			if !errors.Is(err, errUpstreamGroupUnmatched) {
+				err = errUpstreamPricingBlocked
+			}
+			immediate[ch] = err
 			continue
 		}
 		sources[source] = append(sources[source], ch)
@@ -614,8 +688,8 @@ func checkChannelsUpstreamRatiosBatch(ctx context.Context, channels []*model.Cha
 		}
 	}
 
-	for _, ch := range immediate {
-		outcome, changed, err := applyUpstreamRatioCatalogCheck(ch, upstreamPricingCatalog{}, errUpstreamPricingBlocked, now)
+	for ch, sourceErr := range immediate {
+		outcome, changed, err := applyUpstreamRatioCatalogCheck(ch, upstreamPricingCatalog{}, sourceErr, now)
 		recordOutcome(outcome, changed, err)
 	}
 

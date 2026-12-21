@@ -37,6 +37,7 @@ export interface VideoRate {
   reference_pending?: boolean
   with_reference?: number
   input_second?: number
+  upload_gb?: number
   extra_image?: number
 }
 

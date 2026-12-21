@@ -153,7 +153,11 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 		// missing schedule at a site with currency or tier-dependent billing.
 		if found && (!ok || price.PricingMode != operation_setting.ProfitPricingModeRatio) && requiresVideoSchedule(catalog.source) {
 			item, _ := catalog.item(upstream, group)
-			price, ok = item.videoQuote(catalog.source, group, name)
+			if catalog.source == videoCatalog808+"pricing" && strings.HasPrefix(upstream, "kivo-") {
+				price, ok = catalog.kivoInputQuote(item, group)
+			} else {
+				price, ok = item.videoQuote(catalog.source, group, name)
+			}
 		}
 		if !found {
 			continue

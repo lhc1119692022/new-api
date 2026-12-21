@@ -70,6 +70,7 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: true,
     usageKind: "sec_res_has_ref",
+    billInputAt720p: true,
     allowOmniTaskType: true,
     allowReturnLastFrame: true,
   },
@@ -85,6 +86,7 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: true,
     usageKind: "sec_res_has_ref",
+    billInputAt720p: true,
     allowOmniTaskType: true,
     allowReturnLastFrame: true,
   },
@@ -521,7 +523,7 @@ export const meta = {
     en: "Unified video adapter for Kazang video.v1 gateway with flat parameter mapping and media_inputs conversion",
     zh: "卡藏 video.v1 视频统一适配插件，将扁平参数转为 media_inputs 与精确计费事实",
   },
-  version: "1.3.0",
+  version: "1.4.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://newapi.prompt-hubs.com",
   models: Object.keys(MODEL_PROFILES),
@@ -554,18 +556,20 @@ export const meta = {
   usageProfiles: [
     {
       models: ["seedance-2-6"],
-      schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080_4K, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD },
+      schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080_4K, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD, input_video_seconds: INPUT_VIDEO_SECONDS_FIELD },
       examples: [
-        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
-        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
+        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none", input_video_seconds: 0 } },
+        { label: "720p 5秒 · 参考视频3秒", facts: { seconds: 5, resolution: "720p", has_reference_video: "video", input_video_seconds: 3 } },
+        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video", input_video_seconds: 0 } },
       ],
     },
     {
       models: ["seedance-2-6-flash"],
-      schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD },
+      schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD, input_video_seconds: INPUT_VIDEO_SECONDS_FIELD },
       examples: [
-        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none" } },
-        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video" } },
+        { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none", input_video_seconds: 0 } },
+        { label: "720p 5秒 · 参考视频3秒", facts: { seconds: 5, resolution: "720p", has_reference_video: "video", input_video_seconds: 3 } },
+        { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video", input_video_seconds: 0 } },
       ],
     },
     {
@@ -1276,11 +1280,17 @@ export function extractUsage(ctx) {
     return { calls: 1 };
   }
   if (profile.usageKind === "sec_res_has_ref") {
-    return {
+    const facts = {
       seconds: req.duration,
       resolution: req.resolution,
       has_reference_video: hasRefVideo ? "video" : "none",
     };
+    // Higher resolutions include references in the output rate. A missing
+    // duration on a referenced 720p request is not evidence of a free input.
+    if (profile.billInputAt720p && (!hasRefVideo || req.resolution !== "720p" || req.reference_video_durations)) {
+      facts.input_video_seconds = req.resolution === "720p" ? computeInputVideoSeconds(req, profile) : 0;
+    }
+    return facts;
   }
   if (profile.usageKind === "sec_res") {
     const billedSec = profile.minBillingSeconds ? Math.max(profile.minBillingSeconds, Math.ceil(req.duration)) : req.duration;
@@ -1363,7 +1373,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
       }
     }
   }
-  if (profile.usageKind === "sec_res_ref_extra_img" || profile.usageKind === "calls_res_ref_extra_img") {
+  if (profile.billInputAt720p || profile.usageKind === "sec_res_ref_extra_img" || profile.usageKind === "calls_res_ref_extra_img") {
     const refSecCandidates = [usage.reference_video_seconds, usage.input_video_seconds, usage.input_seconds, metadata.reference_video_seconds, root.reference_video_seconds];
     for (let i = 0; i < refSecCandidates.length; i++) {
       const raw = refSecCandidates[i];

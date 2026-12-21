@@ -34,7 +34,7 @@ type outboundImageCounter interface {
 // Use raw fields so unrelated image protocols can keep their own formats.
 // Only a bounded tier identifier, never the request body, goes to the cost log.
 type outboundImageFields struct {
-	N          *uint             `json:"n"`
+	helper.ImageBatch
 	Resolution common.RawMessage `json:"resolution"`
 	Size       common.RawMessage `json:"size"`
 	Enhance    common.RawMessage `json:"prompt_enhance"`
@@ -87,10 +87,18 @@ func (fields outboundImageFields) purchaseTier(target string) string {
 	return ""
 }
 
-func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	return ImageHelperWithDelivery(c, info, nil)
+}
+
+// ImageHelperWithDelivery lets an asynchronous consumer validate and store
+// the response before the billing session is irreversibly settled. An empty
+// result must use the same refund path as a failed upstream request.
+func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, deliver func() (int, error)) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	info.BillingImageCount = nil
 	info.ImageRequestCount = 0
+	info.ImageLayerTask = false
 	info.ImageCostTier = ""
 
 	imageReq, ok := info.Request.(*dto.ImageRequest)
@@ -113,7 +121,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
-	imageCount, err := request.ImageCount(false)
+	imageCount, layered, err := helper.RequestImageBatch(request).Quantity(info.OriginModelName, request)
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -275,6 +283,18 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 		}
 	}
+	// Mapped aliases, passthrough and channel overrides must obey the same
+	// image contract as a direct request before leaving the gateway.
+	if helper.IsFlux3ImageModel(info.UpstreamModelName) {
+		fluxRequest, err := helper.DecodeFlux3ImageRequest(c, info.RelayMode, jsonData)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		jsonData, err = common.Marshal(fluxRequest)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+	}
 	if jsonData != nil {
 		// This is a different trust boundary from ingress: channel overrides
 		// and request plugins can change the quantity actually submitted, in
@@ -291,11 +311,14 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if validateQuantity {
 		info.ImageCostTier = outbound.purchaseTier(info.UpstreamModelName)
 		// Validate the count in the body sent upstream, including channel overrides.
-		quantityRequest := dto.ImageRequest{N: outbound.N}
-		if quantityRequest.N == nil {
-			quantityRequest.N = common.GetPointer(uint(imageCount))
+		if outbound.N == nil {
+			outbound.N = request.N
 		}
-		imageCount, err = quantityRequest.ImageCount(false)
+		imageCount, layered, err = outbound.Quantity(info.OriginModelName, request)
+		if err == nil && info.UpstreamModelName != info.OriginModelName && !strings.HasPrefix(info.OriginModelName, "seedream-") {
+			// A mapped single-output model must not silently accept a batch.
+			_, _, err = outbound.Quantity(info.UpstreamModelName, request)
+		}
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
@@ -310,6 +333,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		requestBody = body
 	}
 
+	info.ImageLayerTask = layered
 	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
 		return billingErr
 	}
@@ -342,6 +366,20 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
+	}
+
+	if deliver != nil {
+		available, err := deliver()
+		if err != nil || available <= 0 {
+			return types.NewErrorWithStatusCode(errors.New("no image could be saved for delivery"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
+		// Stored artifacts can include two representations of one image or
+		// several layers. Storage can reduce, never inflate, the provider count.
+		if info.BillingImageCount != nil && available < *info.BillingImageCount {
+			info.UpdateImageCount(int64(available))
+		} else if info.PriceData.UsePrice && float64(available) < info.PriceData.OtherRatios()["n"] {
+			info.UpdateImageCount(int64(available))
+		}
 	}
 
 	// The log content shows the settled count: the count the handler derived

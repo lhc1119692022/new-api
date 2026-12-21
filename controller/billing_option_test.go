@@ -475,8 +475,13 @@ func TestVideoProcurementUsesTheBilledFacts(t *testing.T) {
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 		"general_setting.quota_display_type": "CNY",
 		"profit_analytics_setting.route_costs": `[
+			{"channel_id":72,"model_name":"erase-subtitles","pricing_mode":"per_second","video_rates":{"input":{"price":0.01764,"upload_gb":3.33252}}},
+			{"channel_id":72,"model_name":"video-upscale","pricing_mode":"per_second","video_rates":{"input":{"price":0.02532,"upload_gb":3.33252}}},
+			{"channel_id":72,"model_name":"video-edit","pricing_mode":"per_second","video_rates":{"input":{"price":0.17628,"upload_gb":3.33252}}},
+			{"channel_id":72,"model_name":"video-extend","pricing_mode":"per_second","video_rates":{"input":{"price":0.12336,"upload_gb":3.33252}}},
 			{"channel_id":72,"model_name":"movie","pricing_mode":"per_second","video_rates":{"480p":{"price":0.05},"720p":{"price":0.25,"input_second":0.125,"extra_image":0.1}}},
 			{"channel_id":72,"model_name":"clip","pricing_mode":"per_request","video_rates":{"short":{"price":0.35},"long":{"price":0.45}}},
+			{"channel_id":72,"model_name":"seedance-2-6","pricing_mode":"per_second","video_rates":{"720p":{"price":0.44278,"input_second":0.44278},"1080p":{"price":1.61785,"with_reference":3.2357},"4k":{"price":2.5545,"with_reference":5.109}}},
 			{"channel_id":72,"model_name":"ref","pricing_mode":"per_second","video_rates":{"720p":{"price":0.44278,"reference_pending":true},"1080p":{"price":1.57,"with_reference":1.95}}},
 			{"channel_id":72,"model_name":"kling-4.5-样片-受限","pricing_mode":"per_second","upstream_value":0.25376}
 		]`,
@@ -490,6 +495,16 @@ func TestVideoProcurementUsesTheBilledFacts(t *testing.T) {
 		want        float64
 		known       bool
 	}{
+		{"erase-subtitles", `{"usage_facts":{"seconds":10,"upload_gb":0.1}}`, 0.509652, true},
+		{"video-upscale", `{"usage_facts":{"seconds":5,"upload_gb":0.1,"mode":"cinema","fps":"60fps","resolution":"4k"}}`, 0.459852, true},
+		{"video-edit", `{"usage_facts":{"seconds":10,"upload_gb":0.1,"engine":"happywan","resolution":"480p"}}`, 2.096052, true},
+		{"video-edit", `{"usage_facts":{"seconds":10,"upload_gb":0.1,"engine":"seedance-2.5","resolution":"4k"}}`, 2.096052, true},
+		{"video-extend", `{"usage_facts":{"seconds":4,"input_video_seconds":10,"upload_gb":0.1}}`, 2.060292, true},
+		{"video-extend", `{"usage_facts":{"seconds":4,"upload_gb":0.1}}`, 0, false},
+		{"video-extend", `{"usage_facts":{"seconds":4,"input_video_seconds":10}}`, 0, false},
+		{"video-edit", `{"usage_facts":{"seconds":10,"upload_gb":-1}}`, 0, false},
+		{"video-edit", `{"usage_facts":{"seconds":10,"upload_gb":0}}`, 0, false},
+		{"video-edit", `{"task_failed":true,"usage_facts":{"seconds":10,"upload_gb":0.1}}`, 0, true},
 		{"movie", `{"usage_facts":{"seconds":5,"resolution":"720P","input_video_seconds":2,"extra_reference_images":1}}`, 1.6, true},
 		{"movie", `{"usage_facts":{"seconds":5,"resolution":"720p"}}`, 0, false},
 		{"movie", `{"usage_facts":{"seconds":5,"resolution":"4k"}}`, 0, false},
@@ -500,6 +515,12 @@ func TestVideoProcurementUsesTheBilledFacts(t *testing.T) {
 		{"ref", `{"usage_facts":{"seconds":5,"resolution":"720p","has_reference_video":"none"}}`, 2.2139, true},
 		{"ref", `{"usage_facts":{"seconds":5,"resolution":"720p","has_reference_video":"video"}}`, 0, false},
 		{"ref", `{"usage_facts":{"seconds":5,"resolution":"720p"}}`, 0, false},
+		{"seedance-2-6", `{"usage_facts":{"seconds":5,"resolution":"720p","has_reference_video":"none"}}`, 2.2139, true},
+		{"seedance-2-6", `{"usage_facts":{"seconds":5,"resolution":"720p","has_reference_video":"video","input_video_seconds":3}}`, 3.54224, true},
+		{"seedance-2-6", `{"usage_facts":{"seconds":5,"resolution":"720p","has_reference_video":"video"}}`, 0, false},
+		{"seedance-2-6", `{"usage_facts":{"seconds":5,"resolution":"720p","has_reference_video":"video","input_video_seconds":0}}`, 0, false},
+		{"seedance-2-6", `{"usage_facts":{"seconds":5,"resolution":"1080p","has_reference_video":"video","input_video_seconds":3}}`, 16.1785, true},
+		{"seedance-2-6", `{"usage_facts":{"seconds":5,"resolution":"4k","has_reference_video":"video","input_video_seconds":3}}`, 25.545, true},
 		{"kling-4.5-draft-受限", `{"usage_facts":{"seconds":5}}`, 1.2688, true},
 	} {
 		event := model.UpstreamCostEvent{ChannelID: ch.Id, ModelName: tc.name, UseGroup: "default", OtherJSON: tc.other}
@@ -518,6 +539,8 @@ func TestMediaPurchaseMatchesActualUnitsAndTiers(t *testing.T) {
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 		"general_setting.quota_display_type": "CNY",
 		"profit_analytics_setting.route_costs": `[
+			{"channel_id":114,"model_name":"gpt-image-2.6-flare","pricing_mode":"per_request","upstream_value":0.08},
+			{"channel_id":145,"model_name":"gpt-image-2.6-flare","pricing_mode":"per_output","upstream_value":0.2},
 			{"channel_id":221,"model_name":"seed-tts-3-0","pricing_mode":"per_1k_chars","upstream_value":0.115},
 			{"channel_id":221,"model_name":"seed-audio-1-5","pricing_mode":"per_second","video_rates":{"audio":{"price":0.015,"with_reference":0.07}}},
 			{"channel_id":224,"model_name":"moss-image-sft-1.0","pricing_mode":"per_output","image_rates":{"std":0.2,"std_enhance":0.25,"hd":0.3,"hd_enhance":0.35}},
@@ -531,6 +554,8 @@ func TestMediaPurchaseMatchesActualUnitsAndTiers(t *testing.T) {
 		want        float64
 		known       bool
 	}{
+		{114, "gpt-image-2.6-flare", `{"image_count":4}`, 0.08, true},
+		{145, "gpt-image-2.6-flare", `{"image_count":4}`, 0.8, true},
 		{221, "seed-tts-3-0", `{"usage_facts":{"units":3}}`, 0.345, true},
 		{221, "seed-tts-3-0", `{"usage_facts":{"units":11}}`, 0, false},
 		{221, "seed-tts-3-0", `{}`, 0, false},
@@ -546,7 +571,7 @@ func TestMediaPurchaseMatchesActualUnitsAndTiers(t *testing.T) {
 		ch := model.Channel{Id: tc.id, Models: tc.name, Group: "default"}
 		pending, err := model.PendingChannelPriceModels([]*model.Channel{&ch})
 		require.NoError(t, err)
-		assert.Equal(t, tc.name == "flux-3-image", len(pending[ch.Id]) == 1)
+		assert.Empty(t, pending[ch.Id])
 		event := model.UpstreamCostEvent{ChannelID: tc.id, ModelName: tc.name, UseGroup: "default", OtherJSON: tc.other}
 		cost, known := model.CalculateChannelUpstreamCostCNY(&ch, event)
 		assert.Equal(t, tc.known, known, tc.other)
@@ -567,8 +592,8 @@ func TestGroupBillingExprRuntimeMultiModeAutoRetryAndAlias(t *testing.T) {
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 		"billing_setting.billing_mode":          `{"gpt-image-group-rt":"tiered_expr","gpt-image-group-alias":"tiered_expr"}`,
 		"billing_setting.billing_expr":          `{"gpt-image-group-rt":"tier(\"standard\", p * 5 + c * 30)","gpt-image-group-alias":"tier(\"request\", fixed(0.02))"}`,
-		"billing_setting.group_billing_expr":    `{"percall::gpt-image-group-rt":"tier(\"image\", fixed(0.08)) * image_count"}`,
-		"group_ratio_setting.group_ratio":       `{"default":1,"percall":1.5}`,
+		"billing_setting.group_billing_expr":    `{"percall::gpt-image-group-rt":"tier(\"image\", fixed(0.08)) * image_count","line::gpt-image-group-rt":"tier(\"image\", fixed(0.138)) * image_count","bundle::gpt-image-group-rt":"tier(\"request\", fixed(0.138))"}`,
+		"group_ratio_setting.group_ratio":       `{"default":1,"percall":1.5,"line":1,"bundle":1}`,
 		"group_ratio_setting.group_group_ratio": `{"vip":{"percall":0.5}}`,
 		"quota_setting.trust_quota_usd":         "0",
 		"quota_setting.pre_consume_multiplier":  "1",
@@ -582,6 +607,7 @@ func TestGroupBillingExprRuntimeMultiModeAutoRetryAndAlias(t *testing.T) {
 		userGroup  string
 		usingGroup string
 		imageN     uint
+		delivered  int64
 		wantPre    int
 		wantSettle int
 		wantUnit   billingexpr.BillingUnit
@@ -617,6 +643,24 @@ func TestGroupBillingExprRuntimeMultiModeAutoRetryAndAlias(t *testing.T) {
 			wantUnit:   billingexpr.BillingUnitRequest,
 		},
 		{
+			name: "four independent results at 0.138 each", modelName: "gpt-image-group-rt", userGroup: "default", usingGroup: "line",
+			imageN: 4, delivered: 4, wantPre: 276000, wantSettle: 276000, wantUnit: billingexpr.BillingUnitRequest,
+		},
+		{
+			name: "two of four independent results delivered", modelName: "gpt-image-group-rt", userGroup: "default", usingGroup: "line",
+			imageN: 4, delivered: 2, wantPre: 276000, wantSettle: 138000, wantUnit: billingexpr.BillingUnitRequest,
+		},
+		{
+			name:       "four candidates in one fixed-price bundle",
+			modelName:  "gpt-image-group-rt",
+			userGroup:  "default",
+			usingGroup: "bundle",
+			imageN:     4,
+			wantPre:    69000,
+			wantSettle: 69000,
+			wantUnit:   billingexpr.BillingUnitRequest,
+		},
+		{
 			name:       "alias model stays independent in percall group",
 			modelName:  "gpt-image-group-alias",
 			userGroup:  "default",
@@ -641,6 +685,7 @@ func TestGroupBillingExprRuntimeMultiModeAutoRetryAndAlias(t *testing.T) {
 			assert.Equal(t, tc.wantPre, price.QuotaToPreConsume)
 			require.NotNil(t, info.TieredBillingSnapshot)
 			assert.Equal(t, tc.wantUnit, info.TieredBillingSnapshot.EstimatedBillingUnit)
+			info.UpdateImageCount(tc.delivered)
 
 			ok, settled, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 1000, Len: 1000})
 			require.True(t, ok)

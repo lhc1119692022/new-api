@@ -220,6 +220,14 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			c.Request.PostForm = formData
 			imageRequest.Prompt = formData.Get("prompt")
 			imageRequest.Model = formData.Get("model")
+			for _, key := range []string{"n", "output_format", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition"} {
+				if len(formData[key]) > 1 {
+					return nil, fmt.Errorf("duplicate image parameter: %s", key)
+				}
+			}
+			if format := formData.Get("output_format"); format != "" {
+				imageRequest.OutputFormat, _ = common.Marshal(format)
+			}
 			if nValue := strings.TrimSpace(formData.Get("n")); nValue != "" {
 				n, err := strconv.Atoi(nValue)
 				if err != nil || n < 0 || n > dto.MaxImageN {
@@ -229,8 +237,14 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			}
 			imageRequest.Quality = formData.Get("quality")
 			imageRequest.Size = formData.Get("size")
-			if parameters := formData.Get("parameters"); parameters != "" {
-				imageRequest.Extra = map[string]json.RawMessage{"parameters": json.RawMessage(parameters)}
+			imageRequest.Extra = make(map[string]json.RawMessage)
+			for _, key := range []string{"parameters", "sequential_image_generation_options", "layer_decomposition"} {
+				if value := formData.Get(key); value != "" {
+					imageRequest.Extra[key] = json.RawMessage(value)
+				}
+			}
+			if mode := formData.Get("sequential_image_generation"); mode != "" {
+				imageRequest.Extra["sequential_image_generation"], _ = common.Marshal(mode)
 			}
 			if streamValue := strings.TrimSpace(formData.Get("stream")); streamValue != "" {
 				stream, err := strconv.ParseBool(streamValue)
@@ -296,6 +310,10 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 		}
 	}
 
+	if IsFlux3ImageModel(imageRequest.Model) {
+		return DecodeFlux3ImageRequest(c, relayMode, nil)
+	}
+
 	// Provider parameters can override the top-level count. Validate before
 	// pricing so malformed multipliers return a client error, not a pricing
 	// failure after reservation has started.
@@ -307,6 +325,9 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 		imageRequest.BillingParameters = parameters
 	}
 	if _, err := imageRequest.ImageCount(false); err != nil {
+		return nil, err
+	}
+	if _, _, err := RequestImageBatch(imageRequest).Quantity(imageRequest.Model, imageRequest); err != nil {
 		return nil, err
 	}
 	return imageRequest, nil

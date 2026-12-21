@@ -296,6 +296,13 @@ export const channelFormSchema = z
         ERROR_MESSAGES.INVALID_UPSTREAM_GROUP_RATIO
       ),
     upstream_group_name: z.string().max(64).optional(),
+    upstream_group_binding: z
+      .object({
+        group: z.string(),
+        id: z.number().int().positive(),
+        source: z.string(),
+      })
+      .optional(),
     profit_cost: z
       .custom<ChannelProfitCost>()
       .optional()
@@ -555,6 +562,7 @@ export function transformChannelToFormDefaults(
   channel: Channel
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
+  let upstreamGroupBinding: ChannelFormValues['upstream_group_binding']
   let extraSettings = {
     task_plugin_key: '',
     task_extend_plugin_keys: [] as string[],
@@ -611,6 +619,13 @@ export function transformChannelToFormDefaults(
           typeof parsed.upstream_group_name === 'string'
             ? parsed.upstream_group_name.trim()
             : '',
+      }
+      if (parsed.upstream_group_id != null && parsed.upstream_group_source) {
+        upstreamGroupBinding = {
+          group: extraSettings.upstream_group_name,
+          id: parsed.upstream_group_id,
+          source: parsed.upstream_group_source,
+        }
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -721,6 +736,7 @@ export function transformChannelToFormDefaults(
     key_mode: 'append', // Default to append mode for editing multi-key channels
     // Channel extra settings
     ...extraSettings,
+    upstream_group_binding: upstreamGroupBinding,
     // Type-specific settings
     is_enterprise_account: isEnterpriseAccount,
     vertex_key_type: vertexKeyType,
@@ -811,6 +827,11 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   const trimmedUpstreamGroup = formData.upstream_group_name?.trim() ?? ''
   if (trimmedUpstreamGroup) {
     settingObj.upstream_group_name = trimmedUpstreamGroup
+    const binding = formData.upstream_group_binding
+    if (binding?.group === trimmedUpstreamGroup) {
+      settingObj.upstream_group_id = binding.id
+      settingObj.upstream_group_source = binding.source
+    }
   }
 
   return JSON.stringify(settingObj)

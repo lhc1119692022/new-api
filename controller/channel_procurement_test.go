@@ -181,4 +181,14 @@ func TestVideoRatesValidationAndSnapshot(t *testing.T) {
 	assert.Error(t, snapshot.Validate())
 	rule.PricingMode = "per_request"
 	assert.NoError(t, snapshot.Validate())
+	rule.VideoRates = operation_setting.VideoRates{"input": {Price: 0.12336, UploadGB: common.GetPointer(3.33252)}}
+	assert.Error(t, snapshot.Validate(), "a transfer schedule is not per request")
+	rule.PricingMode = "per_second"
+	assert.NoError(t, snapshot.Validate())
+	copy := snapshot.Normalized()
+	*copy.RouteCosts[0].VideoRates["input"].UploadGB = -1
+	assert.Error(t, copy.Validate())
+	assert.NoError(t, snapshot.Validate())
+	rule.VideoRates["480p"] = operation_setting.VideoRate{Price: 1}
+	assert.Error(t, snapshot.Validate(), "a flat transfer schedule cannot be mixed with resolution tiers")
 }

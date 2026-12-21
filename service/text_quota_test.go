@@ -98,7 +98,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 
 func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	t.Helper()
-	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.Task{}))
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.Task{}, &model.Model{}))
 	prev := console_setting.GetConsoleSetting().OfficialModelPrices
 	t.Cleanup(func() { console_setting.GetConsoleSetting().OfficialModelPrices = prev })
 	console_setting.GetConsoleSetting().OfficialModelPrices = `{"priced":{"source_url":"https://example.com","input_usd_per_million":2,"output_usd_per_million":10},"per-call":{"source_url":"https://example.com","usd_per_request":0.3}}`
@@ -106,6 +106,8 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	require.NoError(t, logs.Where("user_id = ?", userID).Delete(&model.Log{}).Error)
 	require.NoError(t, db.Where("user_id = ?", userID).Delete(&model.QuotaData{}).Error)
 	require.NoError(t, db.Where("user_id = ?", userID).Delete(&model.Task{}).Error)
+	require.NoError(t, db.Create(&model.Model{ModelName: "studio-alias", Tags: "@mr:catalog:v1=audio"}).Error)
+	require.NoError(t, db.Create(&model.Model{ModelName: "standalone", Endpoints: `["openai-alpha-search"]`}).Error)
 	items := []model.Log{
 		{ModelName: "priced", TokenId: 2, PromptTokens: 1000, CompletionTokens: 100, Quota: 300},
 		{ModelName: "priced", TokenId: 2, PromptTokens: 100, CompletionTokens: 90, Quota: 123, Other: `{"cache_tokens":50,"cache_write_tokens":10,"cache_creation_tokens_5m":10,"claude":true}`},
@@ -120,6 +122,14 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 		{ModelName: "gpt-image-2.6-sunburst", PromptTokens: 1, Quota: 40000, Other: `{"image_count":1}`},
 		{ModelName: "claude-opus-5", PromptTokens: 60, CompletionTokens: 20, Quota: 160, Other: `{"usage_semantic":"anthropic","cache_tokens":100,"cache_write_tokens":40,"cache_creation_tokens_5m":30,"cache_creation_tokens_1h":10}`},
 		{ModelName: "unknown", Quota: 33, PromptTokens: 1},
+		{ModelName: "gpt-image-2", PromptTokens: 150, CompletionTokens: 10, Quota: 200},
+		{ModelName: constant.DeepSeekSearchModel, Quota: 375},
+		{ModelName: "studio-alias", Quota: 200, PromptTokens: 80},
+		{ModelName: "standalone", Quota: 20, PromptTokens: 5},
+		{ModelName: "wan3.0-video", Quota: 200},
+		{ModelName: "priced", TokenId: 2, Other: `{"request_path":"/v1/responses","tool_surcharges":[{"name":"image_generation","count":1}]}`, Quota: 40},
+		{ModelName: "priced", TokenId: 2, Other: `{"request_path":"/v1/alpha/search"}`, Quota: 90},
+		{ModelName: "priced", TokenId: 2, Other: `{"request_path":"/v1/images/generations"}`, Quota: 80},
 	}
 	for i := range items {
 		items[i].UserId = userID
@@ -138,15 +148,23 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	require.NoError(t, db.Create(&model.QuotaData{UserID: userID, ModelName: "priced", TokenID: 2, CreatedAt: 3600, Count: 2, Quota: 423}).Error)
 	rows, err := PersonalUsage(t.Context(), userID, 1, 7200)
 	require.NoError(t, err)
-	require.Len(t, rows, 9)
+	require.Len(t, rows, 14)
 	byName := map[string]*PersonalUsageRow{}
 	for _, row := range rows {
 		byName[row.ModelName] = row
 	}
+	for _, name := range []string{"gpt-image-2", "wan-3.0-按秒", "wan3.0-video", "per-call", "studio-alias", "standalone", constant.DeepSeekSearchModel} {
+		require.Contains(t, byName, name)
+		assert.False(t, byName[name].TextInference, name)
+		assert.True(t, byName[name].HasNonText, name)
+		assert.Nil(t, byName[name].OfficialQuota, name)
+	}
 	require.NotContains(t, byName, "probe")
 	require.Contains(t, byName, "priced")
 	priced := byName["priced"]
-	assert.Equal(t, 423, priced.Quota)
+	assert.True(t, priced.HasNonText)
+	assert.Equal(t, 633, priced.Quota)
+	assert.Equal(t, 5, priced.Count)
 	assert.Equal(t, 1160, *priced.Input)
 	assert.Equal(t, 190, *priced.Output)
 	assert.Equal(t, 1350, priced.TokenUsed)
@@ -159,9 +177,10 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	assert.Nil(t, byName["gpt-image-2.6-sunburst"].OfficialQuota)
 	assert.Equal(t, 200, *byName["claude-opus-5"].Input)
 	for name, usd := range map[string]float64{
-		"priced": 0.00422, "per-call": 0.3, "wan-3.0-按秒": 0.1, "gpt-6.3-astra": 0.00576,
+		"priced": 0.00422, "gpt-6.3-astra": 0.00576,
 		"glm-5.3-flash": 0.00584905, "claude-opus-5": 0.0011375,
 	} {
+		assert.True(t, byName[name].TextInference, name)
 		require.NotNil(t, byName[name].OfficialQuota, name)
 		assert.InDelta(t, usd, *byName[name].OfficialQuota/common.QuotaPerUnit, 1e-10, name)
 	}
@@ -170,7 +189,7 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	assert.Nil(t, byName["legacy"].OfficialQuota)
 	partial, err := PersonalUsage(t.Context(), userID, 3649, 3651)
 	require.NoError(t, err)
-	require.Len(t, partial, 8)
+	require.Len(t, partial, 13)
 	for _, row := range partial {
 		assert.EqualValues(t, 3649, row.CreatedAt)
 	}

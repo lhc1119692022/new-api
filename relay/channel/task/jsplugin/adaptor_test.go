@@ -1522,6 +1522,297 @@ export function extractUsageOnComplete() { return {units: 3.5}; }
 	})
 }
 
+func TestTaskInputDurationBeforeReservation(t *testing.T) {
+	const source = "https://media.example/source.mp4"
+	const extra = "https://media.example/extra.mp4"
+	const image = "https://media.example/reference.png"
+	const audio = "https://media.example/reference.wav"
+	calls := map[string]int{}
+	measure := func(_ context.Context, address string, probe service.InputMediaProbe) (service.InputMediaInfo, error) {
+		calls[address]++
+		switch address {
+		case source:
+			return service.InputMediaInfo{Seconds: 5.2, Bytes: 1234567, ShortEdge: 720}, nil
+		case extra:
+			return service.InputMediaInfo{Seconds: 2.4, Bytes: 456789}, nil
+		case image, audio:
+			assert.Equal(t, service.InputAssetSize, probe)
+			return service.InputMediaInfo{Bytes: 32769}, nil
+		default:
+			return service.InputMediaInfo{}, errors.New("no duration")
+		}
+	}
+	for _, name := range []string{"erase-subtitles", "video-upscale", "video-edit", "video-extend"} {
+		info := &relaycommon.RelayInfo{OriginModelName: name, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "kivo-" + name, ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		clear(calls)
+		body := map[string]any{
+			"video_url": source, "prompt": "sunlight", "input_video_seconds": 1, "input_bytes": -1, "upload_gb": 9, "seconds": 4,
+			"reference_images": []any{image}, "reference_audios": []any{audio},
+			"reference_videos": []any{map[string]any{"video_url": extra}},
+			"result_url":       "https://media.example/output.mp4",
+		}
+		want, wantBytes := 6, int64(1234567)
+		wantCalls := map[string]int{source: 1}
+		if name == "video-extend" {
+			want = 8
+			wantBytes += 456789 + 2*32769
+			wantCalls = map[string]int{source: 1, image: 1, audio: 1, extra: 1}
+		}
+		out, err := meteredVideoInput(t.Context(), "relay-808", info, body, measure)
+		require.NoError(t, err)
+		assert.Equal(t, wantCalls, calls)
+		assert.Equal(t, 1, body["input_video_seconds"])
+		assert.Equal(t, -1, body["input_bytes"])
+		assert.EqualValues(t, want, out["input_video_seconds"])
+		assert.Equal(t, wantBytes, out["input_bytes"])
+		assert.NotContains(t, out, "upload_gb")
+		p, ok := pluginruntime.DefaultRegistry.Generation().Get("relay-808")
+		require.True(t, ok)
+		a := New(p)
+		a.Init(info)
+		a.meteredBody = out
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c.Set("task_request", body)
+		wire, err := a.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		var sent map[string]any
+		require.NoError(t, common.DecodeJson(wire, &sent))
+		assert.NotContains(t, sent, "input_video_seconds")
+		assert.NotContains(t, sent, "input_bytes")
+		assert.NotContains(t, sent, "upload_gb")
+		assert.NotContains(t, sent, "result_url")
+		facts, err := a.ExtractUsageFactsValidated(c, info)
+		require.NoError(t, err)
+		assert.Equal(t, float64(wantBytes)/1e9, facts["upload_gb"])
+		if name == "video-extend" {
+			assert.Equal(t, body["reference_images"], sent["reference_images"])
+			assert.Equal(t, body["reference_audios"], sent["reference_audios"])
+			assert.Equal(t, body["reference_videos"], sent["reference_videos"])
+			assert.EqualValues(t, 4, facts["seconds"])
+			assert.EqualValues(t, want, facts["input_video_seconds"])
+		} else {
+			assert.NotContains(t, sent, "reference_images")
+			assert.NotContains(t, sent, "reference_audios")
+			assert.NotContains(t, sent, "reference_videos")
+			assert.EqualValues(t, want, facts["seconds"])
+		}
+		body["video_url"] = "https://media.example/missing.mp4"
+		_, err = meteredVideoInput(t.Context(), "relay-808", info, body, measure)
+		require.ErrorContains(t, err, "no duration")
+	}
+	info := &relaycommon.RelayInfo{OriginModelName: "seedance-2-6"}
+	body := map[string]any{"reference_videos": []any{source, extra}}
+	out, err := meteredVideoInput(t.Context(), "relay-kazang", info, body, measure)
+	require.NoError(t, err)
+	assert.Equal(t, []float64{5.2, 2.4}, out["reference_video_durations"])
+	assert.NotContains(t, out, "input_bytes")
+	body["resolution"] = "1080p"
+	out, err = meteredVideoInput(t.Context(), "relay-kazang", info, body, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "reference_video_durations")
+	delete(body, "resolution")
+	for _, bad := range []float64{math.Inf(1), math.NaN(), -2, 0, 15.1} {
+		_, err = meteredVideoInput(t.Context(), "relay-kazang", info, body, func(context.Context, string, service.InputMediaProbe) (service.InputMediaInfo, error) {
+			return service.InputMediaInfo{Seconds: bad}, nil
+		})
+		require.Error(t, err)
+	}
+}
+
+func TestKivoSubtitleRemovalSizeLimit(t *testing.T) {
+	info := &relaycommon.RelayInfo{OriginModelName: "erase-subtitles", ChannelMeta: &relaycommon.ChannelMeta{}}
+	for _, size := range []int64{256 << 20, 256<<20 + 1} {
+		_, err := meteredVideoInput(t.Context(), "relay-808", info, map[string]any{"video_url": "https://media.example/source.mp4"}, func(context.Context, string, service.InputMediaProbe) (service.InputMediaInfo, error) {
+			return service.InputMediaInfo{Bytes: size, Seconds: 8}, nil
+		})
+		if size == 256<<20 {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "256 MiB")
+		}
+	}
+}
+
+func TestKivoUpscaleAndInputBounds(t *testing.T) {
+	info := &relaycommon.RelayInfo{OriginModelName: "upscale-alias", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "kivo-video-upscale"}}
+	for _, tc := range []struct {
+		target string
+		edge   int
+		valid  bool
+	}{
+		{"720p", 0, false}, {"720p", 720, false}, {"720p", 1080, false},
+		{"", 720, true}, {"1080p", 1080, false}, {"2K", 1080, true},
+		{"2k", 1440, false}, {"4k", 1440, true}, {"4k", 2160, false},
+	} {
+		body := map[string]any{"video_url": "source", "resolution": tc.target, "source_resolution": "480p"}
+		_, err := meteredVideoInput(t.Context(), "relay-808", info, body, func(_ context.Context, _ string, kind service.InputMediaProbe) (service.InputMediaInfo, error) {
+			assert.Equal(t, service.InputVideoForUpscale, kind)
+			return service.InputMediaInfo{Seconds: 2, Bytes: 3_000_000_000, ShortEdge: tc.edge}, nil
+		})
+		if tc.valid {
+			require.NoError(t, err, "%+v", tc)
+		} else {
+			require.ErrorContains(t, err, "strictly higher", "%+v", tc)
+		}
+	}
+	info.OriginModelName, info.UpstreamModelName = "kivo-video-extend", "video-extend"
+	body := map[string]any{"video_url": "source", "reference_videos": []any{"source"}, "reference_images": []any{"image"}}
+	for _, tc := range []struct {
+		seconds float64
+		bytes   int64
+		image   int64
+		failure string
+	}{
+		{30, 60_000_000_000, 8_000_000_000, ""},
+		{30.1, 1, 1, "duration"},
+		{5, 60_000_000_000, 8_000_000_001, "size"},
+		{5, 1, math.MaxInt64, "size"},
+		{5, 0, 1, "size"},
+		{5, 1, -1, "size"},
+	} {
+		calls := 0
+		out, err := meteredVideoInput(t.Context(), "relay-808", info, body, func(_ context.Context, address string, _ service.InputMediaProbe) (service.InputMediaInfo, error) {
+			calls++
+			if address == "image" {
+				return service.InputMediaInfo{Bytes: tc.image}, nil
+			}
+			return service.InputMediaInfo{Seconds: tc.seconds, Bytes: tc.bytes}, nil
+		})
+		if tc.failure != "" {
+			require.ErrorContains(t, err, tc.failure)
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls)
+		assert.EqualValues(t, 60, out["input_video_seconds"])
+		assert.Equal(t, int64(128_000_000_000), out["input_bytes"])
+	}
+}
+
+func TestKivoLegacyInputMatchesVendorMedia(t *testing.T) {
+	plugin, ok := pluginruntime.DefaultRegistry.Generation().Get("relay-808")
+	require.True(t, ok)
+	info := &relaycommon.RelayInfo{OriginModelName: "video-extend", ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/tasks/relay-808", nil)
+	raw := map[string]any{
+		"model": "video-extend", "video": "source", "prompt": "continue", "input_bytes": 1, "upload_gb": 123,
+		"reference_videos": []any{map[string]any{"url": "clip"}},
+		"images":           []any{"photo", map[string]any{"url": "second"}},
+		"image_urls":       []any{"photo"},
+		"audio_urls":       []any{"voice"},
+	}
+	c.Set("task_request", raw)
+	a := New(plugin)
+	a.Init(info)
+	var calls []string
+	measure := func(_ context.Context, address string, _ service.InputMediaProbe) (service.InputMediaInfo, error) {
+		calls = append(calls, address)
+		return service.InputMediaInfo{Seconds: 1.25, Bytes: 120001}, nil
+	}
+	var err error
+	a.meteredBody, err = a.measureVideoRequest(c, info, measure)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"source", "clip", "photo", "second", "voice"}, calls)
+	assert.Equal(t, 1, raw["input_bytes"])
+	facts, err := a.ExtractUsageFactsValidated(c, info)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, facts["input_video_seconds"])
+	assert.Equal(t, 0.000600005, facts["upload_gb"])
+	wire, err := a.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	var sent map[string]any
+	require.NoError(t, common.DecodeJson(wire, &sent))
+	assert.Equal(t, []any{"photo", "second"}, sent["reference_images"])
+	assert.Equal(t, []any{"voice"}, sent["reference_audios"])
+	assert.Equal(t, []any{map[string]any{"video_url": "clip"}}, sent["reference_videos"])
+}
+
+func TestKivoValidationRejectsUnverifiedVideoBeforeSubmit(t *testing.T) {
+	plugin, ok := pluginruntime.DefaultRegistry.Generation().Get("relay-808")
+	require.True(t, ok)
+	info := &relaycommon.RelayInfo{OriginModelName: "video-upscale", ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	c.Set("task_request", map[string]any{"video_url": "http://media.example/source", "input_video_seconds": 10, "input_bytes": 9999, "source_resolution": "480p"})
+	a := New(plugin)
+	a.Init(info)
+	taskErr := a.ValidateRequestAndSetAction(c, info)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+	assert.Equal(t, "invalid_input_video", taskErr.Code)
+	assert.True(t, taskErr.NoRetry)
+}
+
+func TestKivoSubmitOverrideCannotSwapVerifiedInputs(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	info := &relaycommon.RelayInfo{OriginModelName: "video-upscale", ChannelMeta: &relaycommon.ChannelMeta{}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	for _, override := range []map[string]any{{"video_url": "another"}, {"source_task_id": "another"}, {"resolution": "720p"}, {"input_bytes": 1}, {"reference_audios": []any{"extra"}}, {"seconds": 20}} {
+		info.ParamOverride = override
+		a := &TaskAdaptor{submit: &requestDescriptor{Body: map[string]any{"video_url": "original", "resolution": "1080p"}}}
+		require.ErrorContains(t, a.freezeKivoSubmitBody(c, info), "cannot change")
+	}
+	info.ParamOverride = map[string]any{"prompt": "updated"}
+	a := &TaskAdaptor{submit: &requestDescriptor{Body: map[string]any{"video_url": "original"}}}
+	require.NoError(t, a.freezeKivoSubmitBody(c, info))
+	wire, err := a.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	var sent map[string]any
+	require.NoError(t, common.DecodeJson(wire, &sent))
+	assert.Equal(t, map[string]any{"video_url": "original", "prompt": "updated"}, sent)
+}
+
+func TestVideoInputTaskIdentityAndCostSource(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		model.DB = previous
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, sqlDB.Close())
+	})
+	const address = "https://media.example/clip.mp4"
+	source := model.Task{TaskID: "clip", Platform: "relay-808", Status: model.TaskStatusSuccess, UserId: 7, ChannelId: 101, PrivateData: model.TaskPrivateData{ResultURL: address, UpstreamTaskID: "original"}}
+	require.NoError(t, db.Create(&source).Error)
+	info := &relaycommon.RelayInfo{UserId: 7, OriginModelName: "video-edit", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 235}}
+	body := map[string]any{"source_task_id": "clip"}
+	measure := func(_ context.Context, url string, probe service.InputMediaProbe) (service.InputMediaInfo, error) {
+		assert.Equal(t, address, url)
+		assert.Equal(t, service.InputVideoWithSize, probe)
+		return service.InputMediaInfo{Seconds: 5.2, Bytes: 987654}, nil
+	}
+	out, err := meteredVideoInput(t.Context(), "relay-808", info, body, measure)
+	require.NoError(t, err)
+	assert.Equal(t, address, out["video_url"])
+	assert.NotContains(t, out, "source_task_id")
+	assert.EqualValues(t, 6, out["input_video_seconds"])
+	assert.EqualValues(t, 987654, out["input_bytes"])
+	info.ChannelId = 101
+	out, err = meteredVideoInput(t.Context(), "relay-808", info, body, measure)
+	require.NoError(t, err)
+	assert.Equal(t, "original", out["source_task_id"])
+	assert.Equal(t, "clip", body["source_task_id"])
+	info.OriginModelName = "video-extend"
+	ref := map[string]any{"source_task_id": "clip"}
+	body = map[string]any{"video_url": address, "reference_videos": []any{ref}}
+	out, err = meteredVideoInput(t.Context(), "relay-808", info, body, measure)
+	require.NoError(t, err)
+	assert.Equal(t, []any{map[string]any{"source_task_id": "original"}}, out["reference_videos"])
+	assert.Equal(t, "clip", ref["source_task_id"])
+	assert.EqualValues(t, 2*987654, out["input_bytes"])
+	info.UserId = 8
+	_, err = meteredVideoInput(t.Context(), "relay-808", info, body, measure)
+	require.ErrorContains(t, err, "source_task_id")
+	body = map[string]any{"source_task_id": "clip"}
+	_, err = meteredVideoInput(t.Context(), "relay-808", info, body, nil)
+	require.ErrorContains(t, err, "source_task_id")
+}
+
 func TestTaskAdaptorSeparatesExpressionFactsFromLegacyBillingRatios(t *testing.T) {
 	source := `
 export const meta = {

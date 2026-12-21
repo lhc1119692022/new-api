@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -36,8 +37,9 @@ func (catalog *upstreamPricingCatalog) indexModelPlaza(body []byte) bool {
 		Code int `json:"code"`
 		Data struct {
 			Groups []struct {
-				Name   string   `json:"name"`
-				Ratio  *float64 `json:"rate_multiplier"`
+				ID     common.RawMessage `json:"id"`
+				Name   string            `json:"name"`
+				Ratio  *float64          `json:"rate_multiplier"`
 				Models []struct {
 					Name    string            `json:"name"`
 					Basis   string            `json:"long_context_basis"`
@@ -52,8 +54,20 @@ func (catalog *upstreamPricingCatalog) indexModelPlaza(body []byte) bool {
 	groups := upstreamPricingEnvelope{GroupRatio: make(map[string]*float64)}
 	groupModels := make(map[string]map[string]struct{})
 	offers := make(map[string][]plazaOffer)
+	// Count before filtering: even an unusable duplicate makes an ID or
+	// display name ambiguous. ID-less catalogues still work by name.
+	idsByName := make(map[string]int64)
+	idCounts := make(map[int64]int)
 	for _, group := range payload.Data.Groups {
 		name := strings.TrimSpace(group.Name)
+		var id int64
+		if len(group.ID) != 0 && common.Unmarshal(group.ID, &id) == nil && id > 0 && id <= dto.MaxUpstreamGroupID {
+			idCounts[id]++
+		}
+		if _, duplicate := idsByName[name]; duplicate || utf8.RuneCountInString(name) > 64 {
+			id = 0
+		}
+		idsByName[name] = id
 		if name == "" || name == "auto" || group.Ratio == nil || *group.Ratio < 0 || *group.Ratio > dto.MaxUpstreamGroupRatio {
 			continue
 		}
@@ -72,6 +86,11 @@ func (catalog *upstreamPricingCatalog) indexModelPlaza(body []byte) bool {
 		return false
 	}
 	catalog.groups = groups.groups()
+	for i, opt := range catalog.groups {
+		if id := idsByName[opt.Group]; idCounts[id] == 1 {
+			catalog.groups[i].GroupID = id
+		}
+	}
 	catalog.groupModels = groupModels
 	catalog.plaza = offers
 	return true

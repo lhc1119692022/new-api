@@ -199,6 +199,8 @@ type RelayInfo struct {
 	BillingImageCount     *int
 	// ImageCostTier describes only the final outbound attempt, not the selling tariff.
 	ImageCostTier string
+	// A layer decomposition delivers one editable composition, not a batch.
+	ImageLayerTask bool
 	// ImageRequestCount is the effective quantity sent on the current attempt;
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
 	ImageRequestCount     int
@@ -274,6 +276,12 @@ func (info *RelayInfo) UpdateImageCount(count int64) {
 		n := int(count)
 		info.BillingImageCount = &n
 	}
+}
+
+// ImageStreamFinished excludes downstream write failures and client aborts:
+// neither proves that the provider generated fewer images than reserved.
+func (info *RelayInfo) ImageStreamFinished() bool {
+	return info.StreamStatus != nil && (info.StreamStatus.EndReason == StreamEndReasonDone || info.StreamStatus.EndReason == StreamEndReasonEOF)
 }
 
 func (info *RelayInfo) RequestedImageCount() int {

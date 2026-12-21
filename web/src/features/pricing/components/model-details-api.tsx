@@ -34,12 +34,16 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { resolveVideoEndpointPath } from '@/features/playground/lib/video-model-params'
 import { useStatus } from '@/hooks/use-status'
 
+import {
+  buildFlux3Guide,
+  buildImageQuantityGuide,
+} from '../lib/flux-image-guide'
 import type { SupportedParameter } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
 import {
   buildVideoGuide,
   isVideoEndpoint,
-  videoSnippets,
+  videoSnippets as mediaSnippets,
 } from '../lib/video-guide'
 import type { PricingModel } from '../types'
 
@@ -427,7 +431,9 @@ function buildSample(
   if (endpointType === 'embeddings' || endpointType === 'jina-rerank') {
     return buildEmbeddingSample(lang, ctx)
   }
-  if (endpointType === 'image-generation') return buildImageSample(lang, ctx)
+  if (endpointType === 'image-generation' || endpointType === 'image-edits') {
+    return buildImageSample(lang, ctx)
+  }
   return buildChatSample(lang, ctx)
 }
 
@@ -487,9 +493,20 @@ function CodeSamplesSection(props: {
   const video = isVideoEndpoint(activeEndpoint.type)
     ? buildVideoGuide(props.model, t)
     : null
-  const code = video
-    ? videoSnippets(
-        video.payload,
+  const edit = activeEndpoint.type === 'image-edits'
+  const image = activeEndpoint.type === 'image-generation' || edit
+  const flux3 = props.model.model_name.toLowerCase() === 'flux-3-image'
+  let imageGuide = null
+  if (image) {
+    imageGuide = flux3
+      ? buildFlux3Guide(props.model.model_name, t)
+      : buildImageQuantityGuide(props.model.model_name, t, edit)
+  }
+  const guide = imageGuide ?? video
+  const imageHelp = flux3 ? 'data[0].url' : 'data[].url / data[].b64_json'
+  const code = guide
+    ? mediaSnippets(
+        guide.payload,
         `${baseUrl.replace(/\/v1$/i, '')}${activeEndpoint.path}`
       )[lang === 'typescript' || lang === 'javascript' ? 'node' : lang]
     : buildSample(lang, activeEndpoint.type, {
@@ -542,17 +559,19 @@ function CodeSamplesSection(props: {
         </CodeBlock>
       </div>
 
-      {video ? (
+      {guide ? (
         <>
           <p className='text-muted-foreground mt-2 text-xs leading-relaxed'>
-            {t(
-              'Set MAGIROUTER_API_KEY and replace the example media URLs before sending.'
-            )}
+            {video || edit
+              ? t(
+                  'Set MAGIROUTER_API_KEY and replace the example media URLs before sending.'
+                )
+              : `${t('API key')}: MAGIROUTER_API_KEY · ${t('Image generation')}: ${imageHelp}`}
           </p>
           <div className='mt-5'>
             <SectionTitle icon={Sigma}>{t('Parameter limits')}</SectionTitle>
             <dl className='divide-border divide-y text-sm'>
-              {video.rows.map(([field, value, hint]) => (
+              {guide.rows.map(([field, value, hint]) => (
                 <div
                   key={`${field}:${value}:${hint}`}
                   className='grid min-w-0 gap-1 py-2 @min-[450px]/details:grid-cols-[minmax(10rem,2fr)_3fr] @min-[450px]/details:gap-3'
@@ -571,22 +590,25 @@ function CodeSamplesSection(props: {
                 </div>
               ))}
             </dl>
-            {video.notes.length > 0 && (
+            {video && video.notes.length > 0 && (
               <ul className='text-muted-foreground mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed wrap-anywhere'>
                 {video.notes.map((note) => (
                   <li key={note}>{note}</li>
                 ))}
               </ul>
             )}
-            <div className='mt-5 grid gap-1 text-xs wrap-anywhere'>
-              <span>
-                {t('Polling')} · <code>GET /v1/videos/&#123;task_id&#125;</code>
-              </span>
-              <span>
-                {t('Download')} ·{' '}
-                <code>GET /v1/videos/&#123;task_id&#125;/content</code>
-              </span>
-            </div>
+            {video && (
+              <div className='mt-5 grid gap-1 text-xs wrap-anywhere'>
+                <span>
+                  {t('Polling')} ·{' '}
+                  <code>GET /v1/videos/&#123;task_id&#125;</code>
+                </span>
+                <span>
+                  {t('Download')} ·{' '}
+                  <code>GET /v1/videos/&#123;task_id&#125;/content</code>
+                </span>
+              </div>
+            )}
           </div>
         </>
       ) : (
@@ -760,6 +782,7 @@ export function ModelDetailsApi(props: {
       <CodeSamplesSection model={props.model} endpointMap={props.endpointMap} />
       <AuthSection />
       {props.chatParameters &&
+        props.model.model_name.toLowerCase() !== 'flux-3-image' &&
         !props.model.supported_endpoint_types?.some(isVideoEndpoint) && (
           <SupportedParametersSection params={props.chatParameters} />
         )}

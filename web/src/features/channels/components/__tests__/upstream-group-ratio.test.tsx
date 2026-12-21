@@ -117,6 +117,36 @@ test('unit sales stay pending at 1x and only matching purchase quotes can fill m
   })
 })
 
+test('video tools display time and upload costs without a resolution multiplier', () => {
+  const base = { monthly_fixed_cost: 0, note: '' }
+  render(
+    <ChannelCosts
+      channelId={235}
+      groups={['public']}
+      models={['video-extend']}
+      saved={{
+        default_rule: base,
+        overrides: [
+          {
+            ...base,
+            channel_id: 235,
+            model_name: 'video-extend',
+            use_group: 'public',
+            pricing_mode: 'per_second',
+            video_rates: {
+              input: { price: 0.12336, upload_gb: 3.33252 },
+            },
+          },
+        ],
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  )
+  expect(screen.getByText(/0.12336.*Upload \/ GB: 3.33252/)).toBeVisible()
+})
+
 test('group rules show their actual character and image tier prices', () => {
   const base = { monthly_fixed_cost: 0, note: '' }
   render(
@@ -152,6 +182,35 @@ test('group rules show their actual character and image tier prices', () => {
   )
   expect(screen.getByText(/Per 1,000 characters.*0.115/)).toBeVisible()
   expect(screen.getByText(/standard: 0.07.*4k: 0.12/)).toBeVisible()
+})
+
+test('FLUX price checks require only the three offered resolutions', () => {
+  const base = { monthly_fixed_cost: 0, note: '' }
+  render(
+    <ChannelCosts
+      channelId={230}
+      groups={['public']}
+      models={['flux-3-image']}
+      saved={{
+        default_rule: base,
+        overrides: [
+          {
+            ...base,
+            channel_id: 230,
+            model_name: 'flux-3-image',
+            use_group: 'public',
+            pricing_mode: 'per_output',
+            image_rates: { '1k': 0.19, '2k': 0.38, '4k': 2 },
+          },
+        ],
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  )
+  expect(screen.getByText(/1k: 0.19.*2k: 0.38.*4k: 2/)).toBeVisible()
+  expect(screen.queryByText(/768/)).not.toBeInTheDocument()
 })
 
 test('a saved partial video tariff still flags the missing reference price', () => {
@@ -757,6 +816,53 @@ test('a group-specific model purchase price requires a value and preserves a zer
     )
   )
 })
+
+test.each([
+  { selection: 'other', id: 24 },
+  { selection: 'legacy', id: undefined },
+])(
+  'choosing $selection replaces the previous Model Plaza binding even at the same ratio',
+  async ({ selection, id }) => {
+    const user = userEvent.setup()
+    const source = 'https://relay.example/api/v1/model-plaza'
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          supported: true,
+          source,
+          groups: [
+            { group: 'first', group_id: 13, ratio: 0.07 },
+            { group: 'other', group_id: 24, ratio: 0.07 },
+            { group: 'legacy', ratio: 0.07 },
+          ],
+        },
+      },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    render(<DrawerHarness initialChannelId={18} />)
+    await screen.findByDisplayValue('0.08')
+    await user.click(
+      screen.getByRole('button', { name: 'Fetch upstream group ratios' })
+    )
+    await user.click(
+      await screen.findByRole('button', { name: /first.*0\.07x/ })
+    )
+    await user.click(
+      screen.getByRole('button', { name: new RegExp(`${selection}.*0[.]07x`) })
+    )
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    const setting = JSON.parse(
+      (put.mock.calls[0][1] as { setting: string }).setting
+    )
+    expect(setting.upstream_group_name).toBe(selection)
+    expect(setting.upstream_group_id).toBe(id)
+    expect(setting.upstream_group_source).toBe(id ? source : undefined)
+  }
+)
 
 test('explicitly fetching upstream group ratios binds both group name and ratio, and toggling ratio update detection saves cleanly', async () => {
   const user = userEvent.setup()

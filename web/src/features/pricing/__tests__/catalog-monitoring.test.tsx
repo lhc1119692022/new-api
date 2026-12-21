@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -246,6 +247,57 @@ it('shows best-group scope when unfiltered and grades ticks across 95%, 80%, 30%
   })
 })
 
+it.each([
+  ['gpt-image-2.6-flare', 'n=4'],
+  ['grok-imagine-image-2.0', 'n=4'],
+  ['seedream-5.0-pro', 'sequential_image_generation_options.max_images'],
+  ['midjourney-v9', 'one task'],
+])('explains the batch contract for %s in API details', (name, hint) => {
+  client.setQueryData(['status'], {})
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: name,
+          supported_endpoint_types: ['image-generation'],
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent(hint)
+})
+
+it('shows FLUX 3 image parameters instead of pixel sizes in every API sample', async () => {
+  client.setQueryData(['status'], {})
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'flux-3-image',
+          supported_endpoint_types: ['image-generation'],
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent('1k / 2k / 4k')
+  expect(document.body).toHaveTextContent('1:1 / 16:9 / 9:16 / 4:3 / 3:4')
+  expect(document.body).toHaveTextContent('3500')
+  expect(document.body).not.toHaveTextContent('768')
+  for (const name of ['cURL', 'Python', 'TypeScript', 'JavaScript']) {
+    await user.click(screen.getByRole('tab', { name }))
+    expect(document.body).toHaveTextContent('/v1/images/generations')
+    expect(document.body).toHaveTextContent('"resolution": "1k"')
+    expect(document.body).toHaveTextContent('"aspect_ratio": "1:1"')
+    expect(document.body).not.toHaveTextContent('1024x1024')
+    expect(document.body).not.toHaveTextContent('/v1/videos')
+  }
+})
+
 it('renders video limits and a video request instead of a chat completion for the video endpoint', () => {
   client.setQueryData(['status'], {})
   const model = {
@@ -268,6 +320,35 @@ it('renders video limits and a video request instead of a chat completion for th
   expect(document.body).toHaveTextContent('"resolution": "480p"')
   expect(document.body).not.toHaveTextContent('"messages"')
 })
+
+it.each(['erase-subtitles', 'video-edit', 'video-upscale', 'video-extend'])(
+  'documents the source-based billing contract for %s',
+  (name) => {
+    client.setQueryData(['status'], {})
+    render(
+      <QueryClientProvider client={client}>
+        <ModelDetailsApi
+          model={{
+            ...models[0],
+            model_name: name,
+            supported_endpoint_types: ['openai-video'],
+          }}
+          endpointMap={{ 'openai-video': { path: '/v1/videos' } }}
+        />
+      </QueryClientProvider>
+    )
+    expect(document.body).toHaveTextContent('input_video_seconds')
+    expect(document.body).toHaveTextContent('not the returned file')
+    expect(document.body).toHaveTextContent('upload size')
+    if (name === 'video-extend') {
+      expect(document.body).toHaveTextContent('all input videos')
+    }
+    if (name === 'video-upscale') {
+      expect(document.body).toHaveTextContent('at least 5 seconds')
+      expect(document.body).toHaveTextContent('higher than')
+    }
+  }
+)
 
 it('does not invent per-group request and token limits when the catalog has not published any', () => {
   client.setQueryData(['status'], {})

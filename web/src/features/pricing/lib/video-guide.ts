@@ -95,6 +95,19 @@ export function withVideoCatalogLimits(
     tags.add(tag)
   }
   let description = model.description
+  // Existing catalog rows describe the obsolete output-file settlement.
+  // Retain provider limits and custom descriptions, not its old charge policy.
+  if (
+    description?.includes('MP4 时长') &&
+    ['erase-subtitles', 'video-upscale', 'video-edit', 'video-extend'].includes(
+      profile.family
+    )
+  ) {
+    description = description.replace(
+      /；(?:提交按|按引擎与分辨率)[^；。]*按(?:实际续段|成片)? ?MP4 时长[^。]*。$|；提交按[^；。]*探测成片 MP4 时长按秒多退少补。$/,
+      '。'
+    )
+  }
   if (description) {
     if (!profile.supportsSmartDuration) {
       description = description.replace('，支持智能时长', '')
@@ -225,8 +238,29 @@ export function buildVideoGuide(
       rows.push([
         'input_video_seconds',
         profile.toolEngines ? '1–60 s' : '1–3600 s',
-        optional,
+        t('Optional hint only. The gateway checks the source before charging.'),
       ])
+      notes.push(
+        t(
+          'The source MP4 must have readable duration metadata. Billing uses the input duration, not the returned file.'
+        ),
+        t(
+          'The gateway verifies total upload size for all input media before submission. Use direct HTTPS links with readable file sizes.'
+        )
+      )
+      if (extension) {
+        notes.push(
+          t(
+            'Extension time is added to the total duration of all input videos.'
+          )
+        )
+      }
+      if (family === 'video-upscale') {
+        notes.push(
+          t('Upscaling is billed for at least 5 seconds.'),
+          t('The target resolution must be higher than the source resolution.')
+        )
+      }
     }
     if (family === 'video-edit') {
       rows.push(['max_price_cents', 'integer > 0', optional])
@@ -454,6 +488,16 @@ export function buildVideoGuide(
         'number[]',
         t('One positive duration in seconds per video, in the same order.'),
       ])
+      if (
+        (family === 'seedance-2.6' || family === 'seedance-2.6-flash') &&
+        profile.maxRefVideoTotalSec === 30
+      ) {
+        notes.push(
+          t(
+            'For 720p, use public HTTPS MP4 references with readable durations. Higher resolutions use the with-reference tier.'
+          )
+        )
+      }
       if (profile.maxRefVideoTotalSec) {
         notes.push(
           `${t('Total reference video duration')}: ≤ ${profile.maxRefVideoTotalSec} s`

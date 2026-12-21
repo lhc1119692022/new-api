@@ -160,17 +160,20 @@ func countGeminiBillableFunctionCalls(info *relaycommon.RelayInfo, response *dto
 
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	metadata := response.GetUsageMetadata()
+	var inlineOutput geminiInlineOutput
 	if dto.HasGeminiUsageMetadataTokens(metadata) {
 		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-		if usage.CompletionTokens == 0 {
-			var inlineOutput geminiInlineOutput
+		if usage.CompletionTokens == 0 || info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil {
 			inlineOutput.observe(response)
+			inlineOutput.recordDelivery(info)
+		}
+		if usage.CompletionTokens == 0 {
 			patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), inlineOutput)
 		}
 		return usage
 	}
-	var inlineOutput geminiInlineOutput
 	inlineOutput.observe(response)
+	inlineOutput.recordDelivery(info)
 	usage := service.ResponseText2Usage(c, geminiResponseUsageText(response), info.UpstreamModelName, info.GetEstimatePromptTokens())
 	if inlineOutput.fillZeroCompletion(usage) {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
@@ -196,8 +199,26 @@ const (
 // its length taken from the 16-bit sample count. Other audio has no measurable
 // length here and other media is not image output, so both add nothing.
 type geminiInlineOutput struct {
-	images int
-	audio  time.Duration
+	images    int
+	delivered int
+	svg       int
+	audio     time.Duration
+}
+
+// Thought images still contribute to token estimates, not to the number of
+// final images sold. Token-priced groups have no image-count snapshot.
+func (o geminiInlineOutput) recordDelivery(info *relaycommon.RelayInfo) {
+	if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedImageCount == nil {
+		return
+	}
+	count := o.delivered
+	if request, ok := info.Request.(*dto.GeminiChatRequest); ok && o.svg > 0 && o.svg < count && ojson.GetBytesNoCopy(request.GenerationConfig.ImageConfig, "task").Str == "SVG_LAYERING" {
+		// Layered SVG returns a raster preview of each vector composition.
+		count = o.svg
+	}
+	if !info.IsStream || info.ImageStreamFinished() || count > info.RequestedImageCount() {
+		info.UpdateImageCount(int64(count))
+	}
 }
 
 func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
@@ -207,6 +228,9 @@ func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 	for _, candidate := range response.Candidates {
 		for _, part := range candidate.Content.Parts {
 			if part.InlineData == nil {
+				if file := part.FileData; !part.Thought && file != nil && strings.HasPrefix(strings.ToLower(file.MimeType), "image/") && strings.TrimSpace(file.FileUri) != "" {
+					o.delivered++
+				}
 				continue
 			}
 			mediaType, params, err := mime.ParseMediaType(part.InlineData.MimeType)
@@ -216,6 +240,12 @@ func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 			if strings.HasPrefix(mediaType, "image/") {
 				if strings.TrimSpace(part.InlineData.Data) != "" {
 					o.images++
+					if !part.Thought && service.ValidImageBase64(part.InlineData.Data) {
+						o.delivered++
+						if mediaType == "image/svg+xml" {
+							o.svg++
+						}
+					}
 				}
 				continue
 			}
@@ -377,6 +407,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 	})
 	info.StreamStatus.RequireTerminal()
+	inlineOutput.recordDelivery(info)
 
 	if !hasBillableUsageMetadata {
 		if info.ReceivedResponseCount > 0 {
@@ -676,7 +707,7 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}
 
 	for _, prediction := range geminiResponse.Predictions {
-		if prediction.RaiFilteredReason != "" {
+		if prediction.RaiFilteredReason != "" || !service.ValidImageBase64(prediction.BytesBase64Encoded) {
 			continue // skip filtered image
 		}
 		openAIResponse.Data = append(openAIResponse.Data, dto.ImageData{
@@ -684,6 +715,10 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		})
 	}
 
+	if len(openAIResponse.Data) == 0 {
+		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	info.UpdateImageCount(int64(len(openAIResponse.Data)))
 	jsonResponse, jsonErr := common.Marshal(openAIResponse)
 	if jsonErr != nil {
 		return nil, types.NewError(jsonErr, types.ErrorCodeBadResponseBody)

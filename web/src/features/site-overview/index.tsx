@@ -33,7 +33,9 @@ import {
 } from '@/features/performance-metrics/lib/format'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getSiteOverview, getSiteOverviewResources } from './api'
 import { SiteOverviewCharts } from './components/site-overview-charts'
@@ -89,8 +91,17 @@ export function SiteOverview() {
     boolean | null
   >(null)
 
+  const user = useAuthStore((state) => state.auth.user)
+  const isAdmin = (user?.role ?? ROLE.GUEST) >= ROLE.ADMIN
   const overviewQuery = useQuery({
-    queryKey: ['site-overview', range, excludeAdminsOverride],
+    queryKey: [
+      'site-overview',
+      user?.id,
+      user?.role,
+      range,
+      excludeAdminsOverride,
+    ],
+    enabled: isAdmin,
     queryFn: () =>
       getSiteOverview({
         range,
@@ -100,7 +111,7 @@ export function SiteOverview() {
       }),
   })
 
-  const report = overviewQuery.data
+  const report = isAdmin ? overviewQuery.data : undefined
   const meta = report?.meta
   const usage = report?.usage
   const finance = report?.finance
@@ -489,6 +500,7 @@ export function SiteOverview() {
                 <SiteOverviewCharts
                   trend={report.trend}
                   users={report.users}
+                  usage={report.usage}
                   bucketUnit={report.meta.bucket_unit}
                   currencySymbol={symbol}
                 />

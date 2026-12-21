@@ -1,9 +1,16 @@
 import { Link, useNavigate } from '@tanstack/react-router'
+import { AlertTriangle } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import type { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { toIntlLocale } from '@/i18n/languages'
@@ -11,6 +18,7 @@ import { getChartSeriesColor } from '@/lib/colors'
 import { formatQuotedAmount } from '@/lib/currency'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
@@ -33,27 +41,20 @@ function spendingRows(rows: QuotaDataItem[]) {
   const totalCount = summaries.reduce((sum, item) => sum + item.count, 0)
   const totalTokens = summaries.reduce((sum, item) => sum + item.token, 0)
   let offset = 0
-  let totalOfficial = 0
-  let allModelsHaveOfficial = summaries.length > 0
+  const textModels = summaries.filter((item) => item.hasText)
+  const hasText = textModels.length > 0
+  const hasNonText = summaries.some((item) => item.hasNonText)
+  const totalOfficial = textModels.reduce<number | undefined>(
+    (sum, item) => {
+      if (sum == null || item.officialQuota == null) return undefined
+      return sum + item.officialQuota
+    },
+    hasText ? 0 : undefined
+  )
   const models = summaries.map((item) => {
     const share =
       positiveSpend > 0 ? Math.max(item.quota, 0) / positiveSpend : 0
-    const officialQuota = item.officialQuota
-    if (officialQuota != null) {
-      totalOfficial += officialQuota
-    } else {
-      allModelsHaveOfficial = false
-    }
-    const result = {
-      name: item.name,
-      quota: item.quota,
-      count: item.count,
-      tokens: item.token,
-      officialQuota,
-      share,
-      color: item.color,
-      offset,
-    }
+    const result = { ...item, share, offset }
     offset += share * circumference
     return result
   })
@@ -61,13 +62,16 @@ function spendingRows(rows: QuotaDataItem[]) {
     total,
     totalCount,
     totalTokens,
-    totalOfficial: allModelsHaveOfficial ? totalOfficial : undefined,
+    totalOfficial,
+    hasText,
+    hasNonText,
     models,
   }
 }
 
 export function ModelSpendingPanel(props: {
   rows: QuotaDataItem[]
+  probes?: { count: number; quota: number }
   catalog: PricingCatalog
   isPending?: boolean
   isError?: boolean
@@ -130,24 +134,55 @@ export function ModelSpendingPanel(props: {
             <span className='console-head-meta'>
               {t('Total')} {formatQuota(spending.total)}
             </span>
-            {spending.totalOfficial != null ? (
-              <span
-                className='dash-official-pill'
-                title={formatOfficialTooltip(spending.totalOfficial)}
-              >
-                {t('Standard')} {formatOfficialUsd(spending.totalOfficial)}
-              </span>
-            ) : (
-              <span
-                className='dash-official-pill'
-                title={t('Official pricing or usage details are incomplete.')}
-              >
-                {t('Standard')} —
+            {spending.hasText && (
+              <span className='dash-official-pill'>
+                <span
+                  title={
+                    spending.totalOfficial != null
+                      ? formatOfficialTooltip(spending.totalOfficial)
+                      : t('Official pricing or usage details are incomplete.')
+                  }
+                >
+                  {t('Standard')}{' '}
+                  {spending.totalOfficial != null
+                    ? formatOfficialUsd(spending.totalOfficial)
+                    : '—'}
+                </span>
+                {spending.hasNonText && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon-xs'
+                          className='-me-1.5 cursor-help rounded-full text-amber-700 dark:text-amber-400'
+                          aria-label={t('Standard pricing scope')}
+                        />
+                      }
+                    >
+                      <AlertTriangle className='size-3.5' aria-hidden='true' />
+                    </TooltipTrigger>
+                    <TooltipContent role='tooltip' align='end'>
+                      {t(
+                        'Standard pricing covers text inference only. Image, video, audio and other non-text requests are excluded. Total spending includes all requests.'
+                      )}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
               </span>
             )}
           </div>
         )}
       </div>
+      {props.probes && props.probes.count > 0 && (
+        <p className='console-head-meta mb-2 tabular-nums'>
+          {t('Probe consumption {{amount}} · {{requests}} requests', {
+            amount: formatQuota(props.probes.quota),
+            requests: formatNumber(props.probes.count, locale),
+          })}
+        </p>
+      )}
       {props.isPending && (
         <LoadingState size='sm' className='overview-report-state' />
       )}
@@ -264,13 +299,20 @@ export function ModelSpendingPanel(props: {
               </div>
             </div>
           </div>
-          <div className='dash-pie-legend has-standard'>
+          <div
+            className={cn(
+              'dash-pie-legend',
+              spending.hasText && 'has-standard'
+            )}
+          >
             <div className='dash-pie-head-row' aria-hidden='true'>
               <span className='dash-pie-col-model'>{t('Model')}</span>
               <span className='dash-pie-col-num'>{t('Requests')}</span>
               <span className='dash-pie-col-num'>{t('Tokens')}</span>
               <span className='dash-pie-col-num'>{t('Spend')}</span>
-              <span className='dash-pie-col-num'>{t('Standard')}</span>
+              {spending.hasText && (
+                <span className='dash-pie-col-num'>{t('Standard')}</span>
+              )}
             </div>
             {spending.models.map((item) => {
               const name = item.name || t('Unknown')
@@ -303,23 +345,27 @@ export function ModelSpendingPanel(props: {
                   </span>
                   <span
                     className='dash-pie-cell dash-pie-tokens tabular-nums'
-                    title={`${formatNumber(item.tokens, locale)} ${t('Tokens')}`}
+                    title={`${formatNumber(item.token, locale)} ${t('Tokens')}`}
                   >
-                    {formatUsageCount(item.tokens)}
+                    {formatUsageCount(item.token)}
                   </span>
                   <span className='dash-pie-stat tabular-nums' title={cost}>
                     <strong>{cost}</strong>
                   </span>
-                  <span
-                    className='dash-pie-cell dash-pie-official tabular-nums'
-                    title={
-                      item.officialQuota != null
-                        ? formatOfficialTooltip(item.officialQuota)
-                        : t('Official pricing or usage details are incomplete.')
-                    }
-                  >
-                    {officialText ?? '—'}
-                  </span>
+                  {item.hasText && (
+                    <span
+                      className='dash-pie-cell dash-pie-official tabular-nums'
+                      title={
+                        item.officialQuota != null
+                          ? formatOfficialTooltip(item.officialQuota)
+                          : t(
+                              'Official pricing or usage details are incomplete.'
+                            )
+                      }
+                    >
+                      {officialText ?? '—'}
+                    </span>
+                  )}
                 </>
               )
               const interaction = {

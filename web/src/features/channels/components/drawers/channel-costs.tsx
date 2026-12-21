@@ -198,7 +198,8 @@ export function ChannelCosts(props: Props) {
   ) {
     return Object.entries(rates)
       .map(([tier, rate]) => {
-        const parts = [`${tier}: ${formatEditableDecimal(rate.price)}`]
+        const label = tier === 'input' ? t('Input media') : tier
+        const parts = [`${label}: ${formatEditableDecimal(rate.price)}`]
         if (rate.reference_pending) {
           parts.push(`${t('With reference video')}: ${t('Price pending')}`)
         }
@@ -210,6 +211,11 @@ export function ChannelCosts(props: Props) {
         if (rate.input_second != null) {
           parts.push(
             `${t('Input video / s')}: ${formatEditableDecimal(rate.input_second)}`
+          )
+        }
+        if (rate.upload_gb != null) {
+          parts.push(
+            `${t('Upload / GB')}: ${formatEditableDecimal(rate.upload_gb)}`
           )
         }
         if (rate.extra_image != null) {
@@ -343,9 +349,12 @@ export function ChannelCosts(props: Props) {
     let partial = false
     for (const route of routes) {
       const applied = route.rule ?? rule
-      if (applied.image_rates?.['1k'] != null && applied.image_rates['768'] == null) {
-        partial = true
-        warnings.push(`${route.name} · 768 · ${t('Price pending')}`)
+      if (applied.image_rates?.['1k'] != null) {
+        for (const tier of ['2k', '4k']) {
+          if (applied.image_rates[tier] != null) continue
+          partial = true
+          warnings.push(`${route.name} · ${tier} · ${t('Price pending')}`)
+        }
       }
       for (const [tier, rate] of Object.entries(applied.video_rates ?? {})) {
         if (rate.reference_pending) {
