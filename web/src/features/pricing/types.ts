@@ -48,6 +48,9 @@ export type BillingUsageExample = {
 }
 
 export type BillingPluginVariant = {
+  /** Public wire-format hint for model aliases, independent of route identity. */
+  video_profile?: string
+  enable_groups?: string[]
   plugin_key: string
   plugin_name: string
   icon?: string

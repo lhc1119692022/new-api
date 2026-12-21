@@ -18,18 +18,24 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 
+import { useIsAdmin } from '@/hooks/use-admin'
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPricing } from '../api'
+import { withVideoCatalogLimits } from '../lib/video-guide'
 
-export function usePricingData(enabled = true) {
+export function usePricingData(enabled = true, forUsageLogs = false) {
   const { status } = useStatus()
+  const includeRouteIdentity = useIsAdmin() && forUsageLogs
+  const { t } = useTranslation()
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing'],
-    queryFn: async () => requireServerSuccess(await getPricing()),
+    queryKey: includeRouteIdentity ? ['pricing', 'admin-logs'] : ['pricing'],
+    queryFn: async () =>
+      requireServerSuccess(await getPricing(includeRouteIdentity)),
     staleTime: 5 * 60 * 1000,
     enabled,
   })
@@ -54,7 +60,7 @@ export function usePricingData(enabled = true) {
         ? vendorMap.get(model.vendor_id)
         : undefined
       return {
-        ...model,
+        ...withVideoCatalogLimits(model, t),
         key: model.model_name,
         vendor_name: vendor?.name,
         vendor_icon: vendor?.icon,
@@ -62,7 +68,7 @@ export function usePricingData(enabled = true) {
         group_ratio: data.group_ratio,
       }
     })
-  }, [data])
+  }, [data, t])
 
   return {
     models,

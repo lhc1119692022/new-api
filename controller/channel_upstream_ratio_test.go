@@ -307,6 +307,90 @@ func TestFetchChannelUpstreamPricesTaskUnitsAndVariants(t *testing.T) {
 	assert.Equal(t, 37.5, prices["expr"].UpstreamValue)
 }
 
+func TestUpstreamVideoQuotesFollowMappedUnits(t *testing.T) {
+	var catalog upstreamPricingCatalog
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"draft","billing_mode":"tiered_expr","billing_expr":"tier(\"480p\", fixed(0.21)) * video_seconds"},
+		{"model_name":"clip","billing_mode":"tiered_expr","billing_expr":"tier(\"base\", u(\"calls\") * 2.5)"},
+		{"model_name":"mixed","billing_mode":"tiered_expr","billing_expr":"tier(\"base\", u(\"seconds\") * 0.5 + u(\"input_video_seconds\") * 0.25)"}
+	]`)))
+	list := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{
+		Models:       []string{"kling-4.5-样片-受限", "by-call", "mixed"},
+		ModelMapping: map[string]string{"kling-4.5-样片-受限": "draft", "by-call": "clip"},
+	})
+	assert.Equal(t, operation_setting.UpstreamModelPrice{UpstreamModel: "draft", PricingMode: "per_second", UpstreamValue: 0.21}, list.UpstreamPrices["kling-4.5-样片-受限"])
+	assert.Equal(t, operation_setting.UpstreamModelPrice{UpstreamModel: "clip", PricingMode: "per_request", UpstreamValue: 2.5}, list.UpstreamPrices["by-call"])
+	assert.NotContains(t, list.UpstreamPrices, "mixed", "an input surcharge must not collapse into a flat output rate")
+}
+
+func TestVideoCatalogKeepsAllTiersAndCurrency(t *testing.T) {
+	var catalog upstreamPricingCatalog
+	catalog.source = "https://newapi.prompt-hubs.com/api/pricing"
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"可灵4.5-Preview-线路十一","billing_mode":"tiered","price":{"currency":"CNY","unit":"second","request":0.25376,"tiers":[{"label":"480p","unit":"second","request":0.25376},{"label":"1080p","unit":"second","request":0.68315}]}},
+		{"model_name":"MiniMax-H3-LH","description":"参考图前 5 张免费，第 6-9 张每张 0.1 元","billing_mode":"tiered","price":{"currency":"CNY","unit":"second","request":0.015,"tiers":[{"label":"480p","unit":"second","request":0.015},{"label":"768","unit":"second","request":0.06}]}},
+		{"model_name":"wan-3.0","quota_type":2,"price_unit":"second","model_price":0.235,"video_per_second_pricing":{"prices":{"480p":0.14,"720p":0.235},"input_prices":{"480p":0.1,"720p":0.2}}}
+	]`)))
+	req := fetchChannelUpstreamRatiosRequest{Models: []string{"kling-4.5-样片-受限", "kling-4.5-受限", "MiniMax-H3-量化版-受限", "wan-3.0"}, ModelMapping: map[string]string{
+		"kling-4.5-样片-受限": "可灵4.5-Preview-线路十一", "kling-4.5-受限": "可灵4.5-Preview-线路十一", "MiniMax-H3-量化版-受限": "MiniMax-H3-LH",
+	}}
+	prices := catalog.discoverChannelPrices(req).UpstreamPrices
+	assert.Equal(t, "CNY", prices["kling-4.5-受限"].Currency)
+	assert.Equal(t, 0.25376, prices["kling-4.5-样片-受限"].UpstreamValue)
+	assert.Equal(t, 0.68315, prices["kling-4.5-受限"].UpstreamValue)
+	assert.Equal(t, 0.06, prices["MiniMax-H3-量化版-受限"].VideoRates["768p"].Price)
+	assert.NotContains(t, prices, "wan-3.0")
+	previous := operation_setting.USDExchangeRate
+	t.Cleanup(func() { operation_setting.USDExchangeRate = previous })
+	operation_setting.USDExchangeRate = 1
+	catalog.source = "https://va.808relay.com/api/pricing"
+	prices = catalog.discoverChannelPrices(req).UpstreamPrices
+	assert.Equal(t, "CNY", prices["wan-3.0"].Currency)
+	assert.Equal(t, 0.235, prices["wan-3.0"].VideoRates["720p"].Price)
+	operation_setting.USDExchangeRate = 7.3
+	prices = catalog.discoverChannelPrices(req).UpstreamPrices
+	assert.Equal(t, "unconfirmed", prices["wan-3.0"].Currency)
+	assert.Equal(t, 0.14, prices["wan-3.0"].VideoRates["480p"].Price)
+	require.NotNil(t, prices["wan-3.0"].VideoRates["720p"].InputSecond)
+	assert.Equal(t, 0.2, *prices["wan-3.0"].VideoRates["720p"].InputSecond)
+}
+
+func TestVideoQuotesSeparateUnconfirmedReferenceTier(t *testing.T) {
+	catalog := upstreamPricingCatalog{source: videoCatalogKazang + "pricing"}
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"S-2.6-官转","price":{"unit":"second","currency":"CNY","tiers":[{"unit":"second","label":"720P","request":0.44278,"reference_request":0.64714},{"unit":"second","label":"1080P","request":1.61785,"reference_request":3.2357},{"unit":"second","label":"4K","request":2.5545,"reference_request":5.109}]}},
+		{"model_name":"S-2.6-flash-官转","price":{"unit":"second","currency":"CNY","tiers":[{"unit":"second","label":"720P","request":0.10218,"reference_request":0.20436},{"unit":"second","label":"1080P","request":0.45981,"reference_request":0.90259}]}}
+	]`)))
+	for _, name := range []string{"S-2.6-官转", "S-2.6-flash-官转"} {
+		rates := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{Models: []string{name}}).UpstreamPrices[name].VideoRates
+		require.NotEmpty(t, rates)
+		assert.Nil(t, rates["720p"].WithReference)
+		assert.Nil(t, rates["720p"].InputSecond)
+		raw, err := common.Marshal(rates["720p"])
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"reference_pending":true`)
+		assert.NotNil(t, rates["1080p"].WithReference)
+	}
+}
+
+func TestVideoQuotesRejectIncompleteSchedulesAndFlatFallbacks(t *testing.T) {
+	catalog := upstreamPricingCatalog{source: "https://va.808relay.com/api/pricing"}
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"wan-3.0","price_unit":"second","quota_type":2,"model_price":0.235},
+		{"model_name":"kivo-video-edit","price_unit":"request","quota_type":1,"model_price":0.45},
+		{"model_name":"pixverse-v7","price_unit":"second","quota_type":2,"model_price":0.2152,"video_per_second_pricing":{"prices":{"480p":0.13,"720p":0.2152},"input_prices":{"720p":0.2152}}}
+	]`)))
+	result := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{Models: []string{"wan-3.0", "kivo-video-edit", "pixverse-v7"}})
+	assert.Empty(t, result.UpstreamPrices)
+	assert.ElementsMatch(t, []string{"wan-3.0", "kivo-video-edit", "pixverse-v7"}, result.UnsupportedModels)
+	catalog.source = "https://newapi.prompt-hubs.com/api/pricing"
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"MiniMax-H3-LH","price":{"unit":"second","currency":"CNY","tiers":[{"unit":"second","label":"768","request":0.06}]}},
+		{"model_name":"S-2.6-官转","price":{"unit":"second","currency":"CNY","tiers":[{"unit":"second","label":"720p","request":0.44278,"reference_request":0.64714}]}}
+	]`)))
+	assert.Empty(t, catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{Models: []string{"MiniMax-H3-LH", "S-2.6-官转"}}).UpstreamPrices)
+}
+
 func TestFetchChannelUpstreamPricesRejectsAmbiguousCatalogs(t *testing.T) {
 	for _, raw := range []string{
 		`{"quota_type":0,"model_ratio":37.5,"completion_ratio":1}`,

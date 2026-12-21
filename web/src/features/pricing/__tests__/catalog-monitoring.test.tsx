@@ -246,6 +246,29 @@ it('shows best-group scope when unfiltered and grades ticks across 95%, 80%, 30%
   })
 })
 
+it('renders video limits and a video request instead of a chat completion for the video endpoint', () => {
+  client.setQueryData(['status'], {})
+  const model = {
+    ...models[0],
+    model_name: 'kling-4.5-样片-受限',
+    supported_endpoint_types: ['openai-video'],
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={model}
+        endpointMap={{ 'openai-video': { path: '/v1/videos' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent('4–45')
+  expect(document.body).toHaveTextContent('reference_audios')
+  expect(document.body).toHaveTextContent('reference_videos')
+  expect(document.body).toHaveTextContent('/v1/videos')
+  expect(document.body).toHaveTextContent('"resolution": "480p"')
+  expect(document.body).not.toHaveTextContent('"messages"')
+})
+
 it('does not invent per-group request and token limits when the catalog has not published any', () => {
   client.setQueryData(['status'], {})
   render(

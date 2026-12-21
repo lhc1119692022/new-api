@@ -274,6 +274,10 @@ export function ProfitChannelCostDialog(props: ProfitChannelCostDialogProps) {
           key={channel.id}
           channelId={channel.id}
           saved={channel.profit_cost}
+          sourceChanged={
+            parsedRatio !==
+            parseSettingsRecord(channel.setting).upstream_group_ratio
+          }
           draft={draft}
           models={parseModelsString(channel.models ?? '')}
           prioritizedModels={props.pendingModels}

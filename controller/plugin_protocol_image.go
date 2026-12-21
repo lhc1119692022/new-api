@@ -178,6 +178,7 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 			item["b64_json"] = encoded
 		}
 	}
+	setImageGroupHeader(c, task.Group)
 	c.JSON(http.StatusOK, response)
 }
 

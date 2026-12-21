@@ -10,9 +10,15 @@ import (
 
 var ErrMediaAssetPending = errors.New("asset upload in progress")
 
+// MediaAssetLibrary 仅描述用户主动收藏的资料类型，不包含原件内容或访问地址。
+type MediaAssetLibrary struct {
+	Kind     string
+	Category string
+}
+
 // ReserveMediaAsset 在同一账号内复用已保存的原件，而不是即将过期的中转文件。
 // 摘要和长度由服务端读取上传内容后计算。预占、查重和写入必须持有同一用户锁。
-func ReserveMediaAsset(userID int, fileName, contentType, objectKey, digest string, size int64, now time.Time) (*MediaRelayObject, bool, error) {
+func ReserveMediaAsset(userID int, fileName, contentType, objectKey, digest string, size int64, now time.Time, library MediaAssetLibrary) (*MediaRelayObject, bool, error) {
 	cfg, enabled := operation_setting.GetMediaRelaySettingSnapshot().AssetStorage()
 	if !enabled || userID <= 0 || size <= 0 || len(digest) != 64 || objectKey == "" || fileName == "" {
 		return nil, false, ErrMediaRelayObjectNotFound
@@ -36,6 +42,7 @@ func ReserveMediaAsset(userID int, fileName, contentType, objectKey, digest stri
 		asset = MediaRelayObject{
 			AssetBucket: cfg.Bucket, ObjectKey: objectKey, SHA256: digest,
 			FileName: fileName, ContentType: contentType, SignedUntil: now.Add(10 * time.Minute).Unix(),
+			LibraryKind: library.Kind, LibraryCategory: library.Category,
 		}
 		return createPendingMediaTx(tx, userID, size, now, &asset)
 	})

@@ -53,6 +53,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	if taskDeliveredInline(c, task) {
 		other.SetPublic("task_sync", true)
 	}
+	if task != nil && task.Status == model.TaskStatusFailure {
+		other.SetPublic("task_failed", true)
+	}
 	other.SetPublic("model_price", info.PriceData.ModelPrice)
 	if info.PriceData.ModelRatio > 0 {
 		other.SetPublic("model_ratio", info.PriceData.ModelRatio)
@@ -69,6 +72,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetPublic("billing_mode", "tiered_expr")
 		other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 		other.SetPublic("matched_tier", snap.EstimatedTier)
+		if snap.EstimatedVideoSeconds != nil {
+			other.SetPublic("video_seconds", *snap.EstimatedVideoSeconds)
+		}
 		if len(snap.UsageFacts) > 0 {
 			other.SetPublic("usage_facts", snap.UsageFacts)
 		}

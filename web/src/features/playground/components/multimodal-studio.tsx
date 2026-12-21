@@ -99,6 +99,7 @@ import {
   type VideoAsyncTaskState,
   type VideoMediaItem,
   type VideoMediaRole,
+  type VideoModelProfile,
   type VideoStudioParams,
 } from '../lib/video-model-params'
 import { ImageLayerInspector } from './image-layer-inspector'
@@ -884,10 +885,21 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
   const promptOptional =
     (props.mode === 'image' || props.mode === 'video') &&
     promptOptionalMode !== 'none'
-  const promptMaxLength =
-    props.mode === 'image'
-      ? resolveImageModelProfile(props.currentModel?.model_name).maxPromptLength
-      : 2000
+  const videoProfile = useMemo(
+    () => resolveVideoModelProfile(props.currentModel),
+    [props.currentModel]
+  )
+  const hidePrompt =
+    props.mode === 'video' &&
+    videoProfile.protocol === 'video-tool' &&
+    videoProfile.promptOptionalWithMedia
+  let promptMaxLength: number | undefined = 2000
+  if (props.mode === 'image') {
+    promptMaxLength = resolveImageModelProfile(
+      props.currentModel?.model_name
+    ).maxPromptLength
+  }
+  if (props.mode === 'video') promptMaxLength = videoProfile.maxPromptLength
 
   return (
     <div className='pg-workspace-grid' id='pg-workspace-grid'>
@@ -930,30 +942,36 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
             {props.mode === 'video' && (
               <div ref={setVideoModeSlot} className='pg-studio-mode-slot' />
             )}
-            <label className='pg-field'>
-              <span className='pg-field-head'>
-                <span className='pg-field-label'>
-                  {t('Prompt')}
-                  {promptOptional && (
-                    <span className='pg-optional-tag'>{t('Optional')}</span>
+            {!hidePrompt && (
+              <label className='pg-field'>
+                <span className='pg-field-head'>
+                  <span className='pg-field-label'>
+                    {t('Prompt')}
+                    {promptOptional && (
+                      <span className='pg-optional-tag'>{t('Optional')}</span>
+                    )}
+                  </span>
+                  <span className='pg-char-count' aria-hidden='true'>
+                    {props.mode === 'video' &&
+                    videoProfile.protocol === 'relay-video'
+                      ? [...props.draft].length
+                      : props.draft.length}
+                    {promptMaxLength != null && ` / ${promptMaxLength}`}
+                  </span>
+                </span>
+                <Textarea
+                  className='pg-textarea'
+                  rows={4}
+                  value={props.draft}
+                  onChange={(event) => props.onDraftChange(event.target.value)}
+                  placeholder={getPromptPlaceholder(
+                    props.mode,
+                    promptOptionalMode,
+                    t
                   )}
-                </span>
-                <span className='pg-char-count' aria-hidden='true'>
-                  {props.draft.length} / {promptMaxLength}
-                </span>
-              </span>
-              <Textarea
-                className='pg-textarea'
-                rows={4}
-                value={props.draft}
-                onChange={(event) => props.onDraftChange(event.target.value)}
-                placeholder={getPromptPlaceholder(
-                  props.mode,
-                  promptOptionalMode,
-                  t
-                )}
-              />
-            </label>
+                />
+              </label>
+            )}
           </div>
 
           {stage && (
@@ -967,7 +985,8 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               canSavePresets={props.canSavePresets}
               mode={props.mode}
               currentModel={props.currentModel}
-              draft={props.draft}
+              videoProfile={videoProfile}
+              draft={hidePrompt ? '' : props.draft}
               onDraftChange={props.onDraftChange}
               keyGuide={props.keyGuide}
               needsKeySelection={props.needsKeySelection}
@@ -1004,6 +1023,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 function MediaSession(
   props: Omit<MultimodalStudioProps, 'billing' | 'sessionKey'> & {
     imageTaskKey: string | null
+    videoProfile: VideoModelProfile
     inputView: 'form' | 'json'
     onPromptOptionalModeChange: (
       mode: 'none' | 'layer' | 'upscale' | 'video'
@@ -1032,10 +1052,7 @@ function MediaSession(
     () => resolveImageModelProfile(current?.model_name),
     [current?.model_name]
   )
-  const videoProfile = useMemo(
-    () => resolveVideoModelProfile(current),
-    [current]
-  )
+  const { videoProfile } = props
   const resolvedVideoEndpoint = useMemo(
     () => resolveVideoEndpointPath(current),
     [current]
@@ -2565,12 +2582,18 @@ function MediaSession(
   let videoTierBadge = ''
   if (videoProfile.qualityModes?.length) {
     videoTierBadge = videoParams.qualityMode
-  } else if (videoProfile.resolutions.length > 0) {
+  } else if (videoProfile.resolutions.length > 0 && !videoProfile.h3Templates) {
     videoTierBadge = videoParams.resolution
   }
+  const taskLabel =
+    videoParams.videoTask === 'i2v' &&
+    videoProfile.protocol === 'relay-video' &&
+    !videoProfile.mediaCaps.lastFrame
+      ? t('First frame')
+      : getVideoTaskLabel(videoParams.videoTask)
   const videoStageBadge = videoTierBadge
-    ? `VIDEO · ${getVideoTaskLabel(videoParams.videoTask)} · ${videoTierBadge}`
-    : `VIDEO · ${getVideoTaskLabel(videoParams.videoTask)}`
+    ? `VIDEO · ${taskLabel} · ${videoTierBadge}`
+    : `VIDEO · ${taskLabel}`
   const imageStageBadge =
     imageProfile.isSeedream ||
     imageProfile.isGeminiImage ||

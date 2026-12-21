@@ -350,6 +350,33 @@ func TestLogTaskConsumptionIncludesTieredSnapshotUsageFacts(t *testing.T) {
 	assert.Contains(t, log.Content, "seconds: 5")
 }
 
+func TestTaskProcurementUsesFixedSecondsAndSkipsImmediateFailure(t *testing.T) {
+	truncate(t)
+	const userID, channelID = 42, 42
+	seedUser(t, userID, 10_000)
+	seedChannel(t, channelID)
+	task := makeTask(userID, channelID, 100, 0, BillingSourceWallet, 0)
+	info := &relaycommon.RelayInfo{
+		UserId: userID, OriginModelName: "movie", UsingGroup: "default",
+		ChannelMeta:   &relaycommon.ChannelMeta{ChannelId: channelID},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{Action: "GENERATE"},
+		PriceData:     types.PriceData{Quota: 100},
+		TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+			ExprString:            `tier("video", fixed(0.2)) * video_seconds`,
+			EstimatedVideoSeconds: common.GetPointer(3.5),
+		},
+	}
+	log := callLogTaskConsumption(t, info, task)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	assert.Equal(t, 3.5, other["video_seconds"])
+	task.Status = model.TaskStatusFailure
+	info.PriceData.Quota = 0
+	log = callLogTaskConsumption(t, info, task)
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	assert.Equal(t, true, other["task_failed"])
+}
+
 func TestLogTaskConsumptionWithoutSnapshotKeepsRatioMode(t *testing.T) {
 	truncate(t)
 	const userID, channelID = 41, 41

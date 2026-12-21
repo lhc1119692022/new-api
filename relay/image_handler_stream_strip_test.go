@@ -26,6 +26,26 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestImagePurchaseTierUsesOutboundFields(t *testing.T) {
+	for _, tc := range []struct{ target, body, tier string }{
+		{"moss-image-sft-1.0", `{"size":"1024x1024"}`, "std"},
+		{"moss-image-sft-1.0", `{"size":"1024x1040","prompt_enhance":true}`, "hd_enhance"},
+		{"moss-image-sft-1.0", `{"size":"256x288","prompt_enhance":false}`, "std"},
+		{"moss-image-sft-1.0", `{"size":"9999999999999999x999999999999999"}`, ""},
+		{"seedream-5.5-高速", `{"resolution":"4K"}`, "4k"},
+		{"seedream-5.5-高速", `{"resolution":"1.5k"}`, "standard"},
+		{"seedream-5.5-高速", `{"size":"4096x2048"}`, ""},
+		{"flux-3-image", `{"resolution":"4K"}`, "4k"},
+		{"flux-3-image", `{"resolution":768}`, "768"},
+		{"flux-3-image", `{}`, "1k"},
+		{"other", `{"resolution":"2k"}`, ""},
+	} {
+		var fields outboundImageFields
+		require.NoError(t, common.UnmarshalJsonStr(tc.body, &fields))
+		assert.Equal(t, tc.tier, fields.purchaseTier(tc.target), tc.body)
+	}
+}
+
 func TestImageHelperDisableImageStreamEndToEnd(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()

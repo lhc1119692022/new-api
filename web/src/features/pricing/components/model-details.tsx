@@ -39,6 +39,7 @@ import {
   Sparkles,
   Tag,
   Timer,
+  X,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -50,6 +51,7 @@ import { PublicLayout } from '@/components/layout'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Sheet,
+  SheetClose,
   SheetContent,
   SheetDescription,
   SheetHeader,
@@ -69,7 +71,6 @@ import type {
   PerformanceGroup,
   PerformanceMetricsData,
 } from '@/features/performance-metrics/types'
-import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
@@ -132,7 +133,9 @@ import {
   taskUsageUnitLabel,
 } from '../lib/task-price-display'
 import { formatTierDisplayLabel } from '../lib/tier-label'
+import { isVideoEndpoint } from '../lib/video-guide'
 import type {
+  BillingPluginVariant,
   ModelCapability,
   PriceMode,
   PriceType,
@@ -222,6 +225,9 @@ function resolveModelDocId(model: PricingModel): string {
       item.toLowerCase()
     )
   )
+  if ([...endpoints].some(isVideoEndpoint)) {
+    return `model:${model.model_name}`
+  }
   const outputs = new Set(
     normalizeCatalogItems(model.output_modalities).map((item) =>
       item.toLowerCase()
@@ -376,6 +382,7 @@ function ModelHeader(props: {
   model: PricingModel
   monitoringData?: PerformanceMetricsData['data'] | null
   onOpenDocs?: (docId: string) => void
+  showClose?: boolean
 }) {
   const { t } = useTranslation()
   const router = useRouter({ warn: false }) as
@@ -541,18 +548,35 @@ function ModelHeader(props: {
           </div>
         </div>
 
-        <a
-          href={docHref}
-          onClick={handleOpenDocsClick}
-          className={cn(
-            buttonVariants({ variant: 'outline', size: 'sm' }),
-            'h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium'
+        <div className='flex shrink-0 items-center gap-1'>
+          <a
+            href={docHref}
+            onClick={handleOpenDocsClick}
+            className={cn(
+              buttonVariants({ variant: 'outline', size: 'sm' }),
+              'h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium'
+            )}
+          >
+            <BookOpen className='size-3.5' />
+            <span className='@max-[420px]/details:sr-only'>
+              {t('Calling docs')}
+            </span>
+            <ArrowUpRight className='text-muted-foreground size-3 @max-[420px]/details:hidden' />
+          </a>
+          {props.showClose && (
+            <SheetClose
+              render={
+                <Button
+                  variant='ghost'
+                  size='icon-sm'
+                  aria-label={t('Close')}
+                />
+              }
+            >
+              <X className='size-4' />
+            </SheetClose>
           )}
-        >
-          <BookOpen className='size-3.5' />
-          <span>{t('Calling docs')}</span>
-          <ArrowUpRight className='text-muted-foreground size-3' />
-        </a>
+        </div>
       </div>
 
       {description && (
@@ -1747,19 +1771,53 @@ type UnifiedPricingSectionProps = {
 
 function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
   const { t } = useTranslation()
-  const variants = props.model.billing_plugin_variants
-  if (!variants?.length) {
-    return <UnifiedProviderPricingSection {...props} />
-  }
   const ordinary = props.model.ordinary_pricing
+  // Compare the units used by the expression, not provider labels or examples.
+  const byPrice = new Map<string, BillingPluginVariant>()
+  for (const variant of props.model.billing_plugin_variants ?? []) {
+    const groups = variant.enable_groups?.filter((name) =>
+      props.model.enable_groups.includes(name)
+    )
+    if (groups && !groups.length) continue
+    const expr = variant.billing_expr.trim()
+    const fields = Object.entries(variant.billing_usage_schema ?? {})
+      .filter(([key]) => expr.includes(`"${key}"`) || expr.includes(`'${key}'`))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, field]) => [key, field.type, field.unit, field.enum])
+    const price = JSON.stringify([
+      variant.billing_mode ?? 'tiered_expr',
+      expr,
+      fields,
+    ])
+    const previous = byPrice.get(price)
+    if (previous) {
+      previous.enable_groups =
+        previous.enable_groups && groups
+          ? [...new Set([...previous.enable_groups, ...groups])]
+          : undefined
+    } else {
+      byPrice.set(price, { ...variant, enable_groups: groups })
+    }
+  }
+  const variants = [...byPrice.values()]
+  if (!variants.length) return <UnifiedProviderPricingSection {...props} />
+  if (!ordinary && variants.length === 1) {
+    const variant = variants[0]
+    const model = withPluginPricing(props.model, variant)
+    return variant.billing_expr || variant.billing_mode === 'ratio' ? (
+      <UnifiedProviderPricingSection {...props} model={model} />
+    ) : (
+      <UnconfiguredTaskPricingNotice model={model} />
+    )
+  }
   return (
     <Tabs
       key={props.model.model_name}
-      defaultValue={ordinary ? ORDINARY_PRICING_TAB : variants[0].plugin_key}
+      defaultValue={ordinary ? ORDINARY_PRICING_TAB : 'price-0'}
       className='gap-3'
     >
       <TabsList
-        aria-label={t('Provider')}
+        aria-label={t('Pricing')}
         className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'
       >
         {ordinary && (
@@ -1767,23 +1825,9 @@ function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
             {t('Default price')}
           </TabsTrigger>
         )}
-        {variants.map((variant) => (
-          <TabsTrigger
-            key={variant.plugin_key}
-            value={variant.plugin_key}
-            className='max-w-full min-w-0'
-          >
-            <PluginIcon
-              plugin={{
-                key: variant.plugin_key,
-                name: variant.plugin_name,
-                icon: variant.icon,
-              }}
-              size={16}
-            />
-            <span className='truncate' title={variant.plugin_name}>
-              {variant.plugin_name}
-            </span>
+        {variants.map((variant, index) => (
+          <TabsTrigger key={variant.plugin_key} value={`price-${index}`}>
+            {t('Pricing option {{index}}', { index: index + 1 })}
           </TabsTrigger>
         ))}
       </TabsList>
@@ -1795,10 +1839,10 @@ function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
           />
         </TabsContent>
       )}
-      {variants.map((variant) => (
+      {variants.map((variant, index) => (
         <TabsContent
           key={variant.plugin_key}
-          value={variant.plugin_key}
+          value={`price-${index}`}
           className='outline-none'
         >
           {variant.billing_expr || variant.billing_mode === 'ratio' ? (
@@ -2837,6 +2881,7 @@ export interface ModelDetailsContentProps {
   tokenUnit: TokenUnit
   showRechargePrice?: boolean
   onOpenDocs?: (docId: string) => void
+  showClose?: boolean
 }
 
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
@@ -2864,6 +2909,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
         model={props.model}
         monitoringData={monitoringData}
         onOpenDocs={props.onOpenDocs}
+        showClose={props.showClose}
       />
 
       <Tabs defaultValue='overview' className='gap-5'>
@@ -2996,14 +3042,19 @@ export function ModelDetailsDrawer(props: ModelDetailsDrawerProps) {
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side='right'
+        showCloseButton={false}
         className={sideDrawerContentClassName('sm:max-w-xl lg:max-w-[680px]')}
       >
         <SheetHeader className='sr-only'>
           <SheetTitle>{props.model.model_name}</SheetTitle>
           <SheetDescription>{t('Model details')}</SheetDescription>
         </SheetHeader>
-        <div className='flex-1 overflow-y-auto px-5 pt-10 pb-6 sm:px-6'>
-          <ModelDetailsContent {...contentProps} onOpenDocs={handleOpenDocs} />
+        <div className='min-w-0 flex-1 overflow-y-auto px-5 pt-5 pb-6 sm:px-6'>
+          <ModelDetailsContent
+            {...contentProps}
+            showClose
+            onOpenDocs={handleOpenDocs}
+          />
         </div>
       </SheetContent>
     </Sheet>

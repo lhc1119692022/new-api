@@ -1,10 +1,19 @@
+import i18next from 'i18next'
+
 import { sortCatalogVendors } from '@/features/pricing/lib/filter-order-config'
+import {
+  buildVideoGuide,
+  videoSnippets,
+  withVideoCatalogLimits,
+  type VideoGuide,
+} from '@/features/pricing/lib/video-guide'
 import type { PricingModel, PricingVendor } from '@/features/pricing/types'
 
 import type { CodeLanguage } from '../components/highlighted-code'
 import {
   applyDocsPlaceholders,
   inferCatalogModality,
+  renderSectionsToMarkdown,
   resolveDocsExampleModels,
   type DocsArticleOverride,
   type DocsConfig,
@@ -518,6 +527,7 @@ export function buildDocsModelFamilies(
 export interface BuildStaticDocsOptions {
   apiEntries?: DocsEntryEndpoint[]
   exampleModels?: ResolvedDocsExampleModels
+  videoModel?: PricingModel
   config?: DocsConfig
 }
 
@@ -531,6 +541,10 @@ export function buildStaticDocs(
     .replace(/\/v1$/i, '')
   const v1 = `${root}/v1`
   const models = options?.exampleModels ?? resolveDocsExampleModels([])
+  const video = buildVideoGuide(
+    options?.videoModel ?? models.video,
+    i18next.getFixedT('zhCN')
+  )
   const apiEntries: DocsEntryEndpoint[] =
     options?.apiEntries && options.apiEntries.length > 0
       ? options.apiEntries
@@ -1525,8 +1539,8 @@ export function buildStaticDocs(
       endpoints: [
         { method: 'POST', path: '/v1/videos' },
         { method: 'POST', path: '/v1/videos/{video_id}/remix' },
-        { method: 'POST', path: '/v1/tasks/{key}' },
         { method: 'GET', path: '/v1/videos/{task_id}' },
+        { method: 'GET', path: '/v1/videos/{task_id}/content' },
       ],
       sections: [
         {
@@ -1534,7 +1548,7 @@ export function buildStaticDocs(
           title: '1. 通俗理解：先拿号牌，再取成品',
           paragraphs: [
             '生成一段视频往往要几十秒到几分钟，如果让网页一直等它返回很容易断线。异步机制就像餐厅点单：你下单后先拿到一张叫号牌（task_id），后台厨师做好后把菜放到取餐口，你凭号牌来取即可。',
-            '视频入口支持 POST /v1/videos（兼容别名 /v1/video/generations），基于已有视频续写或重制可调用 /v1/videos/{video_id}/remix（网关会自动锁定原任务所在渠道）；插件扩展任务使用 POST /v1/tasks/{key}。',
+            '视频入口支持 POST /v1/videos（兼容别名 /v1/video/generations）。仅支持重制的模型可使用 /v1/videos/{video_id}/remix，其他任务请查看所选模型的接口和输入要求。',
           ],
         },
         {
@@ -1577,41 +1591,17 @@ export function buildStaticDocs(
           id: 'ra-flat-contract',
           title: '3. 统一视频扁平请求契约',
           paragraphs: [
-            'POST /v1/videos 统一采用顶层扁平字段：不要在外层嵌套 request: {} 或 metadata.content，也不要同时传 duration 与字符串 seconds。成片就绪后通过 GET /v1/videos/{task_id}/content 拉取并保存到自有存储。',
+            `下表和请求示例对应 ${models.video}。切换模型时，请查看该模型的参数表，不要直接沿用时长、分辨率或参考素材上限。`,
+            '请求体不要嵌套 request，也不要同时传入 duration 和 seconds。成片就绪后通过 GET /v1/videos/{task_id}/content 下载。',
+            ...video.notes,
           ],
           table: {
-            headers: ['顶层字段', '类型', '说明'],
-            rows: [
-              ['model', 'string（必填）', '目标视频或视频工具模型 ID'],
-              ['prompt', 'string', '画面描述或编辑指令（纯处理工具可省略）'],
-              ['duration', 'integer', '输出时长（整数秒），如 5'],
-              [
-                'resolution',
-                'string',
-                '分辨率档位，如 480p / 720p / 1080p / 2k / 4k',
-              ],
-              ['aspect_ratio', 'string', '画幅比例，如 16:9 / 9:16 / 1:1'],
-              ['generate_audio', 'boolean', '是否生成原生音频（按模型支持）'],
-              [
-                'first_frame_url / last_frame_url',
-                'string',
-                '首帧 / 尾帧公网 URL（图生视频）',
-              ],
-              [
-                'reference_images / reference_videos / reference_audios',
-                'string[]',
-                '参考图片、参考视频与参考音频 URL 数组（按模型上限）',
-              ],
-            ],
+            headers: ['顶层字段', '可用值 / 限制', '说明'],
+            rows: video.rows,
           },
         },
       ],
-      snippets: {
-        curl: `curl ${v1}/videos \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${models.video}","prompt":"晨雾中的高山茶园航拍，缓慢推近","duration":5,"resolution":"720p","aspect_ratio":"16:9"}'`,
-        python: `import requests\n\nres = requests.post(\n    "${v1}/videos",\n    headers={"Authorization": f"Bearer {api_key}"},\n    json={"model": "${models.video}", "prompt": "晨雾中的高山茶园航拍，缓慢推近", "duration": 5, "resolution": "720p", "aspect_ratio": "16:9"},\n)\nprint(res.json())`,
-        node: `const res = await fetch('${v1}/videos', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify({ model: '${models.video}', prompt: '晨雾中的高山茶园航拍，缓慢推近', duration: 5, resolution: '720p', aspect_ratio: '16:9' }),\n})\nconsole.log(await res.json())`,
-        json: `{\n  "model": "${models.video}",\n  "prompt": "晨雾中的高山茶园航拍，缓慢推近",\n  "duration": 5,\n  "resolution": "720p",\n  "aspect_ratio": "16:9"\n}`,
-      },
+      snippets: videoSnippets(video.payload, `${v1}/videos`, true),
       responseTitle: 'Response · Task Accepted',
       responseJson: `{\n  "id": "video_01mr9x8k",\n  "status": "queued",\n  "model": "${models.video}"\n}`,
     },
@@ -1658,7 +1648,7 @@ export function buildStaticDocs(
                 'GET /v1/videos/{task_id}/content',
               ],
               [
-                '通用插件任务',
+                '通用异步任务',
                 'GET /v1/tasks/{key}',
                 'GET /v1/tasks/{key}/artifacts 与 /artifacts/{artifact_key}/content',
               ],
@@ -2270,83 +2260,6 @@ function buildModelRequestObject(
       prompt: '极简黑白摄影风格，柔光静物构图',
     }
   }
-  if (cap === 'video' || isVideoToolModel(modelId)) {
-    const canonical = canonicalVideoToolId(modelId)
-    if (canonical === 'erase-subtitles') {
-      return {
-        model: modelId,
-        video_url: 'https://example.com/source.mp4',
-      }
-    }
-    if (canonical === 'video-upscale') {
-      return {
-        model: modelId,
-        video_url: 'https://example.com/source.mp4',
-        resolution: '1080p',
-        mode: 'standard',
-        fps: 0,
-      }
-    }
-    if (canonical === 'video-edit') {
-      return {
-        model: modelId,
-        prompt: '将画面光线改为黄金时刻暖色调，保留主体动作',
-        video_url: 'https://example.com/source.mp4',
-        resolution: '720p',
-        engine: 'seedance-2.5-flash',
-      }
-    }
-    if (canonical === 'video-extend') {
-      return {
-        model: modelId,
-        prompt: '镜头继续缓慢前推，花朵随微风轻摆',
-        video_url: 'https://example.com/source.mp4',
-        duration: 5,
-        resolution: '720p',
-        engine: 'seedance-2.5-flash',
-      }
-    }
-    if (canonical === 'relayvsr-upscale') {
-      return {
-        model: modelId,
-        video_url: 'https://example.com/source.mp4',
-        resolution: '2k',
-      }
-    }
-    if (lower === 'minimax-h3-upscale') {
-      return {
-        model: modelId,
-        video_url: 'https://example.com/source.mp4',
-        resolution: '1080p',
-      }
-    }
-    if (lower === 'minimax-h3-motion') {
-      return {
-        model: modelId,
-        prompt: '保持人物外观并迁移参考视频中的舞蹈动作',
-        resolution: '720p',
-        reference_images: ['https://example.com/subject.png'],
-        reference_videos: ['https://example.com/motion.mp4'],
-      }
-    }
-    let defaultResolution = '720p'
-    if (lower.includes('480p') || lower.includes('draft')) {
-      defaultResolution = '480p'
-    } else if (
-      lower.includes('1080p') ||
-      (lower.startsWith('kling-4.5') && !lower.includes('draft')) ||
-      lower.startsWith('magi-2')
-    ) {
-      defaultResolution = '1080p'
-    }
-    return {
-      model: modelId,
-      prompt: '清晨咖啡馆窗边，蒸汽缓缓升起，慢推镜头',
-      duration: 5,
-      resolution: defaultResolution,
-      aspect_ratio: '16:9',
-    }
-  }
   if (cap === 'audio') {
     if (isSeedAudioTaskModel(modelId)) {
       if (lower.includes('tts')) {
@@ -2421,8 +2334,21 @@ function buildModelRequestObject(
 
 function buildModelParameterSection(
   cap: DocsModality,
-  modelId: string
+  modelId: string,
+  video?: VideoGuide
 ): DocsSection | null {
+  if (video) {
+    return {
+      id: 'model-params',
+      title: '2. 视频参数与限制',
+      paragraphs: [
+        '下表仅适用于当前模型。未支持的字段请直接省略。示例中的素材地址需替换为实际可访问的链接。',
+        ...video.notes,
+        '提交后取返回的 id，使用 GET /v1/videos/{task_id} 查询状态；completed 后使用 GET /v1/videos/{task_id}/content 下载。',
+      ],
+      table: { headers: ['参数', '可用值 / 限制', '说明'], rows: video.rows },
+    }
+  }
   const lower = modelId.toLowerCase()
   if (lower === 'deepseek-search') {
     return {
@@ -2623,106 +2549,6 @@ function buildModelParameterSection(
       }
     }
   }
-  if (cap === 'video' || isVideoToolModel(modelId)) {
-    const canonical = canonicalVideoToolId(modelId)
-    if (canonical === 'video-edit' || canonical === 'video-extend') {
-      return {
-        id: 'model-params',
-        title: '2. 视频工具参数与引擎枚举',
-        paragraphs: [
-          '通过顶层扁平字段调用 POST /v1/videos，engine 决定计费档位与可用分辨率。',
-        ],
-        table: {
-          headers: ['参数', '可用值', '说明'],
-          rows: [
-            [
-              'video_url',
-              'string（必填）',
-              '源视频公网 URL（与 source_task_id 互斥）',
-            ],
-            ['prompt', 'string（必填）', '编辑或续写指令'],
-            [
-              'engine',
-              canonical === 'video-edit'
-                ? 'seedance-2.5-flash / happywan / happywan-prime / seedance-2.5'
-                : 'seedance-2.5-flash / seedance-2.5',
-              'flash 支持 480p/720p；happywan 支持 480p/720p/1080p；2.5 支持至 4k',
-            ],
-            [
-              'resolution',
-              '480p / 720p / 1080p / 4k',
-              '须与所选 engine 支持范围匹配',
-            ],
-            ...(canonical === 'video-extend'
-              ? [['duration', 'integer（4–30）', '续写目标时长（秒）']]
-              : []),
-          ],
-        },
-      }
-    }
-    if (canonical === 'video-upscale') {
-      return {
-        id: 'model-params',
-        title: '2. 超分模式与帧率组合',
-        paragraphs: ['按源视频实际秒数、目标分辨率、超分模式与帧率分档计费。'],
-        table: {
-          headers: ['参数', '可用值', '说明'],
-          rows: [
-            ['video_url', 'string（必填）', '源视频公网 URL'],
-            ['resolution', '720p / 1080p / 2k / 4k', '输出目标分辨率'],
-            [
-              'mode',
-              'standard / cinema / paz',
-              'paz 仅支持 2k / 4k 且 fps 必须为 0',
-            ],
-            ['fps', '0 / 30 / 60', 'standard 4k 仅支持 fps=0；60fps 为补帧档'],
-          ],
-        },
-      }
-    }
-    if (
-      canonical === 'erase-subtitles' ||
-      canonical === 'relayvsr-upscale' ||
-      canonical === 'minimax-h3-upscale'
-    ) {
-      return {
-        id: 'model-params',
-        title: '2. 视频处理工具参数',
-        paragraphs: ['通过顶层扁平字段传入源视频公网 URL，无需 duration。'],
-        table: {
-          headers: ['参数', '说明'],
-          rows: [
-            ['video_url', '必填，源视频公网 HTTPS URL'],
-            ...(canonical === 'erase-subtitles'
-              ? [['regions', '可选，最多 20 个字幕区域矩形数组']]
-              : [
-                  [
-                    'resolution',
-                    canonical === 'relayvsr-upscale'
-                      ? '1080p / 2k / 4k'
-                      : '480p / 720p / 1080p',
-                  ],
-                ]),
-          ],
-        },
-      }
-    }
-    if (lower === 'minimax-h3-motion') {
-      return {
-        id: 'model-params',
-        title: '2. 动作迁移参数',
-        paragraphs: ['按条计费，需同时提供目标人物图与驱动动作视频。'],
-        table: {
-          headers: ['参数', '说明'],
-          rows: [
-            ['reference_images', '1 张目标人物图 URL'],
-            ['reference_videos', '1 段动作驱动视频 URL'],
-            ['resolution', '480p / 720p'],
-          ],
-        },
-      }
-    }
-  }
   return null
 }
 
@@ -2828,26 +2654,29 @@ export function buildModelDocArticle(
       ? liveModel.enable_groups.join(' / ')
       : 'default'
 
-  const curlSnippet = buildModelCurlSnippet(cap, root, v1, modelId)
-  const pythonSnippet = buildModelPythonSnippet(cap, root, v1, modelId)
-
   const targetUrl = endpointPath.startsWith('/v1beta/')
     ? `${root}${endpointPath}`
     : `${v1}${endpointPath.replace(/^\/v1/, '')}`
-  const reqJson = JSON.stringify(buildModelRequestObject(cap, modelId), null, 2)
   const isVideoLike = cap === 'video' || isVideoToolModel(modelId)
+  const video = isVideoLike
+    ? buildVideoGuide(liveModel ?? modelId, i18next.getFixedT('zhCN'))
+    : undefined
+  const snippets = video && videoSnippets(video.payload, targetUrl)
+  const curlSnippet =
+    snippets?.curl ?? buildModelCurlSnippet(cap, root, v1, modelId)
+  const pythonSnippet =
+    snippets?.python ?? buildModelPythonSnippet(cap, root, v1, modelId)
+  const reqJson = snippets?.json ?? buildModelJsonSnippet(cap, modelId)
   const nodeSnippet =
-    isVideoLike ||
-    isDeepSeekToolModel(modelId) ||
+    snippets?.node ??
+    (isDeepSeekToolModel(modelId) ||
     (cap === 'audio' && !modelId.includes('whisper')) ||
     isGeminiNativeImageModel(modelId) ||
     isMidjourneyModel(modelId) ||
     modelId.toLowerCase().startsWith('flux-') ||
     modelId.toLowerCase().startsWith('moss-image')
       ? `const res = await fetch('${targetUrl}', {\n  method: 'POST',\n  headers: { ${endpointPath.startsWith('/v1beta/') ? `'x-goog-api-key': process.env.MAGIROUTER_API_KEY` : `Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\``}, 'Content-Type': 'application/json' },\n  body: JSON.stringify(${reqJson}),\n})\nconsole.log(${cap === 'audio' && endpointPath === '/v1/audio/speech' ? 'await res.arrayBuffer()' : 'await res.json()'})`
-      : `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\n// 将 model 设为 '${modelId}' 即可调用\nconsole.log('${modelId}')`
-
-  const jsonSnippet = buildModelJsonSnippet(cap, modelId)
+      : `import OpenAI from 'openai'\n\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\n// 将 model 设为 '${modelId}' 即可调用\nconsole.log('${modelId}')`)
   const isAsyncAudioTask = cap === 'audio' && isSeedAudioTaskModel(modelId)
   let defaultEndpoints: DocsEndpoint[] = [
     { method: 'POST', path: endpointPath },
@@ -2869,7 +2698,20 @@ export function buildModelDocArticle(
       { method: 'GET', path: '/v1/images/tasks/{task_id}' },
     ]
   }
-  const paramSection = buildModelParameterSection(cap, modelId)
+  const paramSection = buildModelParameterSection(cap, modelId, video)
+  let markdown = override?.markdown
+    ? applyDocsPlaceholders(override.markdown, vars)
+    : undefined
+  // A custom introduction replaces the generated article, but cannot hide
+  // the current request contract from readers or exported copies.
+  if (markdown && video && paramSection && !override?.endpoint_path) {
+    const limits = renderSectionsToMarkdown([
+      { ...paramSection, title: '视频参数与限制' },
+    ])
+    if (!markdown.includes(limits)) {
+      markdown = `${markdown.trimEnd()}\n\n${limits}`
+    }
+  }
   const defaultResponseTitle =
     isVideoLike || isAsyncAudioTask
       ? 'Response · Async Accepted'
@@ -2892,7 +2734,9 @@ export function buildModelDocArticle(
     title: modelId,
     summary:
       override?.summary ||
-      liveModel?.description ||
+      (liveModel &&
+        withVideoCatalogLimits(liveModel, i18next.getFixedT('zhCN'))
+          .description) ||
       `${modelId} 属于 ${family.name}（${DOCS_MODALITY_TITLES[cap]}），由 ${liveModel?.vendor_name || family.vendor} 提供，可直接通过 MagiRouter 统一密钥调用。`,
     urlLabel: 'API Endpoint',
     urlValue: `${root}${endpointPath}`,
@@ -2927,9 +2771,7 @@ export function buildModelDocArticle(
         ],
       },
     ],
-    markdown: override?.markdown
-      ? applyDocsPlaceholders(override.markdown, vars)
-      : undefined,
+    markdown,
     snippets: {
       curl: override?.snippets?.curl
         ? applyDocsPlaceholders(override.snippets.curl, vars)
@@ -2942,7 +2784,7 @@ export function buildModelDocArticle(
         : nodeSnippet,
       json: override?.snippets?.json
         ? applyDocsPlaceholders(override.snippets.json, vars)
-        : jsonSnippet,
+        : reqJson,
     },
     responseTitle: override?.response_title || defaultResponseTitle,
     responseJson: override?.response_json

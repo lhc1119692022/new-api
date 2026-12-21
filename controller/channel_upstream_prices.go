@@ -46,6 +46,8 @@ type upstreamPricingItem struct {
 	GroupPrices          common.RawMessage       `json:"group_prices"`
 	DurationPrices       common.RawMessage       `json:"duration_prices"`
 	ResolutionPrices     common.RawMessage       `json:"resolution_prices"`
+	VideoPerSecond       common.RawMessage       `json:"video_per_second_pricing"`
+	Description          string                  `json:"description"`
 }
 
 // Keep the public list indexed for the duration of a sync. Decode the full
@@ -147,6 +149,12 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 			continue
 		}
 		price, found, ok := catalog.lookupPrice(upstream, group, req.UpstreamGroupRatio)
+		// A default unit price or a ratio export is not a substitute for a
+		// missing schedule at a site with currency or tier-dependent billing.
+		if found && (!ok || price.PricingMode != operation_setting.ProfitPricingModeRatio) && requiresVideoSchedule(catalog.source) {
+			item, _ := catalog.item(upstream, group)
+			price, ok = item.videoQuote(catalog.source, group, name)
+		}
 		if !found {
 			continue
 		}
@@ -215,7 +223,7 @@ func (item upstreamPricingItem) basePrice(group string) (operation_setting.Upstr
 	}
 	// A separate price schedule can change both the currency and the unit
 	// charged. Never substitute a flat model_price for such a schedule.
-	for _, schedule := range []common.RawMessage{item.Price, item.GroupPrices, item.DurationPrices, item.ResolutionPrices} {
+	for _, schedule := range []common.RawMessage{item.Price, item.GroupPrices, item.DurationPrices, item.ResolutionPrices, item.VideoPerSecond} {
 		switch strings.TrimSpace(string(schedule)) {
 		case "", "null", "{}", "[]":
 		default:
@@ -345,9 +353,15 @@ func expressionUpstreamPrice(expression string) (operation_setting.UpstreamModel
 		return price, true
 	}
 	if times, ok := node.(*ast.BinaryNode); ok && times.Operator == "*" {
-		if count, ok := times.Right.(*ast.IdentifierNode); ok && count.Value == "image_count" {
-			price.PricingMode = operation_setting.ProfitPricingModeOutput
-			node = times.Left
+		if count, ok := times.Right.(*ast.IdentifierNode); ok {
+			switch count.Value {
+			case "image_count":
+				price.PricingMode = operation_setting.ProfitPricingModeOutput
+				node = times.Left
+			case "video_seconds":
+				price.PricingMode = operation_setting.ProfitPricingModeSecond
+				node = times.Left
+			}
 		}
 	}
 	if _, ok := node.(*ast.CallNode); ok {
@@ -389,6 +403,8 @@ func upstreamTaskMode(node ast.Node) string {
 		return ""
 	}
 	switch field.Value {
+	case "calls":
+		return operation_setting.ProfitPricingModeRequest
 	case "image_count":
 		return operation_setting.ProfitPricingModeOutput
 	case "seconds":

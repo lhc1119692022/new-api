@@ -69,7 +69,7 @@ var creationParameters = map[string]map[string]parameterRule{
 	"video": {
 		"videoTask":   enumParameter("t2v", "i2v", "ref2v"),
 		"resolution":  enumParameter("360p", "480p", "512p", "540p", "720p", "768p", "1080p", "2k", "4k", "480P", "512P", "720P", "768P", "1080P", "2K", "4K"),
-		"aspectRatio": enumParameter("16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9", "adaptive"),
+		"aspectRatio": enumParameter("16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2", "adaptive"),
 		"duration": func(value any) bool {
 			return value == -1.0 || numberParameter(1, 300, true)(value)
 		},

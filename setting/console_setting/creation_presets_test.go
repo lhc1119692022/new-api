@@ -56,6 +56,8 @@ func TestCreationPresetImageParameters(t *testing.T) {
 
 func TestCreationPresetVideoParameters(t *testing.T) {
 	const preset = `[{"id":"clip","mode":"video","title":"Clip","model":"site-video","prompt":"Sea","parameters":{"resolution":"1080P","aspectRatio":"adaptive","duration":-1,"qualityMode":"4k"}}]`
+	_, err := ParseCreationPresets(strings.Replace(preset, `"adaptive"`, `"5:2"`, 1))
+	require.NoError(t, err)
 	for _, duration := range []string{"-1", "1", "300"} {
 		_, err := ParseCreationPresets(strings.Replace(preset, `:-1,`, `:`+duration+`,`, 1))
 		require.NoError(t, err)

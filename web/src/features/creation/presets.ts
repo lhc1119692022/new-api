@@ -102,6 +102,7 @@ const video = z.strictObject({
       '3:2',
       '2:3',
       '21:9',
+      '5:2',
       'adaptive',
     ])
     .optional(),

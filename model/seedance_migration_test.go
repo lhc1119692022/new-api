@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -88,6 +89,45 @@ func TestSeedanceModelIDMigration(t *testing.T) {
 			var tasks int64
 			require.NoError(t, db.Model(&SystemTask{}).Count(&tasks).Error)
 			assert.EqualValues(t, 3, tasks, "only the first migration publishes changes")
+
+			// Both generations of the per-call name resolve directly, not via a chain.
+			const original = "seedance-2-0-按条-视参免费"
+			const currentID = "seedance-2-0-按条-受限"
+			for _, item := range []struct{ old, next, target, desc, tags string }{
+				{original, currentID, "S-2.0-官转-线路四", "Seedance 2.0，视频参考免费。", "首尾帧,过人脸,视频参考免费,按条,@mr:vcap:v1=m:t2v+i2v+ref2v;r:720p;d:4-15;ri:9;rv:3;ra:3"},
+				{"kling-4.5-draft-受限", "kling-4.5-样片-受限", "kling-4.5-draft", "Kling 4.5 Preview Draft（480p）", "480p"},
+				{"MiniMax-H3-lite-受限", "MiniMax-H3-量化版-受限", "MiniMax-H3-LH", "MiniMax H3 轻量版", "轻量,首尾帧,@mr:vcap:v1=m:t2v+i2v;r:480p+768p;ri:9;rv:0;ra:0"},
+			} {
+				row := Model{ModelName: item.old, Description: item.desc, Tags: item.tags}
+				require.NoError(t, db.Create(&row).Error)
+				upstream := `{"` + item.old + `":"` + item.target + `"}`
+				route := Channel{Models: item.old, ModelMapping: &upstream, TestModel: &item.old}
+				require.NoError(t, db.Create(&route).Error)
+				require.NoError(t, db.Create(&Ability{ChannelId: route.Id, Group: "video", Model: item.old, Weight: 7, Enabled: true}).Error)
+				cost := Option{Key: profitRouteKey, Value: `[{"channel_id":99,"model_name":"` + item.old + `","use_group":"video","pricing_mode":"per_second","video_rates":{"480p":{"price":0.25}}}]`}
+				require.NoError(t, db.Create(&cost).Error)
+				for range 2 {
+					require.NoError(t, MigrateSeedanceModelIDs())
+				}
+				require.NoError(t, db.First(&row, row.Id).Error)
+				assert.Equal(t, item.next, row.ModelName)
+				assert.NotContains(t, row.Description, "Draft")
+				assert.NotContains(t, row.Description+row.Tags, "轻量")
+				assert.NotContains(t, row.Description+row.Tags, "视频参考免费")
+				if item.old == original {
+					assert.Contains(t, row.Tags, "过人脸")
+					assert.Contains(t, row.Tags, "rv:0")
+					assert.NotContains(t, row.Tags, "首尾帧")
+				}
+				require.NoError(t, db.First(&route, route.Id).Error)
+				assert.Equal(t, item.next, route.Models)
+				assert.Equal(t, item.next, *route.TestModel)
+				assert.JSONEq(t, `{"`+item.next+`":"`+item.target+`"}`, route.GetModelMapping())
+				var saved Option
+				require.NoError(t, db.Where(&Option{Key: profitRouteKey}).First(&saved).Error)
+				assert.JSONEq(t, strings.Replace(cost.Value, item.old, item.next, 1), saved.Value)
+				require.NoError(t, db.Delete(&saved).Error)
+			}
 		})
 	}
 }

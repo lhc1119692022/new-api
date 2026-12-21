@@ -1,3 +1,5 @@
+import { t } from 'i18next'
+
 import type { BillingUsageSchema, PricingModel } from '@/features/pricing/types'
 import { getConfiguredTaskCapabilities } from '@/lib/model-task-capabilities'
 import {
@@ -117,7 +119,7 @@ export type VideoResolutionOption =
   | '2K'
   | '4K'
 
-export type VideoAspectRatioOption = VideoConstraintRatio
+export type VideoAspectRatioOption = VideoConstraintRatio | '5:2'
 
 export type VideoQualityMode = 'std' | 'pro' | '4k'
 
@@ -139,8 +141,9 @@ export interface VideoMediaItem {
 
 export type WanShotType = 'single' | 'multi'
 
-export type VideoUpscaleMode = 'standard' | 'cinema' | 'paz'
+export type VideoUpscaleMode = 'standard' | 'fast' | 'cinema' | 'paz'
 export type VideoUpscaleFps = 0 | 30 | 60
+export type H3TemplateMode = 'standard' | 'wushu' | 'dialogue' | 'atmosphere'
 
 export interface VideoStudioParams {
   videoTask: VideoTaskMode
@@ -159,6 +162,14 @@ export interface VideoStudioParams {
   toolEngine?: string
   upscaleMode?: VideoUpscaleMode
   upscaleFps?: VideoUpscaleFps
+  returnLastFrame?: boolean
+  omniReferenceTaskType?: 'auto' | 'reference' | 'edit' | 'extend'
+  reasoningEffort?: 'low' | 'high'
+  referenceVideoDurations?: number[]
+  sourceTaskId?: string
+  inputVideoSeconds?: number
+  regions?: unknown[]
+  h3Template?: H3TemplateMode
 }
 
 export interface VideoMediaCaps {
@@ -201,6 +212,22 @@ export interface VideoModelProfile {
   promptOptionalWithMedia: boolean
   requiresAudioWithImage?: boolean
   requiresSourceVideo?: boolean
+  maxTotalImages?: number
+  requiresMediaForHighRes?: VideoResolutionOption[]
+  disallowFirstFrameWithRefs?: boolean
+  maxTotalMedia?: number
+  audioNeedsVisual?: boolean
+  exclusiveFrames?: boolean
+  withVideo?: Partial<VideoMediaCaps>
+  h3Templates?: boolean
+  firstFrameOnly?: boolean
+  maxRefVideoTotalSec?: number
+  refCapMode?: 'output_duration' | 'min_15_output'
+  requiresPublicVideoAudioUrls?: boolean
+  maxPromptLength?: number
+  supportsOmniReferenceTaskType?: boolean
+  supportsReturnLastFrame?: boolean
+  supportsReasoningEffort?: boolean
   hideDurationControl?: boolean
   toolEngines?: readonly string[]
   defaultToolEngine?: string
@@ -1214,17 +1241,21 @@ function normalizeModelIdentifier(rawName?: string): string {
 function matchPluginFallbackProfile(
   pricingModel?: PricingModel
 ): BaseVideoProfile | undefined {
-  const pluginKeys = (pricingModel?.billing_plugin_variants ?? []).map((item) =>
-    item.plugin_key.trim().toLowerCase()
-  )
-  for (const key of pluginKeys) {
-    if (key === 'sora') {
+  // Anonymous catalog entries carry only the request shape. Older servers
+  // supplied a provider key, which remains usable during a rolling upgrade.
+  for (const variant of pricingModel?.billing_plugin_variants ?? []) {
+    const key = variant.video_profile ?? variant.plugin_key.trim().toLowerCase()
+    if (key === 'pixel-size' || key === 'sora') {
       return createSoraBase('sora-2-pro', 'Sora 2', ['720p', '1080p'])
     }
-    if (key === 'google' || key === 'vertex-ai') {
+    if (
+      ['inline-frame', 'inline-frame-audio', 'google', 'vertex-ai'].includes(
+        key
+      )
+    ) {
       return createVeoBase('veo-3.1', 'Google Veo', ['720p', '1080p', '4k'])
     }
-    if (key === 'kling') {
+    if (key === 'quality-mode' || key === 'kling') {
       return createKlingBase('kling-v3', 'Kling', {
         qualityModes: ['std', 'pro', '4k'],
         minDuration: 3,
@@ -1232,7 +1263,7 @@ function matchPluginFallbackProfile(
         supportsAudio: true,
       })
     }
-    if (key === 'vidu') {
+    if (key === 'action-images' || key === 'vidu') {
       return createViduBase('vidu-q3', 'Vidu', {
         modes: ['t2v', 'i2v', 'ref2v'],
         resolutions: ['360p', '540p', '720p', '1080p', '2K', '4K'],
@@ -1248,7 +1279,7 @@ function matchPluginFallbackProfile(
         },
       })
     }
-    if (key === 'xai') {
+    if (key === 'image-objects' || key === 'xai') {
       return createXaiBase(
         'grok-imagine-video-1.5',
         'Grok Imagine Video',
@@ -1256,7 +1287,7 @@ function matchPluginFallbackProfile(
         '720p'
       )
     }
-    if (key === 'hailuo') {
+    if (key === 'subject-reference' || key === 'hailuo') {
       return createHailuoV1Base('hailuo-2.3', 'MiniMax Hailuo', {
         modes: ['t2v', 'i2v'],
         resolutions: ['768P', '1080P'],
@@ -1271,10 +1302,10 @@ function matchPluginFallbackProfile(
         },
       })
     }
-    if (key === 'jimeng') {
+    if (key === 'image-sequence' || key === 'jimeng') {
       return createJimengBase('jimeng-3.0', '即梦视频', [])
     }
-    if (key === 'doubao') {
+    if (key === 'structured-media' || key === 'doubao') {
       return createSeedanceBase(
         'seedance-2.5',
         'Doubao Seedance',
@@ -1282,17 +1313,21 @@ function matchPluginFallbackProfile(
         30
       )
     }
-    if (key === 'alibaba') {
+    if (key === 'multishot' || key === 'alibaba') {
       return createWan3Base('wan-3.0', 'Alibaba Wan')
     }
   }
   return undefined
 }
 
-const RELAY_PLUGIN_KEYS = new Set(['relay-808', 'relay-kazang', 'relay-chipan'])
+const RELAY_PLUGIN_KEYS = new Set([
+  'relay-video',
+  'relay-808',
+  'relay-kazang',
+  'relay-chipan',
+])
 const RELAY_SCHEMA_KEYS = [
   'has_reference_video',
-  'input_video_seconds',
   'extra_reference_images',
   'duration_tier',
   'engine',
@@ -1337,30 +1372,48 @@ function isFreeVideoModel(normalized: string): boolean {
   return /(?:-|^)(?:freevideo|视参免费)(?:$|-)/.test(normalized)
 }
 
-function isNoRefVideoModel(normalized: string): boolean {
-  if (/(?:-|^)novideo(?:$|-)/.test(normalized)) {
-    return true
-  }
-  return /(?:-|^)受限(?:$|-)/.test(normalized) && !isFreeVideoModel(normalized)
-}
-
 function isUnifiedRelayVideoModel(
   normalized: string,
   pricingModel?: PricingModel
 ): boolean {
   const variants = pricingModel?.billing_plugin_variants ?? []
   if (
-    variants.some((item) =>
-      RELAY_PLUGIN_KEYS.has(item.plugin_key.trim().toLowerCase())
+    variants.some(
+      (item) =>
+        item.video_profile?.startsWith('flat-media') ||
+        RELAY_PLUGIN_KEYS.has(item.plugin_key.trim().toLowerCase())
     )
   ) {
     return true
   }
-  const schema = pricingModel?.billing_usage_schema
-  if (schema && RELAY_SCHEMA_KEYS.some((key) => Boolean(schema[key]))) {
+  // Shared model names can also use a native protocol. Public catalog variants
+  // need not expose the provider key, so inspect their wire-specific schemas.
+  const schemas = collectBillingUsageSchemas(pricingModel)
+  if (
+    schemas.some(
+      (schema) =>
+        RELAY_SCHEMA_KEYS.some((key) => Boolean(schema[key])) ||
+        (schema.input_video_seconds && !schema.input_images)
+    )
+  ) {
+    return true
+  }
+  if (
+    normalized === 'minimax-h3' &&
+    schemas.some((schema) => schema.input_images)
+  ) {
+    return false
+  }
+  if (
+    normalized === 'minimax-h3' &&
+    getConfiguredVideoConstraints(pricingModel?.tags)?.resolutions?.some(
+      (res) => ['480p', '1080p', '4k'].includes(res)
+    )
+  ) {
     return true
   }
   return (
+    /^(?:doubao-)?seedance-2-(?:0|5)$/.test(normalized) ||
     /seedance[-.]?2[-.]?6/.test(normalized) ||
     /(?:-|^)(?:freevideo|novideo|视参免费|受限|按条)(?:$|-)/.test(normalized) ||
     normalized.startsWith('happywan') ||
@@ -1370,7 +1423,9 @@ function isUnifiedRelayVideoModel(
       normalized
     ) ||
     normalized.startsWith('relayvsr') ||
-    /^minimax[-.]?h3[-.](?:upscale|motion|call|按条|lite)/.test(normalized) ||
+    /^minimax[-.]?h3[-.](?:upscale|motion|call|按条|量化版|lite)/.test(
+      normalized
+    ) ||
     /^grok[-.]?imagine[-.]?video[-.]?1[-.]?5[-.]?lite/.test(normalized)
   )
 }
@@ -1387,11 +1442,32 @@ function createRelayVideoBase(
     minDuration: number
     maxDuration: number
     defaultDuration?: number
+    allowedDurations?: number[]
+    promptOptionalWithMedia?: boolean
     supportsAudio?: boolean
-    defaultAudio?: boolean
-    supportsSeed?: boolean
+    supportsSmartDuration?: boolean
+    supportsWatermark?: boolean
+    supportsPromptExtend?: boolean
     mediaCaps: VideoMediaCaps
-    mediaNote?: string
+    limits?: Pick<
+      VideoModelProfile,
+      | 'maxTotalImages'
+      | 'maxTotalMedia'
+      | 'maxPromptLength'
+      | 'exclusiveFrames'
+      | 'withVideo'
+      | 'audioNeedsVisual'
+      | 'h3Templates'
+      | 'firstFrameOnly'
+      | 'maxRefVideoTotalSec'
+      | 'refCapMode'
+      | 'requiresPublicVideoAudioUrls'
+      | 'requiresMediaForHighRes'
+      | 'disallowFirstFrameWithRefs'
+      | 'supportsOmniReferenceTaskType'
+      | 'supportsReturnLastFrame'
+      | 'supportsReasoningEffort'
+    >
   }
 ): BaseVideoProfile {
   const modes = options.modes ?? ['t2v', 'i2v', 'ref2v']
@@ -1413,23 +1489,23 @@ function createRelayVideoBase(
     defaultDuration:
       options.defaultDuration ??
       Math.min(options.maxDuration, Math.max(options.minDuration, 5)),
-    supportsSmartDuration: false,
+    allowedDurations: options.allowedDurations,
+    supportsSmartDuration: options.supportsSmartDuration ?? false,
     supportsAudio: options.supportsAudio ?? true,
-    defaultAudio: options.defaultAudio ?? true,
+    defaultAudio: options.supportsAudio ?? true,
     supportsCameraFixed: false,
     defaultCameraFixed: false,
-    supportsWatermark: false,
+    supportsWatermark: options.supportsWatermark ?? false,
     defaultWatermark: false,
-    supportsSeed: options.supportsSeed ?? true,
-    seedMin: 0,
-    supportsPromptExtend: false,
+    supportsSeed: true,
+    supportsPromptExtend: options.supportsPromptExtend ?? false,
     defaultPromptExtend: false,
     supportsShotType: false,
     supportsNegativePrompt: false,
-    promptOptionalWithMedia: false,
+    promptOptionalWithMedia: options.promptOptionalWithMedia ?? true,
     imageUploadFormat: 'any',
     mediaCaps: options.mediaCaps,
-    mediaNote: options.mediaNote,
+    ...options.limits,
   }
 }
 
@@ -1443,6 +1519,8 @@ function createVideoToolBase(
     minDuration?: number
     maxDuration?: number
     defaultDuration?: number
+    maxTotalImages?: number
+    maxPromptLength?: number
     hideDurationControl?: boolean
     promptOptionalWithMedia?: boolean
     requiresSourceVideo?: boolean
@@ -1465,7 +1543,7 @@ function createVideoToolBase(
     defaultMode: resolveDefaultVideoTaskMode(modes),
     resolutions: options.resolutions,
     defaultResolution: options.defaultResolution ?? options.resolutions[0],
-    ratios: [],
+    ratios: family === 'video-extend' ? [...GENERIC_RATIOS] : [],
     defaultRatio: '16:9',
     minDuration: options.minDuration ?? 1,
     maxDuration: options.maxDuration ?? 60,
@@ -1477,11 +1555,13 @@ function createVideoToolBase(
     defaultCameraFixed: false,
     supportsWatermark: false,
     defaultWatermark: false,
-    supportsSeed: false,
+    supportsSeed: family === 'video-extend',
     supportsPromptExtend: false,
     defaultPromptExtend: false,
     supportsShotType: false,
     supportsNegativePrompt: false,
+    maxTotalImages: options.maxTotalImages,
+    maxPromptLength: options.maxPromptLength,
     promptOptionalWithMedia: options.promptOptionalWithMedia ?? false,
     requiresSourceVideo: options.requiresSourceVideo ?? true,
     hideDurationControl: options.hideDurationControl ?? false,
@@ -1514,7 +1594,8 @@ function matchBaseProfile(
   const toolModelName = stripLegacyKivoPrefix(normalized)
   if (toolModelName === 'erase-subtitles') {
     return createVideoToolBase('erase-subtitles', '字幕擦除', {
-      resolutions: ['480p', '720p', '1080p', '2k', '4k'],
+      // The decoder only forwards the source URL and optional regions.
+      resolutions: [],
       defaultResolution: '1080p',
       minDuration: 1,
       maxDuration: 3600,
@@ -1538,7 +1619,7 @@ function matchBaseProfile(
       maxDuration: 3600,
       hideDurationControl: true,
       promptOptionalWithMedia: true,
-      upscaleModes: ['standard', 'cinema', 'paz'],
+      upscaleModes: ['standard', 'fast', 'cinema', 'paz'],
       defaultUpscaleMode: 'standard',
       upscaleFpsOptions: [0, 30, 60],
       defaultUpscaleFps: 0,
@@ -1559,6 +1640,7 @@ function matchBaseProfile(
       defaultResolution: '720p',
       minDuration: 1,
       maxDuration: 60,
+      maxPromptLength: 16000,
       hideDurationControl: true,
       toolEngines: [
         'seedance-2.5-flash',
@@ -1583,13 +1665,14 @@ function matchBaseProfile(
       defaultResolution: '720p',
       minDuration: 4,
       maxDuration: 30,
-      defaultDuration: 5,
+      defaultDuration: 10,
+      maxPromptLength: 15000,
       toolEngines: ['seedance-2.5-flash', 'seedance-2.5'],
       defaultToolEngine: 'seedance-2.5-flash',
       mediaCaps: {
         firstFrame: 0,
         lastFrame: 0,
-        refImages: 20,
+        refImages: 30,
         refVideos: 10,
         refAudios: 10,
       },
@@ -1599,10 +1682,9 @@ function matchBaseProfile(
   if (normalized === 'relayvsr-upscale') {
     return createVideoToolBase('relayvsr-upscale', 'RelayVSR 视频超分', {
       resolutions: ['1080p', '2k', '4k'],
-      defaultResolution: '2k',
+      defaultResolution: '1080p',
       minDuration: 1,
       maxDuration: 180,
-      hideDurationControl: true,
       promptOptionalWithMedia: true,
       mediaCaps: {
         firstFrame: 0,
@@ -1617,7 +1699,7 @@ function matchBaseProfile(
   if (normalized === 'minimax-h3-upscale') {
     return createVideoToolBase('minimax-h3-upscale', 'MiniMax H3 视频超分', {
       resolutions: ['480p', '720p', '1080p'],
-      defaultResolution: '1080p',
+      defaultResolution: '720p',
       minDuration: 1,
       maxDuration: 180,
       hideDurationControl: true,
@@ -1634,12 +1716,12 @@ function matchBaseProfile(
   }
   if (normalized === 'minimax-h3-motion') {
     return createVideoToolBase('minimax-h3-motion', 'MiniMax H3 动作迁移', {
-      modes: ['i2v', 'ref2v'],
       resolutions: ['480p', '720p'],
       defaultResolution: '720p',
       minDuration: 2,
       maxDuration: 15,
-      hideDurationControl: true,
+      defaultDuration: 8,
+      maxTotalImages: 1,
       promptOptionalWithMedia: true,
       mediaCaps: {
         firstFrame: 1,
@@ -1652,281 +1734,342 @@ function matchBaseProfile(
     })
   }
 
-  // Stage 2 unified relay models
-  if (/seedance[-.]?2[-.]?6[-.]?flash/.test(normalized)) {
-    return createRelayVideoBase('seedance-2.6-flash', 'Seedance 2.6 Flash', {
-      resolutions: isPerCallVideoModel(normalized)
-        ? ['720p']
-        : ['720p', '1080p'],
-      minDuration: 4,
-      maxDuration: 30,
-      mediaCaps: {
-        firstFrame: 1,
-        lastFrame: 1,
-        refImages: 10,
-        refVideos: isNoRefVideoModel(normalized) ? 0 : 5,
-        refAudios: 5,
-      },
-    })
-  }
+  // A restricted suffix does not identify which input is restricted. Resolve
+  // each variant before applying any narrower administrator declarations.
+  const perCall = isPerCallVideoModel(normalized)
+  const freeReference = isFreeVideoModel(normalized)
   if (/seedance[-.]?2[-.]?6/.test(normalized)) {
-    return createRelayVideoBase('seedance-2.6', 'Seedance 2.6', {
-      resolutions:
-        normalized.includes('720p') || isPerCallVideoModel(normalized)
-          ? ['720p']
-          : ['720p', '1080p', '4k'],
-      minDuration: 4,
-      maxDuration: 30,
-      mediaCaps: {
-        firstFrame: 1,
-        lastFrame: 1,
-        refImages: 20,
-        refVideos: isNoRefVideoModel(normalized) ? 0 : 10,
-        refAudios: 10,
-      },
-    })
-  }
-  if (/^happywan[-.]?prime/.test(normalized)) {
-    return createRelayVideoBase('happywan-prime', 'HappyWan Prime', {
-      resolutions: ['480p', '720p', '1080p'],
-      minDuration: 4,
-      maxDuration: 45,
-      mediaCaps: {
-        firstFrame: 1,
-        lastFrame: 1,
-        refImages: 20,
-        refVideos: 10,
-        refAudios: 10,
-      },
-    })
+    const flash = normalized.includes('flash')
+    const only720 = normalized.includes('720p') || perCall
+    const maxRefVideos = flash ? 5 : 10
+    let resolutions: VideoResolutionOption[] = ['720p', '1080p', '4k']
+    if (only720) resolutions = ['720p']
+    else if (flash) resolutions = ['720p', '1080p']
+    return createRelayVideoBase(
+      flash ? 'seedance-2.6-flash' : 'seedance-2.6',
+      flash ? 'Seedance 2.6 Flash' : 'Seedance 2.6',
+      {
+        resolutions,
+        minDuration: 4,
+        maxDuration: 30,
+        supportsWatermark: !only720,
+        limits: {
+          supportsOmniReferenceTaskType: !only720,
+          supportsReturnLastFrame: !only720,
+          requiresPublicVideoAudioUrls: only720,
+          refCapMode: only720 && !perCall ? 'output_duration' : undefined,
+          maxRefVideoTotalSec: only720 ? undefined : 30,
+        },
+        mediaCaps: {
+          firstFrame: 1,
+          lastFrame: 1,
+          refImages: flash ? 10 : 30,
+          refVideos: perCall ? 0 : maxRefVideos,
+          refAudios: flash ? 5 : 10,
+        },
+      }
+    )
   }
   if (normalized.startsWith('happywan')) {
-    return createRelayVideoBase('happywan', 'HappyWan', {
-      resolutions: ['480p', '720p', '1080p'],
-      minDuration: 2,
-      maxDuration: 45,
-      mediaCaps: {
-        firstFrame: 1,
-        lastFrame: 1,
-        refImages: 20,
-        refVideos: 10,
-        refAudios: 10,
-      },
-    })
+    const prime = normalized.includes('prime')
+    return createRelayVideoBase(
+      prime ? 'happywan-prime' : 'happywan',
+      prime ? 'HappyWan Prime' : 'HappyWan',
+      {
+        resolutions: ['480p', '720p', '1080p'],
+        minDuration: prime ? 4 : 2,
+        maxDuration: 45,
+        ratios: freeReference ? [...WAN3_RATIOS] : [...GENERIC_RATIOS],
+        limits: {
+          maxRefVideoTotalSec: freeReference ? 45 : 30,
+          maxTotalMedia: freeReference ? undefined : 50,
+          audioNeedsVisual: !freeReference,
+          exclusiveFrames: !freeReference,
+        },
+        mediaCaps: {
+          firstFrame: 1,
+          lastFrame: 1,
+          refImages: 50,
+          refVideos: 10,
+          refAudios: 10,
+        },
+      }
+    )
   }
   if (/^pixverse[-.]?v?7/.test(normalized)) {
     return createRelayVideoBase('pixverse-v7', 'PixVerse v7', {
       resolutions: ['480p', '720p', '1080p', '2k'],
       minDuration: 4,
       maxDuration: 60,
+      ratios: [...XAI_RATIOS],
+      limits: {
+        maxRefVideoTotalSec: 30,
+        maxTotalMedia: 40,
+        audioNeedsVisual: true,
+        exclusiveFrames: true,
+      },
       mediaCaps: {
         firstFrame: 1,
         lastFrame: 0,
-        refImages: 20,
+        refImages: 30,
         refVideos: 5,
         refAudios: 5,
       },
     })
   }
-  if (/^kling[-.]?4[-.]?5[-.]?draft/.test(normalized)) {
-    return createRelayVideoBase('kling-4.5-draft', 'Kling 4.5 Draft', {
-      modes: ['t2v', 'i2v'],
-      resolutions: ['480p'],
-      minDuration: 4,
-      maxDuration: 45,
-      supportsAudio: false,
-      defaultAudio: false,
-      mediaCaps: {
-        firstFrame: 1,
-        lastFrame: 1,
-        refImages: 2,
-        refVideos: 0,
-        refAudios: 0,
-      },
-    })
-  }
   if (/^kling[-.]?4[-.]?5/.test(normalized)) {
-    return createRelayVideoBase('kling-4.5', 'Kling 4.5', {
-      modes: ['t2v', 'i2v'],
-      resolutions: ['1080p'],
-      minDuration: 4,
-      maxDuration: 45,
-      supportsAudio: false,
-      defaultAudio: false,
-      mediaCaps: {
-        firstFrame: 1,
-        lastFrame: 1,
-        refImages: 2,
-        refVideos: 0,
-        refAudios: 0,
-      },
-    })
+    const draft = normalized.includes('样片') || normalized.includes('draft')
+    return createRelayVideoBase(
+      draft ? 'kling-4.5-draft' : 'kling-4.5',
+      draft ? 'Kling 4.5 样片' : 'Kling 4.5',
+      {
+        resolutions: draft ? ['480p'] : ['1080p'],
+        minDuration: 4,
+        maxDuration: 45,
+        supportsWatermark: !draft,
+        promptOptionalWithMedia: false,
+        limits: {
+          maxTotalImages: 2,
+          maxPromptLength: 22000,
+          exclusiveFrames: true,
+        },
+        mediaCaps: {
+          firstFrame: 1,
+          lastFrame: 1,
+          refImages: 0,
+          refVideos: 0,
+          refAudios: 0,
+        },
+      }
+    )
   }
 
   if (useRelayVideo) {
     if (/seedance[-.]?2[-.]?5[-.]?flash/.test(normalized)) {
+      const only720 = normalized.includes('720p')
       return createRelayVideoBase('seedance-2.5-flash', 'Seedance 2.5 Flash', {
-        resolutions: normalized.includes('720p') ? ['720p'] : ['480p', '720p'],
+        resolutions: only720 ? ['720p'] : ['480p', '720p'],
         minDuration: 4,
         maxDuration: 30,
+        supportsWatermark: !only720,
+        promptOptionalWithMedia: only720,
+        limits: {
+          exclusiveFrames: !only720,
+          supportsReturnLastFrame: !only720,
+          withVideo: only720 ? undefined : { refImages: 10, refAudios: 5 },
+          maxRefVideoTotalSec: only720 ? undefined : 30,
+          requiresPublicVideoAudioUrls: only720,
+        },
         mediaCaps: {
           firstFrame: 1,
           lastFrame: 1,
-          refImages: 20,
+          refImages: only720 ? 10 : 30,
           refVideos: 5,
-          refAudios: 10,
+          refAudios: only720 ? 5 : 10,
         },
       })
     }
     if (/seedance[-.]?2[-.]?5/.test(normalized)) {
-      const isPerCall = isPerCallVideoModel(normalized)
-      const freeReference = isFreeVideoModel(normalized)
-      const noFrames = isPerCall && freeReference
+      const noFrames = freeReference
+      const noVideo = perCall && !freeReference
+      const maxPromptLength = perCall ? 15000 : 20000
+      let resolutions: VideoResolutionOption[] = ['480p', '720p', '1080p', '4k']
+      if (perCall && freeReference) resolutions = ['720p', '1080p']
+      else if (noVideo) resolutions = ['720p']
       return createRelayVideoBase('seedance-2.5', 'Seedance 2.5', {
-        resolutions: isPerCall
-          ? ['720p', '1080p']
-          : ['480p', '720p', '1080p', '4k'],
-        minDuration: freeReference && !isPerCall ? 5 : 4,
+        modes: noFrames ? ['t2v', 'ref2v'] : undefined,
+        resolutions,
+        minDuration: freeReference && !perCall ? 5 : 4,
         maxDuration: 30,
+        defaultDuration: perCall && freeReference ? 4 : 5,
+        promptOptionalWithMedia: !freeReference,
+        supportsWatermark: !noVideo,
+        limits: {
+          maxPromptLength: freeReference ? maxPromptLength : undefined,
+          supportsOmniReferenceTaskType: !perCall && !freeReference,
+          supportsReturnLastFrame: !perCall && !freeReference,
+          maxRefVideoTotalSec: noVideo ? undefined : 30,
+          requiresPublicVideoAudioUrls: noVideo,
+        },
         mediaCaps: {
           firstFrame: noFrames ? 0 : 1,
           lastFrame: noFrames ? 0 : 1,
-          refImages: 20,
-          refVideos: isNoRefVideoModel(normalized) ? 0 : 10,
-          refAudios: 10,
-        },
-      })
-    }
-    if (/seedance[-.]?2[-.]?0[-.]?fast/.test(normalized)) {
-      return createRelayVideoBase('seedance-2.0-fast', 'Seedance 2.0 Fast', {
-        resolutions: ['480p', '720p'],
-        minDuration: 4,
-        maxDuration: 15,
-        mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 1,
-          refImages: 9,
-          refVideos: isNoRefVideoModel(normalized) ? 0 : 3,
-          refAudios: 3,
-        },
-      })
-    }
-    if (/seedance[-.]?2[-.]?0[-.]?mini/.test(normalized)) {
-      return createRelayVideoBase('seedance-2.0-mini', 'Seedance 2.0 Mini', {
-        resolutions: ['480p', '720p'],
-        minDuration: 4,
-        maxDuration: 15,
-        mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 1,
-          refImages: 9,
-          refVideos: isNoRefVideoModel(normalized) ? 0 : 3,
-          refAudios: 3,
+          refImages: noVideo ? 10 : 30,
+          refVideos: noVideo ? 0 : 10,
+          refAudios: noVideo ? 5 : 10,
         },
       })
     }
     if (/seedance[-.]?2[-.]?0/.test(normalized)) {
-      return createRelayVideoBase('seedance-2.0', 'Seedance 2.0', {
-        resolutions: ['480p', '720p', '1080p', '4k'],
+      const fast = normalized.includes('fast')
+      const mini = normalized.includes('mini')
+      const noFrames = perCall && !mini
+      let family: VideoModelFamily = 'seedance-2.0'
+      let displayName = 'Seedance 2.0'
+      let resolutions: VideoResolutionOption[] = ['480p', '720p', '1080p', '4k']
+      if (fast || mini) {
+        family = fast ? 'seedance-2.0-fast' : 'seedance-2.0-mini'
+        displayName = fast ? 'Seedance 2.0 Fast' : 'Seedance 2.0 Mini'
+        resolutions = ['480p', '720p']
+      }
+      let ratios = GENERIC_RATIOS
+      if (noFrames) {
+        resolutions = ['720p']
+        ratios = fast ? XAI_RATIOS : ['16:9', '9:16', '1:1', '4:3']
+      }
+      return createRelayVideoBase(family, displayName, {
+        modes: noFrames ? ['t2v', 'ref2v'] : undefined,
+        ratios,
+        defaultDuration: noFrames ? 4 : 5,
+        promptOptionalWithMedia: !noFrames,
+        resolutions,
         minDuration: 4,
         maxDuration: 15,
+        supportsWatermark: !(mini && perCall),
+        limits: {
+          maxPromptLength: noFrames ? 15000 : undefined,
+          maxRefVideoTotalSec: perCall ? undefined : 15,
+          requiresPublicVideoAudioUrls: mini && perCall,
+        },
         mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 1,
+          firstFrame: noFrames ? 0 : 1,
+          lastFrame: noFrames ? 0 : 1,
           refImages: 9,
-          refVideos: 3,
+          refVideos: perCall ? 0 : 3,
           refAudios: 3,
         },
       })
     }
-    if (/wan[-.]?3(?:\.0|-0).*prime/.test(normalized)) {
-      return createRelayVideoBase('wan-3.0-prime', 'Wan 3.0 Prime', {
-        resolutions: ['480p', '720p', '1080p'],
-        minDuration: 2,
-        maxDuration: 30,
-        mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 1,
-          refImages: 10,
-          refVideos: 5,
-          refAudios: 5,
-        },
-      })
-    }
     if (/wan[-.]?3(?:\.0|-0)/.test(normalized)) {
-      return createRelayVideoBase('wan-3.0', 'Wan 3.0', {
-        resolutions: ['480p', '720p', '1080p'],
-        minDuration: 2,
-        maxDuration: 30,
-        mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 1,
-          refImages: 10,
-          refVideos: 5,
-          refAudios: 5,
-        },
-      })
+      const prime = normalized.includes('prime')
+      // A shared anonymous route must accept both decoders. Only a known
+      // single route (or Prime) guarantees the smart-duration sentinel.
+      const shared =
+        !prime &&
+        !freeReference &&
+        (!hasVideoVariant(pricingModel, 'flat-media-smart', 'relay-808') ||
+          hasVideoVariant(pricingModel, 'flat-media-capped', 'relay-chipan'))
+      return createRelayVideoBase(
+        prime ? 'wan-3.0-prime' : 'wan-3.0',
+        prime ? 'Wan 3.0 Prime' : 'Wan 3.0',
+        {
+          resolutions: ['480p', '720p', '1080p'],
+          minDuration: 2,
+          maxDuration: 30,
+          ratios:
+            freeReference && !prime
+              ? [...WAN3_RATIOS]
+              : [...FIVE_RATIOS, 'adaptive'],
+          supportsSmartDuration: !freeReference && !shared,
+          supportsWatermark: prime && freeReference,
+          limits: {
+            maxRefVideoTotalSec: freeReference ? 30 : 15,
+            exclusiveFrames: !freeReference,
+            refCapMode: shared ? 'min_15_output' : undefined,
+            requiresPublicVideoAudioUrls: shared,
+          },
+          mediaCaps: {
+            firstFrame: 1,
+            lastFrame: 1,
+            refImages: 10,
+            refVideos: 5,
+            refAudios: 5,
+          },
+        }
+      )
     }
     if (/minimax[-.]?h3/.test(normalized)) {
-      const isPerCall = isPerCallVideoModel(normalized)
-      const isNoRef = isNoRefVideoModel(normalized)
-      let h3Resolutions: VideoResolutionOption[] = [
+      const quantized =
+        normalized.includes('量化版') || normalized.includes('lite')
+      let resolutions: VideoResolutionOption[] = [
         '480p',
         '768p',
         '1080p',
         '2k',
         '4k',
       ]
-      if (normalized.includes('lite')) {
-        h3Resolutions = ['480p', '768p']
-      } else if (isPerCall) {
-        h3Resolutions = ['768p']
-      }
-      return createRelayVideoBase('minimax-h3', 'MiniMax H3', {
-        resolutions: h3Resolutions,
-        minDuration: isPerCall ? 2 : 4,
-        maxDuration: isPerCall ? 30 : 15,
-        supportsAudio: false,
-        defaultAudio: false,
-        mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 1,
-          refImages: 9,
-          refVideos: isNoRef ? 0 : 3,
-          refAudios: isNoRef ? 0 : 3,
-        },
-      })
+      if (quantized) resolutions = ['480p', '768p']
+      else if (perCall) resolutions = ['768p']
+      let ratios = GENERIC_RATIOS
+      if (quantized) ratios = XAI_RATIOS
+      else if (perCall) ratios = TWO_RATIOS
+      const refSeconds = perCall ? 30 : 15
+      return createRelayVideoBase(
+        'minimax-h3',
+        quantized ? 'MiniMax H3 量化版' : 'MiniMax H3',
+        {
+          modes: ['t2v', 'ref2v'],
+          resolutions,
+          ratios,
+          defaultResolution: '768p',
+          minDuration: perCall ? 2 : 4,
+          maxDuration: perCall ? 30 : 15,
+          allowedDurations: perCall
+            ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 30]
+            : undefined,
+          defaultDuration: perCall ? 15 : 4,
+          supportsAudio: !perCall,
+          supportsWatermark: true,
+          supportsPromptExtend: !perCall,
+          promptOptionalWithMedia: false,
+          limits: {
+            maxRefVideoTotalSec: quantized ? undefined : refSeconds,
+            maxTotalMedia: quantized || perCall ? undefined : 12,
+            requiresMediaForHighRes:
+              quantized || perCall ? undefined : ['2k', '4k'],
+            h3Templates: perCall,
+          },
+          mediaCaps: {
+            firstFrame: 0,
+            lastFrame: 0,
+            refImages: 9,
+            refVideos: quantized ? 0 : 3,
+            refAudios: quantized ? 0 : 3,
+          },
+        }
+      )
     }
     if (/gemini[-.]?omni/.test(normalized)) {
-      return createRelayVideoBase('gemini-omni', 'Gemini Omni Flash', {
-        resolutions: ['360p', '720p', '1080p', '4k'],
-        ratios: [...TWO_RATIOS],
-        minDuration: 3,
-        maxDuration: 15,
-        mediaCaps: {
-          firstFrame: 1,
-          lastFrame: 0,
-          refImages: 14,
-          refVideos: 3,
-          refAudios: 0,
-        },
-      })
+      const isV11 = /omni[-.]?1[-.]?1/.test(normalized)
+      return createRelayVideoBase(
+        'gemini-omni',
+        isV11 ? 'Gemini Omni 1.1 Flash' : 'Gemini Omni 1.2 Flash',
+        {
+          resolutions: ['360p', '720p', '1080p', '4k'],
+          ratios: [...TWO_RATIOS],
+          minDuration: 3,
+          maxDuration: isV11 ? 10 : 15,
+          defaultDuration: 10,
+          supportsWatermark: true,
+          limits: { maxRefVideoTotalSec: 15, supportsReasoningEffort: !isV11 },
+          mediaCaps: {
+            firstFrame: 1,
+            lastFrame: 0,
+            refImages: 14,
+            refVideos: 3,
+            refAudios: 0,
+          },
+        }
+      )
     }
     if (/grok[-.]?imagine[-.]?video[-.]?1[-.]?5/.test(normalized)) {
+      const lite = normalized.includes('lite')
       return createRelayVideoBase(
         'grok-imagine-video-1.5',
-        normalized.includes('lite')
-          ? 'Grok Imagine Video 1.5 Lite'
-          : 'Grok Imagine Video 1.5',
+        lite ? 'Grok Imagine Video 1.5 Lite' : 'Grok Imagine Video 1.5',
         {
-          modes: ['t2v', 'i2v'],
           resolutions: ['480p', '720p', '1080p'],
           minDuration: 4,
           maxDuration: 15,
+          supportsWatermark: true,
+          defaultResolution: '480p',
+          defaultDuration: lite ? 6 : 8,
+          ratios: [...XAI_RATIOS, '5:2'],
+          limits: { disallowFirstFrameWithRefs: !lite, firstFrameOnly: lite },
           mediaCaps: {
             firstFrame: 1,
-            lastFrame: 1,
-            refImages: 14,
+            lastFrame: lite ? 0 : 1,
+            refImages: lite ? 0 : 14,
             refVideos: 0,
             refAudios: 0,
           },
@@ -1934,18 +2077,20 @@ function matchBaseProfile(
       )
     }
     if (/magi[-.]?2/.test(normalized)) {
-      const isFree = isFreeVideoModel(normalized)
-      const isNoRef = isNoRefVideoModel(normalized)
+      const noVideo = /^magi[-.]?2-(?:按条-受限|call-novideo)$/.test(normalized)
       return createRelayVideoBase('magi-2', 'MAGI-2', {
+        modes: freeReference ? ['t2v', 'ref2v'] : undefined,
         resolutions: ['1080p'],
         minDuration: 4,
         maxDuration: 30,
+        supportsWatermark: true,
+        limits: { maxRefVideoTotalSec: noVideo ? undefined : 30 },
         mediaCaps: {
-          firstFrame: isFree ? 0 : 1,
+          firstFrame: freeReference ? 0 : 1,
           lastFrame: 0,
           refImages: 10,
-          refVideos: isNoRef ? 0 : 5,
-          refAudios: isNoRef ? 0 : 5,
+          refVideos: noVideo ? 0 : 5,
+          refAudios: noVideo ? 0 : 5,
         },
       })
     }
@@ -1955,9 +2100,8 @@ function matchBaseProfile(
         resolutions: ['720p'],
         minDuration: 4,
         maxDuration: 180,
-        defaultDuration: 5,
-        supportsAudio: false,
-        defaultAudio: false,
+        supportsWatermark: true,
+        limits: { maxRefVideoTotalSec: 30 },
         mediaCaps: {
           firstFrame: 0,
           lastFrame: 0,
@@ -2914,6 +3058,7 @@ function intersectResolutions(
   const allowedLower = new Set(allowed.map((item) => item.trim().toLowerCase()))
   const matched = current.filter((item) => allowedLower.has(item.toLowerCase()))
   if (matched.length > 0) return matched
+  if (protocol === 'relay-video' || protocol === 'video-tool') return current
   const mapped: VideoResolutionOption[] = []
   for (const item of allowed) {
     const formatted = formatResolutionForProtocol(item, protocol)
@@ -3024,35 +3169,69 @@ function applyConstraintsToProfile(
   profile: BaseVideoProfile,
   constraints: VideoModelConstraints
 ): void {
+  const bounded =
+    profile.protocol === 'relay-video' || profile.protocol === 'video-tool'
   if (constraints.modes?.length) {
-    profile.modes = [...constraints.modes]
+    const modes = constraints.modes.filter(
+      (mode) => !bounded || profile.modes.includes(mode)
+    )
+    // Older catalogs label reference-only image inputs as i2v. Translate
+    // that slot only when a positive reference count was also declared.
     if (
+      bounded &&
       constraints.modes.includes('i2v') &&
+      !profile.modes.includes('i2v') &&
+      profile.modes.includes('ref2v') &&
+      !modes.includes('ref2v') &&
+      (constraints.maxRefImages ?? 0) > 0
+    ) {
+      modes.push('ref2v')
+    }
+    if (modes.length) profile.modes = modes
+    if (
+      !bounded &&
+      modes.includes('i2v') &&
       profile.mediaCaps.firstFrame === 0
     ) {
       profile.mediaCaps.firstFrame = 1
     }
   }
   if (constraints.resolutions?.length) {
-    const mapped: VideoResolutionOption[] = []
-    for (const item of constraints.resolutions) {
-      const formatted = formatResolutionForProtocol(item, profile.protocol)
-      if (formatted && !mapped.includes(formatted)) {
-        mapped.push(formatted)
-      }
-    }
-    if (mapped.length > 0) {
-      profile.resolutions = mapped
+    if (bounded) {
+      profile.resolutions = intersectResolutions(
+        profile.resolutions,
+        constraints.resolutions,
+        profile.protocol
+      )
+    } else {
+      profile.resolutions = constraints.resolutions.flatMap((item) => {
+        const formatted = formatResolutionForProtocol(item, profile.protocol)
+        return formatted ? [formatted] : []
+      })
     }
   }
   if (constraints.ratios?.length) {
-    profile.ratios = [...constraints.ratios]
+    const ratios = constraints.ratios.filter(
+      (ratio) => !bounded || profile.ratios.includes(ratio)
+    )
+    if (ratios.length) profile.ratios = ratios
   }
-  if (constraints.minDuration !== undefined) {
-    profile.minDuration = constraints.minDuration
-  }
-  if (constraints.maxDuration !== undefined) {
-    profile.maxDuration = constraints.maxDuration
+  if (bounded) {
+    const min = Math.max(
+      profile.minDuration,
+      constraints.minDuration ?? profile.minDuration
+    )
+    const max = Math.min(
+      profile.maxDuration,
+      constraints.maxDuration ?? profile.maxDuration
+    )
+    if (min <= max) {
+      profile.minDuration = min
+      profile.maxDuration = max
+    }
+  } else {
+    profile.minDuration = constraints.minDuration ?? profile.minDuration
+    profile.maxDuration = constraints.maxDuration ?? profile.maxDuration
   }
   if (profile.minDuration > profile.maxDuration) {
     if (
@@ -3072,16 +3251,20 @@ function applyConstraintsToProfile(
     const filtered = profile.allowedDurations.filter(
       (sec) => sec >= profile.minDuration && sec <= profile.maxDuration
     )
-    profile.allowedDurations = filtered.length > 0 ? filtered : undefined
+    if (filtered.length || !bounded) {
+      profile.allowedDurations = filtered.length > 0 ? filtered : undefined
+    }
   }
-  if (constraints.maxRefImages !== undefined) {
-    profile.mediaCaps.refImages = constraints.maxRefImages
-  }
-  if (constraints.maxRefVideos !== undefined) {
-    profile.mediaCaps.refVideos = constraints.maxRefVideos
-  }
-  if (constraints.maxRefAudios !== undefined) {
-    profile.mediaCaps.refAudios = constraints.maxRefAudios
+  for (const [role, max] of [
+    ['refImages', constraints.maxRefImages],
+    ['refVideos', constraints.maxRefVideos],
+    ['refAudios', constraints.maxRefAudios],
+  ] as const) {
+    if (max !== undefined) {
+      profile.mediaCaps[role] = bounded
+        ? Math.min(profile.mediaCaps[role], max)
+        : max
+    }
   }
   if (constraints.disableAudio) {
     profile.supportsAudio = false
@@ -3111,13 +3294,16 @@ function collectBillingUsageSchemas(
   return schemas
 }
 
-function hasPluginVariantKey(
+function hasVideoVariant(
   pricingModel: PricingModel | undefined,
-  key: string
+  profile: string,
+  legacyKey: string
 ): boolean {
   return Boolean(
     pricingModel?.billing_plugin_variants?.some(
-      (variant) => variant.plugin_key.trim().toLowerCase() === key
+      (variant) =>
+        variant.video_profile === profile ||
+        variant.plugin_key.trim().toLowerCase() === legacyKey
     )
   )
 }
@@ -3142,7 +3328,7 @@ export function resolveVideoModelProfile(
     narrowed.protocol === 'veo' &&
     !configuredConstraints?.disableAudio &&
     (schemas.some((schema) => Boolean(schema.generate_audio)) ||
-      hasPluginVariantKey(pricingModel, 'vertex-ai'))
+      hasVideoVariant(pricingModel, 'inline-frame-audio', 'vertex-ai'))
   ) {
     narrowed.supportsAudio = true
     narrowed.defaultAudio = true
@@ -3216,6 +3402,37 @@ export function resolveVideoModelProfile(
       )
     ) {
       narrowed.mediaCaps.refVideos = 0
+    }
+  }
+
+  if (narrowed.toolEngines) {
+    const byEngine =
+      narrowed.family === 'video-edit'
+        ? VIDEO_TOOL_EDIT_ENGINE_RESOLUTIONS
+        : VIDEO_TOOL_EXTEND_ENGINE_RESOLUTIONS
+    narrowed.toolEngines = narrowed.toolEngines.filter((engine) =>
+      narrowed.resolutions.some((res) => byEngine[engine]?.includes(res))
+    )
+    narrowed.defaultToolEngine = narrowed.toolEngines[0]
+  }
+  if (
+    narrowed.upscaleModes &&
+    !narrowed.resolutions.some((res) => res === '2k' || res === '4k')
+  ) {
+    narrowed.upscaleModes = narrowed.upscaleModes.filter(
+      (mode) => mode !== 'paz'
+    )
+  }
+  if (narrowed.requiresMediaForHighRes) {
+    narrowed.requiresMediaForHighRes = narrowed.requiresMediaForHighRes.filter(
+      (res) => narrowed.resolutions.includes(res)
+    )
+    if (
+      narrowed.resolutions.every((res) =>
+        narrowed.requiresMediaForHighRes?.includes(res)
+      )
+    ) {
+      narrowed.modes = narrowed.modes.filter((mode) => mode !== 't2v')
     }
   }
 
@@ -3344,7 +3561,7 @@ export function resolveVideoModelProfile(
 
 export function getEffectiveVideoDurations(
   profile: VideoModelProfile,
-  params: Pick<VideoStudioParams, 'videoTask'>,
+  params: Pick<VideoStudioParams, 'videoTask' | 'h3Template'>,
   media: VideoMediaItem[] = []
 ): {
   minDuration: number
@@ -3357,6 +3574,14 @@ export function getEffectiveVideoDurations(
     ? [...profile.allowedDurations]
     : undefined
 
+  if (
+    profile.h3Templates &&
+    params.h3Template &&
+    params.h3Template !== 'standard'
+  ) {
+    maxDuration = Math.min(maxDuration, 15)
+    allowedDurations = allowedDurations?.filter((sec) => sec <= maxDuration)
+  }
   if (
     profile.family === 'vidu-2.0' &&
     params.videoTask === 'ref2v' &&
@@ -3390,36 +3615,45 @@ export function getEffectiveVideoResolutions(
   profile: VideoModelProfile,
   params: Pick<
     VideoStudioParams,
-    'videoTask' | 'duration' | 'toolEngine' | 'upscaleMode'
+    | 'videoTask'
+    | 'duration'
+    | 'toolEngine'
+    | 'upscaleMode'
+    | 'referenceVideoDurations'
   >,
   media: VideoMediaItem[] = []
 ): VideoResolutionOption[] {
   if (profile.resolutions.length === 0) return []
   let list = [...profile.resolutions]
 
-  if (profile.family === 'video-edit' && params.toolEngine) {
-    const allowed = VIDEO_TOOL_EDIT_ENGINE_RESOLUTIONS[params.toolEngine]
-    if (allowed) {
-      const filtered = list.filter((res) =>
-        allowed.includes(res.toLowerCase() as VideoResolutionOption)
-      )
-      if (filtered.length > 0) list = filtered
-    }
+  if (
+    profile.requiresMediaForHighRes &&
+    !getActiveVideoMedia(media, params.videoTask, profile.mediaCaps).some(
+      (item) => item.url.trim()
+    )
+  ) {
+    list = list.filter((res) => !profile.requiresMediaForHighRes?.includes(res))
   }
-  if (profile.family === 'video-extend' && params.toolEngine) {
-    const allowed = VIDEO_TOOL_EXTEND_ENGINE_RESOLUTIONS[params.toolEngine]
-    if (allowed) {
-      const filtered = list.filter((res) =>
-        allowed.includes(res.toLowerCase() as VideoResolutionOption)
-      )
-      if (filtered.length > 0) list = filtered
-    }
+  if (profile.family === 'minimax-h3-motion') {
+    const tier = params.duration <= 12 ? '720p' : '480p'
+    return list.filter((res) => res === tier)
+  }
+  if (
+    profile.family === 'minimax-h3-upscale' &&
+    (params.referenceVideoDurations?.[0] ?? 0) >= 12
+  ) {
+    list = list.filter((res) => res !== '1080p')
+  }
+  if (profile.toolEngines && params.toolEngine) {
+    const byEngine =
+      profile.family === 'video-edit'
+        ? VIDEO_TOOL_EDIT_ENGINE_RESOLUTIONS
+        : VIDEO_TOOL_EXTEND_ENGINE_RESOLUTIONS
+    const available = byEngine[params.toolEngine]
+    list = list.filter((res) => available?.includes(res))
   }
   if (profile.family === 'video-upscale' && params.upscaleMode === 'paz') {
-    const filtered = list.filter(
-      (res) => res.toLowerCase() === '2k' || res.toLowerCase() === '4k'
-    )
-    if (filtered.length > 0) list = filtered
+    list = list.filter((res) => res === '2k' || res === '4k')
   }
 
   if (profile.protocol === 'xai' && params.videoTask === 'ref2v') {
@@ -3459,9 +3693,16 @@ export function getEffectiveVideoResolutions(
 
 export function getEffectiveVideoRatios(
   profile: VideoModelProfile,
-  params: Pick<VideoStudioParams, 'videoTask'>
+  params: Pick<VideoStudioParams, 'videoTask' | 'h3Template'>
 ): VideoAspectRatioOption[] {
   if (profile.ratios.length === 0) return []
+  if (
+    profile.h3Templates &&
+    params.h3Template &&
+    params.h3Template !== 'standard'
+  ) {
+    return profile.ratios.filter((ratio) => ratio === '16:9')
+  }
   if (
     (profile.protocol === 'kling' ||
       profile.protocol === 'kling4' ||
@@ -3475,10 +3716,15 @@ export function getEffectiveVideoRatios(
 
 export function isVideoPromptOptional(
   profile: VideoModelProfile,
-  params: Pick<VideoStudioParams, 'videoTask'>,
+  params: Pick<VideoStudioParams, 'videoTask' | 'sourceTaskId'>,
   activeMedia: VideoMediaItem[]
 ): boolean {
-  if (activeMedia.length === 0) return false
+  if (
+    activeMedia.length === 0 &&
+    !(profile.family === 'video-upscale' && params.sourceTaskId?.trim())
+  ) {
+    return false
+  }
   if (profile.promptOptionalWithMedia) return true
   if (profile.protocol === 'xai' && params.videoTask === 'i2v') return true
   return false
@@ -3496,7 +3742,7 @@ export function formatVideoStageSpec(
     parts.push(params.qualityMode)
   } else {
     const resolutions = getEffectiveVideoResolutions(profile, params, media)
-    if (resolutions.length > 0) {
+    if (resolutions.length > 0 && !profile.h3Templates) {
       parts.push(params.resolution)
     }
   }
@@ -3627,7 +3873,11 @@ export function reconcileVideoParams(
   const videoTask = profile.modes.includes(prev.videoTask)
     ? prev.videoTask
     : profile.defaultMode
-  const effectiveDur = getEffectiveVideoDurations(profile, { videoTask }, media)
+  const effectiveDur = getEffectiveVideoDurations(
+    profile,
+    { videoTask, h3Template: prev.h3Template },
+    media
+  )
   let duration: number
   if (effectiveDur.allowedDurations?.length) {
     duration = effectiveDur.allowedDurations.includes(prev.duration)
@@ -3655,7 +3905,13 @@ export function reconcileVideoParams(
   }
   const effectiveResolutions = getEffectiveVideoResolutions(
     profile,
-    { videoTask, duration, toolEngine, upscaleMode },
+    {
+      videoTask,
+      duration,
+      toolEngine,
+      upscaleMode,
+      referenceVideoDurations: prev.referenceVideoDurations,
+    },
     media
   )
   const resolution =
@@ -3680,10 +3936,13 @@ export function reconcileVideoParams(
   ) {
     upscaleFps = 0
   }
-  const aspectRatio =
-    profile.ratios.length > 0 && profile.ratios.includes(prev.aspectRatio)
-      ? prev.aspectRatio
-      : profile.defaultRatio
+  const ratios = getEffectiveVideoRatios(profile, {
+    videoTask,
+    h3Template: prev.h3Template,
+  })
+  const aspectRatio = ratios.includes(prev.aspectRatio)
+    ? prev.aspectRatio
+    : (ratios[0] ?? profile.defaultRatio)
   const nativeAudio = profile.supportsAudio ? prev.nativeAudio : false
   let qualityMode: VideoQualityMode = profile.qualityModes?.includes(
     prev.qualityMode
@@ -3724,6 +3983,50 @@ function parseOptionalSeed(raw: string): number | undefined {
   if (!/^-?\d+$/.test(cleaned)) return undefined
   const parsed = Number.parseInt(cleaned, 10)
   return Number.isSafeInteger(parsed) ? parsed : undefined
+}
+
+/** Limits applied on top of the selected model's catalog caps. Keep excess
+ * items visible for removal when a template or engine changes. */
+export function getEffectiveVideoMediaCaps(
+  profile: VideoModelProfile,
+  params: Pick<VideoStudioParams, 'toolEngine' | 'duration' | 'h3Template'>,
+  hasReferenceVideo: boolean
+): VideoMediaCaps {
+  const caps = { ...profile.mediaCaps }
+  if (
+    profile.family === 'video-extend' &&
+    params.toolEngine === 'seedance-2.5-flash'
+  ) {
+    // The source is the first video, not an additional free slot.
+    caps.refImages = Math.min(caps.refImages, 10)
+    caps.refVideos = Math.min(caps.refVideos, 5)
+    caps.refAudios = Math.min(caps.refAudios, 5)
+  }
+  if (profile.withVideo && hasReferenceVideo) {
+    caps.refImages = Math.min(
+      caps.refImages,
+      profile.withVideo.refImages ?? caps.refImages
+    )
+    caps.refAudios = Math.min(
+      caps.refAudios,
+      profile.withVideo.refAudios ?? caps.refAudios
+    )
+  }
+  if (profile.h3Templates) {
+    if (params.h3Template === 'dialogue') {
+      caps.refImages = Math.min(caps.refImages, 3)
+      caps.refVideos = 0
+      caps.refAudios = Math.min(caps.refAudios, 2)
+    } else if (
+      params.h3Template === 'wushu' ||
+      params.h3Template === 'atmosphere'
+    ) {
+      caps.refImages = Math.min(caps.refImages, 8)
+    } else if (params.duration <= 15) {
+      caps.refImages = Math.min(caps.refImages, 7)
+    }
+  }
+  return caps
 }
 
 export function getActiveVideoMedia(
@@ -3792,16 +4095,36 @@ export function buildVideoRequestPayload(input: {
       model,
       ...(cleanedPrompt ? { prompt: cleanedPrompt } : {}),
       duration: Math.round(effectiveDuration),
-      resolution: params.resolution.toLowerCase(),
+      ...(!profile.h3Templates && {
+        resolution: params.resolution.toLowerCase(),
+      }),
     }
     if (profile.ratios.length > 0 && params.aspectRatio !== 'adaptive') {
       payload.aspect_ratio = params.aspectRatio
     }
-    if (profile.supportsAudio) {
-      payload.generate_audio = params.nativeAudio
+    if (profile.h3Templates && params.h3Template) {
+      payload.mode = params.h3Template
     }
-    if (parsedSeed !== undefined) {
-      payload.seed = parsedSeed
+    if (profile.supportsAudio) payload.generate_audio = params.nativeAudio
+    if (parsedSeed !== undefined) payload.seed = parsedSeed
+    if (profile.supportsWatermark) payload.watermark = params.watermark
+    if (profile.supportsPromptExtend) {
+      payload.prompt_enhance = params.promptExtend
+    }
+    if (
+      profile.supportsReturnLastFrame &&
+      params.returnLastFrame !== undefined
+    ) {
+      payload.return_last_frame = params.returnLastFrame
+    }
+    if (profile.supportsOmniReferenceTaskType && params.omniReferenceTaskType) {
+      payload.omni_reference_task_type = params.omniReferenceTaskType
+    }
+    if (profile.supportsReasoningEffort && params.reasoningEffort) {
+      payload.reasoning_effort = params.reasoningEffort
+    }
+    if (refVideos.length && params.referenceVideoDurations?.length) {
+      payload.reference_video_durations = params.referenceVideoDurations
     }
     if (firstFrame) payload.first_frame_url = firstFrame.url
     if (lastFrame) payload.last_frame_url = lastFrame.url
@@ -3823,16 +4146,24 @@ export function buildVideoRequestPayload(input: {
       .filter((item) => item.role === 'reference_audio')
       .map((item) => item.url)
     const sourceVideo = refVideos[0]
+    const sourceTask = params.sourceTaskId?.trim()
+    const source: Record<string, unknown> = {}
+    if (sourceTask) source.source_task_id = sourceTask
+    else if (sourceVideo) source.video_url = sourceVideo
+    if (params.inputVideoSeconds !== undefined) {
+      source.input_video_seconds = params.inputVideoSeconds
+    }
     if (profile.family === 'erase-subtitles') {
       return {
         model,
-        ...(sourceVideo ? { video_url: sourceVideo } : {}),
+        ...source,
+        ...(params.regions ? { regions: params.regions } : {}),
       }
     }
     if (profile.family === 'video-upscale') {
       return {
         model,
-        ...(sourceVideo ? { video_url: sourceVideo } : {}),
+        ...source,
         resolution: params.resolution.toLowerCase(),
         ...(params.upscaleMode ? { mode: params.upscaleMode } : {}),
         ...(params.upscaleFps !== undefined ? { fps: params.upscaleFps } : {}),
@@ -3842,7 +4173,7 @@ export function buildVideoRequestPayload(input: {
       return {
         model,
         prompt: cleanedPrompt,
-        ...(sourceVideo ? { video_url: sourceVideo } : {}),
+        ...source,
         resolution: params.resolution.toLowerCase(),
         ...(params.toolEngine ? { engine: params.toolEngine } : {}),
       }
@@ -3851,7 +4182,11 @@ export function buildVideoRequestPayload(input: {
       return {
         model,
         prompt: cleanedPrompt,
-        ...(sourceVideo ? { video_url: sourceVideo } : {}),
+        ...source,
+        ...(params.seed.trim() ? { seed: params.seed.trim() } : {}),
+        ...(params.aspectRatio !== 'adaptive'
+          ? { ratio: params.aspectRatio }
+          : {}),
         duration: Math.round(effectiveDuration),
         resolution: params.resolution.toLowerCase(),
         ...(params.toolEngine ? { engine: params.toolEngine } : {}),
@@ -3868,8 +4203,8 @@ export function buildVideoRequestPayload(input: {
         : refImages
       return {
         model,
-        ...(cleanedPrompt ? { prompt: cleanedPrompt } : {}),
         resolution: params.resolution.toLowerCase(),
+        duration: params.duration,
         ...(targetImages.length > 0 ? { reference_images: targetImages } : {}),
         ...(refVideos.length > 0 ? { reference_videos: refVideos } : {}),
       }
@@ -3877,6 +4212,13 @@ export function buildVideoRequestPayload(input: {
     return {
       model,
       ...(sourceVideo ? { video_url: sourceVideo } : {}),
+      ...(profile.family === 'relayvsr-upscale'
+        ? { duration_seconds: params.duration }
+        : {}),
+      ...(profile.family === 'minimax-h3-upscale' &&
+      params.referenceVideoDurations?.length
+        ? { reference_video_durations: params.referenceVideoDurations }
+        : {}),
       resolution: params.resolution.toLowerCase(),
     }
   }
@@ -4423,6 +4765,77 @@ export function extractVideoMediaFromPayload(
       ? (record.metadata as Record<string, unknown>)
       : undefined
 
+  if (profile.protocol === 'relay-video' || profile.protocol === 'video-tool') {
+    // Flat video requests treat image/input_reference as ordinary references.
+    // Motion has only one target slot: its first frame and image are aliases.
+    const motion = profile.family === 'minimax-h3-motion'
+    const sourceAlias = profile.protocol === 'video-tool' && !motion
+    if (!profile.firstFrameOnly) {
+      pushItem(
+        motion ? 'reference_image' : 'first_frame',
+        record.first_frame_url
+      )
+    }
+    pushItem('last_frame', record.last_frame_url)
+    const groups: [VideoMediaRole, unknown[]][] = [
+      [
+        'first_frame',
+        profile.firstFrameOnly
+          ? [record.first_frame_url, record.image, record.input_reference]
+          : [],
+      ],
+      [
+        'reference_image',
+        [
+          record.reference_images,
+          record.referenceImages,
+          record.images,
+          record.image_urls,
+          record.image_url,
+          ...(profile.firstFrameOnly || sourceAlias
+            ? []
+            : [record.image, record.input_reference]),
+        ],
+      ],
+      [
+        'reference_video',
+        [
+          record.video_url,
+          record.reference_videos,
+          record.referenceVideos,
+          record.videos,
+          record.video_urls,
+          record.video,
+          sourceAlias ? record.input_reference : undefined,
+        ],
+      ],
+      [
+        'reference_audio',
+        [
+          record.reference_audios,
+          record.referenceAudios,
+          record.audios,
+          record.audio_urls,
+          record.audio_url,
+        ],
+      ],
+    ]
+    for (const [role, values] of groups) {
+      const seen = new Set<string>()
+      for (const entry of values.flat()) {
+        let url: unknown = entry
+        if (entry && typeof entry === 'object') {
+          const item = entry as Record<string, unknown>
+          url = item.url ?? item.image_url ?? item.video_url
+        }
+        if (typeof url !== 'string' || seen.has(url.trim())) continue
+        seen.add(url.trim())
+        pushItem(role, url)
+      }
+    }
+    return items
+  }
+
   if (profile.protocol === 'doubao' || profile.protocol === 'hailuo-h3') {
     const content = Array.isArray(metadata?.content) ? metadata.content : []
     for (const entry of content) {
@@ -4626,17 +5039,16 @@ export function syncVideoParamsFromJson(
     next.qualityMode = record.mode.trim().toLowerCase() as VideoQualityMode
   }
 
+  const durationField =
+    profile.protocol === 'relay-video' ||
+    profile.family === 'relayvsr-upscale' ||
+    profile.family === 'minimax-h3-motion'
+      ? (record.duration ?? record.seconds ?? record.duration_seconds)
+      : (record.seconds ?? record.duration)
   let rawDuration: number | undefined
-  if (typeof record.seconds === 'number') {
-    rawDuration = record.seconds
-  } else if (typeof record.seconds === 'string' && record.seconds.trim()) {
-    const parsed = Number(record.seconds)
-    if (Number.isFinite(parsed)) rawDuration = parsed
-  } else if (typeof record.duration === 'number') {
-    rawDuration = record.duration
-  } else if (typeof record.duration === 'string' && record.duration.trim()) {
-    const parsed = Number(record.duration)
-    if (Number.isFinite(parsed)) rawDuration = parsed
+  if (typeof durationField === 'number') rawDuration = durationField
+  else if (typeof durationField === 'string' && durationField.trim()) {
+    rawDuration = Number(durationField)
   }
   if (rawDuration !== undefined && Number.isFinite(rawDuration)) {
     if (rawDuration === -1 && profile.supportsSmartDuration) {
@@ -4702,10 +5114,88 @@ export function syncVideoParamsFromJson(
   }
   if (profile.supportsSeed) {
     next.seed = rawSeed !== undefined ? String(rawSeed) : ''
+    if (
+      (profile.protocol === 'relay-video' ||
+        profile.family === 'video-extend') &&
+      typeof record.seed === 'string'
+    ) {
+      next.seed = record.seed.trim()
+    }
+  }
+
+  if (
+    profile.protocol === 'relay-video' ||
+    profile.family === 'minimax-h3-upscale'
+  ) {
+    const durations =
+      record.reference_video_durations ?? record.referenceVideoDurations
+    next.referenceVideoDurations =
+      durations == null ? undefined : [durations].flat().map(Number)
+    if (
+      profile.family === 'minimax-h3-upscale' &&
+      !next.referenceVideoDurations?.length &&
+      rawDuration !== undefined
+    ) {
+      next.referenceVideoDurations = [rawDuration]
+    }
+  }
+  if (profile.protocol === 'relay-video') {
+    const options = record.options as Record<string, unknown> | undefined
+    const template = record.mode ?? options?.mode
+    next.h3Template =
+      profile.h3Templates &&
+      (template === 'standard' ||
+        template === 'dialogue' ||
+        template === 'wushu' ||
+        template === 'atmosphere')
+        ? template
+        : undefined
+    const task = record.omni_reference_task_type
+    next.omniReferenceTaskType =
+      profile.supportsOmniReferenceTaskType &&
+      (task === 'auto' ||
+        task === 'reference' ||
+        task === 'edit' ||
+        task === 'extend')
+        ? task
+        : undefined
+    next.returnLastFrame =
+      profile.supportsReturnLastFrame &&
+      typeof record.return_last_frame === 'boolean'
+        ? record.return_last_frame
+        : undefined
+    const effort = record.reasoning_effort
+    next.reasoningEffort =
+      profile.supportsReasoningEffort && (effort === 'low' || effort === 'high')
+        ? effort
+        : undefined
+  }
+  if (
+    profile.family === 'video-edit' ||
+    profile.family === 'video-upscale' ||
+    profile.family === 'video-extend'
+  ) {
+    next.sourceTaskId =
+      typeof record.source_task_id === 'string'
+        ? record.source_task_id.trim()
+        : undefined
+  }
+  if (profile.family === 'erase-subtitles') {
+    next.regions = Array.isArray(record.regions) ? record.regions : undefined
+  }
+  if (profile.protocol === 'video-tool') {
+    const sourceDuration = record.input_video_seconds ?? record.source_duration
+    next.inputVideoSeconds =
+      typeof sourceDuration === 'number' ? sourceDuration : undefined
   }
 
   let rawPromptExtend: boolean | undefined
-  if (typeof record.prompt_extend === 'boolean') {
+  if (
+    profile.protocol === 'relay-video' &&
+    typeof record.prompt_enhance === 'boolean'
+  ) {
+    rawPromptExtend = record.prompt_enhance
+  } else if (typeof record.prompt_extend === 'boolean') {
     rawPromptExtend = record.prompt_extend
   } else if (typeof metadata?.prompt_optimizer === 'boolean') {
     rawPromptExtend = metadata.prompt_optimizer
@@ -4767,12 +5257,235 @@ export function syncVideoParamsFromJson(
       if (profile.modes.includes('i2v')) next.videoTask = 'i2v'
     } else if (extracted.length > 0 && profile.modes.includes('ref2v')) {
       next.videoTask = 'ref2v'
-    } else if (perSecondWan && profile.modes.includes('t2v')) {
+    } else if (
+      (perSecondWan || profile.protocol === 'relay-video') &&
+      profile.modes.includes('t2v')
+    ) {
       next.videoTask = 't2v'
     }
   }
 
   return reconcileVideoParams(next, profile, extracted)
+}
+
+// Check explicit input before the form's active-slot projection truncates it.
+function validateRelayInput(
+  profile: VideoModelProfile,
+  params: VideoStudioParams,
+  media: VideoMediaItem[],
+  prompt: string
+): string | undefined {
+  if (!profile.modes.includes(params.videoTask)) {
+    return `task: ${profile.modes.join(' / ')}`
+  }
+  if (!profile.hideDurationControl) {
+    if (params.smartDuration && !profile.supportsSmartDuration) {
+      return 'duration: -1'
+    }
+    if (
+      profile.allowedDurations &&
+      !profile.allowedDurations.includes(params.duration)
+    ) {
+      return `duration: ${profile.allowedDurations.join(' / ')}s`
+    }
+    if (
+      !params.smartDuration &&
+      (!Number.isInteger(params.duration) ||
+        params.duration < profile.minDuration ||
+        params.duration > profile.maxDuration)
+    ) {
+      return `duration: ${profile.minDuration}–${profile.maxDuration}s`
+    }
+  }
+  if (profile.family === 'minimax-h3-motion' && prompt) return 'prompt'
+  if (
+    profile.family === 'erase-subtitles' &&
+    (params.regions?.length ?? 0) > 20
+  ) {
+    return 'regions ≤ 20'
+  }
+  if (
+    profile.protocol === 'video-tool' &&
+    params.inputVideoSeconds !== undefined &&
+    (!Number.isFinite(params.inputVideoSeconds) ||
+      params.inputVideoSeconds <= 0 ||
+      params.inputVideoSeconds > 3600)
+  ) {
+    return '0 < input_video_seconds ≤ 3600'
+  }
+  if (profile.maxPromptLength) {
+    const length =
+      profile.protocol === 'video-tool' ? prompt.length : [...prompt].length
+    if (length > profile.maxPromptLength) {
+      return `prompt ≤ ${profile.maxPromptLength}`
+    }
+  }
+  if (profile.h3Templates) {
+    if (params.h3Template && params.h3Template !== 'standard') {
+      if (params.duration > 15) return 'duration: 2–15s'
+      if (params.aspectRatio !== '16:9') return 'aspect_ratio: 16:9'
+    } else if (params.duration > 15 && prompt) {
+      // An empty draft is handled by the required-prompt check. Show a
+      // separator error only after the user starts entering the two shots.
+      const sections = prompt
+        .replaceAll(/\r\n?/g, '\n')
+        .split(/\n[ \t]*-------[ \t]*\n/)
+      if (
+        sections.length !== 2 ||
+        sections.some((section) => !section.trim())
+      ) {
+        return 'prompt: …\n-------\n…'
+      }
+    }
+  }
+  if (profile.supportsSeed && params.seed.trim()) {
+    const invalid =
+      profile.family === 'video-extend'
+        ? !/^-?\d+$/.test(params.seed.trim())
+        : parseOptionalSeed(params.seed) === undefined
+    if (invalid) return 'seed'
+  }
+  if (
+    params.toolEngine &&
+    profile.toolEngines &&
+    !profile.toolEngines.includes(params.toolEngine)
+  ) {
+    return 'engine'
+  }
+  if (
+    params.upscaleMode &&
+    profile.upscaleModes &&
+    !profile.upscaleModes.includes(params.upscaleMode)
+  ) {
+    return 'mode'
+  }
+  if (params.upscaleFps !== undefined && profile.upscaleFpsOptions) {
+    if (!profile.upscaleFpsOptions.includes(params.upscaleFps)) {
+      return 'fps: 0 / 30 / 60'
+    }
+    if (
+      params.upscaleFps &&
+      (params.upscaleMode === 'paz' ||
+        (params.upscaleMode === 'standard' && params.resolution === '4k'))
+    ) {
+      return 'fps: 0'
+    }
+  }
+  if (profile.resolutions.length) {
+    const resolutions = getEffectiveVideoResolutions(profile, params, media)
+    if (!resolutions.includes(params.resolution)) {
+      return `resolution: ${resolutions.join(' / ') || params.resolution}`
+    }
+  }
+  if (profile.ratios.length && !profile.ratios.includes(params.aspectRatio)) {
+    return `aspect_ratio: ${profile.ratios.join(' / ')}`
+  }
+  if (
+    params.sourceTaskId?.trim() &&
+    media.some((item) => item.role === 'reference_video')
+  ) {
+    return 'video_url + source_task_id'
+  }
+  if (
+    profile.supportsOmniReferenceTaskType &&
+    (params.omniReferenceTaskType === 'edit' ||
+      params.omniReferenceTaskType === 'extend') &&
+    (params.videoTask !== 'ref2v' ||
+      !media.some((item) => item.role === 'reference_video' && item.url.trim()))
+  ) {
+    return (
+      t('For video editing or extension, include a reference video.') ||
+      'reference_videos'
+    )
+  }
+  if (params.videoTask === 't2v') return undefined
+  const counts = {
+    first_frame: 0,
+    last_frame: 0,
+    reference_image: 0,
+    reference_video: 0,
+    reference_audio: 0,
+  }
+  for (const item of media) {
+    if (!item.url.trim()) return item.role
+    if (
+      profile.requiresPublicVideoAudioUrls &&
+      (item.role === 'reference_audio' || item.role === 'reference_video') &&
+      !/^https?:\/\//i.test(item.url.trim())
+    ) {
+      return `${item.role}: http(s) URL`
+    }
+    counts[item.role]++
+  }
+  const references =
+    counts.reference_image + counts.reference_video + counts.reference_audio
+  if (profile.exclusiveFrames && counts.last_frame && !counts.first_frame) {
+    return 'last_frame_url: first_frame_url'
+  }
+  if (profile.exclusiveFrames && counts.first_frame && references) {
+    return 'first_frame_url + reference_*'
+  }
+  if (
+    profile.audioNeedsVisual &&
+    counts.reference_audio &&
+    !counts.reference_image &&
+    !counts.reference_video
+  ) {
+    return 'reference_audios: reference_images / reference_videos'
+  }
+  if (profile.maxTotalMedia && media.length > profile.maxTotalMedia) {
+    return `media ≤ ${profile.maxTotalMedia}`
+  }
+  if (
+    profile.disallowFirstFrameWithRefs &&
+    counts.first_frame &&
+    counts.reference_image
+  ) {
+    return 'first_frame_url + reference_images'
+  }
+  const {
+    refImages: maxImages,
+    refVideos: maxVideos,
+    refAudios: maxAudios,
+  } = getEffectiveVideoMediaCaps(profile, params, counts.reference_video > 0)
+  if (
+    profile.maxTotalImages !== undefined &&
+    counts.first_frame + counts.last_frame + counts.reference_image >
+      profile.maxTotalImages
+  ) {
+    return `first_frame_url + last_frame_url + reference_images ≤ ${profile.maxTotalImages}`
+  }
+  for (const [role, max] of [
+    ['first_frame', profile.mediaCaps.firstFrame],
+    ['last_frame', profile.mediaCaps.lastFrame],
+    ['reference_image', maxImages],
+    ['reference_video', maxVideos],
+    ['reference_audio', maxAudios],
+  ] as const) {
+    if (counts[role] > max) return `${role} ≤ ${max}`
+  }
+  const durations = params.referenceVideoDurations
+  if (durations?.length) {
+    if (
+      durations.some(
+        (duration) =>
+          !Number.isFinite(duration) || duration <= 0 || duration > 3600
+      )
+    ) {
+      return '0 < reference_video_durations ≤ 3600'
+    }
+    if (durations.length !== counts.reference_video) {
+      return 'reference_video_durations: reference_videos'
+    }
+    if (
+      profile.maxRefVideoTotalSec &&
+      durations.reduce((sum, duration) => sum + duration, 0) >
+        profile.maxRefVideoTotalSec
+    ) {
+      return `reference_video_durations ≤ ${profile.maxRefVideoTotalSec}s`
+    }
+  }
+  return undefined
 }
 
 export function validateVideoParams(input: {
@@ -4787,6 +5500,16 @@ export function validateVideoParams(input: {
     params.videoTask,
     profile.mediaCaps
   )
+
+  if (profile.protocol === 'relay-video' || profile.protocol === 'video-tool') {
+    const error = validateRelayInput(profile, params, media, prompt.trim())
+    if (error) {
+      return {
+        valid: false,
+        reason: t('Invalid request parameters: {{error}}', { error }) || error,
+      }
+    }
+  }
 
   if (params.videoTask === 'i2v') {
     const hasFirstFrame = activeMedia.some(
@@ -4804,7 +5527,7 @@ export function validateVideoParams(input: {
 
   if (profile.requiresSourceVideo) {
     const hasVideo = activeMedia.some((item) => item.role === 'reference_video')
-    if (!hasVideo) {
+    if (!hasVideo && !params.sourceTaskId?.trim()) {
       return {
         valid: false,
         reason: '请先添加源视频公网链接。',
@@ -4823,7 +5546,11 @@ export function validateVideoParams(input: {
     }
   }
 
-  if (params.videoTask === 'ref2v' && activeMedia.length === 0) {
+  if (
+    params.videoTask === 'ref2v' &&
+    activeMedia.length === 0 &&
+    !params.sourceTaskId?.trim()
+  ) {
     return {
       valid: false,
       reason: profile.modes.includes('t2v')
@@ -4902,7 +5629,12 @@ export function validateVideoParams(input: {
     }
   }
 
-  if (profile.supportsSeed && params.seed.trim()) {
+  if (
+    profile.supportsSeed &&
+    profile.protocol !== 'relay-video' &&
+    profile.protocol !== 'video-tool' &&
+    params.seed.trim()
+  ) {
     const parsed = parseOptionalSeed(params.seed)
     const minSeed = profile.seedMin ?? -1
     if (parsed === undefined || parsed < minSeed || parsed > 2147483647) {

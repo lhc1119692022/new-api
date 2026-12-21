@@ -29,7 +29,10 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import { ModelDetailsContent } from '../components/model-details'
+import {
+  ModelDetailsContent,
+  ModelDetailsDrawer,
+} from '../components/model-details'
 import type { PricingModel } from '../types'
 
 vi.mock('../components/model-details-performance', () => ({
@@ -113,6 +116,62 @@ function seedMonitoring(modelName: string) {
 }
 
 describe('ModelDetailsContent redesigned 2-panel drawer', () => {
+  it('shows identical routes once and places a single close action after model docs', async () => {
+    const onOpenChange = vi.fn()
+    const modelName = 'kling-4.5-样片-受限'
+    seedMonitoring(modelName)
+    const pricing = {
+      billing_expr: 'tier("480p", u("seconds") * 0.28)',
+      billing_usage_schema: {
+        seconds: { type: 'number' as const, unit: 'second' as const },
+      },
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <ModelDetailsDrawer
+          open
+          onOpenChange={onOpenChange}
+          model={{
+            ...pricing,
+            id: 1,
+            model_name: modelName,
+            quota_type: 0,
+            model_ratio: 0,
+            completion_ratio: 1,
+            supported_endpoint_types: ['openai-video'],
+            enable_groups: ['default'],
+            billing_plugin_variants: ['Relay A', 'Relay B'].map((name) => ({
+              ...pricing,
+              plugin_key: name,
+              plugin_name: name,
+              icon: 'text:XX',
+            })),
+          }}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: '', ratio: 1 } }}
+          endpointMap={{ 'openai-video': { path: '/v1/videos' } }}
+          autoGroups={[]}
+          priceRate={1}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
+    )
+    const drawer = await screen.findByRole('dialog')
+    expect(drawer).not.toHaveTextContent(/Relay A|Relay B|XX/)
+    expect(within(drawer).getAllByRole('tab')).toHaveLength(2)
+    expect(within(drawer).getByText('¥0.28')).toBeVisible()
+    const docs = within(drawer).getByRole('link', { name: 'Calling docs' })
+    expect(docs).toHaveAttribute(
+      'href',
+      `/docs?doc=${encodeURIComponent(`model:${modelName}`)}`
+    )
+    const close = within(drawer).getByRole('button', { name: 'Close' })
+    expect(docs.nextElementSibling).toBe(close)
+    await userEvent.setup().click(close)
+    expect(onOpenChange.mock.calls[0][0]).toBe(false)
+  })
+
   it('renders 2 top tabs, first-glance specs, protocol-aware calling docs button, and fused group metrics', async () => {
     const onOpenDocs = vi.fn()
     const model: PricingModel = {

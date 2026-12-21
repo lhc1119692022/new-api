@@ -2062,6 +2062,15 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 				}
 			}
 
+			// The catalog must only show variants routed to the viewer's groups,
+			// not every installed provider declaring the same model.
+			for id, group := range []string{"public", "internal"} {
+				key := []string{"matrix-alpha", "matrix-beta"}[id]
+				ch := &model.Channel{Name: key, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Group: group, Models: name}
+				ch.SetSetting(dto.ChannelSettings{TaskPluginKey: key})
+				require.NoError(t, db.Create(ch).Error)
+				require.NoError(t, db.Create(&model.Ability{ChannelId: ch.Id, Group: group, Model: name, Enabled: true}).Error)
+			}
 			// Representative existing options have no plugin-expression row.
 			baseJSON, err := common.Marshal(map[string]string{name: base})
 			require.NoError(t, err)
@@ -2082,6 +2091,20 @@ func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
 			assert.True(t, before.Entries[0].PluginVariants[0].Compatible)
 			assert.False(t, before.Entries[0].PluginVariants[1].Compatible)
 			assert.Equal(t, base, before.Entries[0].PluginVariants[1].Effective)
+			model.InvalidatePricingCache()
+			t.Cleanup(model.InvalidatePricingCache)
+			registry := model.GetPricing()
+			public := filterPricingByUsableGroups(registry, map[string]string{"public": ""})
+			require.Len(t, public, 1)
+			require.Len(t, public[0].BillingPluginVariants, 1)
+			assert.Equal(t, base, public[0].BillingPluginVariants[0].BillingExpr)
+			assert.Contains(t, public[0].BillingUsageSchema, "seconds")
+			internal := filterPricingByUsableGroups(registry, map[string]string{"internal": ""})
+			require.Len(t, internal, 1)
+			require.Len(t, internal[0].BillingPluginVariants, 1)
+			assert.Empty(t, internal[0].BillingPluginVariants[0].BillingExpr)
+			assert.Contains(t, internal[0].BillingUsageSchema, "credits")
+			assert.Len(t, registry[0].BillingPluginVariants, 2)
 			change := model.ModelPricingChange{ModelName: name, ExpectedVersion: before.Entries[0].Version, Pricing: model.PricingValues{
 				"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": base,
 				billing_setting.PluginBillingExprOption: map[string]any{"matrix-beta": variant},

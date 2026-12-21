@@ -531,6 +531,36 @@ describe('Video studio parameter panel, constraints, and async polling', () => {
     )
   })
 
+  it('uses the H3 template limits and omits the non-selectable resolution', async () => {
+    const user = await renderVideoPlayground('MiniMax-H3-按条-视参免费')
+    expect(screen.queryByText('768p（固定输出）')).toBeNull()
+    expect(screen.getByText('参考图 0/7')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '20s' }))
+    expect(screen.getByText('参考图 0/9')).toBeVisible()
+    expect(screen.getByText(/-------/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'dialogue' }))
+    expect(screen.getByText('参考图 0/3')).toBeVisible()
+    expect(screen.getByText('参考音频 0/2')).toBeVisible()
+    expect(screen.queryByText(/^参考视频 0\//)).toBeNull()
+    expect(screen.queryByRole('button', { name: '20s' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '9:16' })).toBeNull()
+  })
+
+  it('does not request a prompt for motion transfer and shows the driving duration', async () => {
+    await renderVideoPlayground('MiniMax-H3-motion')
+    expect(screen.queryByRole('textbox', { name: /Prompt/ })).toBeNull()
+    expect(screen.getByRole('slider', { name: '视频时长' })).toHaveValue('8')
+    expect(screen.getByText('参考图 0/1')).toBeVisible()
+    expect(screen.getByText('参考视频 0/1')).toBeVisible()
+  })
+
+  it('labels Grok Lite as a single first frame and never offers a last frame', async () => {
+    const user = await renderVideoPlayground('grok-imagine-video-1.5-lite-受限')
+    await user.click(screen.getByRole('button', { name: 'First frame' }))
+    expect(screen.getByText('首帧图 0/1')).toBeVisible()
+    expect(screen.queryByText(/尾帧图/)).toBeNull()
+  })
+
   it('displays Sora 2 Pro pixel size mapping in the sidebar panel', async () => {
     const user = await renderVideoPlayground('sora-2-pro')
     expect(screen.getByText('1280x720')).toBeVisible()

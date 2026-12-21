@@ -78,6 +78,7 @@ export function withPluginPricing(
 ): PricingModel {
   return {
     ...model,
+    enable_groups: variant.enable_groups ?? model.enable_groups,
     quota_type: variant.billing_mode === 'ratio' ? model.quota_type : 0,
     billing_mode: variant.billing_mode ?? 'tiered_expr',
     billing_expr: variant.billing_expr,

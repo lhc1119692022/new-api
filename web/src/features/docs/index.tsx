@@ -327,9 +327,10 @@ export function DocsCenter() {
       buildStaticDocs(baseUrl, {
         apiEntries,
         exampleModels,
+        videoModel: liveModelMap.get(exampleModels.video),
         config: docsConfig,
       }),
-    [apiEntries, baseUrl, docsConfig, exampleModels]
+    [apiEntries, baseUrl, docsConfig, exampleModels, liveModelMap]
   )
 
   const pricingFilterOrder = useMemo(
@@ -442,7 +443,12 @@ export function DocsCenter() {
     [apiEntries, baseUrl, exampleModels, orderedArticles, staticDocs]
   )
   const activeArticle = requestedArticle ?? fallbackArticle
-  let modelMessage = ''
+  // Avoid briefly offering an unrelated fallback request while the live
+  // video model and its parameter limits are still being resolved.
+  let modelMessage =
+    activeArticle.id === 'response-async' && pricing.isLoading
+      ? t('Loading')
+      : ''
   if (search.doc?.startsWith('model:')) {
     if (pricing.isLoading) modelMessage = t('Loading')
     else if (pricing.error) modelMessage = t('Failed to load models')

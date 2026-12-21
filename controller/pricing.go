@@ -3,6 +3,7 @@ package controller
 import (
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Stable client request shapes keep custom aliases usable without sending
+// registry identities. Never pass through unknown or administrator-defined keys.
+var videoRequestProfiles = map[string]string{
+	"sora":         "pixel-size",
+	"google":       "inline-frame",
+	"vertex-ai":    "inline-frame-audio",
+	"kling":        "quality-mode",
+	"vidu":         "action-images",
+	"xai":          "image-objects",
+	"hailuo":       "subject-reference",
+	"jimeng":       "image-sequence",
+	"doubao":       "structured-media",
+	"alibaba":      "multishot",
+	"relay-video":  "flat-media",
+	"relay-kazang": "flat-media",
+	"relay-808":    "flat-media-smart",
+	"relay-chipan": "flat-media-capped",
+}
+
 func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string) []model.Pricing {
+	return pricingForViewer(pricing, usableGroup, false)
+}
+
+func pricingForViewer(pricing []model.Pricing, usableGroup map[string]string, admin bool) []model.Pricing {
 	if len(pricing) == 0 {
 		return pricing
 	}
@@ -38,6 +62,38 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 		}
 		if len(groups) > 0 {
 			item.EnableGroup = groups
+			// Admin usage logs resolve a schema by the original key. Public
+			// clients need only the price and schema, never the route identity.
+			if !admin && len(item.BillingPluginVariants) > 0 {
+				variants := make([]model.PricingPluginVariant, 0, len(item.BillingPluginVariants))
+				for _, variant := range item.BillingPluginVariants {
+					if variant.EnableGroups != nil {
+						visible := make([]string, 0, len(groups))
+						for _, group := range groups {
+							if slices.Contains(variant.EnableGroups, group) {
+								visible = append(visible, group)
+							}
+						}
+						if len(visible) == 0 {
+							continue
+						}
+						variant.EnableGroups = visible
+					}
+					variant.VideoProfile = videoRequestProfiles[variant.PluginKey]
+					variant.PluginKey = "variant-" + strconv.Itoa(len(variants)+1)
+					variant.PluginName = ""
+					variant.Icon = ""
+					variants = append(variants, variant)
+				}
+				item.BillingPluginVariants = variants
+				if len(variants) == 0 {
+					item.BillingUsageSchema, item.BillingUsageExamples = nil, nil
+					item.OrdinaryPricing = false
+				} else if variants[0].EnableGroups != nil {
+					item.BillingUsageSchema = variants[0].BillingUsageSchema
+					item.BillingUsageExamples = variants[0].BillingUsageExamples
+				}
+			}
 			if len(item.GroupBillingExprs) > 0 {
 				visibleGroupExprs := make(map[string]string)
 				for _, group := range groups {
@@ -125,7 +181,10 @@ func selectHottestModelGroup(
 func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
-	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	// The public catalog is identical for every role. Only the admin log
+	// inspector needs identifiers for looking up historical task schemas.
+	includeRoutes := c.GetInt("role") >= common.RoleAdminUser && c.Query("include_route_identity") == "true"
+	pricing := pricingForViewer(model.GetPricing(), usableGroup, includeRoutes)
 	preferences, _ := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
 	references := console_setting.GetOfficialModelPrices()
 	groupRatio := ratio_setting.GetGroupRatioCopy()

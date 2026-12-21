@@ -1,6 +1,8 @@
 const RESOLUTIONS_WAN = ["480p", "720p", "1080p"];
 const RESOLUTIONS_PIXVERSE = ["480p", "720p", "1080p", "2k"];
 const RESOLUTIONS_KLING_DRAFT = ["480p"];
+const WAN_OFFICIAL_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"];
+const WIDE_RATIOS = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
 const RESOLUTIONS_KIVO_UPSCALE = ["720p", "1080p", "2k", "4k"];
 const RESOLUTIONS_KIVO_EDIT = ["480p", "720p", "1080p", "4k"];
 const ALL_RESOLUTIONS = ["480p", "720p", "1080p", "2k", "4k"];
@@ -106,6 +108,7 @@ const SCHEMA_SEC_RES_KIVO_EXTEND = {
 
 const MODEL_PROFILES = {
   "wan-3.0": {
+    route: { id: "wan3.0-官key", ratios: WAN_OFFICIAL_RATIOS },
     resolutions: RESOLUTIONS_WAN,
     defaultResolution: "720p",
     minDuration: 2,
@@ -134,6 +137,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
   },
   "wan-3.0-prime": {
+    route: { id: "wan-3.0-prime-官key", ratios: WAN_OFFICIAL_RATIOS },
     resolutions: RESOLUTIONS_WAN,
     defaultResolution: "720p",
     minDuration: 2,
@@ -148,6 +152,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
   },
   happywan: {
+    route: { id: "happywan-官key", ratios: WIDE_RATIOS, maxTotalMedia: 50, audioNeedsVisual: true },
     resolutions: RESOLUTIONS_WAN,
     defaultResolution: "720p",
     minDuration: 2,
@@ -176,6 +181,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
   },
   "happywan-prime": {
+    route: { id: "happywan-prime-官key", ratios: WIDE_RATIOS, maxTotalMedia: 50, audioNeedsVisual: true },
     resolutions: RESOLUTIONS_WAN,
     defaultResolution: "720p",
     minDuration: 4,
@@ -190,6 +196,7 @@ const MODEL_PROFILES = {
     supportsLastFrame: true,
   },
   "pixverse-v7-受限": {
+    route: { id: "pixverse-v7", ratios: ["16:9", "4:3", "3:2", "21:9", "1:1", "9:16", "3:4", "2:3"], maxTotalMedia: 40, audioNeedsVisual: true },
     resolutions: RESOLUTIONS_PIXVERSE,
     defaultResolution: "720p",
     minDuration: 4,
@@ -203,7 +210,8 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: false,
   },
-  "kling-4.5-draft-受限": {
+  "kling-4.5-样片-受限": {
+    route: { id: "kling-4.5-draft", ratios: WIDE_RATIOS },
     resolutions: RESOLUTIONS_KLING_DRAFT,
     defaultResolution: "480p",
     minDuration: 4,
@@ -273,6 +281,7 @@ const MODEL_PROFILES = {
 };
 
 const LEGACY_MODEL_ALIASES = {
+  "kling-4.5-draft-受限": "kling-4.5-样片-受限",
   "kivo-erase-subtitles": "erase-subtitles",
   "kivo-video-upscale": "video-upscale",
   "kivo-video-edit": "video-edit",
@@ -280,7 +289,7 @@ const LEGACY_MODEL_ALIASES = {
   "wan-3.0-freevideo": "wan-3.0-视参免费",
   "happywan-freevideo": "happywan-视参免费",
   "pixverse-v7": "pixverse-v7-受限",
-  "kling-4.5-draft": "kling-4.5-draft-受限",
+  "kling-4.5-draft": "kling-4.5-样片-受限",
 };
 
 function canonicalModelName(name) {
@@ -345,7 +354,7 @@ export const meta = {
       ],
     },
     {
-      models: ["kling-4.5-draft-受限"],
+      models: ["kling-4.5-样片-受限"],
       schema: SCHEMA_SEC_RES_KLING_DRAFT,
       examples: [{ label: "480p 5秒", facts: { seconds: 5, resolution: "480p" } }],
     },
@@ -554,7 +563,7 @@ function normalizeKivoRequest(req, modelName, profile) {
       out.regions = req.regions;
     }
     const hint = parseOptionalDurationHint(req, 3600);
-    if (hint > 0) out._duration_hint = hint;
+    if (hint > 0) out.input_video_seconds = hint;
     return { action: "video_tool", requestBody: out };
   }
 
@@ -594,7 +603,7 @@ function normalizeKivoRequest(req, modelName, profile) {
       throw new Error("standard 4k upscale only supports fps 0");
     }
     const hint = parseOptionalDurationHint(req, 3600);
-    if (hint > 0) out._duration_hint = hint;
+    if (hint > 0) out.input_video_seconds = hint;
     return { action: "video_tool", requestBody: out };
   }
 
@@ -630,7 +639,7 @@ function normalizeKivoRequest(req, modelName, profile) {
       out.max_price_cents = cap;
     }
     const hint = parseOptionalDurationHint(req, 60);
-    if (hint > 0) out._duration_hint = hint;
+    if (hint > 0) out.input_video_seconds = hint;
     return { action: "video_tool", requestBody: out };
   }
 
@@ -672,15 +681,20 @@ function normalizeKivoRequest(req, modelName, profile) {
   if (ratio) out.ratio = ratio;
   if (typeof req.cloud_fetch === "boolean") out.cloud_fetch = req.cloud_fetch;
   const refImgs = toStringList([req.reference_images, req.images, req.image_urls]);
-  if (refImgs.length > 0) out.reference_images = refImgs;
   const refVids = parseKivoReferenceVideos(req.reference_videos);
-  if (refVids.length > 0) out.reference_videos = refVids;
   const refAuds = toStringList([req.reference_audios, req.audios, req.audio_urls]);
+  // The source clip occupies one of the engine's video slots.
+  const flash = engine === "seedance-2.5-flash";
+  if (refImgs.length > (flash ? 10 : 30)) throw new Error("reference_images exceeds the limit for " + engine);
+  if (refVids.length + 1 > (flash ? 5 : 10)) throw new Error("reference_videos including the source exceeds the limit for " + engine);
+  if (refAuds.length > (flash ? 5 : 10)) throw new Error("reference_audios exceeds the limit for " + engine);
+  if (refImgs.length > 0) out.reference_images = refImgs;
+  if (refVids.length > 0) out.reference_videos = refVids;
   if (refAuds.length > 0) out.reference_audios = refAuds;
   const inHintRaw = req.input_video_seconds !== undefined ? req.input_video_seconds : req.source_duration;
   if (inHintRaw !== undefined && inHintRaw !== null && inHintRaw !== "") {
     const inHint = Number(inHintRaw);
-    if (Number.isFinite(inHint) && inHint > 0) out._input_video_seconds_hint = Math.min(60, Math.max(1, Math.ceil(inHint)));
+    if (Number.isFinite(inHint) && inHint > 0) out.input_video_seconds = Math.min(60, Math.max(1, Math.ceil(inHint)));
   }
   return { action: "video_tool", requestBody: out };
 }
@@ -710,15 +724,15 @@ function normalizeClientRequest(req, modelName, upstreamModel) {
   }
 
   const prompt = trimmed(req.prompt);
-  const rawDuration = req.duration !== undefined ? req.duration : req.seconds;
+  const rawDuration = req.duration !== undefined ? req.duration : req.seconds !== undefined ? req.seconds : req.duration_seconds;
   const duration = parseIntegerDuration(rawDuration, profile, modelName);
   const resolution = parseResolution(req.resolution, profile, modelName);
   const aspectRatio = trimmed(req.aspect_ratio !== undefined ? req.aspect_ratio : req.ratio);
   const firstFrameUrl = trimmed(req.first_frame_url);
   const lastFrameUrl = trimmed(req.last_frame_url);
-  const refImages = toStringList([req.reference_images, req.images, req.image_urls, req.image, req.input_reference]);
-  const refVideos = toStringList([req.reference_videos, req.videos, req.video_urls, req.video]);
-  const refAudios = toStringList([req.reference_audios, req.audios, req.audio_urls]);
+  const refImages = toStringList([req.reference_images, req.images, req.image_urls, req.image_url, req.image, req.input_reference]);
+  const refVideos = toStringList([req.reference_videos, req.videos, req.video_urls, req.video_url, req.video]);
+  const refAudios = toStringList([req.reference_audios, req.audios, req.audio_urls, req.audio_url]);
   const refVideoDurations = parseRefVideoDurations(req.reference_video_durations !== undefined ? req.reference_video_durations : req.referenceVideoDurations);
 
   if (lastFrameUrl && !profile.supportsLastFrame) {
@@ -747,6 +761,29 @@ function normalizeClientRequest(req, modelName, upstreamModel) {
     throw new Error("reference_images exceeds limit (" + profile.maxRefImages + ") for " + modelName);
   }
 
+  const totalReferences = refImages.length + refVideos.length + refAudios.length;
+  const route = profile.route;
+  // The free-reference HappyWan line has a different media contract. Check
+  // the selected upstream ID rather than inferring it from a public suffix.
+  if (route && route.id === upstreamModel) {
+    if (aspectRatio && route.ratios.indexOf(aspectRatio) === -1) {
+      throw new Error("aspect_ratio for " + modelName + " must be one of " + route.ratios.join(", "));
+    }
+    if (lastFrameUrl && !firstFrameUrl) throw new Error("last_frame_url requires first_frame_url");
+    if (firstFrameUrl && totalReferences) throw new Error("first_frame_url cannot be combined with reference media on " + modelName);
+    if (route.maxTotalMedia && totalReferences > route.maxTotalMedia) {
+      throw new Error("reference media exceeds the combined limit of " + route.maxTotalMedia + " for " + modelName);
+    }
+    if (route.audioNeedsVisual && refAudios.length && !refImages.length && !refVideos.length) {
+      throw new Error("reference_audios requires a reference image or video on " + modelName);
+    }
+    if (refVideoDurations.length) {
+      if (refVideoDurations.length !== refVideos.length) throw new Error("reference_video_durations must match reference_videos");
+      if (refVideoDurations.reduce((sum, value) => sum + value, 0) > profile.maxRefVideoTotalSec) {
+        throw new Error("reference_videos total duration exceeds " + profile.maxRefVideoTotalSec + " seconds for " + modelName);
+      }
+    }
+  }
   const hasMedia = totalImages > 0 || refVideos.length > 0 || refAudios.length > 0;
   if (!prompt && !hasMedia) {
     throw new Error("field prompt or reference media is required");
@@ -959,14 +996,15 @@ export function buildSubmitRequest(ctx) {
         : profile.upstreamModel || targetModel;
     const kivoBody = Object.assign({}, req, { model: upstreamToolModel });
     if (canonical === "video-edit") {
-      const reservedSec = req._duration_hint || 10;
+      const reservedSec = req.input_video_seconds || 10;
       const engineRates = KIVO_EDIT_RETAIL_PER_SEC[req.engine] || KIVO_EDIT_RETAIL_PER_SEC["seedance-2.5"];
       const rate = engineRates[req.resolution] || 1.04;
       const autoCap = Math.max(100, Math.floor((reservedSec * rate * 100) / 1.06));
       kivoBody.max_price_cents = kivoBody.max_price_cents ? Math.min(kivoBody.max_price_cents, autoCap) : autoCap;
     }
-    delete kivoBody._duration_hint;
-    delete kivoBody._input_video_seconds_hint;
+    // Duration hints are carried through decoder and driver for reservation
+    // only, and must never be serialized as vendor request parameters.
+    delete kivoBody.input_video_seconds;
     return {
       url: ctx.baseUrl + profile.kivoPath,
       method: "POST",
@@ -1039,26 +1077,26 @@ export function extractUsage(ctx) {
   const req = normalizeClientRequest(rawReq, modelName, targetModel).requestBody;
   if (profile.isKivoTool) {
     if (profile.usageKind === "erase_sec") {
-      return { seconds: Math.max(60, req._duration_hint || 60) };
+      return { seconds: Math.max(60, req.input_video_seconds || 60) };
     }
     if (profile.usageKind === "upscale_sec_res_mode_fps") {
       const modeTier = req.mode === "cinema" || req.mode === "paz" ? req.mode : "standard";
       const fpsTier = req.fps === 60 ? "60fps" : "std";
       return {
-        seconds: Math.max(30, req._duration_hint || 30),
+        seconds: Math.max(30, req.input_video_seconds || 30),
         resolution: req.resolution,
         mode: modeTier,
         fps: fpsTier,
       };
     }
     if (profile.usageKind === "edit_sec_res") {
-      return { seconds: req._duration_hint || 10, resolution: req.resolution, engine: req.engine };
+      return { seconds: req.input_video_seconds || 10, resolution: req.resolution, engine: req.engine };
     }
     return {
       seconds: req.seconds || 10,
       resolution: req.resolution,
       engine: req.engine,
-      input_video_seconds: req._input_video_seconds_hint || 10,
+      input_video_seconds: req.input_video_seconds || 10,
     };
   }
   const reservedSeconds = req.duration === -1 ? profile.maxDuration : req.duration;

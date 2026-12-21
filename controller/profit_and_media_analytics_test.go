@@ -131,6 +131,57 @@ func TestMediaUploadLinksMeterOnlyReadyContentForOwner(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, object.PublicURL, "").Code)
 }
 
+func TestPublicAssets(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MEDIA_PUBLIC_ASSET_DIR", dir)
+	t.Setenv("MEDIA_ASSET_BUCKET", "")
+	router := gin.New()
+	public := router.Group(service.PublicAssetPath)
+	public.GET("", ListPublicAssets)
+	public.GET("/:group/:name", DownloadPublicAsset)
+	public.HEAD("/:group/:name", DownloadPublicAsset)
+	get := func(method, target string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(method, target, nil))
+		return response
+	}
+	assert.Equal(t, http.StatusServiceUnavailable, get(http.MethodGet, service.PublicAssetPath).Code)
+	catalog := `{"items":[
+		{"id":"lead","kind":"character","purpose":"library","name":"Lead","description":"Blue coat","cover":"lead.png"},
+		{"id":"fixed","kind":"style","purpose":"library","name":"Preset","description":"Support only"},
+		{"id":"extra","kind":"character","purpose":"support","name":"Extra","description":"Hidden"},
+		{"id":"lead","kind":"character","purpose":"library","name":"Duplicate","description":"Duplicate"}
+	]}`
+	require.NoError(t, os.WriteFile(dir+"/library.json", []byte(catalog), 0o600))
+	result := get(http.MethodGet, service.PublicAssetPath)
+	require.Equal(t, http.StatusOK, result.Code)
+	var body struct {
+		Data struct {
+			Items []service.PublicCharacter `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(result.Body.Bytes(), &body))
+	require.Len(t, body.Data.Items, 1)
+	assert.Equal(t, "Lead", body.Data.Items[0].Name)
+	assert.Equal(t, service.PublicAssetPath+"/characters/lead.png", body.Data.Items[0].ImageURL)
+	require.NoError(t, os.Mkdir(dir+"/drama-styles", 0o755))
+	image := []byte("\x89PNG\r\n\x1a\n")
+	require.NoError(t, os.WriteFile(dir+"/drama-styles/ink.png", image, 0o600))
+	url := service.PublicAssetURL("drama-styles", "ink.png")
+	cover := get(http.MethodGet, url)
+	assert.Equal(t, http.StatusOK, cover.Code)
+	assert.Equal(t, image, cover.Body.Bytes())
+	assert.Equal(t, "image/png", cover.Header().Get("Content-Type"))
+	assert.Equal(t, "nosniff", cover.Header().Get("X-Content-Type-Options"))
+	assert.Contains(t, cover.Header().Get("Cache-Control"), "public")
+	assert.Empty(t, get(http.MethodHead, url).Body.Bytes())
+	assert.Equal(t, http.StatusNotFound, get(http.MethodPost, url).Code)
+	assert.Empty(t, service.PublicAssetURL("drama-styles", "../ink.png"))
+	assert.Empty(t, service.PublicAssetURL("private", "ink.png"))
+	require.NoError(t, os.WriteFile(dir+"/drama-styles/other.png", []byte("<html>"), 0o600))
+	assert.Equal(t, http.StatusNotFound, get(http.MethodGet, service.PublicAssetPath+"/drama-styles/other.png").Code)
+}
+
 func TestPersonalMediaAssets(t *testing.T) {
 	owner, _ := setupAccessTokenAudit(t)
 	_, session := createAccessTokenTestSession(t, owner.Id, "asset-owner")
@@ -155,6 +206,10 @@ func TestPersonalMediaAssets(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+account)
 		}
 		req.Header.Set("X-Asset-Title", "%E5%8E%9F%E4%BB%B6")
+		if body == "first take" {
+			req.Header.Set("X-Asset-Library", "prompt")
+			req.Header.Set("X-Asset-Category", "image")
+		}
 		req.Header.Set("Content-Type", kind)
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, req)
@@ -182,6 +237,8 @@ func TestPersonalMediaAssets(t *testing.T) {
 	item := response.Data.Item
 	assert.False(t, response.Data.Reused)
 	assert.Equal(t, "原件", item.Title)
+	assert.Equal(t, "prompt", item.LibraryKind)
+	assert.Equal(t, "image", item.LibraryCategory)
 	assert.Equal(t, int64(len(original)), item.SizeBytes)
 	assert.NotContains(t, saved.Body.String(), bucket)
 	assert.NotContains(t, saved.Body.String(), "public_url")
@@ -240,6 +297,7 @@ func TestPersonalMediaAssets(t *testing.T) {
 	trashed := response.Data.Item
 	require.NotEqual(t, item.ID, trashed.ID)
 	assert.Equal(t, item.SHA256, trashed.SHA256)
+	assert.Equal(t, item.LibraryKind, trashed.LibraryKind)
 	assert.Equal(t, int64(3*86400), trashed.ExpiresAt-trashed.CreatedAt)
 	require.Len(t, objects(), 1)
 	for key, raw := range objects() {
@@ -264,7 +322,7 @@ func TestPersonalMediaAssets(t *testing.T) {
 	restore := `{"action":"restore","ids":[` + strconv.Itoa(trashed.ID) + `]}`
 	assert.Contains(t, request(http.MethodPost, path+"/move", otherSession, "application/json", restore).Body.String(), "ASSET_NOT_FOUND")
 	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, path+"/move", reader, "application/json", restore).Code)
-	filler, _, err := model.ReserveMediaAsset(owner.Id, "another asset", "video/mp4", "filler", strings.Repeat("c", 64), quota.AssetStorageLimitBytes, time.Now())
+	filler, _, err := model.ReserveMediaAsset(owner.Id, "another asset", "video/mp4", "filler", strings.Repeat("c", 64), quota.AssetStorageLimitBytes, time.Now(), model.MediaAssetLibrary{})
 	require.NoError(t, err)
 	assert.Contains(t, request(http.MethodPost, path+"/move", session, "application/json", restore).Body.String(), "ASSET_STORAGE_EXCEEDED")
 	assert.Contains(t, request(http.MethodGet, path+"?scope=trash", session, "", "").Body.String(), item.SHA256)
@@ -286,6 +344,8 @@ func TestPersonalMediaAssets(t *testing.T) {
 	items, err := model.ListMediaAssets(owner.Id, bucket, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
+	assert.Equal(t, "prompt", items[0].LibraryKind)
+	assert.Equal(t, "image", items[0].LibraryCategory)
 	another := request(http.MethodPost, path, session, "text/plain", "second take")
 	require.Equal(t, http.StatusOK, another.Code)
 	require.NoError(t, common.Unmarshal(another.Body.Bytes(), &response))
@@ -548,7 +608,7 @@ func TestMediaLimitsDatabaseMatrix(t *testing.T) {
 				t.Setenv("MEDIA_ASSET_BUCKET", "private-creative-assets")
 				const permanent = 300 * operation_setting.BytesPerMiB
 				const half = permanent / 2
-				first, reused, err := model.ReserveMediaAsset(owner.Id, "first", "video/mp4", "asset-a", strings.Repeat("a", 64), half, now)
+				first, reused, err := model.ReserveMediaAsset(owner.Id, "first", "image/png", "asset-a", strings.Repeat("a", 64), half, now, model.MediaAssetLibrary{Kind: "style", Category: "自定义"})
 				require.NoError(t, err)
 				assert.False(t, reused)
 				_, _, err = model.CompleteVerifiedMediaUpload(owner.Id, first.Id, half, now)
@@ -557,17 +617,19 @@ func TestMediaLimitsDatabaseMatrix(t *testing.T) {
 				for index := range 2 {
 					workers.Go(func() {
 						digest := strings.Repeat(strconv.Itoa(index), 64)
-						_, _, saves[index] = model.ReserveMediaAsset(owner.Id, "next", "video/mp4", "asset-"+digest, digest, half, now)
+						_, _, saves[index] = model.ReserveMediaAsset(owner.Id, "next", "video/mp4", "asset-"+digest, digest, half, now, model.MediaAssetLibrary{})
 					})
 				}
 				workers.Wait()
 				assert.ElementsMatch(t, []error{nil, model.ErrMediaStorageExceeded}, saves[:])
-				_, _, err = model.ReserveMediaAsset(owner.Id, "extra", "text/plain", "extra", strings.Repeat("b", 64), 1, now)
+				_, _, err = model.ReserveMediaAsset(owner.Id, "extra", "text/plain", "extra", strings.Repeat("b", 64), 1, now, model.MediaAssetLibrary{})
 				require.ErrorIs(t, err, model.ErrMediaStorageExceeded)
-				copy, reused, err := model.ReserveMediaAsset(owner.Id, "duplicate", "video/mp4", "duplicate", first.SHA256, half, now)
+				copy, reused, err := model.ReserveMediaAsset(owner.Id, "duplicate", "image/png", "duplicate", first.SHA256, half, now, model.MediaAssetLibrary{})
 				require.NoError(t, err)
 				assert.True(t, reused)
 				assert.Equal(t, first.Id, copy.Id)
+				assert.Equal(t, "style", copy.LibraryKind)
+				assert.Equal(t, "自定义", copy.LibraryCategory)
 				quota, err = model.GetUserMediaTrafficQuota(owner.Id, now)
 				require.NoError(t, err)
 				assert.Equal(t, permanent, quota.AssetStorageUsedBytes)

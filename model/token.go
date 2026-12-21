@@ -442,13 +442,20 @@ func (token *Token) GetModelLimitsMap() map[string]bool {
 	}
 	// 仅在插件确认新旧 ID 是同一模型时兼容旧白名单和历史任务，避免扩大到同系列其他模型。
 	generation := jsplugin.DefaultRegistry.Generation()
-	for old, name := range jsplugin.SeedanceModelRenames() {
-		if !limitsMap[old] && !limitsMap[name] {
-			continue
+	// 同一模型可能有两代旧 ID。先确定规范名，再展开别名，避免受 map 遍历顺序影响。
+	renames := jsplugin.SeedanceModelRenames()
+	for _, id := range limits {
+		if name, renamed := renames[id]; renamed {
+			if canonical, ok := generation.CanonicalModel(id); ok && canonical == name {
+				limitsMap[name] = true
+			}
 		}
-		if canonical, ok := generation.CanonicalModel(old); ok && canonical == name {
-			limitsMap[name] = true
-			limitsMap[old] = true
+	}
+	for old, name := range renames {
+		if limitsMap[name] {
+			if canonical, ok := generation.CanonicalModel(old); ok && canonical == name {
+				limitsMap[old] = true
+			}
 		}
 	}
 	return limitsMap

@@ -24,6 +24,11 @@ it('accepts typed controls, rejects duplicate IDs, unknown fields and cross-mode
   expect(
     creationPresetList.parse([{ ...base, parameters: { imageCount: 2 } }])
   ).toHaveLength(1)
+  expect(
+    creationPresetList.parse([
+      { ...base, mode: 'video', parameters: { aspectRatio: '5:2' } },
+    ])
+  ).toHaveLength(1)
   expect(presetCoverUrl.safeParse('/creation-covers/tryon.jpg').success).toBe(
     true
   )

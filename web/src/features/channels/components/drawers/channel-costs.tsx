@@ -20,18 +20,25 @@ import type {
 import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyDisplay } from '@/lib/currency'
 
+import { fetchChannelUpstreamRatios } from '../../api'
 import {
   costMode,
+  quotedChannelCost,
   ruleForRoute,
   usesChannelRatio,
   validChannelCostRule,
 } from '../../lib/channel-cost'
 import { formatChannelRatio } from '../../lib/channel-ratio'
-import type { ChannelProfitCost } from '../../types'
+import type {
+  ChannelPriceList,
+  ChannelProfitCost,
+  SellingUnit,
+} from '../../types'
 import { ChannelCostInput, ChannelCostRule } from './channel-cost-rule'
 
 interface Props {
   channelId: number | null
+  sourceChanged?: boolean
   saved?: ChannelProfitCost
   draft?: ChannelProfitCost
   models: string[]
@@ -52,12 +59,43 @@ export function ChannelCosts(props: Props) {
   const [search, setSearch] = useState('')
   const [pendingFilter, setPendingFilter] = useState<Set<string> | null>(null)
   const [limit, setLimit] = useState(20)
+  const [quotes, setQuotes] = useState<ChannelPriceList>()
+  const [lookup, setLookup] = useState<'idle' | 'loading' | 'failed' | 'ready'>(
+    'idle'
+  )
+  const [confirmedCurrency, setConfirmedCurrency] = useState<'CNY' | 'USD'>()
+  const prices = props.sourceChanged ? undefined : (quotes ?? props.saved)
   const { meta } = getCurrencyDisplay()
+  const units = props.saved?.selling_units
+  async function refreshQuotes() {
+    if (!props.channelId || props.sourceChanged || lookup === 'loading') return
+    setLookup('loading')
+    setConfirmedCurrency(undefined)
+    try {
+      const response = await fetchChannelUpstreamRatios({
+        channel_id: props.channelId,
+        type: 0,
+        include_model_prices: true,
+      })
+      if (!response.success || !response.data) {
+        setLookup('failed')
+        return
+      }
+      setQuotes({
+        upstream_prices: response.data.model_prices,
+        unsupported_models: response.data.unsupported_models,
+      })
+      setLookup('ready')
+    } catch {
+      setLookup('failed')
+    }
+  }
   const symbol = meta.kind === 'tokens' ? '$' : meta.symbol
   const unitLabels = {
     per_request: t('Per request'),
     per_output: t('Per output'),
     per_second: t('Per second'),
+    per_1k_chars: t('Per 1,000 characters'),
   }
   const rule = props.draft?.default_rule ??
     props.saved?.default_rule ?? { monthly_fixed_cost: 0, note: '' }
@@ -152,6 +190,37 @@ export function ChannelCosts(props: Props) {
       .join(' · ')
     return entries.length > 3 ? `${visible} · +${entries.length - 3}` : visible
   }
+  function unitLabel(unit: SellingUnit) {
+    return unit === 'task' ? t('Task billing') : unitLabels[unit]
+  }
+  function tierText(
+    rates: NonNullable<ProfitChannelCostConfig['video_rates']>
+  ) {
+    return Object.entries(rates)
+      .map(([tier, rate]) => {
+        const parts = [`${tier}: ${formatEditableDecimal(rate.price)}`]
+        if (rate.reference_pending) {
+          parts.push(`${t('With reference video')}: ${t('Price pending')}`)
+        }
+        if (rate.with_reference != null) {
+          parts.push(
+            `${t('With reference video')}: ${formatEditableDecimal(rate.with_reference)}`
+          )
+        }
+        if (rate.input_second != null) {
+          parts.push(
+            `${t('Input video / s')}: ${formatEditableDecimal(rate.input_second)}`
+          )
+        }
+        if (rate.extra_image != null) {
+          parts.push(
+            `${t('Additional image')}: ${formatEditableDecimal(rate.extra_image)}`
+          )
+        }
+        return parts.join(' · ')
+      })
+      .join('\n')
+  }
   function ruleText(applied: ProfitChannelCostConfig, isChannel = false) {
     const mode = costMode(applied, isChannel)
     if (!validChannelCostRule(applied, isChannel)) return t('Price pending')
@@ -168,6 +237,16 @@ export function ChannelCosts(props: Props) {
       case 'per_request':
       case 'per_output':
       case 'per_second':
+      case 'per_1k_chars':
+        if (applied.image_rates) {
+          const tiers = Object.entries(applied.image_rates).map(
+            ([name, value]) => `${name}: ${formatEditableDecimal(value)}`
+          )
+          return `${unitLabels[mode]} (${symbol})\n${tiers.join('\n')}`
+        }
+        if (applied.video_rates) {
+          return `${unitLabels[mode]} (${symbol})\n${tierText(applied.video_rates)}`
+        }
         return `${unitLabels[mode]} · ${symbol}${formatEditableDecimal(applied.upstream_value)}`
       case 'exchange_rate':
       case 'unit_price': {
@@ -249,17 +328,114 @@ export function ChannelCosts(props: Props) {
   }
 
   const rows = models.map((model) => {
+    const proposals: ProfitRouteCost[] = []
+    let needsCurrency = false
     const routes = effectiveGroups.map((name) => ({
       name,
+      unit: units?.[name]?.[model],
       rule: appliedRule(model, name),
     }))
+    const missing = routes.filter(
+      (route) => byRatio && !route.rule && route.unit
+    )
+    const quote = prices?.upstream_prices?.[model]
+    const warnings: string[] = []
+    let partial = false
+    for (const route of routes) {
+      const applied = route.rule ?? rule
+      if (applied.image_rates?.['1k'] != null && applied.image_rates['768'] == null) {
+        partial = true
+        warnings.push(`${route.name} · 768 · ${t('Price pending')}`)
+      }
+      for (const [tier, rate] of Object.entries(applied.video_rates ?? {})) {
+        if (rate.reference_pending) {
+          partial = true
+          warnings.push(
+            `${route.name} · ${tier} · ${t('With reference video')}: ${t('Price pending')}`
+          )
+        }
+      }
+      const mode = applied.pricing_mode
+      if (
+        route.unit &&
+        (mode === 'per_request' ||
+          mode === 'per_output' ||
+          mode === 'per_1k_chars' ||
+          mode === 'per_second') &&
+        mode !== route.unit
+      ) {
+        warnings.push(
+          `${route.name} · ${t('Check purchase unit')} · ${t('Selling unit')}: ${unitLabel(route.unit)}`
+        )
+      }
+    }
+    if (missing.length) {
+      const labels = new Set(missing.map(({ unit }) => unit && unitLabel(unit)))
+      warnings.push(`${t('Selling unit')}: ${[...labels].join(' / ')}`)
+      if (
+        quote &&
+        quote.pricing_mode !== 'ratio' &&
+        lookup !== 'loading' &&
+        lookup !== 'failed'
+      ) {
+        const currency = quote.currency ?? 'USD'
+        const label =
+          currency === 'unconfirmed'
+            ? (confirmedCurrency ?? t('Confirm currency'))
+            : currency
+        needsCurrency ||= currency === 'unconfirmed'
+        const price = quote.video_rates
+          ? `\n${tierText(quote.video_rates)}`
+          : formatEditableDecimal(quote.upstream_value)
+        warnings.push(
+          `${t('Upstream price')} · ${quote.upstream_model} · ${unitLabel(quote.pricing_mode)} · ${label} ${price}`
+        )
+        for (const route of missing) {
+          if (
+            !route.unit ||
+            !props.channelId ||
+            !props.models.includes(model)
+          ) {
+            continue
+          }
+          const cost = quotedChannelCost(
+            quote,
+            route.unit,
+            meta.kind === 'tokens' ? 1 : meta.exchangeRate,
+            meta.kind === 'currency' ? meta.currencyCode : '',
+            confirmedCurrency
+          )
+          if (cost) {
+            proposals.push({
+              ...cost,
+              channel_id: props.channelId,
+              model_name: model,
+              use_group: route.name,
+            })
+          } else if (quote.pricing_mode !== route.unit) {
+            warnings.push(`${route.name} · ${t('Check purchase unit')}`)
+          }
+        }
+      } else if (
+        prices?.unsupported_models?.includes(model) ||
+        lookup === 'ready'
+      ) {
+        warnings.push(t('No matching quote. Check the upstream rate card.'))
+      }
+    }
     const inheritedGroups = routes
       .filter((route) => byRatio && !route.rule)
       .map((route) => route.name)
-    const pending = inheritedGroups.some((name) => ratioDiffPending(name))
+    const pending =
+      partial ||
+      missing.length > 0 ||
+      inheritedGroups.some((name) => ratioDiffPending(name))
     return {
       model,
       pending,
+      warnings,
+      proposals,
+      needsCurrency,
       inheritedGroups,
       specificGroups: currentGroups.length
         ? routes.filter((route) => route.rule?.use_group).length
@@ -289,10 +465,14 @@ export function ChannelCosts(props: Props) {
   }
   let channelSource: string | undefined
   if (byRatio) {
-    channelSource =
-      props.channelRatio == null
-        ? t('Set upstream group ratio above to calculate by ratio difference')
-        : ratioDiffText(effectiveGroups) || t('Price pending')
+    if (rows.some((row) => row.pending && row.warnings.length)) {
+      channelSource = t('Group ratios do not set task purchase prices.')
+    } else {
+      channelSource =
+        props.channelRatio == null
+          ? t('Set upstream group ratio above to calculate by ratio difference')
+          : ratioDiffText(effectiveGroups) || t('Price pending')
+    }
   }
   const pendingCount = rows.filter((row) => row.pending).length
   const filtered = rows.filter(
@@ -300,6 +480,8 @@ export function ChannelCosts(props: Props) {
       (!pendingFilter || pendingFilter.has(row.model)) &&
       row.model.toLowerCase().includes(search.trim().toLowerCase())
   )
+  const proposals = filtered.flatMap((row) => row.proposals)
+  const needsCurrency = filtered.some((row) => row.needsCurrency)
   return (
     <div className='min-w-0 space-y-3 border-t pt-3'>
       <fieldset className='min-w-0 space-y-3' disabled={props.disabled}>
@@ -359,6 +541,76 @@ export function ChannelCosts(props: Props) {
             ) : (
               groupPrices('')
             )}
+            {props.channelId && units && Object.keys(units).length > 0 && (
+              <div className='flex flex-wrap items-center gap-2 text-xs'>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={props.sourceChanged || lookup === 'loading'}
+                  onClick={() => void refreshQuotes()}
+                >
+                  {lookup === 'loading'
+                    ? t('Checking upstream prices…')
+                    : t('Sync upstream prices')}
+                </Button>
+                {needsCurrency && (
+                  <NativeSelect
+                    size='sm'
+                    aria-label={t('Confirm currency')}
+                    value={confirmedCurrency ?? ''}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      setConfirmedCurrency(
+                        value === 'CNY' || value === 'USD' ? value : undefined
+                      )
+                    }}
+                  >
+                    <NativeSelectOption value=''>
+                      {t('Confirm currency')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value='USD'>USD</NativeSelectOption>
+                    {meta.kind === 'currency' &&
+                      meta.currencyCode === 'CNY' && (
+                        <NativeSelectOption value='CNY'>CNY</NativeSelectOption>
+                      )}
+                  </NativeSelect>
+                )}
+                {proposals.length > 0 && (
+                  <Button
+                    type='button'
+                    variant='secondary'
+                    size='sm'
+                    onClick={() => {
+                      props.onChange({
+                        default_rule: rule,
+                        overrides: [...overrides, ...proposals],
+                      })
+                      setPendingFilter(null)
+                    }}
+                  >
+                    {t('Apply matching quotes')}
+                  </Button>
+                )}
+                {needsCurrency && (
+                  <span className='text-muted-foreground'>
+                    {t(
+                      'Review the currency against the upstream invoice before applying these quotes.'
+                    )}
+                  </span>
+                )}
+                {props.sourceChanged && (
+                  <span>
+                    {t('Save channel changes before fetching prices.')}
+                  </span>
+                )}
+                {lookup === 'failed' && (
+                  <span role='alert' className='text-destructive'>
+                    {t('Price lookup failed')}
+                  </span>
+                )}
+              </div>
+            )}
             <div className='flex flex-wrap items-center gap-1.5 empty:hidden'>
               {(pendingCount > 0 || pendingFilter) && (
                 <Button
@@ -405,6 +657,11 @@ export function ChannelCosts(props: Props) {
                     showErrors={props.showErrors}
                     onChange={(next) => updateOverride(row.model, next)}
                   />
+                  {row.warnings.length > 0 && (
+                    <p className='text-muted-foreground text-xs leading-relaxed wrap-anywhere whitespace-pre-line'>
+                      {row.warnings.join('\n')}
+                    </p>
+                  )}
                   {groupPrices(row.model)}
                 </div>
               ))}

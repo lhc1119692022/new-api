@@ -588,20 +588,23 @@ it('switches provider group prices, localized conditions and examples, and shows
     </QueryClientProvider>
   )
   const user = userEvent.setup()
-  const alpha = screen.getByRole('tab', { name: 'Alpha' })
+  expect(
+    screen.queryByRole('tab', { name: /Alpha|Beta|Gamma|Delta/ })
+  ).toBeNull()
+  const alpha = screen.getByRole('tab', { name: 'Pricing option 1' })
   expect(alpha).toHaveAttribute('aria-selected', 'true')
-  let panel = screen.getByRole('tabpanel', { name: 'Alpha' })
+  let panel = screen.getByRole('tabpanel', { name: 'Pricing option 1' })
   expect(within(panel).getByText('Alpha sample')).toBeVisible()
   expect(within(panel).getByText('¥0.8')).toBeVisible()
   await user.click(alpha)
   await user.keyboard('{ArrowRight}')
-  expect(screen.getByRole('tab', { name: 'Beta' })).toHaveFocus()
+  expect(screen.getByRole('tab', { name: 'Pricing option 2' })).toHaveFocus()
   await user.keyboard('{Enter}')
-  expect(screen.getByRole('tab', { name: 'Beta' })).toHaveAttribute(
+  expect(screen.getByRole('tab', { name: 'Pricing option 2' })).toHaveAttribute(
     'aria-selected',
     'true'
   )
-  panel = screen.getByRole('tabpanel', { name: 'Beta' })
+  panel = screen.getByRole('tabpanel', { name: 'Pricing option 2' })
   expect(within(panel).getByText('Beta sample')).toBeVisible()
   expect(within(panel).queryByText('Alpha sample')).not.toBeInTheDocument()
   expect(within(panel).getByText('Professional mode')).toBeVisible()
@@ -610,16 +613,16 @@ it('switches provider group prices, localized conditions and examples, and shows
   await act(() => i18next.changeLanguage('zhCN'))
   expect(within(panel).getByText('专业模式')).toBeVisible()
   await act(() => i18next.changeLanguage('en'))
-  await user.click(screen.getByRole('tab', { name: 'Gamma' }))
-  panel = screen.getByRole('tabpanel', { name: 'Gamma' })
+  await user.click(screen.getByRole('tab', { name: 'Pricing option 3' }))
+  panel = screen.getByRole('tabpanel', { name: 'Pricing option 3' })
   expect(
     within(panel).getByText(
       'This model is billed by usage, but the administrator has not configured its pricing yet.'
     )
   ).toBeVisible()
   expect(within(panel).queryByRole('table')).not.toBeInTheDocument()
-  await user.click(screen.getByRole('tab', { name: 'Delta' }))
-  panel = screen.getByRole('tabpanel', { name: 'Delta' })
+  await user.click(screen.getByRole('tab', { name: 'Pricing option 4' }))
+  panel = screen.getByRole('tabpanel', { name: 'Pricing option 4' })
   expect(within(panel).getByText('¥0.5')).toBeVisible()
 })
 
@@ -644,6 +647,30 @@ function renderModelDetails(target: PricingModel) {
     </QueryClientProvider>
   )
 }
+
+it('keeps each available pricing option scoped to its enabled groups', () => {
+  renderModelDetails({
+    ...model,
+    billing_plugin_variants: [
+      {
+        plugin_key: 'variant-1',
+        plugin_name: '',
+        enable_groups: ['default'],
+        billing_expr: 'tier("call", u("calls") * 0.4)',
+        billing_usage_schema: { calls: { type: 'number', unit: 'count' } },
+      },
+      {
+        plugin_key: 'variant-2',
+        plugin_name: '',
+        enable_groups: ['internal'],
+        billing_expr: 'tier("call", u("calls") * 0.5)',
+        billing_usage_schema: { calls: { type: 'number', unit: 'count' } },
+      },
+    ],
+  })
+  expect(screen.queryByRole('tab', { name: /Pricing option/ })).toBeNull()
+  expect(screen.getByText('¥0.8')).toBeVisible()
+})
 
 it('shows the chat token price beside a plugin that cannot use it when ordinary requests still pay it', async () => {
   renderModelDetails({
@@ -673,8 +700,10 @@ it('shows the chat token price beside a plugin that cannot use it when ordinary 
   let panel = screen.getByRole('tabpanel', { name: 'Default price' })
   expect(within(panel).getByText('¥6')).toBeVisible()
   expect(within(panel).getByText('¥24')).toBeVisible()
-  await userEvent.setup().click(screen.getByRole('tab', { name: 'Alpha' }))
-  panel = screen.getByRole('tabpanel', { name: 'Alpha' })
+  await userEvent
+    .setup()
+    .click(screen.getByRole('tab', { name: 'Pricing option 1' }))
+  panel = screen.getByRole('tabpanel', { name: 'Pricing option 1' })
   expect(
     within(panel).getByText(
       'This model is billed by usage, but the administrator has not configured its pricing yet.'
@@ -705,8 +734,10 @@ it('shows the ordinary per-image price beside a plugin price of its own', async 
   )
   let panel = screen.getByRole('tabpanel', { name: 'Default price' })
   expect(within(panel).getByText('¥0.08')).toBeVisible()
-  await userEvent.setup().click(screen.getByRole('tab', { name: 'Alpha' }))
-  panel = screen.getByRole('tabpanel', { name: 'Alpha' })
+  await userEvent
+    .setup()
+    .click(screen.getByRole('tab', { name: 'Pricing option 1' }))
+  panel = screen.getByRole('tabpanel', { name: 'Pricing option 1' })
   expect(within(panel).getByText('¥0.1')).toBeVisible()
 })
 

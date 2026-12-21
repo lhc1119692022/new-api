@@ -106,7 +106,7 @@ func TestBuildModelSquareOrder(t *testing.T) {
 	}
 
 	t.Run("Seedance usage before and after a rename shares one rank", func(t *testing.T) {
-		const name = "seedance-2-0-按条-视参免费"
+		const name = "seedance-2-0-按条-受限"
 		require.NoError(t, database.Create(&[]model.QuotaData{
 			{ModelName: "seedance-2-0-face-按条-视参免费", CreatedAt: hourAgo, Count: 6},
 			{ModelName: name, CreatedAt: hourAgo, Count: 5},

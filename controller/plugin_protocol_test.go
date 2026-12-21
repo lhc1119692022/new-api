@@ -1658,7 +1658,7 @@ func newImageProtocolTestContext(responseFormat string) (*gin.Context, *httptest
 }
 
 func imageProtocolTestOutcome(info *relaycommon.RelayInfo, status model.TaskStatus, images ...string) *taskSubmissionOutcome {
-	task := &model.Task{TaskID: "task_image", Platform: constant.TaskPlatform("image-bridge"), UserId: info.UserId, ChannelId: 3, Status: status, CreatedAt: 1_710_000_000}
+	task := &model.Task{TaskID: "task_image", Platform: constant.TaskPlatform("image-bridge"), UserId: info.UserId, Group: "image-line", ChannelId: 3, Status: status, CreatedAt: 1_710_000_000}
 	task.PrivateData.UpstreamTaskID = "vendor"
 	if len(images) > 0 {
 		task.SetData(map[string]any{"images": images})
@@ -1670,6 +1670,7 @@ func imageProtocolTestOutcome(info *relaycommon.RelayInfo, status model.TaskStat
 // rendered by the plugin, `created` is host-filled, and response_format
 // b64_json inlines each URL while keeping the URL.
 func TestServeTaskPluginImageProtocolRendersImmediateResultAndInlinesBase64(t *testing.T) {
+	setupImageBillingGroups(t)
 	for _, tc := range []struct {
 		name, responseFormat string
 		downloadErr          error
@@ -1699,6 +1700,7 @@ func TestServeTaskPluginImageProtocolRendersImmediateResultAndInlinesBase64(t *t
 			var response map[string]any
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 			assert.Equal(t, float64(1_710_000_000), response["created"])
+			assert.Equal(t, "image-line", recorder.Header().Get("X-MagiRouter-Group"))
 			assert.Equal(t, "test", response["vendor"], "plugin fields are preserved")
 			data, ok := response["data"].([]any)
 			require.True(t, ok)
@@ -2030,6 +2032,7 @@ func TestImageProtocolOverridesPreservePluginJSONOrder(t *testing.T) {
 // terminal; a failure and the protocol timeout become OpenAI error envelopes
 // while the durable task stays with the background poller.
 func TestServeTaskPluginImageProtocolWaitsForAsynchronousTask(t *testing.T) {
+	setupImageBillingGroups(t)
 	for _, tc := range []struct {
 		name        string
 		terminal    model.TaskStatus
@@ -2071,6 +2074,7 @@ func TestServeTaskPluginImageProtocolWaitsForAsynchronousTask(t *testing.T) {
 			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 			if tc.wantStatus == http.StatusOK {
 				assert.GreaterOrEqual(t, polls, 3)
+				assert.Equal(t, "image-line", recorder.Header().Get("X-MagiRouter-Group"))
 				assert.Equal(t, []any{map[string]any{"url": "https://cdn.example/polled.png"}}, response["data"])
 				return
 			}

@@ -18,6 +18,7 @@ import {
   resolveVideoModelProfile,
   syncVideoParamsFromJson,
   validateVideoParams,
+  type VideoMediaItem,
 } from '../video-model-params'
 
 function makeModel(
@@ -726,6 +727,40 @@ describe('video-model-params profiles', () => {
     expect(aliasedPlugin.resolutions).toEqual(['720p'])
   })
 
+  it.each([
+    ['pixel-size', 'sora'],
+    ['quality-mode', 'kling'],
+    ['action-images', 'vidu'],
+    ['structured-media', 'doubao'],
+    ['image-objects', 'xai'],
+    ['subject-reference', 'hailuo-v1'],
+    ['image-sequence', 'jimeng'],
+    ['multishot', 'wan3'],
+    ['inline-frame', 'veo'],
+    ['inline-frame-audio', 'veo'],
+  ])(
+    'retains the %s request profile after anonymizing a model alias',
+    (hint, protocol) => {
+      const profile = resolveVideoModelProfile(
+        makeModel('studio-alias', {
+          billing_plugin_variants: [
+            {
+              plugin_key: 'variant-1',
+              plugin_name: '',
+              video_profile: hint,
+              billing_expr: '',
+              billing_usage_schema: {},
+            },
+          ],
+        })
+      )
+      expect(profile.protocol).toBe(protocol)
+      if (hint === 'inline-frame-audio') {
+        expect(profile.supportsAudio).toBe(true)
+      }
+    }
+  )
+
   it('builds wire-accurate /v1/videos payloads and enforces cross-parameter constraints for built-in video plugins', () => {
     const soraProfile = resolveVideoModelProfile('sora-2-pro')
     const soraParams = createDefaultVideoParams(soraProfile)
@@ -1156,6 +1191,945 @@ describe('video-model-params profiles', () => {
   })
 })
 
+describe('relay video protocol limits', () => {
+  const first: VideoMediaItem = {
+    id: 'first',
+    role: 'first_frame',
+    url: 'https://cdn.example.com/first.png',
+  }
+  const last: VideoMediaItem = {
+    id: 'last',
+    role: 'last_frame',
+    url: 'https://cdn.example.com/last.png',
+  }
+  const image: VideoMediaItem = {
+    id: 'image',
+    role: 'reference_image',
+    url: 'https://cdn.example.com/ref.png',
+  }
+  const video: VideoMediaItem = {
+    id: 'video',
+    role: 'reference_video',
+    url: 'https://cdn.example.com/ref.mp4',
+  }
+  const audio: VideoMediaItem = {
+    id: 'audio',
+    role: 'reference_audio',
+    url: 'https://cdn.example.com/ref.mp3',
+  }
+
+  it.each([
+    ['seedance-2-6', 30, 10, 10, 30],
+    ['seedance-2-6-flash', 10, 5, 5, 30],
+    ['seedance-2-6-按条-受限', 30, 0, 10, undefined],
+    ['seedance-2-6-flash-按条-受限', 10, 0, 5, undefined],
+    ['seedance-2-5', 30, 10, 10, 30],
+    ['seedance-2-5-视参免费-受限', 30, 10, 10, 30],
+    ['seedance-2-5-按条-视参免费-受限', 30, 10, 10, 30],
+    ['seedance-2-5-按条-受限', 10, 0, 5, undefined],
+    ['seedance-2-5-flash-720p-视参免费', 10, 5, 5, undefined],
+    ['seedance-2-5-flash-视参免费', 30, 5, 10, 30],
+    ['seedance-2-0', 9, 3, 3, 15],
+    ['seedance-2-0-mini-按条-受限', 9, 0, 3, undefined],
+    ['seedance-2-0-mini-视参免费', 9, 3, 3, 15],
+    ['seedance-2-0-fast-视参免费', 9, 3, 3, 15],
+    ['happywan', 50, 10, 10, 30],
+    ['happywan-视参免费', 50, 10, 10, 45],
+    ['happywan-prime', 50, 10, 10, 30],
+    ['pixverse-v7-受限', 30, 5, 5, 30],
+    ['wan-3.0-视参免费', 10, 5, 5, 30],
+    ['wan-3.0-prime-视参免费', 10, 5, 5, 30],
+    ['muse-video-2-视参免费-受限', 20, 5, 5, 30],
+    ['gemini-omni-1.1-flash-受限', 14, 3, 0, 15],
+    ['gemini-omni-1.2-flash-受限', 14, 3, 0, 15],
+  ] as const)(
+    'uses the media limits for %s without provider names',
+    (name, refImages, refVideos, refAudios, seconds) => {
+      const profile = resolveVideoModelProfile(name)
+      expect(profile.protocol).toBe('relay-video')
+      expect(profile.mediaCaps).toMatchObject({
+        refImages,
+        refVideos,
+        refAudios,
+      })
+      expect(profile.maxRefVideoTotalSec).toBe(seconds)
+    }
+  )
+
+  it.each([
+    [
+      'doubao-seedance-2-5-face-call-freevideo',
+      'seedance-2-5-按条-视参免费-受限',
+    ],
+    ['doubao-seedance-2-5-call-novideo', 'seedance-2-5-按条-受限'],
+    [
+      'doubao-seedance-2-0-fast-face-call-novideo',
+      'seedance-2-0-fast-按条-受限',
+    ],
+    ['doubao-seedance-2-0-face-call-freevideo', 'seedance-2-0-按条-受限'],
+    ['doubao-seedance-2-6-720p', 'seedance-2-6-720p'],
+    ['MiniMax-H3-lite-novideo', 'MiniMax-H3-量化版-受限'],
+    ['magi-2-call-novideo', 'magi-2-按条-受限'],
+    ['pixverse-v7', 'pixverse-v7-受限'],
+    ['kling-4.5-draft-受限', 'kling-4.5-样片-受限'],
+    ['MiniMax-H3-lite-受限', 'MiniMax-H3-量化版-受限'],
+    ['seedance-2-0-按条-视参免费', 'seedance-2-0-按条-受限'],
+    ['kivo-video-extend', 'video-extend'],
+  ])('keeps the original limits of legacy model %s', (legacy, current) => {
+    expect(resolveVideoModelProfile(legacy)).toEqual(
+      resolveVideoModelProfile(current)
+    )
+  })
+
+  it.each([
+    'seedance-2-5-按条-视参免费-受限',
+    'seedance-2-5-视参免费-受限',
+    'seedance-2-0-fast-按条-受限',
+    'seedance-2-0-按条-受限',
+    'MiniMax-H3-量化版-受限',
+    'MiniMax-H3-按条-视参免费',
+    'magi-2-视参免费-受限',
+    'muse-video-2-视参免费-受限',
+  ])(
+    'does not re-enable frames for %s when a tag overstates its modes',
+    (name) => {
+      const profile = resolveVideoModelProfile(
+        makeModel(name, {
+          tags: '@mr:vcap:v1=m:t2v+i2v+ref2v;ri:12;rv:50;ra:50',
+        })
+      )
+      expect(profile.modes).toEqual(['ref2v', 't2v'])
+      expect(profile.mediaCaps).toMatchObject({ firstFrame: 0, lastFrame: 0 })
+      expect(
+        validateVideoParams({
+          profile,
+          params: createDefaultVideoParams(profile),
+          media: [first, image],
+          prompt: 'Pan',
+        }).valid
+      ).toBe(false)
+    }
+  )
+
+  it('distinguishes per-call limits and intersects both pricing and administrator constraints', () => {
+    for (const id of [
+      'seedance-2-5-按条-受限',
+      'seedance-2-0-fast-按条-受限',
+      'seedance-2-0-按条-受限',
+    ]) {
+      expect(resolveVideoModelProfile(id).resolutions).toEqual(['720p'])
+    }
+    const profile = resolveVideoModelProfile(
+      makeModel('seedance-2-5-按条-受限', {
+        tags: '@mr:vcap:v1=m:t2v+i2v;r:480p+720p+1080p;d:1-10;ri:7;rv:5;ra:9;au:0',
+        billing_usage_schema: { resolution: { enum: ['4k'] } },
+      })
+    )
+    expect(profile).toMatchObject({
+      modes: ['t2v', 'i2v'],
+      resolutions: ['720p'],
+      minDuration: 4,
+      maxDuration: 10,
+      supportsAudio: false,
+      mediaCaps: {
+        firstFrame: 1,
+        lastFrame: 1,
+        refImages: 7,
+        refVideos: 0,
+        refAudios: 5,
+      },
+    })
+    const limitedHappyWan = resolveVideoModelProfile(
+      makeModel('happywan', {
+        tags: '@mr:vcap:v1=m:t2v+ref2v;ri:20;rv:4;ra:3',
+      })
+    )
+    expect(limitedHappyWan.modes).toEqual(['ref2v', 't2v'])
+    expect(limitedHappyWan.mediaCaps).toMatchObject({
+      refImages: 20,
+      refVideos: 4,
+      refAudios: 3,
+    })
+    expect(
+      resolveVideoModelProfile('seedance-2-5-受限').mediaCaps.refVideos
+    ).toBe(10)
+    expect(
+      resolveVideoModelProfile('seedance-2-5-按条-受限').mediaCaps.firstFrame
+    ).toBe(1)
+  })
+
+  it('recognizes the shared H3 relay from an anonymous variant without changing native H3', () => {
+    const nativeSchema = {
+      input_images: { type: 'number' as const },
+      input_video_seconds: { type: 'number' as const },
+      resolution: { enum: ['768P', '2K'] },
+    }
+    const native = makeModel('MiniMax-H3', {
+      billing_usage_schema: nativeSchema,
+    })
+    expect(resolveVideoModelProfile(native).protocol).toBe('hailuo-h3')
+    const profile = resolveVideoModelProfile({
+      ...native,
+      billing_plugin_variants: [
+        {
+          plugin_name: '',
+          plugin_key: 'variant-2',
+          billing_expr: '',
+          billing_usage_schema: {
+            extra_reference_images: { type: 'number' },
+            resolution: { enum: ['480p', '768p', '1080p', '2k', '4k'] },
+          },
+        },
+      ],
+    })
+    expect(profile.protocol).toBe('relay-video')
+    expect(profile.defaultResolution).toBe('768p')
+    expect(profile.requiresMediaForHighRes).toEqual(['2k', '4k'])
+    const params = createDefaultVideoParams(profile, { videoTask: 't2v' })
+    expect(getEffectiveVideoResolutions(profile, params)).toEqual([
+      '480p',
+      '768p',
+      '1080p',
+    ])
+    const high = { ...params, resolution: '4k' as const }
+    expect(
+      validateVideoParams({
+        profile,
+        params: high,
+        media: [image],
+        prompt: 'Pan',
+      }).valid
+    ).toBe(false)
+    const withMedia = {
+      ...high,
+      videoTask: 'ref2v' as const,
+      promptExtend: true,
+    }
+    expect(getEffectiveVideoResolutions(profile, withMedia, [audio])).toEqual(
+      profile.resolutions
+    )
+    expect(
+      validateVideoParams({
+        profile,
+        params: withMedia,
+        media: [audio],
+        prompt: 'Pan',
+      }).valid
+    ).toBe(true)
+    expect(
+      validateVideoParams({
+        profile,
+        params: withMedia,
+        media: [audio],
+        prompt: '',
+      }).valid
+    ).toBe(false)
+    expect(
+      buildVideoRequestPayload({
+        model: 'MiniMax-H3',
+        profile,
+        params: withMedia,
+        media: [audio],
+        prompt: '',
+      })
+    ).toMatchObject({
+      resolution: '4k',
+      prompt_enhance: true,
+      reference_audios: [audio.url],
+    })
+  })
+
+  it('does not broaden Lite or Omni when incompatible labels advertise additional tiers, ratios or media', () => {
+    const lite = resolveVideoModelProfile(
+      makeModel('MiniMax-H3-量化版-受限', {
+        tags: '@mr:vcap:v1=r:720p+1080p;d:1-60;ri:20;rv:2;ra:3',
+      })
+    )
+    expect(lite).toMatchObject({
+      resolutions: ['480p', '768p'],
+      defaultResolution: '768p',
+      minDuration: 4,
+      maxDuration: 15,
+      mediaCaps: { refImages: 9, refVideos: 0, refAudios: 0 },
+    })
+    const omni = resolveVideoModelProfile(
+      makeModel('gemini-omni-1.2-flash-受限', {
+        tags: '@mr:vcap:v1=a:16:9+1:1;ra:1',
+      })
+    )
+    expect(omni.ratios).toEqual(['16:9'])
+    expect(omni.mediaCaps.refAudios).toBe(0)
+    expect(
+      validateVideoParams({
+        profile: omni,
+        params: { ...createDefaultVideoParams(omni), aspectRatio: '1:1' },
+        media: [image],
+        prompt: '',
+      }).valid
+    ).toBe(false)
+  })
+
+  it('uses the route-specific reference-second caps and only offers smart duration on a supporting route', () => {
+    expect(resolveVideoModelProfile('seedance-2-6-720p').refCapMode).toBe(
+      'output_duration'
+    )
+    const shared = resolveVideoModelProfile(
+      makeModel('wan-3.0', {
+        billing_usage_schema: { input_video_seconds: { type: 'number' } },
+      })
+    )
+    expect(shared.refCapMode).toBe('min_15_output')
+    expect(shared.supportsSmartDuration).toBe(false)
+    const prime = resolveVideoModelProfile(
+      makeModel('wan-3.0-prime', {
+        billing_usage_schema: { input_video_seconds: { type: 'number' } },
+      })
+    )
+    expect(prime.maxRefVideoTotalSec).toBe(15)
+    const params = createDefaultVideoParams(prime, {
+      videoTask: 't2v',
+      duration: -1,
+    })
+    expect(
+      buildVideoRequestPayload({
+        model: 'wan-3.0-prime',
+        profile: prime,
+        params,
+        media: [],
+        prompt: 'Pan',
+      }).duration
+    ).toBe(-1)
+    expect(
+      resolveVideoModelProfile('wan-3.0-prime-视参免费').supportsSmartDuration
+    ).toBe(false)
+  })
+
+  it('allows a single first frame but no references or last frame for Grok Lite, even with outdated catalog limits', () => {
+    const profile = resolveVideoModelProfile(
+      makeModel('grok-imagine-video-1.5-lite-受限', {
+        tags: '@mr:vcap:v1=m:t2v+i2v+ref2v;r:480p+720p+1080p;d:4-15;ri:14;rv:0;ra:0',
+      })
+    )
+    expect(profile.modes).toEqual(['t2v', 'i2v'])
+    expect(profile.mediaCaps).toEqual({
+      firstFrame: 1,
+      lastFrame: 0,
+      refImages: 0,
+      refVideos: 0,
+      refAudios: 0,
+    })
+    const params = createDefaultVideoParams(profile, { videoTask: 'i2v' })
+    expect(
+      validateVideoParams({ profile, params, media: [first], prompt: 'Pan' })
+        .valid
+    ).toBe(true)
+    expect(
+      validateVideoParams({
+        profile,
+        params,
+        media: [first, last],
+        prompt: 'Pan',
+      }).valid
+    ).toBe(false)
+    expect(
+      extractVideoMediaFromPayload({ input_reference: first.url }, profile)
+    ).toMatchObject([{ role: 'first_frame', url: first.url }])
+    expect(profile.ratios).toContain('5:2')
+  })
+
+  it('rejects combining a Grok first frame with ordinary image references', () => {
+    const profile = resolveVideoModelProfile('grok-imagine-video-1.5-受限')
+    const params = createDefaultVideoParams(profile, { videoTask: 'i2v' })
+    expect(profile.disallowFirstFrameWithRefs).toBe(true)
+    expect(
+      validateVideoParams({ profile, params, media: [first], prompt: '' }).valid
+    ).toBe(true)
+    expect(
+      validateVideoParams({
+        profile,
+        params,
+        media: [first, image],
+        prompt: 'Pan',
+      }).valid
+    ).toBe(false)
+  })
+
+  it('limits Omni 1.1 to ten seconds without the 1.2 reasoning control', () => {
+    const profile = resolveVideoModelProfile(
+      makeModel('gemini-omni-1.1-flash-受限', {
+        tags: '@mr:vcap:v1=r:360p+720p+1080p+4k;d:3-15;ri:14;rv:3;ra:0',
+      })
+    )
+    expect(profile.maxDuration).toBe(10)
+    expect(profile.supportsReasoningEffort).toBeFalsy()
+    const next = resolveVideoModelProfile('gemini-omni-1.2-flash-受限')
+    expect(next.maxDuration).toBe(15)
+    expect(next.supportsReasoningEffort).toBe(true)
+  })
+
+  it('requires visual media alongside audio on PixVerse and official HappyWan', () => {
+    for (const name of ['pixverse-v7-受限', 'happywan']) {
+      const profile = resolveVideoModelProfile(name)
+      const params = createDefaultVideoParams(profile)
+      expect(
+        validateVideoParams({ profile, params, media: [audio], prompt: 'Pan' })
+          .valid
+      ).toBe(false)
+      expect(
+        validateVideoParams({
+          profile,
+          params,
+          media: [audio, image],
+          prompt: 'Pan',
+        }).valid
+      ).toBe(true)
+    }
+  })
+
+  it('checks combined asset limits before separate counts exceed their ceilings', () => {
+    const profile = resolveVideoModelProfile(
+      makeModel('MiniMax-H3', {
+        billing_usage_schema: { extra_reference_images: { type: 'number' } },
+      })
+    )
+    const params = createDefaultVideoParams(profile)
+    const images = Array.from({ length: 9 }, (_, i) => ({
+      ...image,
+      id: `i${i}`,
+      url: `${image.url}?${i}`,
+    }))
+    const clips = Array.from({ length: 3 }, (_, i) => ({
+      ...video,
+      id: `v${i}`,
+      url: `${video.url}?${i}`,
+    }))
+    const media = [...images, ...clips]
+    expect(
+      validateVideoParams({ profile, params, media, prompt: 'Pan' }).valid
+    ).toBe(true)
+    expect(
+      validateVideoParams({
+        profile,
+        params,
+        media: [...media, audio],
+        prompt: 'Pan',
+      }).valid
+    ).toBe(false)
+  })
+
+  it('narrows Seedance Flash media counts only when the request uses reference video', () => {
+    const profile = resolveVideoModelProfile('seedance-2-5-flash-视参免费')
+    const params = createDefaultVideoParams(profile)
+    const images = Array.from({ length: 11 }, (_, i) => ({
+      ...image,
+      id: `i${i}`,
+      url: `${image.url}?${i}`,
+    }))
+    const audios = Array.from({ length: 6 }, (_, i) => ({
+      ...audio,
+      id: `a${i}`,
+      url: `${audio.url}?${i}`,
+    }))
+    const input = { profile, params, prompt: 'Pan' }
+    expect(
+      validateVideoParams({ ...input, media: [...images, ...audios] }).valid
+    ).toBe(true)
+    expect(
+      validateVideoParams({ ...input, media: [...images, video] }).valid
+    ).toBe(false)
+    expect(
+      validateVideoParams({ ...input, media: [...audios, video] }).valid
+    ).toBe(false)
+    expect(
+      validateVideoParams({
+        ...input,
+        media: [...images.slice(0, 10), ...audios.slice(0, 5), video],
+      }).valid
+    ).toBe(true)
+  })
+
+  it('enforces discrete H3 per-call lengths, shot separator and the short-template image limit', () => {
+    const profile = resolveVideoModelProfile('MiniMax-H3-按条-视参免费')
+    const params = createDefaultVideoParams(profile)
+    const images = Array.from({ length: 8 }, (_, i) => ({
+      ...image,
+      id: `i${i}`,
+      url: `${image.url}?${i}`,
+    }))
+    const validate = (
+      duration: number,
+      prompt: string,
+      media: VideoMediaItem[]
+    ) =>
+      validateVideoParams({
+        profile,
+        params: { ...params, duration },
+        media,
+        prompt,
+      }).valid
+    expect(validate(15, 'Pan', images)).toBe(false)
+    expect(validate(15, 'Pan', images.slice(0, 7))).toBe(true)
+    expect(validate(16, 'Pan', [image])).toBe(false)
+    expect(validate(20, 'Pan', images)).toBe(false)
+    expect(validate(30, 'Pan\n-------\nZoom', images)).toBe(true)
+    expect(validate(25, 'Pan\n-------\nZoom', images)).toBe(false)
+  })
+
+  it.each(['kling-4.5-受限', 'kling-4.5-样片-受限'])(
+    'counts frames and reference images together on %s',
+    (name) => {
+      const profile = resolveVideoModelProfile(name)
+      const params = createDefaultVideoParams(profile, { videoTask: 'i2v' })
+      expect(profile.maxTotalImages).toBe(2)
+      expect(
+        validateVideoParams({
+          profile,
+          params,
+          media: [first, last],
+          prompt: 'Pan',
+        }).valid
+      ).toBe(true)
+      expect(
+        validateVideoParams({
+          profile,
+          params,
+          media: [first, last, image],
+          prompt: 'Pan',
+        }).valid
+      ).toBe(false)
+    }
+  )
+
+  it('keeps the existing narrow catalog modes when valid, but maps obsolete frame slots to declared reference images on no-frame routes', () => {
+    const lite = resolveVideoModelProfile(
+      makeModel('MiniMax-H3-量化版-受限', {
+        tags: '@mr:vcap:v1=m:t2v+i2v;r:480p+768p;d:4-15;ri:9;rv:0;ra:0',
+      })
+    )
+    expect(lite.modes).toEqual(['ref2v', 't2v'])
+    const narrow = resolveVideoModelProfile(
+      makeModel('MiniMax-H3-量化版-受限', {
+        tags: '@mr:vcap:v1=m:t2v;r:480p;ri:1',
+      })
+    )
+    expect(narrow.modes).toEqual(['t2v'])
+    expect(narrow.resolutions).toEqual(['480p'])
+  })
+
+  it('preserves H3 template selection and rejects reference video in dialogue mode', () => {
+    const model = 'MiniMax-H3-按条-视参免费'
+    const profile = resolveVideoModelProfile(model)
+    const params = syncVideoParamsFromJson(
+      {
+        options: { mode: 'dialogue' },
+        duration: 12,
+        reference_images: [image.url],
+      },
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    const input = { model, profile, params, media: [image], prompt: 'Talk' }
+    const payload = buildVideoRequestPayload(input)
+    expect(payload).toMatchObject({ mode: 'dialogue', duration: 12 })
+    expect(payload).not.toHaveProperty('resolution')
+    expect(payload).not.toHaveProperty('generate_audio')
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(validateVideoParams({ ...input, media: [image, video] }).valid).toBe(
+      false
+    )
+  })
+
+  it('keeps reference duration hints aligned with media and blocks excess duration for capped inputs', () => {
+    const profile = resolveVideoModelProfile('seedance-2-6')
+    const params = createDefaultVideoParams(profile)
+    for (const referenceVideoDurations of [[31], [1, 2]]) {
+      expect(
+        validateVideoParams({
+          profile,
+          params: { ...params, referenceVideoDurations },
+          media: [video],
+          prompt: 'Pan',
+        }).valid
+      ).toBe(false)
+    }
+  })
+
+  it('rejects excess or unsupported media before form slot truncation and validates integer duration and resolution', () => {
+    const profile = resolveVideoModelProfile(
+      makeModel('pixverse-v7-受限', {
+        tags: '@mr:vcap:v1=ri:1;rv:1;ra:0',
+      })
+    )
+    const params = createDefaultVideoParams(profile)
+    const input = { profile, params, media: [image, video], prompt: 'Pan' }
+    expect(validateVideoParams(input).valid).toBe(true)
+    for (const extra of [last, image, video, audio]) {
+      expect(
+        validateVideoParams({
+          ...input,
+          media: [
+            ...input.media,
+            { ...extra, id: 'extra', url: `${extra.url}?extra` },
+          ],
+        }).valid
+      ).toBe(false)
+    }
+    for (const duration of [3, 4.5, 61, Number.NaN]) {
+      expect(
+        validateVideoParams({ ...input, params: { ...params, duration } }).valid
+      ).toBe(false)
+    }
+    expect(
+      validateVideoParams({ ...input, params: { ...params, resolution: '4k' } })
+        .valid
+    ).toBe(false)
+  })
+
+  it('keeps reference duration hints and only forwards extra fields declared by the model', () => {
+    const model = 'seedance-2-6'
+    const profile = resolveVideoModelProfile(model)
+    const record = {
+      model,
+      return_last_frame: false,
+      omni_reference_task_type: 'edit',
+      watermark: true,
+      reference_video_durations: [3.5],
+      reference_videos: [video.url],
+      seed: -1,
+    }
+    const params = syncVideoParamsFromJson(
+      record,
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    const input = { model, profile, params, media: [video], prompt: '' }
+    expect(buildVideoRequestPayload(input)).toMatchObject(record)
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(
+      validateVideoParams({
+        ...input,
+        params: { ...params, referenceVideoDurations: undefined },
+        media: [image],
+        prompt: 'Pan',
+      }).valid
+    ).toBe(false)
+    for (const seconds of [0, -1, 3601, Number.NaN]) {
+      expect(
+        validateVideoParams({
+          ...input,
+          params: { ...params, referenceVideoDurations: [seconds] },
+        }).valid
+      ).toBe(false)
+    }
+    const omni = resolveVideoModelProfile('gemini-omni-1.2-flash-受限')
+    const omniParams = syncVideoParamsFromJson(
+      { ...record, reasoning_effort: 'high' },
+      omni,
+      createDefaultVideoParams(omni)
+    )
+    const payload = buildVideoRequestPayload({
+      ...input,
+      profile: omni,
+      model: 'gemini-omni-1.2-flash-受限',
+      params: omniParams,
+    })
+    expect(payload.reasoning_effort).toBe('high')
+    expect(payload).not.toHaveProperty('return_last_frame')
+    expect(payload).not.toHaveProperty('omni_reference_task_type')
+  })
+
+  it('requires public video and audio URLs only on the routes that require them', () => {
+    const inline = { ...audio, url: 'data:audio/mpeg;base64,AA==' }
+    for (const [model, valid] of [
+      ['seedance-2-6-720p', false],
+      ['seedance-2-6', true],
+    ] as const) {
+      const profile = resolveVideoModelProfile(model)
+      expect(
+        validateVideoParams({
+          profile,
+          params: createDefaultVideoParams(profile),
+          media: [inline],
+          prompt: '',
+        }).valid
+      ).toBe(valid)
+    }
+  })
+
+  it('restores flat image aliases as references, not key frames, and keeps audio, seed zero and relative role order', () => {
+    const model = 'happywan'
+    const profile = resolveVideoModelProfile(model)
+    const record = {
+      model,
+      input_reference: image.url,
+      image_urls: [last.url],
+      images: [first.url],
+      image_url: 'https://cdn.example.com/single.png',
+      video_urls: [video.url],
+      audio_urls: [audio.url],
+      generate_audio: false,
+      seed: 0,
+    }
+    const media = extractVideoMediaFromPayload(record, profile)
+    const params = syncVideoParamsFromJson(
+      record,
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    expect(params.videoTask).toBe('ref2v')
+    expect(
+      buildVideoRequestPayload({ model, profile, params, media, prompt: '' })
+    ).toMatchObject({
+      reference_images: [first.url, last.url, record.image_url, image.url],
+      reference_videos: [video.url],
+      reference_audios: [audio.url],
+      generate_audio: false,
+      seed: 0,
+    })
+    expect(
+      syncVideoParamsFromJson({ model, prompt: 'Pan' }, profile, params)
+        .videoTask
+    ).toBe('t2v')
+  })
+})
+
+describe('video tool request limits', () => {
+  const video: VideoMediaItem = {
+    id: 'drive',
+    role: 'reference_video',
+    url: 'https://cdn.example.com/drive.mp4',
+  }
+  const image: VideoMediaItem = {
+    id: 'target',
+    role: 'reference_image',
+    url: 'https://cdn.example.com/target.png',
+  }
+
+  it('requires and transmits RelayVSR duration while omitting it for H3 upscale', () => {
+    const model = 'relayvsr-upscale'
+    const profile = resolveVideoModelProfile(model)
+    const params = createDefaultVideoParams(profile, { duration: 123 })
+    expect(profile.hideDurationControl).toBe(false)
+    const payload = buildVideoRequestPayload({
+      model,
+      profile,
+      params,
+      prompt: '',
+      media: [video],
+    })
+    expect(payload).toEqual({
+      model,
+      resolution: '1080p',
+      video_url: video.url,
+      duration_seconds: 123,
+    })
+    expect(
+      syncVideoParamsFromJson(
+        payload,
+        profile,
+        createDefaultVideoParams(profile)
+      ).duration
+    ).toBe(123)
+    const upscale = resolveVideoModelProfile('MiniMax-H3-upscale')
+    expect(
+      buildVideoRequestPayload({
+        model: 'MiniMax-H3-upscale',
+        profile: upscale,
+        params: createDefaultVideoParams(upscale),
+        prompt: '',
+        media: [video],
+      })
+    ).toEqual({
+      model: 'MiniMax-H3-upscale',
+      resolution: '720p',
+      video_url: video.url,
+    })
+    const synced = syncVideoParamsFromJson(
+      {
+        video_url: video.url,
+        resolution: '1080p',
+        reference_video_durations: [12],
+      },
+      upscale,
+      createDefaultVideoParams(upscale)
+    )
+    expect(synced.resolution).toBe('720p')
+  })
+
+  it('requires exactly one target and one driver for motion and restores the default duration of eight seconds', () => {
+    const model = 'MiniMax-H3-motion'
+    const profile = resolveVideoModelProfile(model)
+    const params = createDefaultVideoParams(profile, { resolution: '720p' })
+    const input = { model, profile, params, prompt: '', media: [image, video] }
+    expect(profile.maxTotalImages).toBe(1)
+    expect(params.duration).toBe(8)
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(
+      validateVideoParams({
+        ...input,
+        media: [
+          image,
+          video,
+          { ...image, id: 'extra', url: `${image.url}?extra` },
+        ],
+      }).valid
+    ).toBe(false)
+    expect(buildVideoRequestPayload(input)).toMatchObject({
+      resolution: '720p',
+      duration: 8,
+      reference_images: [image.url],
+      reference_videos: [video.url],
+    })
+    expect(
+      getEffectiveVideoResolutions(profile, { ...params, duration: 12 })
+    ).toEqual(['720p'])
+    expect(
+      getEffectiveVideoResolutions(profile, { ...params, duration: 13 })
+    ).toEqual(['480p'])
+    expect(validateVideoParams({ ...input, prompt: 'Pan' }).valid).toBe(false)
+    const fromFrames = extractVideoMediaFromPayload(
+      { first_frame_url: image.url, video_url: video.url },
+      profile
+    )
+    expect(validateVideoParams({ ...input, media: fromFrames }).valid).toBe(
+      true
+    )
+    expect(
+      buildVideoRequestPayload({ ...input, media: fromFrames })
+    ).toMatchObject({
+      reference_images: [image.url],
+      reference_videos: [video.url],
+    })
+  })
+
+  it('preserves extension seed strings and checks prompt limits and engine-specific resolutions', () => {
+    const model = 'video-extend'
+    const profile = resolveVideoModelProfile(model)
+    const seed = '-9007199254740993'
+    const params = syncVideoParamsFromJson(
+      { seed },
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    const input = { model, profile, params, media: [video], prompt: 'Continue' }
+    expect(profile.mediaCaps.refImages).toBe(30)
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(buildVideoRequestPayload(input)).toMatchObject({
+      duration: 10,
+      seed,
+      video_url: video.url,
+    })
+    expect(
+      validateVideoParams({ ...input, prompt: 'x'.repeat(15001) }).valid
+    ).toBe(false)
+    expect(
+      validateVideoParams({ ...input, params: { ...params, resolution: '4k' } })
+        .valid
+    ).toBe(false)
+    const edit = resolveVideoModelProfile(
+      makeModel('video-edit', { tags: '@mr:vcap:v1=r:4k' })
+    )
+    expect(edit.toolEngines).toEqual(['seedance-2.5'])
+    expect(
+      validateVideoParams({
+        ...input,
+        profile: edit,
+        params: createDefaultVideoParams(edit),
+        prompt: 'x'.repeat(16001),
+      }).valid
+    ).toBe(false)
+  })
+
+  it('counts the source clip against the selected extension engine’s video limit', () => {
+    const profile = resolveVideoModelProfile('video-extend')
+    const params = createDefaultVideoParams(profile)
+    const media = Array.from({ length: 6 }, (_, index) => ({
+      ...video,
+      id: `clip-${index}`,
+      url: `${video.url}?${index}`,
+    }))
+    const input = { profile, params, media, prompt: 'Continue' }
+    expect(validateVideoParams(input).valid).toBe(false)
+    expect(
+      validateVideoParams({ ...input, media: media.slice(0, 5) }).valid
+    ).toBe(true)
+    expect(
+      validateVideoParams({
+        ...input,
+        params: { ...params, toolEngine: 'seedance-2.5' },
+      }).valid
+    ).toBe(true)
+  })
+
+  it('keeps processing hints, region selections and source aliases when rebuilding an erase request', () => {
+    const model = 'erase-subtitles'
+    const profile = resolveVideoModelProfile(model)
+    const regions = [[0, 100, 800, 200]]
+    const record = {
+      input_reference: video.url,
+      regions,
+      input_video_seconds: 30,
+    }
+    const media = extractVideoMediaFromPayload(record, profile)
+    const params = syncVideoParamsFromJson(
+      record,
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    const input = { model, profile, params, media, prompt: '' }
+    expect(buildVideoRequestPayload(input)).toEqual({
+      model,
+      video_url: video.url,
+      regions,
+      input_video_seconds: 30,
+    })
+    expect(validateVideoParams(input).valid).toBe(true)
+    const invalid = syncVideoParamsFromJson(
+      { ...record, regions: Array.from({ length: 21 }, () => regions[0]) },
+      profile,
+      params
+    )
+    expect(validateVideoParams({ ...input, params: invalid }).valid).toBe(false)
+  })
+
+  it('accepts a source task instead of a URL for editing and rejects two simultaneous sources', () => {
+    const model = 'video-edit'
+    const profile = resolveVideoModelProfile(model)
+    const params = syncVideoParamsFromJson(
+      { source_task_id: 'task_123' },
+      profile,
+      createDefaultVideoParams(profile)
+    )
+    const input = { model, profile, params, prompt: 'Edit', media: [] }
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(buildVideoRequestPayload(input)).toMatchObject({
+      source_task_id: 'task_123',
+    })
+    expect(validateVideoParams({ ...input, media: [video] }).valid).toBe(false)
+  })
+
+  it('respects the fast mode and does not permit PAZ or standard 4k interpolation', () => {
+    const profile = resolveVideoModelProfile('video-upscale')
+    const params = createDefaultVideoParams(profile, { resolution: '4k' })
+    const input = { profile, params, media: [video], prompt: '' }
+    expect(profile.upscaleModes).toContain('fast')
+    for (const upscaleMode of ['paz', 'standard'] as const) {
+      expect(
+        validateVideoParams({
+          ...input,
+          params: { ...params, upscaleMode, upscaleFps: 60 },
+        }).valid
+      ).toBe(false)
+    }
+    expect(
+      validateVideoParams({
+        ...input,
+        params: { ...params, upscaleMode: 'fast', upscaleFps: 60 },
+      }).valid
+    ).toBe(true)
+  })
+})
+
 describe('Stage 2/2.5 unified relay-video and video-tool contracts', () => {
   it('emits flat top-level /v1/videos payloads with integer duration and zero nesting', () => {
     const cases = [
@@ -1370,14 +2344,14 @@ describe('Stage 2/2.5 unified relay-video and video-tool contracts', () => {
 
     const s25Limited = resolveVideoModelProfile('seedance-2-5-按条-受限')
     expect(s25Limited.protocol).toBe('relay-video')
-    expect(s25Limited.resolutions).toEqual(['720p', '1080p'])
+    expect(s25Limited.resolutions).toEqual(['720p'])
     expect(s25Limited.mediaCaps.refVideos).toBe(0)
     expect(s25Limited.mediaCaps.firstFrame).toBe(1)
 
     for (const prefix of ['seedance-2-5', 'seedance-2-5-face']) {
       const perSecond = resolveVideoModelProfile(`${prefix}-视参免费-受限`)
       expect(perSecond.minDuration).toBe(5)
-      expect(perSecond.mediaCaps.firstFrame).toBe(1)
+      expect(perSecond.mediaCaps.firstFrame).toBe(0)
       expect(perSecond.mediaCaps.refVideos).toBe(10)
 
       const perVideo = resolveVideoModelProfile(`${prefix}-按条-视参免费-受限`)
@@ -1389,8 +2363,8 @@ describe('Stage 2/2.5 unified relay-video and video-tool contracts', () => {
     }
 
     expect(
-      resolveVideoModelProfile('seedance-2-0-按条-视参免费').mediaCaps.refVideos
-    ).toBe(3)
+      resolveVideoModelProfile('seedance-2-0-按条-受限').mediaCaps.refVideos
+    ).toBe(0)
     expect(
       resolveVideoModelProfile('seedance-2-0-fast-按条-受限').mediaCaps
         .refVideos
@@ -1422,7 +2396,7 @@ describe('Stage 2/2.5 unified relay-video and video-tool contracts', () => {
     expect(h3Call.maxDuration).toBe(30)
     expect(h3Call.mediaCaps.refVideos).toBe(3)
 
-    const h3Lite = resolveVideoModelProfile('MiniMax-H3-lite-受限')
+    const h3Lite = resolveVideoModelProfile('MiniMax-H3-量化版-受限')
     expect(h3Lite.protocol).toBe('relay-video')
     expect(h3Lite.resolutions).toEqual(['480p', '768p'])
     expect(h3Lite.mediaCaps.refVideos).toBe(0)

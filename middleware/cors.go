@@ -11,6 +11,7 @@ func CORS() gin.HandlerFunc {
 	config.AllowAllOrigins = true
 	config.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
 	config.AllowHeaders = []string{"*"}
+	config.ExposeHeaders = []string{"X-MagiRouter-Group"}
 	return cors.New(config)
 }
 

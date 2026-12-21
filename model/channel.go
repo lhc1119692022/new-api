@@ -783,6 +783,39 @@ func SearchChannels(keyword string, group string, model string, idSort bool, sor
 	return channels, nil
 }
 
+// HideConfiguredChannelSetupRemarks suppresses only the obsolete import note in
+// list responses. The stored remark remains available when editing the channel.
+func HideConfiguredChannelSetupRemarks(channels []*Channel) error {
+	const pending = "待填入对应分组 API Key 后启用"
+	candidates := make(map[int]*Channel)
+	for _, ch := range channels {
+		if ch.Status != common.ChannelStatusEnabled || ch.Remark == nil || *ch.Remark != pending {
+			continue
+		}
+		info := &ch.ChannelInfo
+		if info.IsMultiKey && !hasEnabledMultiKey(info.MultiKeySize, info.MultiKeyStatusList) {
+			continue
+		}
+		candidates[ch.Id] = ch
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	// List queries omit keys. Keep them in the database, including multi-line keys.
+	var configured []int
+	err := DB.Model(&Channel{}).Where("id IN ?", lo.Keys(candidates)).
+		Where("TRIM(REPLACE(REPLACE(REPLACE("+commonKeyCol+", ?, ''), ?, ''), ?, '')) <> ''", "\r", "\n", "\t").
+		Pluck("id", &configured).Error
+	if err != nil {
+		return err
+	}
+	for _, id := range configured {
+		candidates[id].Remark = new(string)
+	}
+	return nil
+}
+
 // GetChannelById loads a channel directly from the database, bypassing the
 // in-memory channel cache.
 //
@@ -1177,7 +1210,7 @@ func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason
 			channel.ChannelInfo.MultiKeyDisabledReason[keyIndex] = reason
 			channel.ChannelInfo.MultiKeyDisabledTime[keyIndex] = common.GetTimestamp()
 		}
-		if !hasEnabledMultiKey(keys, channel.ChannelInfo.MultiKeyStatusList) {
+		if !hasEnabledMultiKey(len(keys), channel.ChannelInfo.MultiKeyStatusList) {
 			channel.Status = common.ChannelStatusAutoDisabled
 			info := channel.GetOtherInfo()
 			info["status_reason"] = ChannelStatusReasonAllKeysDisabled
@@ -1194,8 +1227,8 @@ func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason
 	}
 }
 
-func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
-	for i := range keys {
+func hasEnabledMultiKey(keyCount int, statusList map[int]int) bool {
+	for i := range keyCount {
 		if statusList == nil {
 			return true
 		}

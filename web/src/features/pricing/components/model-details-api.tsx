@@ -31,10 +31,16 @@ import {
 } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { resolveVideoEndpointPath } from '@/features/playground/lib/video-model-params'
 import { useStatus } from '@/hooks/use-status'
 
 import type { SupportedParameter } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
+import {
+  buildVideoGuide,
+  isVideoEndpoint,
+  videoSnippets,
+} from '../lib/video-guide'
 import type { PricingModel } from '../types'
 
 // ---------------------------------------------------------------------------
@@ -454,7 +460,9 @@ function CodeSamplesSection(props: {
     return types
       .map((type) => {
         const info = props.endpointMap[type] || {}
-        let path = info.path || ''
+        let path =
+          info.path ||
+          (isVideoEndpoint(type) ? resolveVideoEndpointPath(props.model) : '')
         if (path && path.includes('{model}')) {
           path = replaceModelInPath(path, props.model.model_name || '')
         }
@@ -476,13 +484,21 @@ function CodeSamplesSection(props: {
     return null
   }
 
-  const code = buildSample(lang, activeEndpoint.type, {
-    baseUrl,
-    apiKeyEnv: 'NEW_API_KEY',
-    modelName: props.model.model_name || '',
-    endpointType: activeEndpoint.type,
-    endpointPath: activeEndpoint.path,
-  })
+  const video = isVideoEndpoint(activeEndpoint.type)
+    ? buildVideoGuide(props.model, t)
+    : null
+  const code = video
+    ? videoSnippets(
+        video.payload,
+        `${baseUrl.replace(/\/v1$/i, '')}${activeEndpoint.path}`
+      )[lang === 'typescript' || lang === 'javascript' ? 'node' : lang]
+    : buildSample(lang, activeEndpoint.type, {
+        baseUrl,
+        apiKeyEnv: 'NEW_API_KEY',
+        modelName: props.model.model_name || '',
+        endpointType: activeEndpoint.type,
+        endpointPath: activeEndpoint.path,
+      })
 
   return (
     <section>
@@ -526,13 +542,62 @@ function CodeSamplesSection(props: {
         </CodeBlock>
       </div>
 
-      <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
-      </p>
+      {video ? (
+        <>
+          <p className='text-muted-foreground mt-2 text-xs leading-relaxed'>
+            {t(
+              'Set MAGIROUTER_API_KEY and replace the example media URLs before sending.'
+            )}
+          </p>
+          <div className='mt-5'>
+            <SectionTitle icon={Sigma}>{t('Parameter limits')}</SectionTitle>
+            <dl className='divide-border divide-y text-sm'>
+              {video.rows.map(([field, value, hint]) => (
+                <div
+                  key={`${field}:${value}:${hint}`}
+                  className='grid min-w-0 gap-1 py-2 @min-[450px]/details:grid-cols-[minmax(10rem,2fr)_3fr] @min-[450px]/details:gap-3'
+                >
+                  <dt className='font-mono text-xs leading-5 wrap-anywhere'>
+                    {field}
+                  </dt>
+                  <dd className='min-w-0 wrap-anywhere'>
+                    <span className='tabular-nums'>{value}</span>
+                    {hint !== '—' && (
+                      <span className='text-muted-foreground ml-2 text-xs'>
+                        {hint}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            {video.notes.length > 0 && (
+              <ul className='text-muted-foreground mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed wrap-anywhere'>
+                {video.notes.map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            )}
+            <div className='mt-5 grid gap-1 text-xs wrap-anywhere'>
+              <span>
+                {t('Polling')} · <code>GET /v1/videos/&#123;task_id&#125;</code>
+              </span>
+              <span>
+                {t('Download')} ·{' '}
+                <code>GET /v1/videos/&#123;task_id&#125;/content</code>
+              </span>
+            </div>
+          </div>
+        </>
+      ) : (
+        <p className='text-muted-foreground mt-2 text-xs'>
+          {t('Replace')}{' '}
+          <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
+            {'<YOUR_API_KEY>'}
+          </code>{' '}
+          {t('with the API key from your token settings.')}
+        </p>
+      )}
     </section>
   )
 }
@@ -694,9 +759,10 @@ export function ModelDetailsApi(props: {
     <div className='space-y-6'>
       <CodeSamplesSection model={props.model} endpointMap={props.endpointMap} />
       <AuthSection />
-      {props.chatParameters && (
-        <SupportedParametersSection params={props.chatParameters} />
-      )}
+      {props.chatParameters &&
+        !props.model.supported_endpoint_types?.some(isVideoEndpoint) && (
+          <SupportedParametersSection params={props.chatParameters} />
+        )}
     </div>
   )
 }

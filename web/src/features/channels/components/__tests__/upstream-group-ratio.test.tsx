@@ -41,7 +41,265 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { channelSchema } from '../../types'
 import { ChannelsProvider } from '../channels-provider'
+import { ChannelCosts } from '../drawers/channel-costs'
 import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
+
+test('unit sales stay pending at 1x and only matching purchase quotes can fill missing rules', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const base = { monthly_fixed_cost: 0, note: '' }
+  render(
+    <ChannelCosts
+      channelId={18}
+      groups={['default']}
+      models={['short', 'long', 'manual', 'text']}
+      sellingRatios={{ default: 1 }}
+      channelRatio={1}
+      saved={{
+        default_rule: base,
+        overrides: [
+          {
+            ...base,
+            channel_id: 18,
+            model_name: 'manual',
+            use_group: '',
+            pricing_mode: 'free',
+          },
+        ],
+        selling_units: {
+          default: {
+            short: 'per_second',
+            long: 'per_request',
+            manual: 'per_second',
+          },
+        },
+        upstream_prices: {
+          short: {
+            pricing_mode: 'per_second',
+            upstream_model: 'up-short',
+            upstream_value: 0.21,
+          },
+          long: {
+            pricing_mode: 'per_second',
+            upstream_model: 'up-long',
+            upstream_value: 0.4,
+          },
+          manual: {
+            pricing_mode: 'per_second',
+            upstream_model: 'up-manual',
+            upstream_value: 0.9,
+          },
+        },
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  expect(
+    screen.getByRole('button', { name: 'Show models that need prices' })
+  ).toHaveTextContent('2')
+  expect(onChange).not.toHaveBeenCalled()
+  await user.click(
+    screen.getByRole('button', { name: 'Apply matching quotes' })
+  )
+  expect(onChange).toHaveBeenCalledWith({
+    default_rule: base,
+    overrides: [
+      expect.objectContaining({ model_name: 'manual', pricing_mode: 'free' }),
+      expect.objectContaining({
+        model_name: 'short',
+        pricing_mode: 'per_second',
+        upstream_value: 0.21,
+        use_group: 'default',
+      }),
+    ],
+  })
+})
+
+test('group rules show their actual character and image tier prices', () => {
+  const base = { monthly_fixed_cost: 0, note: '' }
+  render(
+    <ChannelCosts
+      channelId={18}
+      groups={['public']}
+      models={['speech', 'images']}
+      saved={{
+        default_rule: base,
+        overrides: [
+          {
+            ...base,
+            channel_id: 18,
+            model_name: 'speech',
+            use_group: 'public',
+            pricing_mode: 'per_1k_chars',
+            upstream_value: 0.115,
+          },
+          {
+            ...base,
+            channel_id: 18,
+            model_name: 'images',
+            use_group: 'public',
+            pricing_mode: 'per_output',
+            image_rates: { standard: 0.07, '4k': 0.12 },
+          },
+        ],
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  )
+  expect(screen.getByText(/Per 1,000 characters.*0.115/)).toBeVisible()
+  expect(screen.getByText(/standard: 0.07.*4k: 0.12/)).toBeVisible()
+})
+
+test('a saved partial video tariff still flags the missing reference price', () => {
+  const rate = { price: 0.44278, reference_pending: true }
+  render(
+    <ChannelCosts
+      channelId={232}
+      groups={['public']}
+      models={['seedance-2-6']}
+      channelRatio={1}
+      saved={{
+        default_rule: { monthly_fixed_cost: 0, note: '' },
+        overrides: [
+          {
+            channel_id: 232,
+            model_name: 'seedance-2-6',
+            use_group: 'public',
+            pricing_mode: 'per_second',
+            monthly_fixed_cost: 0,
+            note: '',
+            video_rates: { '720p': rate },
+          },
+        ],
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  )
+  expect(
+    screen.getByRole('button', { name: 'Show models that need prices' })
+  ).toHaveTextContent('1')
+  expect(
+    screen.getAllByText(/With reference video: Price pending/).length
+  ).toBeGreaterThan(0)
+  expect(
+    screen.queryByRole('button', { name: 'Apply matching quotes' })
+  ).toBeNull()
+})
+
+test('a multi-tier quotation with conflicting currency stays read-only until confirmed', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        model_prices: {
+          movie: {
+            upstream_model: 'mapped',
+            pricing_mode: 'per_second',
+            currency: 'unconfirmed',
+            upstream_value: 0,
+            video_rates: {
+              '480p': { price: 0.14 },
+              '720p': { price: 0.25, input_second: 0.125 },
+            },
+          },
+        },
+      },
+    },
+  })
+  render(
+    <ChannelCosts
+      channelId={18}
+      groups={['public']}
+      models={['movie']}
+      channelRatio={1}
+      saved={{
+        default_rule: { monthly_fixed_cost: 0, note: '' },
+        overrides: [],
+        selling_units: { public: { movie: 'per_second' } },
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  expect(post).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Sync upstream prices' }))
+  expect(await screen.findByText(/480p: 0.14/)).toHaveTextContent('720p: 0.25')
+  expect(
+    screen.queryByRole('button', { name: 'Apply matching quotes' })
+  ).toBeNull()
+  await user.selectOptions(screen.getByLabelText('Confirm currency'), 'USD')
+  await user.click(
+    screen.getByRole('button', { name: 'Apply matching quotes' })
+  )
+  expect(onChange.mock.calls[0][0].overrides[0]).toMatchObject({
+    model_name: 'movie',
+    use_group: 'public',
+    pricing_mode: 'per_second',
+    video_rates: {
+      '480p': { price: 0.14 },
+      '720p': { price: 0.25, input_second: 0.125 },
+    },
+  })
+})
+
+test('applying quotes respects the selected group and model search', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const models = Array.from({ length: 10 }, (_, index) => `clip-${index}`)
+  const units = Object.fromEntries(
+    models.map((id) => [id, 'per_second' as const])
+  )
+  render(
+    <ChannelCosts
+      channelId={18}
+      groups={['public', 'vip']}
+      models={models}
+      channelRatio={1}
+      saved={{
+        default_rule: { monthly_fixed_cost: 0, note: '' },
+        overrides: [],
+        selling_units: { public: units, vip: units },
+        upstream_prices: Object.fromEntries(
+          models.map((id) => [
+            id,
+            {
+              upstream_model: id,
+              pricing_mode: 'per_second' as const,
+              upstream_value: 0.125,
+            },
+          ])
+        ),
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={onChange}
+    />
+  )
+  await user.selectOptions(
+    screen.getByLabelText('Cost by selling group'),
+    'vip'
+  )
+  await user.type(screen.getByRole('searchbox'), 'clip-3')
+  await user.click(
+    screen.getByRole('button', { name: 'Apply matching quotes' })
+  )
+  expect(onChange.mock.calls[0][0].overrides).toEqual([
+    expect.objectContaining({
+      model_name: 'clip-3',
+      use_group: 'vip',
+      upstream_value: 0.125,
+    }),
+  ])
+})
 
 const originalAuth = useAuthStore.getState().auth
 let client: QueryClient

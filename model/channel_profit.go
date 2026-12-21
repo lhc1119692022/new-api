@@ -23,9 +23,10 @@ const (
 // The channel editor owns only this channel's manual rules. Shared rules
 // remain visible to the operator but are never replaced by a channel save.
 type ChannelProfitCost struct {
-	DefaultRule operation_setting.ProfitChannelCostConfig `json:"default_rule"`
-	Overrides   []operation_setting.ProfitRouteCost       `json:"overrides"`
-	SharedRules []operation_setting.ProfitRouteCost       `json:"shared_rules,omitempty"`
+	DefaultRule  operation_setting.ProfitChannelCostConfig `json:"default_rule"`
+	Overrides    []operation_setting.ProfitRouteCost       `json:"overrides"`
+	SharedRules  []operation_setting.ProfitRouteCost       `json:"shared_rules,omitempty"`
+	SellingUnits map[string]map[string]string              `json:"selling_units,omitempty"`
 	ChannelPriceList
 }
 
@@ -123,6 +124,19 @@ func (ch *Channel) LoadProfitCost() error {
 			cost.Overrides = append(cost.Overrides, rule)
 		case 0:
 			cost.SharedRules = append(cost.SharedRules, rule)
+		}
+	}
+	info := parseChannelUpstreamRatio(ch)
+	cost.SellingUnits = make(map[string]map[string]string)
+	for _, group := range ch.GetGroups() {
+		for _, raw := range ch.GetModels() {
+			name := strings.TrimSpace(raw)
+			if unit := info.sellingUnit(name, group); unit != "" {
+				if cost.SellingUnits[group] == nil {
+					cost.SellingUnits[group] = make(map[string]string)
+				}
+				cost.SellingUnits[group][name] = unit
+			}
 		}
 	}
 	lists, err := loadPriceLists(ch.Id)

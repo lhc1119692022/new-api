@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -30,10 +31,23 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
+
+// Return the exact GroupRatio key, never a channel label, group description
+// or user-management group. Escape non-ASCII names for HTTP headers.
+func setImageGroupHeader(c *gin.Context, group string) {
+	const header = "X-MagiRouter-Group"
+	group = strings.TrimSpace(group)
+	if !ratio_setting.IsBillingGroup(group) {
+		c.Header(header, "")
+		return
+	}
+	c.Header(header, url.PathEscape(group))
+}
 
 func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	var err *types.NewAPIError
@@ -267,6 +281,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if err := model.CheckUpstreamBudget(common.GetContextKeyString(c, constant.ContextKeyUpstreamSiteKey), channel.Id); err != nil {
 			newAPIError = types.NewErrorWithStatusCode(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			break
+		}
+		// Re-evaluate on every attempt: automatic selection may cross groups.
+		if relayFormat == types.RelayFormatOpenAIImage || (relayFormat == types.RelayFormatGemini && common.IsGeminiNativeImageModel(relayInfo.OriginModelName)) {
+			setImageGroupHeader(c, relayInfo.UsingGroup)
 		}
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.

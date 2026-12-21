@@ -66,6 +66,9 @@ type MediaRelayObject struct {
 	ObjectKey string `json:"object_key" gorm:"type:varchar(512);not null;uniqueIndex"`
 	// 旧中转记录也可能没有过期时间；只有指定独立桶的记录才是个人永久资产。
 	AssetBucket string `json:"-" gorm:"type:varchar(63);not null;default:''"`
+	// 个人资料的分类跟随原件转存，不参与原件去重，也不公开用户的创作信息。
+	LibraryKind     string `json:"-" gorm:"type:varchar(16);not null;default:''"`
+	LibraryCategory string `json:"-" gorm:"type:varchar(64);not null;default:''"`
 	// 回收站使用中转容量，但不能被公开取用、秒传复用或作为用户直传完成。
 	TrashBucket  string `json:"-" gorm:"type:varchar(63);not null;default:''"`
 	MoveSourceID int    `json:"-" gorm:"not null;default:0;index"`

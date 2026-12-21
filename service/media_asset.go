@@ -88,7 +88,7 @@ func assetContentType(file *os.File, declared string) (string, error) {
 }
 
 // SaveMediaAsset 仅接受主动提交的原件，不把临时 URL、模型授权或浏览器上传凭证当作永久引用。
-func SaveMediaAsset(ctx context.Context, userID int, title, declared string, content io.Reader) (*model.MediaRelayObject, bool, error) {
+func SaveMediaAsset(ctx context.Context, userID int, title, declared string, content io.Reader, library model.MediaAssetLibrary) (*model.MediaRelayObject, bool, error) {
 	cfg, enabled := operation_setting.GetMediaRelaySettingSnapshot().AssetStorage()
 	if !enabled {
 		return nil, false, ErrTaskArtifactStoreDisabled
@@ -102,13 +102,16 @@ func SaveMediaAsset(ctx context.Context, userID int, title, declared string, con
 	if err != nil {
 		return nil, false, err
 	}
+	if library.Kind != "" && kind != "text/plain" && (library.Kind == "prompt" || !strings.HasPrefix(kind, "image/")) {
+		return nil, false, ErrMediaAssetType
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	now := time.Now()
 	day, _ := operation_setting.MediaTrafficDayWindow(now)
 	key := BuildMediaRelayObjectKey(cfg.KeyPrefix, userID, day, staged.digest, "", kind)
-	asset, reused, err := model.ReserveMediaAsset(userID, title, kind, key, staged.digest, staged.size, now)
+	asset, reused, err := model.ReserveMediaAsset(userID, title, kind, key, staged.digest, staged.size, now, library)
 	if err != nil || reused {
 		return asset, reused, err
 	}

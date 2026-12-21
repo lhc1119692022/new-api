@@ -20,6 +20,9 @@ import (
 )
 
 type PricingPluginVariant struct {
+	// Nil means no explicit routing metadata; an empty scope means installed but not routed.
+	EnableGroups         []string                             `json:"enable_groups,omitempty"`
+	VideoProfile         string                               `json:"video_profile,omitempty"`
 	PluginKey            string                               `json:"plugin_key"`
 	PluginName           string                               `json:"plugin_name"`
 	Icon                 string                               `json:"icon,omitempty"`
@@ -311,6 +314,44 @@ func inferEndpointsFromDeclaredCapabilities(modelName string, tags string) []str
 	return endpoints
 }
 
+// Registry membership alone does not make a task price available. Read only
+// binding metadata once per catalog refresh, never a channel key or one query per model.
+func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.RoutingGeneration) map[string]map[string][]string {
+	var channels []Channel
+	if err := DB.Select("id", "setting").Where("status = ? AND type IN ?", common.ChannelStatusEnabled, []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeNewAPI}).Find(&channels).Error; err != nil {
+		common.SysLog(common.LogText("load pricing channel bindings error: %v", err))
+		return nil
+	}
+	bindings := make(map[int]dto.ChannelSettings, len(channels))
+	for _, ch := range channels {
+		var setting dto.ChannelSettings
+		if ch.Setting != nil && common.UnmarshalJsonStr(*ch.Setting, &setting) == nil {
+			bindings[ch.Id] = setting
+		}
+	}
+	groups := make(map[string]map[string][]string)
+	for _, ability := range abilities {
+		for _, provider := range generation.PluginsByModel(ability.Model) {
+			key := provider.Meta.Key
+			bound := slices.Contains(provider.Meta.ChannelTypes, ability.ChannelType)
+			if ability.ChannelType == constant.ChannelTypeTaskPlugin || ability.ChannelType == constant.ChannelTypeNewAPI {
+				bound = bindings[ability.ChannelId].BindsTaskPlugin(key)
+			}
+			if !bound {
+				continue
+			}
+			if groups[ability.Model] == nil {
+				groups[ability.Model] = make(map[string][]string)
+			}
+			byProvider := groups[ability.Model]
+			if !slices.Contains(byProvider[key], ability.Group) {
+				byProvider[key] = append(byProvider[key], ability.Group)
+			}
+		}
+	}
+	return groups
+}
+
 func updatePricing() {
 	//modelRatios := common.GetModelRatios()
 	enableAbilities, err := GetAllEnableAbilityWithChannels()
@@ -360,6 +401,7 @@ func updatePricing() {
 
 	modelGroupsMap := make(map[string]*types.Set[string])
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()
+	taskGroups := pricingTaskGroups(enableAbilities, pluginGeneration)
 	// Models an ordinary channel serves: neither a task plugin channel nor a
 	// legacy channel type that one of the model's plugins claims.
 	ordinaryChannelModels := make(map[string]bool)
@@ -631,8 +673,13 @@ func updatePricing() {
 				if mode == billing_setting.BillingModeTieredExpr && !isFixedTaskExpr && (!billing_setting.TaskExprCompatible(expression, schema) || !billing_setting.TaskPriceExpr(expression, overridden, relaysModel)) {
 					expression = ""
 				}
+				var scope []string
+				if routes := taskGroups[model]; routes != nil {
+					scope = append([]string{}, routes[provider.Meta.Key]...)
+				}
 				pricing.BillingPluginVariants = append(pricing.BillingPluginVariants, PricingPluginVariant{
-					PluginKey: provider.Meta.Key, PluginName: provider.Meta.Name, Icon: provider.Meta.Icon,
+					EnableGroups: scope,
+					PluginKey:    provider.Meta.Key, PluginName: provider.Meta.Name, Icon: provider.Meta.Icon,
 					BillingExpr: expression, BillingMode: mode,
 					BillingUsageSchema: jsplugin.CloneUsageSchema(schema), BillingUsageExamples: jsplugin.CloneUsageExamples(examples),
 				})

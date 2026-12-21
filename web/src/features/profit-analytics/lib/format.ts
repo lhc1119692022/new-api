@@ -19,6 +19,7 @@ export function formatUnitPrice(
   const mode = rule?.pricing_mode
   if (
     mode !== 'per_second' &&
+    mode !== 'per_1k_chars' &&
     mode !== 'per_request' &&
     mode !== 'per_output'
   ) {
@@ -26,6 +27,7 @@ export function formatUnitPrice(
   }
   const label = {
     per_second: t('Per second'),
+    per_1k_chars: t('Per 1,000 characters'),
     per_request: t('Per request'),
     per_output: t('Per output'),
   }[mode]

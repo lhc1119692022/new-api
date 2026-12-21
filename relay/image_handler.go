@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -30,10 +31,67 @@ type outboundImageCounter interface {
 	OutboundImageCount(body []byte) (*uint, error)
 }
 
+// Use raw fields so unrelated image protocols can keep their own formats.
+// Only a bounded tier identifier, never the request body, goes to the cost log.
+type outboundImageFields struct {
+	N          *uint             `json:"n"`
+	Resolution common.RawMessage `json:"resolution"`
+	Size       common.RawMessage `json:"size"`
+	Enhance    common.RawMessage `json:"prompt_enhance"`
+}
+
+func (fields outboundImageFields) purchaseTier(target string) string {
+	var size string
+	if len(fields.Size) > 0 && common.Unmarshal(fields.Size, &size) != nil {
+		return ""
+	}
+	switch target {
+	case "moss-image-sft-1.0":
+		w, h, ok := strings.Cut(strings.ToLower(size), "x")
+		width, errW := strconv.Atoi(w)
+		height, errH := strconv.Atoi(h)
+		if !ok || errW != nil || errH != nil || width < 256 || height < 256 || width > 2048 || height > 2048 || width*height > 2097152 || width%16 != 0 || height%16 != 0 {
+			return ""
+		}
+		tier := "std"
+		if width*height > 1048576 {
+			tier = "hd"
+		}
+		if string(fields.Enhance) == "true" {
+			tier += "_enhance"
+		}
+		return tier
+	case "flux-3-image", "seedream-5.5-高速":
+		var resolution string
+		if string(fields.Resolution) == "768" {
+			resolution = "768"
+		} else if len(fields.Resolution) > 0 && common.Unmarshal(fields.Resolution, &resolution) != nil {
+			return ""
+		}
+		resolution = strings.ToLower(strings.TrimSpace(resolution))
+		if resolution == "" {
+			// An explicit pixel size may select a different upstream tier.
+			if size != "" && size != "auto" && !strings.Contains(size, ":") {
+				return ""
+			}
+			resolution = "1k"
+		}
+		if target == "seedream-5.5-高速" && (resolution == "1k" || resolution == "1.5k" || resolution == "2k") {
+			return "standard"
+		}
+		switch resolution {
+		case "768", "1k", "2k", "4k":
+			return resolution
+		}
+	}
+	return ""
+}
+
 func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	info.BillingImageCount = nil
 	info.ImageRequestCount = 0
+	info.ImageCostTier = ""
 
 	imageReq, ok := info.Request.(*dto.ImageRequest)
 	if !ok {
@@ -62,9 +120,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 	var requestBody io.Reader
 	var jsonData []byte
-	var outbound struct {
-		N *uint `json:"n"`
-	}
+	var outbound outboundImageFields
 	validateQuantity := false
 
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
@@ -233,6 +289,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		validateQuantity = true
 	}
 	if validateQuantity {
+		info.ImageCostTier = outbound.purchaseTier(info.UpstreamModelName)
 		// Validate the count in the body sent upstream, including channel overrides.
 		quantityRequest := dto.ImageRequest{N: outbound.N}
 		if quantityRequest.N == nil {

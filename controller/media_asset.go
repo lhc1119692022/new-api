@@ -19,18 +19,21 @@ import (
 
 // The index is private metadata, not a collection of shareable download URLs.
 type mediaAssetView struct {
-	ID          int    `json:"id"`
-	Title       string `json:"title"`
-	ContentType string `json:"content_type"`
-	SizeBytes   int64  `json:"size_bytes"`
-	CreatedAt   int64  `json:"created_at"`
-	ExpiresAt   int64  `json:"expires_at,omitempty"`
-	SHA256      string `json:"sha256"`
+	ID              int    `json:"id"`
+	Title           string `json:"title"`
+	ContentType     string `json:"content_type"`
+	SizeBytes       int64  `json:"size_bytes"`
+	CreatedAt       int64  `json:"created_at"`
+	ExpiresAt       int64  `json:"expires_at,omitempty"`
+	SHA256          string `json:"sha256"`
+	LibraryKind     string `json:"library_kind,omitempty"`
+	LibraryCategory string `json:"library_category,omitempty"`
 }
 
 func mediaAssetRecord(asset *model.MediaRelayObject) mediaAssetView {
 	return mediaAssetView{
 		ID: asset.Id, Title: asset.FileName, ContentType: asset.ContentType,
+		LibraryKind: asset.LibraryKind, LibraryCategory: asset.LibraryCategory,
 		SizeBytes: asset.SizeBytes, CreatedAt: asset.CreatedAt, ExpiresAt: asset.ExpiresAt, SHA256: asset.SHA256,
 	}
 }
@@ -123,12 +126,33 @@ func SaveMediaAsset(c *gin.Context) {
 		mediaAssetError(c, service.ErrMediaOriginalLarge)
 		return
 	}
-	asset, reused, err := service.SaveMediaAsset(c.Request.Context(), userID, title, c.ContentType(), c.Request.Body)
+	category, err := url.PathUnescape(c.GetHeader("X-Asset-Category"))
+	library := model.MediaAssetLibrary{Kind: c.GetHeader("X-Asset-Library"), Category: category}
+	if err != nil || !validAssetLibrary(library) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid upload parameters"))
+		return
+	}
+	asset, reused, err := service.SaveMediaAsset(c.Request.Context(), userID, title, c.ContentType(), c.Request.Body, library)
 	if err != nil {
 		mediaAssetError(c, err)
 		return
 	}
 	common.ApiSuccess(c, gin.H{"item": mediaAssetRecord(asset), "reused": reused})
+}
+
+func validAssetLibrary(library model.MediaAssetLibrary) bool {
+	switch library.Kind {
+	case "":
+		return library.Category == ""
+	case "prompt":
+		switch library.Category {
+		case "auto", "image", "video", "audio":
+			return true
+		}
+	case "character", "style":
+		return len(library.Category) <= 64 && utf8.ValidString(library.Category) && strings.IndexFunc(library.Category, unicode.IsControl) < 0
+	}
+	return false
 }
 
 func ownedMediaAsset(c *gin.Context) (*model.MediaRelayObject, operation_setting.MediaRelaySetting) {

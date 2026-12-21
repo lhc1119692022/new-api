@@ -6,6 +6,7 @@ export type ProfitChannelPricingMode =
   | 'per_request'
   | 'per_output'
   | 'per_second'
+  | 'per_1k_chars'
   | 'free'
 export type ProfitChannelCostSource =
   | 'override'
@@ -31,7 +32,17 @@ export interface ProfitPricingReference {
   group_ratios: Record<string, number>
 }
 
+export interface VideoRate {
+  price: number
+  reference_pending?: boolean
+  with_reference?: number
+  input_second?: number
+  extra_image?: number
+}
+
 export interface ProfitChannelCostConfig {
+  image_rates?: Record<string, number>
+  video_rates?: Record<string, VideoRate>
   cost_ratio?: number
   monthly_fixed_cost: number
   note: string

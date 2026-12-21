@@ -84,6 +84,16 @@ func clearChannelInfo(channel *model.Channel) {
 	}
 }
 
+func prepareChannelList(channels []*model.Channel) {
+	for _, channel := range channels {
+		clearChannelInfo(channel)
+	}
+	if err := model.HideConfiguredChannelSetupRemarks(channels); err != nil {
+		common.SysError(common.LogText("failed to check channel setup remarks: %s", err.Error()))
+	}
+	attachChannelResponseMetrics(channels)
+}
+
 func attachChannelResponseMetrics(channels []*model.Channel) {
 	if len(channels) == 0 {
 		return
@@ -338,10 +348,7 @@ func GetAllChannels(c *gin.Context) {
 		}
 	}
 
-	for _, datum := range channelData {
-		clearChannelInfo(datum)
-	}
-	attachChannelResponseMetrics(channelData)
+	prepareChannelList(channelData)
 
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
 	var results []struct {
@@ -537,10 +544,7 @@ func SearchChannels(c *gin.Context) {
 
 	pagedData := channelData[startIdx:endIdx]
 
-	for _, datum := range pagedData {
-		clearChannelInfo(datum)
-	}
-	attachChannelResponseMetrics(pagedData)
+	prepareChannelList(pagedData)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

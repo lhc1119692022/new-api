@@ -24,16 +24,93 @@ const (
 	ProfitPricingModeRequest   = "per_request"
 	ProfitPricingModeOutput    = "per_output"
 	ProfitPricingModeSecond    = "per_second"
+	ProfitPricingModeChars     = "per_1k_chars"
 	ProfitPricingModeFree      = "free"
 )
 
+// VideoRate is a purchase quote, not the model's selling expression. A missing
+// surcharge means the corresponding usage fact is not required for this tier.
+type VideoRate struct {
+	Price            float64  `json:"price"`
+	WithReference    *float64 `json:"with_reference,omitempty"`
+	InputSecond      *float64 `json:"input_second,omitempty"`
+	ExtraImage       *float64 `json:"extra_image,omitempty"`
+	ReferencePending bool     `json:"reference_pending,omitempty"`
+}
+
+type VideoRates map[string]VideoRate
+
+// HasPendingTier distinguishes a partial quote from a complete schedule.
+func (rule ProfitChannelCostConfig) HasPendingTier() bool {
+	if _, resolutionTiers := rule.ImageRates["1k"]; resolutionTiers {
+		if _, quoted := rule.ImageRates["768"]; !quoted {
+			return true
+		}
+	}
+	for _, rate := range rule.VideoRates {
+		if rate.ReferencePending {
+			return true
+		}
+	}
+	return false
+}
+
+func (rates VideoRates) valid(mode string) bool {
+	if mode != ProfitPricingModeSecond && mode != ProfitPricingModeRequest {
+		return false
+	}
+	_, duration := rates["short"]
+	if duration && (len(rates) != 2 || mode != ProfitPricingModeRequest) {
+		return false
+	}
+	for tier, rate := range rates {
+		if duration {
+			if tier != "short" && tier != "long" {
+				return false
+			}
+		} else if tier == "audio" {
+			if len(rates) != 1 || mode != ProfitPricingModeSecond || rate.WithReference == nil || rate.ExtraImage != nil {
+				return false
+			}
+		} else if !slices.Contains([]string{"360p", "480p", "540p", "720p", "768p", "1080p", "2k", "4k"}, tier) {
+			return false
+		}
+		if rate.ReferencePending && (rate.WithReference != nil || rate.InputSecond != nil || mode != ProfitPricingModeSecond) {
+			return false
+		}
+		if rate.WithReference != nil && rate.InputSecond != nil {
+			return false
+		}
+		for _, value := range []*float64{&rate.Price, rate.WithReference, rate.InputSecond, rate.ExtraImage} {
+			if value != nil && (*value <= 0 || *value > MaxProfitFixedCost || math.IsNaN(*value) || math.IsInf(*value, 0)) {
+				return false
+			}
+		}
+	}
+	return len(rates) > 0
+}
+
+// ImageRates uses the outbound image tier, not the model's selling price.
+type ImageRates map[string]float64
+
+func (rates ImageRates) valid() bool {
+	for name, rate := range rates {
+		if !slices.Contains([]string{"1k", "2k", "4k", "768", "standard", "std", "hd", "std_enhance", "hd_enhance"}, name) || rate <= 0 || rate > MaxProfitFixedCost || math.IsNaN(rate) || math.IsInf(rate, 0) {
+			return false
+		}
+	}
+	return len(rates) > 0
+}
+
 type ProfitChannelCostConfig struct {
-	CostRatio        *float64 `json:"cost_ratio,omitempty"`
-	MonthlyFixedCost float64  `json:"monthly_fixed_cost"`
-	Note             string   `json:"note"`
-	PricingMode      string   `json:"pricing_mode,omitempty"`
-	UpstreamValue    *float64 `json:"upstream_value,omitempty"`
-	PlatformValue    *float64 `json:"platform_value,omitempty"`
+	ImageRates       ImageRates `json:"image_rates,omitempty"`
+	VideoRates       VideoRates `json:"video_rates,omitempty"`
+	CostRatio        *float64   `json:"cost_ratio,omitempty"`
+	MonthlyFixedCost float64    `json:"monthly_fixed_cost"`
+	Note             string     `json:"note"`
+	PricingMode      string     `json:"pricing_mode,omitempty"`
+	UpstreamValue    *float64   `json:"upstream_value,omitempty"`
+	PlatformValue    *float64   `json:"platform_value,omitempty"`
 }
 
 type ProfitRouteCost struct {
@@ -46,6 +123,8 @@ type ProfitRouteCost struct {
 // Fixed prices are USD per unit. Token schedules use New API units
 // ($2 per million input tokens at 1x) before the channel's group multiplier.
 type UpstreamModelPrice struct {
+	Currency           string              `json:"currency,omitempty"`
+	VideoRates         VideoRates          `json:"video_rates,omitempty"`
 	UpstreamModel      string              `json:"upstream_model"`
 	PricingMode        string              `json:"pricing_mode"`
 	UpstreamValue      float64             `json:"upstream_value"`
@@ -65,8 +144,14 @@ func (price UpstreamModelPrice) Validate() error {
 	if strings.TrimSpace(price.UpstreamModel) == "" {
 		return common.NewMessage("Missing upstream model name")
 	}
+	if price.Currency != "" && price.Currency != "USD" && price.Currency != "CNY" && price.Currency != "unconfirmed" {
+		return common.NewMessage("Invalid upstream unit cost")
+	}
+	if price.VideoRates != nil && (!price.VideoRates.valid(price.PricingMode) || price.UpstreamValue != 0) {
+		return common.NewMessage("Invalid upstream unit cost")
+	}
 	switch price.PricingMode {
-	case ProfitPricingModeRequest, ProfitPricingModeOutput, ProfitPricingModeSecond, ProfitPricingModeRatio:
+	case ProfitPricingModeRequest, ProfitPricingModeOutput, ProfitPricingModeSecond, ProfitPricingModeChars, ProfitPricingModeRatio:
 	default:
 		return common.NewMessage("Invalid pricing mode in cost configuration")
 	}
@@ -141,10 +226,32 @@ func normalizeProfitCost(item ProfitChannelCostConfig) (ProfitChannelCostConfig,
 	}
 	mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
 	switch {
+	case item.ImageRates != nil:
+		if mode != ProfitPricingModeOutput || !item.ImageRates.valid() || item.VideoRates != nil {
+			return ProfitChannelCostConfig{}, false
+		}
+		normalized.PricingMode = mode
+		normalized.ImageRates = maps.Clone(item.ImageRates)
+		return normalized, true
+	case item.VideoRates != nil:
+		if !item.VideoRates.valid(mode) {
+			return ProfitChannelCostConfig{}, false
+		}
+		normalized.PricingMode = mode
+		// Snapshots are editable drafts. Keep both the tier map and optional
+		// surcharge values independent of the live configuration.
+		normalized.VideoRates = make(VideoRates, len(item.VideoRates))
+		for tier, rate := range item.VideoRates {
+			rate.WithReference = cloneFloatPtr(rate.WithReference)
+			rate.InputSecond = cloneFloatPtr(rate.InputSecond)
+			rate.ExtraImage = cloneFloatPtr(rate.ExtraImage)
+			normalized.VideoRates[tier] = rate
+		}
+		return normalized, true
 	case mode == ProfitPricingModeFree:
 		normalized.PricingMode = mode
 		normalized.CostRatio = new(float64)
-	case (mode == ProfitPricingModeRequest || mode == ProfitPricingModeOutput || mode == ProfitPricingModeSecond) && item.UpstreamValue != nil:
+	case (mode == ProfitPricingModeRequest || mode == ProfitPricingModeOutput || mode == ProfitPricingModeSecond || mode == ProfitPricingModeChars) && item.UpstreamValue != nil:
 		price := math.Round(*item.UpstreamValue*1e6) / 1e6
 		if price < 0 || price > MaxProfitFixedCost || math.IsNaN(price) || math.IsInf(price, 0) {
 			return ProfitChannelCostConfig{}, false
@@ -180,19 +287,27 @@ func normalizeProfitCost(item ProfitChannelCostConfig) (ProfitChannelCostConfig,
 
 func validateProfitCost(item ProfitChannelCostConfig) error {
 	mode := strings.ToLower(strings.TrimSpace(item.PricingMode))
-	switch mode {
-	case ProfitPricingModeRequest, ProfitPricingModeOutput, ProfitPricingModeSecond:
+	switch {
+	case item.ImageRates != nil:
+		if mode != ProfitPricingModeOutput || !item.ImageRates.valid() || item.VideoRates != nil || item.CostRatio != nil || item.UpstreamValue != nil || item.PlatformValue != nil {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
+	case item.VideoRates != nil:
+		if !item.VideoRates.valid(mode) || item.CostRatio != nil || item.UpstreamValue != nil || item.PlatformValue != nil {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
+	case mode == ProfitPricingModeRequest || mode == ProfitPricingModeOutput || mode == ProfitPricingModeSecond || mode == ProfitPricingModeChars:
 		if item.UpstreamValue == nil || math.IsNaN(*item.UpstreamValue) || math.IsInf(*item.UpstreamValue, 0) ||
 			*item.UpstreamValue < 0 || *item.UpstreamValue > MaxProfitFixedCost || (*item.UpstreamValue > 0 && *item.UpstreamValue < 0.0000005) {
 			return common.NewMessage("Invalid upstream unit cost")
 		}
-	case ProfitPricingModeRatio:
+	case mode == ProfitPricingModeRatio:
 		if item.UpstreamValue != nil && item.PlatformValue == nil {
 			if upstream := *item.UpstreamValue; math.IsNaN(upstream) || math.IsInf(upstream, 0) || upstream < 0 || upstream > MaxProfitFixedCost || upstream > 0 && upstream < 0.0000005 {
 				return common.NewMessage("Upstream ratio or unit price must be non-negative")
 			}
 		}
-	case "", ProfitPricingModePercent, ProfitPricingModeUnitPrice, ProfitPricingModeExchange, ProfitPricingModeFree:
+	case mode == "" || mode == ProfitPricingModePercent || mode == ProfitPricingModeUnitPrice || mode == ProfitPricingModeExchange || mode == ProfitPricingModeFree:
 	default:
 		return common.NewMessage("Invalid pricing mode in cost configuration")
 	}
@@ -329,6 +444,9 @@ func (setting ProfitAnalyticsSetting) Validate() error {
 		if parsedID, err := strconv.Atoi(channelID); err != nil || parsedID <= 0 {
 			return common.NewMessage("Invalid channel ID in cost configuration")
 		}
+		if item.VideoRates != nil || item.ImageRates != nil || item.PricingMode == ProfitPricingModeChars {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
 		if err := validateProfitCost(item); err != nil {
 			return err
 		}
@@ -344,11 +462,14 @@ func (setting ProfitAnalyticsSetting) Validate() error {
 			return common.NewMessage("Invalid or duplicate pricing exception")
 		}
 		seen[key] = true
+		if (route.VideoRates != nil || route.ImageRates != nil || route.PricingMode == ProfitPricingModeChars) && (key.model == "" || key.channel == 0) {
+			return common.NewMessage("Invalid upstream unit cost")
+		}
 		if err := validateProfitCost(route.ProfitChannelCostConfig); err != nil {
 			return err
 		}
 		rule, ok := normalizeProfitCost(route.ProfitChannelCostConfig)
-		if !ok || (rule.CostRatio == nil && rule.UpstreamValue == nil) {
+		if !ok || (rule.CostRatio == nil && rule.UpstreamValue == nil && rule.VideoRates == nil && rule.ImageRates == nil) {
 			return common.NewMessage("Missing upstream price for pricing exception")
 		}
 	}

@@ -26,13 +26,21 @@ const (
 )
 
 type channelUpstreamRatioInfo struct {
-	Ratio     *float64
-	GroupName string
-	GroupCSV  string
+	Ratio      *float64
+	GroupName  string
+	GroupCSV   string
+	PluginKeys []string
+	Mapping    map[string]string
 }
 
-func parseChannelUpstreamRatio(setting *string, groupCSV string) channelUpstreamRatioInfo {
-	info := channelUpstreamRatioInfo{GroupCSV: groupCSV}
+func parseChannelUpstreamRatio(ch *Channel) channelUpstreamRatioInfo {
+	info := channelUpstreamRatioInfo{GroupCSV: ch.Group}
+	if raw := ch.GetModelMapping(); raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &info.Mapping); err != nil {
+			info.Mapping = nil
+		}
+	}
+	setting := ch.Setting
 	if setting == nil || strings.TrimSpace(*setting) == "" {
 		return info
 	}
@@ -48,6 +56,7 @@ func parseChannelUpstreamRatio(setting *string, groupCSV string) channelUpstream
 		}
 	}
 	info.GroupName = strings.TrimSpace(parsed.UpstreamGroupName)
+	info.PluginKeys = parsed.TaskPluginBindings()
 	return info
 }
 
@@ -1396,17 +1405,34 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 	for _, row := range channelRows {
 		if row.Status == common.ChannelStatusEnabled {
 			ch := ensureChannelEntry(row.Id)
-			for _, name := range strings.Split(row.Models, ",") {
-				for _, group := range strings.Split(row.Group, ",") {
+			var configuredSource string
+			for name := range strings.SplitSeq(row.Models, ",") {
+				for group := range strings.SplitSeq(row.Group, ",") {
 					route := ProfitRoute{row.Id, strings.TrimSpace(name), strings.TrimSpace(group)}
 					if route.ModelName == "" {
 						continue
 					}
-					_, source := book.resolve(route)
-					if source == ProfitCostSourcePending {
+					rule, source := book.resolve(route)
+					if source == ProfitCostSourcePending || rule.HasPendingTier() {
 						recordPending(ch, route)
 					}
+					if configuredSource == "" {
+						configuredSource = source
+						if ch.Requests == 0 {
+							ch.PricingMode, ch.UpstreamValue, ch.PlatformValue = rule.PricingMode, rule.UpstreamValue, rule.PlatformValue
+							ch.CostRatio = 0
+							if rule.CostRatio != nil {
+								ch.CostRatio = *rule.CostRatio
+							}
+						}
+					} else if configuredSource != source || ch.Requests == 0 && source == ProfitCostSourceOverride &&
+						(ch.PricingMode != rule.PricingMode || !sameCostValue(ch.UpstreamValue, rule.UpstreamValue) || !sameCostValue(ch.PlatformValue, rule.PlatformValue)) {
+						configuredSource = ProfitCostSourceMixed
+					}
 				}
+			}
+			if ch.Requests == 0 && configuredSource != "" {
+				ch.CostSource = configuredSource
 			}
 		}
 	}
@@ -1485,8 +1511,14 @@ func GetProfitAnalytics(startTime, endTime int64, opts ProfitAnalyticsOptions) (
 			suggestedRatio = defaultGroupRatio
 		}
 		entry.SuggestedGroupRatio = roundRatio6(suggestedRatio)
-		if entry.PendingRequests > 0 && entry.PendingRequests == entry.Requests {
+		if entry.Requests > 0 && entry.PendingRequests == entry.Requests {
 			entry.CostSource = ProfitCostSourcePending
+		} else if entry.Requests > 0 && len(entry.PendingRoutes) > 0 {
+			entry.CostSource = ProfitCostSourceMixed
+		}
+		if entry.CostSource == ProfitCostSourcePending || entry.CostSource == ProfitCostSourceMixed {
+			entry.CostRatio, entry.PricingMode = 0, ""
+			entry.UpstreamValue, entry.PlatformValue = nil, nil
 		}
 		if entry.CostSource == ProfitCostSourceChannel && entry.ChannelUpstreamRatio != nil {
 			upstreamVal := *entry.ChannelUpstreamRatio

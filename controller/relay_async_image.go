@@ -666,6 +666,8 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			}
 
 			task.ChannelId = relayInfo.ChannelId
+			// The successful attempt may have left the group selected at submission.
+			task.Group = relayInfo.UsingGroup
 			task.Properties.UpstreamModelName = relayInfo.UpstreamModelName
 			if consumeLog, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](bgCtx, constant.ContextKeyConsumeLog); ok && consumeLog != nil {
 				task.Quota = consumeLog.Quota
@@ -930,6 +932,7 @@ func GetOpenAIImageTask(c *gin.Context) {
 			}
 			reserved += unstoredBytes
 		}
+		setImageGroupHeader(c, task.Group)
 		response["created"] = result.Created
 		response["data"] = items
 	}

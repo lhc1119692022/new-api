@@ -24,8 +24,15 @@ import type {
 } from '@/features/profit-analytics/types'
 
 export interface UpstreamModelPrice {
+  currency?: 'CNY' | 'USD' | 'unconfirmed'
+  video_rates?: ProfitChannelCostConfig['video_rates']
   upstream_model: string
-  pricing_mode: 'per_request' | 'per_output' | 'per_second' | 'ratio'
+  pricing_mode:
+    | 'per_request'
+    | 'per_output'
+    | 'per_second'
+    | 'per_1k_chars'
+    | 'ratio'
   upstream_value: number
   completion_ratio?: number
   cache_ratio?: number
@@ -44,7 +51,13 @@ export interface ChannelPriceList {
   unsupported_models?: string[]
 }
 
+export type SellingUnit =
+  | Exclude<UpstreamModelPrice['pricing_mode'], 'ratio'>
+  | 'task'
+
 export interface ChannelProfitCost extends ChannelPriceList {
+  /** Read-only billing units, not prices, keyed by selling group then public model. */
+  selling_units?: Record<string, Record<string, SellingUnit>>
   default_rule: ProfitChannelCostConfig
   overrides: ProfitRouteCost[]
   shared_rules?: ProfitRouteCost[]

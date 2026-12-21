@@ -1,7 +1,9 @@
 package plugins
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,6 +16,220 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func relayMediaURLs(n int) []any {
+	urls := make([]any, n)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("https://cdn.example.com/%d", i)
+	}
+	return urls
+}
+
+// Decode precedes channel selection. The driver must validate the mapped
+// request again and reserve the same quantities it submits to the vendor.
+func relayVideoRequest(t *testing.T, key, name, target string, fields map[string]any) (map[string]any, map[string]any) {
+	t.Helper()
+	plugin, ok := jsplugin.DefaultRegistry.Generation().Get(key)
+	require.True(t, ok)
+	decoded, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+		"model": name, "body": map[string]any{"kind": "json", "value": fields},
+	})
+	require.NoError(t, err)
+	ctx := map[string]any{"model": name, "upstreamModel": target, "requestBody": decoded.(map[string]any)["requestBody"]}
+	facts, err := plugin.Engine.Call(t.Context(), "extractUsage", ctx)
+	require.NoError(t, err)
+	submit, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", ctx)
+	require.NoError(t, err)
+	body := submit.(map[string]any)["body"].(map[string]any)
+	return body, facts.(map[string]any)
+}
+
+func TestRelayVideoMappedConstraints(t *testing.T) {
+	const image = "https://cdn.example.com/a.jpg"
+	const video = "https://cdn.example.com/v.mp4"
+	const audio = "https://cdn.example.com/a.mp3"
+	for _, tc := range []struct {
+		name, target string
+		fields       map[string]any
+		want         string
+	}{
+		{"seedance-2-6", "S-2.6-官转", map[string]any{"omni_reference_task_type": "edit"}, "requires a reference video"},
+		{"seedance-2-5", "S-2.5-官转", map[string]any{"omni_reference_task_type": "extend", "reference_images": []any{image}}, "requires a reference video"},
+		{"seedance-2-5-face-视参免费-受限", "S-2.5满血-线路五", map[string]any{"first_frame_url": image}, "first_frame_url"},
+		{"seedance-2-0-按条-受限", "S-2.0-官转-线路四", map[string]any{"reference_videos": []any{video}}, "reference_videos"},
+		{"seedance-2-0-face-按条-视参免费", "S-2.0-官转-线路四", map[string]any{"last_frame_url": image}, "last_frame_url"},
+		{"seedance-2-0-fast-按条-受限", "S-2.0fast满血-线路四", map[string]any{"first_frame_url": image}, "first_frame_url"},
+		{"seedance-2-0-fast-按条-受限", "S-2.0fast满血-线路四", map[string]any{"prompt": strings.Repeat("a", 15001)}, "15000"},
+		{"seedance-2-5-flash-视参免费", "S-2.5-Flash", map[string]any{"video_url": video, "images": relayMediaURLs(11)}, "reference_images"},
+		{"seedance-2-5-flash-视参免费", "S-2.5-Flash", map[string]any{"referenceVideos": []any{video}, "audios": relayMediaURLs(6)}, "reference_audios"},
+		{"seedance-2-5-flash-视参免费", "S-2.5-Flash", map[string]any{"first_frame_url": image, "video_url": video}, "cannot be combined"},
+		{"kling-4.5-样片-受限", "可灵4.5-Preview-线路十一", map[string]any{"images": []any{image}}, "reference_images"},
+		{"kling-4.5-受限", "可灵4.5-Preview-线路十一", map[string]any{"last_frame_url": image}, "requires first_frame_url"},
+		{"grok-imagine-video-1.5-lite-受限", "grok-imagine-video-1.5-lite", map[string]any{"reference_images": []any{image}}, "reference_images"},
+		{"grok-imagine-video-1.5-lite", "grok-imagine-video-1.5-lite", map[string]any{"last_frame_url": image}, "last_frame_url"},
+		{"grok-imagine-video-1.5-lite", "grok-imagine-video-1.5-lite", map[string]any{"image": image, "first_frame_url": "https://cdn.example.com/b.jpg"}, "only one"},
+		{"gemini-omni-1.1-flash", "gemini-omni-1.1-flash", map[string]any{"duration": 11}, "3 and 10"},
+		{"gemini-omni-1.1-flash-受限", "gemini-omni-1.1-flash", map[string]any{"reasoning_effort": "high"}, "reasoning_effort"},
+		{"gemini-omni-1.2-flash-受限", "gemini-omni-1.2-flash", map[string]any{"video_url": video, "reference_video_durations": []any{15.1}}, "15 seconds"},
+		{"MiniMax-H3", "minimax_h3", map[string]any{"images": relayMediaURLs(9), "videos": relayMediaURLs(3), "audios": []any{audio}}, "combined limit of 12"},
+		{"MiniMax-H3", "minimax_h3", map[string]any{"resolution": "4k"}, "requires at least one"},
+		{"MiniMax-H3", "minimax_h3", map[string]any{"videos": relayMediaURLs(2), "reference_video_durations": []any{5}}, "must match"},
+		{"MiniMax-H3-量化版-受限", "MiniMax-H3-LH", map[string]any{"first_frame_url": image}, "first_frame_url"},
+		{"MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{"duration": 25}, "20, or 30"},
+		{"MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{"duration": 30}, "two prompt sections"},
+		{"MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{"duration": 15, "images": relayMediaURLs(8)}, "reference_images"},
+		{"MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{"mode": "dialogue", "video_url": video}, "reference_videos"},
+		{"MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{"mode": "wushu", "aspect_ratio": "9:16"}, "16:9"},
+		{"MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{"mode": "atmosphere", "duration": 20}, "2 and 15"},
+		{"MiniMax-H3-motion", "动作迁移", map[string]any{"image": image, "video": video, "prompt": "animate"}, "prompt is not supported"},
+		{"MiniMax-H3-motion", "动作迁移", map[string]any{"image": image, "video": video, "prompt": "", "aspect_ratio": "16:9"}, "9:16"},
+		{"MiniMax-H3-upscale", "视频超分", map[string]any{"video_url": video, "resolution": "1080p", "duration": 12}, "shorter than 12"},
+		{"MiniMax-H3-upscale", "视频超分", map[string]any{"video_url": video, "resolution": "1080p", "reference_video_durations": []any{12.3}}, "shorter than 12"},
+		{"MiniMax-H3-upscale", "视频超分", map[string]any{"video_url": video, "duration": 0}, "duration"},
+		{"relayvsr-upscale", "relayvsr-高质量超分", map[string]any{"video_url": video}, "duration_seconds is required"},
+		{"happywan", "happywan-官key", map[string]any{"images": relayMediaURLs(50), "audio_url": audio}, "combined limit of 50"},
+		{"happywan-prime", "happywan-prime-官key", map[string]any{"audios": []any{audio}}, "requires a reference image"},
+		{"happywan", "happywan-官key", map[string]any{"last_frame_url": image}, "requires first_frame_url"},
+		{"happywan", "happywan-官key", map[string]any{"video_url": video, "reference_video_durations": []any{30.1}}, "30 seconds"},
+		{"wan-3.0", "wan3.0-官key", map[string]any{"video_urls": relayMediaURLs(2), "reference_video_durations": []any{10, 6}}, "15 seconds"},
+		{"wan-3.0-prime", "wan-3.0-prime-官key", map[string]any{"first_frame_url": image, "video_url": video}, "cannot be combined"},
+		{"pixverse-v7-受限", "pixverse-v7", map[string]any{"first_frame_url": image, "audios": []any{audio}}, "cannot be combined"},
+		{"pixverse-v7", "pixverse-v7", map[string]any{"audio_url": audio}, "requires a reference image"},
+		{"pixverse-v7-受限", "pixverse-v7", map[string]any{"last_frame_url": image}, "last_frame_url"},
+		{"video-extend", "kivo-video-extend", map[string]any{"video_url": video, "reference_videos": relayMediaURLs(5), "engine": "seedance-2.5-flash"}, "including the source"},
+	} {
+		t.Run(tc.name+"/"+tc.want, func(t *testing.T) {
+			key := "relay-kazang"
+			if strings.HasPrefix(tc.target, "happywan") || strings.HasPrefix(tc.target, "wan") || tc.target == "pixverse-v7" || tc.target == "kivo-video-extend" {
+				key = "relay-808"
+			}
+			plugin, ok := jsplugin.DefaultRegistry.Generation().Get(key)
+			require.True(t, ok)
+			if _, present := tc.fields["prompt"]; !present {
+				tc.fields["prompt"] = "city"
+			}
+			ctx := map[string]any{"model": tc.name, "upstreamModel": tc.target, "requestBody": tc.fields}
+			for _, hook := range []string{"extractUsage", "buildSubmitRequest"} {
+				_, err := plugin.Engine.Call(t.Context(), hook, ctx)
+				require.ErrorContains(t, err, tc.want, hook)
+			}
+		})
+	}
+}
+
+func TestRelayVideoDecodeAndSubmit(t *testing.T) {
+	const image = "https://cdn.example.com/a.jpg"
+	const video = "https://cdn.example.com/v.mp4"
+	const audio = "https://cdn.example.com/a.mp3"
+	t.Run("line rules do not leak into another mapping", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-kazang", "seedance-2-0-face-按条-视参免费", "vendor-route", map[string]any{
+			"prompt": "city", "reference_videos": []any{video}, "seed": 0, "generate_audio": false,
+		})
+		assert.EqualValues(t, 1, facts["calls"])
+		assert.Equal(t, false, body["generate_audio"])
+		assert.EqualValues(t, 0, body["seed"])
+		assert.Len(t, body["media_inputs"], 1)
+	})
+	t.Run("flash limits depend on video presence", func(t *testing.T) {
+		for _, n := range []int{0, 5} {
+			images, audios := 30, 10
+			if n > 0 {
+				images, audios = 10, 5
+			}
+			body, facts := relayVideoRequest(t, "relay-kazang", "seedance-2-5-flash-视参免费", "S-2.5-Flash", map[string]any{
+				"prompt": "ocean", "images": relayMediaURLs(images), "videos": relayMediaURLs(n), "audios": relayMediaURLs(audios), "return_last_frame": false,
+			})
+			assert.Len(t, body["media_inputs"], images+n+audios)
+			assert.Equal(t, false, body["return_last_frame"])
+			assert.NotContains(t, facts, "input_video_seconds")
+		}
+	})
+	t.Run("Grok Lite accepts a single first frame, not reference images", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-kazang", "grok-imagine-video-1.5-lite-受限", "grok-imagine-video-1.5-lite", map[string]any{"prompt": "city", "image": image})
+		assert.Equal(t, []any{map[string]any{"kind": "image", "role": "first_frame", "url": image}}, body["media_inputs"])
+		assert.Equal(t, "480p", facts["resolution"])
+		assert.EqualValues(t, 6, body["duration_seconds"])
+		assert.NotContains(t, body, "seed")
+		assert.NotContains(t, body, "generate_audio")
+	})
+	t.Run("Omni versions and extras", func(t *testing.T) {
+		body, _ := relayVideoRequest(t, "relay-kazang", "gemini-omni-1.1-flash-受限", "gemini-omni-1.1-flash", map[string]any{"prompt": "city"})
+		assert.EqualValues(t, 10, body["duration_seconds"])
+		assert.NotContains(t, body, "reasoning_effort")
+		body, facts := relayVideoRequest(t, "relay-kazang", "gemini-omni-1.2-flash-受限", "gemini-omni-1.2-flash", map[string]any{
+			"prompt": "city", "duration": 15, "reasoning_effort": "high", "images": relayMediaURLs(7), "video_url": video, "reference_video_durations": []any{15},
+		})
+		assert.Equal(t, "high", body["reasoning_effort"])
+		assert.EqualValues(t, 15, facts["input_video_seconds"])
+		assert.EqualValues(t, 2, facts["extra_reference_images"])
+	})
+	t.Run("H3 distinguishes vendor enum from usage resolution", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-kazang", "MiniMax-H3", "minimax_h3", map[string]any{
+			"prompt": "sunrise", "images": relayMediaURLs(9), "videos": relayMediaURLs(2), "audios": []any{audio}, "prompt_enhance": false,
+		})
+		assert.Equal(t, "768", body["resolution"])
+		assert.Equal(t, "768p", facts["resolution"])
+		assert.EqualValues(t, 4, body["duration_seconds"])
+		assert.Equal(t, false, body["prompt_enhance"])
+		assert.EqualValues(t, 4, facts["extra_reference_images"])
+		assert.EqualValues(t, 15, facts["input_video_seconds"])
+	})
+	t.Run("H3 long and template requests omit unsupported resolution", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-kazang", "MiniMax-H3-按条-视参免费", "minimax-h3-30s", map[string]any{
+			"prompt": "rain\r\n-------\r\nsunshine", "duration": 30, "images": relayMediaURLs(9), "resolution": "768p",
+		})
+		assert.Equal(t, "long", facts["duration_tier"])
+		assert.NotContains(t, body, "resolution")
+		body, facts = relayVideoRequest(t, "relay-kazang", "MiniMax-H3-call-freevideo", "minimax-h3-30s", map[string]any{
+			"prompt": "talk", "mode": "dialogue", "images": relayMediaURLs(3), "audios": relayMediaURLs(2),
+		})
+		assert.Equal(t, "short", facts["duration_tier"])
+		assert.EqualValues(t, 15, body["duration_seconds"])
+		assert.Equal(t, map[string]any{"mode": "dialogue"}, body["options"])
+	})
+	t.Run("motion transfer accepts legacy portrait input without forwarding frame or resolution", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-kazang", "MiniMax-H3-motion", "动作迁移", map[string]any{
+			"first_frame_url": image, "video_url": video, "duration_seconds": 13, "aspect_ratio": "9:16",
+		})
+		assert.EqualValues(t, 1, facts["calls"])
+		assert.EqualValues(t, 13, body["duration_seconds"])
+		assert.NotContains(t, body, "resolution")
+		assert.NotContains(t, body, "aspect_ratio")
+		assert.NotContains(t, body, "prompt")
+		assert.Equal(t, []any{map[string]any{"kind": "image", "role": "reference", "url": image}, map[string]any{"kind": "video", "role": "reference", "url": video}}, body["media_inputs"])
+	})
+	t.Run("H3 upscale uses a duration hint only as a guard", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-kazang", "MiniMax-H3-upscale", "视频超分", map[string]any{
+			"video_url": video, "resolution": "1080p", "reference_video_durations": []any{11.9},
+		})
+		assert.EqualValues(t, 1, facts["calls"])
+		assert.NotContains(t, body, "duration_seconds")
+		assert.NotContains(t, body, "referenceVideoDurations")
+	})
+	t.Run("808 official inputs and free line stay separate", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-808", "happywan", "happywan-官key", map[string]any{
+			"images": relayMediaURLs(48), "audio_url": audio, "video_url": video, "reference_video_durations": []any{30}, "generate_audio": false, "seed": 0,
+		})
+		assert.EqualValues(t, 30, facts["input_video_seconds"])
+		assert.EqualValues(t, 0, body["seed"])
+		assert.Equal(t, false, body["generate_audio"])
+		assert.Equal(t, []any{video}, body["video_urls"])
+		_, facts = relayVideoRequest(t, "relay-808", "happywan-freevideo", "happywan", map[string]any{
+			"images": relayMediaURLs(50), "audios": []any{audio}, "videos": []any{video}, "aspect_ratio": "adaptive",
+		})
+		assert.NotContains(t, facts, "input_video_seconds")
+	})
+	t.Run("Kivo extended clip keeps its source hint through a second normalization", func(t *testing.T) {
+		body, facts := relayVideoRequest(t, "relay-808", "video-extend", "kivo-video-extend", map[string]any{
+			"prompt": "sunrise", "video_url": video, "input_video_seconds": 12.2, "duration": 4, "seed": 0, "cloud_fetch": false, "reference_videos": relayMediaURLs(4),
+		})
+		assert.EqualValues(t, 13, facts["input_video_seconds"])
+		assert.EqualValues(t, 4, facts["seconds"])
+		assert.Equal(t, "0", body["seed"])
+		assert.Equal(t, false, body["cloud_fetch"])
+		assert.NotContains(t, body, "input_video_seconds")
+	})
+}
 
 func TestRelayVideoPluginsContracts(t *testing.T) {
 	t.Run("relay-808 routes happywan short clips and preserves integer seconds", func(t *testing.T) {
@@ -97,11 +313,11 @@ func TestRelayVideoPluginsContracts(t *testing.T) {
 		require.ErrorContains(t, err, "do not nest parameters inside a request object")
 
 		_, err = plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
-			"model": "kling-4.5-draft-受限",
+			"model": "kling-4.5-样片-受限",
 			"body": map[string]any{
 				"kind": "json",
 				"value": map[string]any{
-					"model":            "kling-4.5-draft-受限",
+					"model":            "kling-4.5-样片-受限",
 					"prompt":           "test",
 					"duration":         5,
 					"resolution":       "480p",
@@ -110,6 +326,29 @@ func TestRelayVideoPluginsContracts(t *testing.T) {
 			},
 		})
 		require.ErrorContains(t, err, "reference_videos is not supported")
+	})
+
+	t.Run("renamed sample and quantized IDs retain the mapped protocol", func(t *testing.T) {
+		generation := jsplugin.DefaultRegistry.Generation()
+		for _, tc := range []struct{ plugin, old, name, upstream, resolution string }{
+			{"relay-kazang", "kling-4.5-draft-受限", "kling-4.5-样片-受限", "可灵4.5-Preview-线路十一", "480p"},
+			{"relay-808", "kling-4.5-draft-受限", "kling-4.5-样片-受限", "kling-4.5-draft", "480p"},
+			{"relay-kazang", "MiniMax-H3-lite-受限", "MiniMax-H3-量化版-受限", "MiniMax-H3-LH", "768p"},
+		} {
+			plugin, found := generation.Get(tc.plugin)
+			require.True(t, found)
+			assert.NotContains(t, plugin.Meta.Models, tc.old)
+			assert.Contains(t, plugin.Meta.Models, tc.name)
+			served, declared, ok := model.ResolveTaskPluginModel(generation, tc.old, plugin.Meta.Models)
+			require.True(t, ok)
+			assert.Equal(t, tc.name, served)
+			assert.Equal(t, tc.name, declared)
+			for _, name := range []string{tc.old, tc.name} {
+				body, facts := relayVideoRequest(t, tc.plugin, name, tc.upstream, map[string]any{"prompt": "ocean", "duration": 6, "resolution": tc.resolution})
+				assert.Equal(t, tc.upstream, body["model"])
+				assert.Equal(t, tc.resolution, facts["resolution"])
+			}
+		}
 	})
 
 	t.Run("renamed Seedance models share one route and retain their usage unit", func(t *testing.T) {
@@ -122,7 +361,8 @@ func TestRelayVideoPluginsContracts(t *testing.T) {
 		}{
 			{"seedance-2-5-face-视参免费-受限", "seedance-2-5-视参免费-受限", "seconds", 6},
 			{"seedance-2-5-face-按条-视参免费-受限", "seedance-2-5-按条-视参免费-受限", "calls", 1},
-			{"seedance-2-0-face-按条-视参免费", "seedance-2-0-按条-视参免费", "calls", 1},
+			{"seedance-2-0-按条-视参免费", "seedance-2-0-按条-受限", "calls", 1},
+			{"seedance-2-0-face-按条-视参免费", "seedance-2-0-按条-受限", "calls", 1},
 			{"seedance-2-0-fast-face-按条-受限", "seedance-2-0-fast-按条-受限", "calls", 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -133,7 +373,12 @@ func TestRelayVideoPluginsContracts(t *testing.T) {
 				assert.Equal(t, tc.name, declared)
 				for _, id := range []string{tc.old, tc.name} {
 					limit := (&model.Token{ModelLimits: id}).GetModelLimitsMap()
-					assert.Equal(t, map[string]bool{tc.name: true, tc.old: true}, limit)
+					expected := map[string]bool{tc.name: true, tc.old: true}
+					if tc.name == "seedance-2-0-按条-受限" {
+						expected["seedance-2-0-按条-视参免费"] = true
+						expected["seedance-2-0-face-按条-视参免费"] = true
+					}
+					assert.Equal(t, expected, limit)
 				}
 				require.NotEmpty(t, generation.LookupEndpointCandidates(http.MethodPost, "/v1/videos", served))
 				schema, _ := plugin.Meta.UsageForModel(served)
@@ -218,8 +463,8 @@ func TestRelayVideoPluginsContracts(t *testing.T) {
 			"upstreamModel": "minimax-h3-30s",
 			"requestBody": map[string]any{
 				"model":      "MiniMax-H3-按条-视参免费",
-				"prompt":     "long story",
-				"duration":   25,
+				"prompt":     "rain starts\n-------\nrain stops",
+				"duration":   20,
 				"resolution": "768p",
 			},
 		})

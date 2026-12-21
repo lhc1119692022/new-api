@@ -16,6 +16,7 @@ import {
   type DragEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
@@ -29,6 +30,7 @@ import {
 import {
   getActiveVideoMedia,
   getEffectiveVideoDurations,
+  getEffectiveVideoMediaCaps,
   getEffectiveVideoRatios,
   getEffectiveVideoResolutions,
   resolveSoraPixelSize,
@@ -127,6 +129,13 @@ function isImageRole(role: VideoMediaRole): boolean {
 
 export function VideoParameterControls(props: VideoParameterControlsProps) {
   const { profile, params, media, disabled } = props
+  const { t } = useTranslation()
+  const modeLabel = (mode: VideoTaskMode) =>
+    mode === 'i2v' &&
+    profile.protocol === 'relay-video' &&
+    !profile.mediaCaps.lastFrame
+      ? t('First frame')
+      : MODE_LABELS[mode]
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [showMediaInput, setShowMediaInput] = useState(false)
   const [mediaUrlInput, setMediaUrlInput] = useState('')
@@ -157,6 +166,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
   const refImageCount = countByRole('reference_image')
   const refVideoCount = countByRole('reference_video')
   const refAudioCount = countByRole('reference_audio')
+  const caps = getEffectiveVideoMediaCaps(profile, params, refVideoCount > 0)
 
   const availableRoles: Array<{
     role: VideoMediaRole
@@ -188,32 +198,34 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
             role: 'reference_image',
             label: '参考图',
             count: refImageCount,
-            max: profile.mediaCaps.refImages,
+            max: caps.refImages,
           },
           {
             role: 'reference_video',
             label: '参考视频',
             count: refVideoCount,
-            max: profile.mediaCaps.refVideos,
+            max: caps.refVideos,
           },
           {
             role: 'reference_audio',
             label: '参考音频',
             count: refAudioCount,
-            max: profile.mediaCaps.refAudios,
+            max: caps.refAudios,
           },
         ]
 
-  const totalAllowedInMode = availableRoles.reduce(
-    (sum, item) => sum + item.max,
-    0
+  const totalAllowedInMode = Math.min(
+    profile.maxTotalMedia ?? Infinity,
+    availableRoles.reduce((sum, item) => sum + item.max, 0)
   )
-  const canAddAnyMedia = availableRoles.some(
-    (item) =>
-      item.max > 0 &&
-      item.count < item.max &&
-      !(item.role === 'last_frame' && firstFrameCount === 0)
-  )
+  const canAddAnyMedia =
+    activeMedia.length < totalAllowedInMode &&
+    availableRoles.some(
+      (item) =>
+        item.max > 0 &&
+        item.count < item.max &&
+        !(item.role === 'last_frame' && firstFrameCount === 0)
+    )
   const roleSlots: VideoRoleSlotOption[] = availableRoles.map((item) => ({
     role: item.role,
     count: item.count,
@@ -248,17 +260,17 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
         {
           role: 'reference_image',
           count: refImageCount,
-          max: profile.mediaCaps.refImages,
+          max: caps.refImages,
         },
         {
           role: 'reference_video',
           count: refVideoCount,
-          max: profile.mediaCaps.refVideos,
+          max: caps.refVideos,
         },
         {
           role: 'reference_audio',
           count: refAudioCount,
-          max: profile.mediaCaps.refAudios,
+          max: caps.refAudios,
         },
       ]
       setSelectedRole((current) => {
@@ -278,9 +290,9 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
     lastFrameCount,
     params.videoTask,
     profile.mediaCaps.lastFrame,
-    profile.mediaCaps.refImages,
-    profile.mediaCaps.refVideos,
-    profile.mediaCaps.refAudios,
+    caps.refImages,
+    caps.refVideos,
+    caps.refAudios,
     refImageCount,
     refVideoCount,
     refAudioCount,
@@ -311,7 +323,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
 
   const handleCommitMedia = () => {
     const cleaned = mediaUrlInput.trim()
-    if (!cleaned) return
+    if (!cleaned || !canAddAnyMedia) return
     const targetRole = resolveTargetRole(false)
     if (!targetRole) return
     if (targetRole === 'last_frame' && firstFrameCount === 0) {
@@ -337,6 +349,13 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
 
     try {
       for (const file of files) {
+        if (
+          workingSlots.reduce((sum, slot) => sum + slot.count, 0) >=
+          totalAllowedInMode
+        ) {
+          setUploadError(`${t('Total media items')}: ≤ ${totalAllowedInMode}`)
+          break
+        }
         for (const slot of workingSlots) {
           slot.blocked =
             slot.role === 'last_frame' && workingFirstFrameCount === 0
@@ -472,7 +491,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
       {profile.modes.length === 1 ? (
         <div className='pg-video-locked-pill'>
           <Lock size={12} aria-hidden='true' />
-          <span>{MODE_LABELS[profile.modes[0]]}（固定）</span>
+          <span>{modeLabel(profile.modes[0])}（固定）</span>
         </div>
       ) : (
         <div className='pg-seg-row' role='group' aria-label='生成方式'>
@@ -487,7 +506,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
                 params.videoTask === modeKey && 'is-active'
               )}
             >
-              {MODE_LABELS[modeKey]}
+              {modeLabel(modeKey)}
             </button>
           ))}
         </div>
@@ -690,6 +709,69 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
     <>
       {props.modeSlot ? createPortal(modeField, props.modeSlot) : modeField}
 
+      {profile.h3Templates && (
+        <div className='pg-field'>
+          <span className='pg-field-label'>{t('Template')}</span>
+          <div className='pg-seg-row' role='group' aria-label={t('Template')}>
+            {(['standard', 'wushu', 'atmosphere', 'dialogue'] as const).map(
+              (template) => (
+                <button
+                  key={template}
+                  type='button'
+                  disabled={
+                    disabled ||
+                    (template !== 'standard' &&
+                      (!profile.ratios.includes('16:9') ||
+                        profile.minDuration > 15))
+                  }
+                  className={cn(
+                    'pg-seg-btn',
+                    (params.h3Template ?? 'standard') === template &&
+                      'is-active'
+                  )}
+                  onClick={() => props.onChangeParams({ h3Template: template })}
+                >
+                  {template}
+                </button>
+              )
+            )}
+          </div>
+          {params.duration > 15 && (
+            <p className='pg-field-hint'>
+              {t(
+                'For 20 or 30 seconds, separate two prompt sections with ------- on its own line.'
+              )}
+            </p>
+          )}
+        </div>
+      )}
+      {profile.supportsReasoningEffort && (
+        <div className='pg-field'>
+          <span className='pg-field-label'>{t('Reasoning effort')}</span>
+          <div
+            className='pg-seg-row'
+            role='group'
+            aria-label={t('Reasoning effort')}
+          >
+            {(['low', 'high'] as const).map((effort) => (
+              <button
+                key={effort}
+                type='button'
+                disabled={disabled}
+                className={cn(
+                  'pg-seg-btn',
+                  (params.reasoningEffort ?? 'low') === effort && 'is-active'
+                )}
+                onClick={() =>
+                  props.onChangeParams({ reasoningEffort: effort })
+                }
+              >
+                {effort === 'low' ? t('Low') : t('High')}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {profile.qualityModes && profile.qualityModes.length > 0 && (
         <div className='pg-field'>
           <span className='pg-field-label'>画质档位</span>
@@ -803,7 +885,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
         </div>
       )}
 
-      {effectiveResolutions.length > 0 && (
+      {effectiveResolutions.length > 0 && !profile.h3Templates && (
         <div className='pg-field'>
           <div className='pg-field-head'>
             <span className='pg-field-label'>分辨率</span>
@@ -885,6 +967,18 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
             <Lock size={12} aria-hidden='true' />
             <span>跟随输入视频时长</span>
           </div>
+        )}
+        {profile.family === 'relayvsr-upscale' && (
+          <p className='pg-field-hint'>
+            {t(
+              'Source duration is required. Billing rounds up to at least 3 seconds.'
+            )}
+          </p>
+        )}
+        {profile.family === 'minimax-h3-upscale' && (
+          <p className='pg-field-hint'>
+            {t('1080p requires a source shorter than 12 seconds.')}
+          </p>
         )}
         {!profile.hideDurationControl && isAudioDrivenDuration && (
           <div className='pg-video-locked-pill'>

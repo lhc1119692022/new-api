@@ -4,7 +4,11 @@ import type {
   ProfitRouteCost,
 } from '@/features/profit-analytics/types'
 
-import type { ChannelProfitCost } from '../types'
+import type {
+  ChannelProfitCost,
+  SellingUnit,
+  UpstreamModelPrice,
+} from '../types'
 
 export type CostMode = ProfitChannelPricingMode | 'inherit' | 'at_cost'
 
@@ -55,6 +59,43 @@ export function validChannelCostRule(
     platform_value: sell,
     cost_ratio: ratio,
   } = rule
+  if (rule.image_rates) {
+    const prices = Object.values(rule.image_rates)
+    return (
+      !isChannel &&
+      mode === 'per_output' &&
+      !rule.video_rates &&
+      buy == null &&
+      prices.length > 0 &&
+      prices.every(
+        (price) => Number.isFinite(price) && price > 0 && price <= 1e8
+      )
+    )
+  }
+  if (rule.video_rates) {
+    const rates = Object.values(rule.video_rates)
+    return (
+      !isChannel &&
+      (mode === 'per_request' || mode === 'per_second') &&
+      rates.length > 0 &&
+      rates.every(({ reference_pending, ...rate }) => {
+        if (
+          reference_pending &&
+          (mode !== 'per_second' ||
+            rate.with_reference != null ||
+            rate.input_second != null)
+        ) {
+          return false
+        }
+        return (
+          Number.isFinite(rate.price) &&
+          Object.values(rate).every(
+            (value) => Number.isFinite(value) && value > 0 && value <= 1e8
+          )
+        )
+      })
+    )
+  }
   if (mode === 'free') return true
   if (!mode && ratio == null) return true
   if (!mode || mode === 'percent') {
@@ -72,12 +113,59 @@ export function validChannelCostRule(
   if (
     mode === 'per_request' ||
     mode === 'per_output' ||
+    mode === 'per_1k_chars' ||
     mode === 'per_second'
   ) {
     return true
   }
   if (usesChannelRatio(rule, isChannel)) return true
   return sell != null && sell >= 0.0000005 && sell <= 1e8 && buy / sell <= 10
+}
+
+// Only administrator-confirmed quotes become manual rules. Never derive a
+// purchase rate from a selling expression, or silently pick one resolution.
+export function quotedChannelCost(
+  quote: UpstreamModelPrice,
+  unit: SellingUnit,
+  usdToLocal: number,
+  localCurrency: string,
+  confirmedCurrency?: 'CNY' | 'USD'
+): ProfitChannelCostConfig | undefined {
+  if (quote.pricing_mode !== unit) return
+  const currency =
+    quote.currency === 'unconfirmed'
+      ? confirmedCurrency
+      : (quote.currency ?? 'USD')
+  if (!currency || (currency !== 'USD' && currency !== localCurrency)) return
+  const factor = currency === 'USD' ? usdToLocal : 1
+  const rule: ProfitChannelCostConfig = {
+    pricing_mode: quote.pricing_mode,
+    monthly_fixed_cost: 0,
+    note: '',
+  }
+  if (quote.video_rates) {
+    rule.video_rates = Object.fromEntries(
+      Object.entries(quote.video_rates).map(([tier, rate]) => [
+        tier,
+        {
+          price: rate.price * factor,
+          ...(rate.reference_pending && { reference_pending: true }),
+          ...(rate.input_second != null && {
+            input_second: rate.input_second * factor,
+          }),
+          ...(rate.with_reference != null && {
+            with_reference: rate.with_reference * factor,
+          }),
+          ...(rate.extra_image != null && {
+            extra_image: rate.extra_image * factor,
+          }),
+        },
+      ])
+    )
+  } else {
+    rule.upstream_value = quote.upstream_value * factor
+  }
+  return validChannelCostRule(rule) ? rule : undefined
 }
 
 export function channelCostPayload(

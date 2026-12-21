@@ -112,6 +112,7 @@ import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
+import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -123,7 +124,6 @@ import {
 } from '@/lib/channel-connection-info'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
-import { toIntlLocale } from '@/i18n/languages'
 import { ROLE } from '@/lib/roles'
 import {
   requireServerSuccess,
@@ -203,12 +203,12 @@ import {
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
 import { channelCostPayload } from '../../lib/channel-cost'
-import { formatChannelRatio } from '../../lib/channel-ratio'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
   supportsNewAPIUpstream,
 } from '../../lib/channel-plugin-extensions'
+import { formatChannelRatio } from '../../lib/channel-ratio'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
   collectInvalidStatusCodeEntries,
@@ -4225,6 +4225,15 @@ export function ChannelMutateDrawer({
                       key={channelId ?? 'new'}
                       channelId={channelId}
                       saved={channelData?.data?.profit_cost}
+                      sourceChanged={Boolean(
+                        form.formState.dirtyFields.base_url ||
+                        form.formState.dirtyFields.type ||
+                        form.formState.dirtyFields.task_plugin_key ||
+                        form.formState.dirtyFields.task_extend_plugin_keys ||
+                        form.formState.dirtyFields.model_mapping ||
+                        form.formState.dirtyFields.upstream_group_name ||
+                        form.formState.dirtyFields.upstream_group_ratio
+                      )}
                       draft={field.value}
                       groups={formValues.group}
                       sellingRatios={groupsData?.group_ratio}

@@ -593,24 +593,31 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 	}
 	// Old clients must pin the new billing identity, not a second public
 	// model. Never shadow a declaration or an unrelated provider.
-	if plugin := effective["relay-kazang"]; plugin != nil {
-		for old, name := range SeedanceModelRenames() {
-			fold := ASCIIFold(old)
-			if _, taken := generation.canonicalModelByFold[fold]; !taken && slices.Contains(plugin.Meta.Models, name) {
+	for old, name := range SeedanceModelRenames() {
+		fold := ASCIIFold(old)
+		if _, taken := generation.canonicalModelByFold[fold]; taken {
+			continue
+		}
+		for _, plugin := range generation.modelPlugins[name] {
+			if plugin.Meta.Key == "relay-kazang" || (plugin.Meta.Key == "relay-808" && name == "kling-4.5-样片-受限") {
 				generation.canonicalModelByFold[fold] = name
+				break
 			}
 		}
 	}
 	return generation, nil
 }
 
-// SeedanceModelRenames is the exact set of public IDs retired by the Kazang
-// video adapter. Callers can restrict their own copy to the installed models.
+// SeedanceModelRenames includes the other video IDs retired alongside Seedance.
+// Every legacy ID points directly to its current public name.
 func SeedanceModelRenames() map[string]string {
 	return map[string]string{
 		"seedance-2-5-face-视参免费-受限":    "seedance-2-5-视参免费-受限",
 		"seedance-2-5-face-按条-视参免费-受限": "seedance-2-5-按条-视参免费-受限",
-		"seedance-2-0-face-按条-视参免费":    "seedance-2-0-按条-视参免费",
+		"seedance-2-0-face-按条-视参免费":    "seedance-2-0-按条-受限",
+		"seedance-2-0-按条-视参免费":         "seedance-2-0-按条-受限",
+		"kling-4.5-draft-受限":           "kling-4.5-样片-受限",
+		"MiniMax-H3-lite-受限":           "MiniMax-H3-量化版-受限",
 		"seedance-2-0-fast-face-按条-受限": "seedance-2-0-fast-按条-受限",
 	}
 }

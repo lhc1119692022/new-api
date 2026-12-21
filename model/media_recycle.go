@@ -44,6 +44,7 @@ func ReserveAssetMove(source *MediaRelayObject, destinationKey string, relay, as
 		destination = MediaRelayObject{
 			UserId: current.UserId, ObjectKey: destinationKey, MoveSourceID: current.Id,
 			SHA256: current.SHA256, SizeBytes: current.SizeBytes, ContentType: current.ContentType, FileName: current.FileName,
+			LibraryKind: current.LibraryKind, LibraryCategory: current.LibraryCategory,
 			Status: MediaRelayObjectStatusPending, TrafficDate: day, CreatedAt: now.Unix(), SignedUntil: now.Add(10 * time.Minute).Unix(),
 		}
 		switch {

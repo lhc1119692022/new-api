@@ -383,7 +383,36 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 	assert.EqualValues(t, model.TaskStatusSuccess, stored.Status)
 }
 
+func setupImageBillingGroups(t *testing.T) {
+	t.Helper()
+	ratios := ratio_setting.GroupRatio2JSONString()
+	managed := ratio_setting.UserManagementGroups2JSONString()
+	t.Cleanup(func() {
+		assert.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+		assert.NoError(t, ratio_setting.UpdateUserManagementGroupsByJSONString(managed))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"image-line":1,"「生图」专线":1.2,"members":1}`))
+	require.NoError(t, ratio_setting.UpdateUserManagementGroupsByJSONString(`{"members":"member tier"}`))
+}
+
+func TestImageGroupHeaderReflectsFinalAttempt(t *testing.T) {
+	setupImageBillingGroups(t)
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	const header = "X-MagiRouter-Group"
+	setImageGroupHeader(ctx, "image-line")
+	assert.Equal(t, "image-line", rec.Header().Get(header))
+	setImageGroupHeader(ctx, "「生图」专线")
+	assert.Equal(t, "%E3%80%8C%E7%94%9F%E5%9B%BE%E3%80%8D%E4%B8%93%E7%BA%BF", rec.Header().Get(header))
+	for _, group := range []string{"auto", "", "members", "default", "custom channel"} {
+		setImageGroupHeader(ctx, "image-line")
+		setImageGroupHeader(ctx, group)
+		assert.Empty(t, rec.Header().Get(header), group)
+	}
+}
+
 func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
+	setupImageBillingGroups(t)
 	gin.SetMode(gin.TestMode)
 	setupAsyncImageTestDB(t)
 
@@ -468,6 +497,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		urlCtx.Set("id", 6)
 		GetOpenAIImageTask(urlCtx)
 		require.Equal(t, http.StatusOK, urlRec.Code)
+		assert.Equal(t, "image-line", urlRec.Header().Get("X-MagiRouter-Group"))
 		var taskResp struct {
 			ID     string `json:"id"`
 			TaskID string `json:"task_id"`

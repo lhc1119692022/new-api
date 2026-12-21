@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 
 	// Import oauth package to register providers via init()
@@ -18,6 +19,10 @@ func SetApiRouter(router *gin.Engine) {
 	mediaContent := router.Group("/api/media/content", middleware.RouteTag("api"), middleware.CORS(), middleware.GlobalAPIRateLimit())
 	mediaContent.GET("/*object_key", controller.DownloadMediaObject)
 	mediaContent.HEAD("/*object_key", controller.DownloadMediaObject)
+	publicAssets := router.Group(service.PublicAssetPath, middleware.RouteTag("api"), middleware.GlobalAPIRateLimit())
+	publicAssets.GET("", controller.ListPublicAssets)
+	publicAssets.GET("/:group/:name", controller.DownloadPublicAsset)
+	publicAssets.HEAD("/:group/:name", controller.DownloadPublicAsset)
 	// Byte ranges must bypass JSON gzip middleware, but private assets still require a login session.
 	privateContent := router.Group("/api/user/media/assets", middleware.RouteTag("api"), middleware.AccessTokenAudit(), middleware.GlobalAPIRateLimit(), middleware.DisableCache(), middleware.UserAuth())
 	privateContent.GET("/:id/content", controller.DownloadMediaAsset)

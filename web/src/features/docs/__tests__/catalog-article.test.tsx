@@ -844,6 +844,142 @@ it('sorts model catalog families within each modality using Model Plaza vendor o
   ])
 })
 
+it('uses the selected video model limits for every generated snippet and the parameter table', () => {
+  const model = {
+    id: 1,
+    model_name: 'MiniMax-H3-量化版-受限',
+    quota_type: 0,
+    model_ratio: 0,
+    completion_ratio: 1,
+    enable_groups: ['public'],
+    tags: '@mr:vcap:v1=m:t2v+i2v+ref2v;r:768p;d:7-12;ri:4;rv:0;ra:0',
+    supported_endpoint_types: ['openai-video'],
+  }
+  const article = buildModelDocArticle(
+    model.model_name,
+    'https://example.com',
+    {
+      name: 'H3',
+      cap: 'video',
+      vendor: 'MiniMax',
+      models: [model.model_name],
+    },
+    model
+  )
+  const params = article.sections.find((s) => s.id === 'model-params')
+  expect(params?.table?.rows).toEqual(
+    expect.arrayContaining([
+      expect.arrayContaining(['resolution', '768p']),
+      expect.arrayContaining(['reference_videos']),
+      expect.arrayContaining(['reference_audios']),
+    ])
+  )
+  expect(JSON.stringify(params)).toContain('7–12')
+  for (const body of Object.values(article.snippets)) {
+    expect(body).toContain('"resolution": "768p"')
+    expect(body).toContain('"duration": 7')
+    expect(body).not.toContain('messages')
+  }
+})
+
+it('does not repeat outdated video limits in the catalog-backed article', () => {
+  const model = {
+    id: 1,
+    model_name: 'gemini-omni-1.1-flash-受限',
+    description: 'Gemini Omni 1.1（3–15s）',
+    tags: '多模态参考,@mr:vcap:v1=d:3-15;rv:3',
+    quota_type: 0,
+    model_ratio: 0,
+    completion_ratio: 1,
+    enable_groups: ['default'],
+    supported_endpoint_types: ['openai-video'],
+  }
+  const article = buildModelDocArticle(
+    model.model_name,
+    'https://example.com',
+    {
+      cap: 'video',
+      name: 'Omni',
+      vendor: 'Google',
+      models: [model.model_name],
+    },
+    model
+  )
+  expect(article.summary).toContain('3–10s')
+  expect(article.summary).not.toContain('3–15s')
+  expect(model.description).toContain('3–15s')
+})
+
+it('keeps verified limits visible alongside custom video documentation', () => {
+  const article = buildModelDocArticle(
+    'kling-4.5-样片-受限',
+    'https://example.com',
+    {
+      name: 'Kling',
+      vendor: 'Kling',
+      cap: 'video',
+      models: ['kling-4.5-样片-受限'],
+    },
+    undefined,
+    {
+      override: {
+        model_id: 'kling-4.5-样片-受限',
+        markdown: '## 提示\n\n请使用 {{MODEL}}。',
+      },
+    }
+  )
+  expect(article.markdown).toContain('请使用 kling-4.5-样片-受限。')
+  expect(article.markdown).toContain('4–45')
+  expect(article.markdown).toContain('reference_videos')
+})
+
+it('lists Vidu reference-mode limits separately from the eight-second image mode', () => {
+  const article = buildModelDocArticle('vidu2.0', 'https://example.com', {
+    name: 'Vidu',
+    cap: 'video',
+    vendor: 'Vidu',
+    models: ['vidu2.0'],
+  })
+  const rows = article.sections.find((s) => s.id === 'model-params')?.table
+    ?.rows
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      expect.arrayContaining(['ref2v', '4 s', '360p / 720p']),
+      expect.arrayContaining(['i2v', '8 s', '720p']),
+      expect.arrayContaining(['i2v', '4 s', '360p / 720p / 1080p']),
+    ])
+  )
+  expect(JSON.parse(article.snippets.json)).toMatchObject({
+    duration: 4,
+    resolution: '720p',
+  })
+})
+
+it('documents actual input requirements for processing tools and the long clip template', () => {
+  function video(id: string) {
+    return buildModelDocArticle(id, 'https://example.com', {
+      name: 'Video',
+      cap: 'video',
+      vendor: 'Studio',
+      models: [id],
+    })
+  }
+  const motion = JSON.parse(video('MiniMax-H3-motion').snippets.json)
+  expect(motion).toMatchObject({ duration: 8, resolution: '720p' })
+  expect(motion.reference_images).toHaveLength(1)
+  expect(motion.reference_videos).toHaveLength(1)
+  expect(motion).not.toHaveProperty('prompt')
+  const source = JSON.parse(video('relayvsr-upscale').snippets.json)
+  expect(source.duration_seconds).toBeGreaterThan(0)
+  expect(source).not.toHaveProperty('duration')
+  const long = video('MiniMax-H3-按条-视参免费')
+  expect(JSON.stringify(long.sections)).toContain('2–15 / 20 / 30')
+  expect(JSON.stringify(long.sections)).toContain('-------')
+  expect(
+    JSON.stringify(video('gemini-omni-1.1-flash-受限').sections)
+  ).toContain('3–10')
+})
+
 it('uses integer duration in async video docs and renders accurate model docs for MJ, FLUX, MOSS, Nano Banana, Kivo, and Audio', async () => {
   await showDocs('response-async', async () => [
     {

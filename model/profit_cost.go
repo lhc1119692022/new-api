@@ -2,13 +2,18 @@ package model
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
 
@@ -58,6 +63,7 @@ type profitPriceBook struct {
 	upstream     map[int]channelUpstreamRatioInfo
 	pricing      ProfitPricingReference
 	exceptions   map[ProfitRoute]operation_setting.ProfitChannelCostConfig
+	renamed      map[string]string
 }
 
 func newProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, upstream map[int]channelUpstreamRatioInfo, pricing ProfitPricingReference) profitPriceBook {
@@ -65,7 +71,7 @@ func newProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, upstream m
 	for _, item := range cfg.RouteCosts {
 		rules[ProfitRoute{item.ChannelID, item.ModelName, item.UseGroup}] = item.ProfitChannelCostConfig
 	}
-	return profitPriceBook{settings: cfg, upstream: upstream, pricing: pricing, exceptions: rules, currencyRate: 1}
+	return profitPriceBook{settings: cfg, upstream: upstream, pricing: pricing, exceptions: rules, currencyRate: 1, renamed: jsplugin.SeedanceModelRenames()}
 }
 
 func loadProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, channels []Channel, pricing ProfitPricingReference, currencyRate float64) (profitPriceBook, error) {
@@ -73,7 +79,7 @@ func loadProfitPriceBook(cfg operation_setting.ProfitAnalyticsSetting, channels 
 	book.currencyRate = currencyRate
 	for i := range channels {
 		ch := &channels[i]
-		book.upstream[ch.Id] = parseChannelUpstreamRatio(ch.Setting, ch.Group)
+		book.upstream[ch.Id] = parseChannelUpstreamRatio(ch)
 	}
 	return book, nil
 }
@@ -97,8 +103,8 @@ func PendingChannelPriceModels(channels []*Channel) (map[int][]string, error) {
 		groups := ch.GetGroups()
 		for _, name := range ch.GetModels() {
 			for _, group := range groups {
-				_, source := book.resolve(ProfitRoute{ch.Id, strings.TrimSpace(name), group})
-				if source == ProfitCostSourcePending {
+				rule, source := book.resolve(ProfitRoute{ch.Id, strings.TrimSpace(name), group})
+				if source == ProfitCostSourcePending || rule.HasPendingTier() {
 					pending[ch.Id] = append(pending[ch.Id], name)
 					break
 				}
@@ -133,12 +139,101 @@ func (book profitPriceBook) manualRule(route ProfitRoute) operation_setting.Prof
 	return rule
 }
 
+// A selling expression identifies the quantity, never the purchase price. Use
+// the executing channel's override before group and model defaults, as at submit.
+func (info channelUpstreamRatioInfo) sellingUnit(name, group string) string {
+	if name == "" {
+		return ""
+	}
+	mapped, cyclic := FollowChannelModelMapping(info.Mapping, name)
+	if cyclic {
+		return "task"
+	}
+	// A type-60 gateway may bind several plugins. Use the same ascending
+	// key order as task routing; a different model's binding must not mask
+	// a matching plugin override with the group or model fallback.
+	generation := jsplugin.DefaultRegistry.Generation()
+	var pluginKey string
+	for _, key := range info.PluginKeys {
+		plugin, loaded := generation.Get(key)
+		if loaded && (slices.Contains(plugin.Meta.Models, name) || slices.Contains(plugin.Meta.Models, mapped)) {
+			pluginKey = key
+			break
+		}
+		_, direct := billing_setting.GetPluginBillingExpr(key, name)
+		_, alias := billing_setting.GetPluginBillingExpr(key, mapped)
+		if direct || alias {
+			pluginKey = key
+			break
+		}
+	}
+	expr, overridden, ok := billing_setting.ResolveTaskBillingExprForGroup(pluginKey, group, name, mapped)
+	if !ok {
+		// Legacy ModelPrice on an ordinary relay still uses group-ratio
+		// procurement. Only a bound task can use it as a per-call fallback.
+		if pluginKey == "" {
+			return ""
+		}
+		_, priced := ratio_setting.GetModelPrice(name, false)
+		_, defaultPrice := ratio_setting.GetDefaultModelPriceMap()[name]
+		if priced || defaultPrice {
+			return operation_setting.ProfitPricingModeRequest
+		}
+		return ""
+	}
+	vars := billingexpr.UsedVars(expr)
+	if vars["u"] {
+		keys := billingexpr.UsedUsageKeys(expr)
+		switch {
+		case keys["seconds"] && !keys["calls"]:
+			return operation_setting.ProfitPricingModeSecond
+		case keys["calls"] && !keys["seconds"]:
+			return operation_setting.ProfitPricingModeRequest
+		case keys["image_count"]:
+			return operation_setting.ProfitPricingModeOutput
+		case keys["units"] && (name == "seed-tts-3-0" || mapped == "seed-tts-3.0"):
+			return operation_setting.ProfitPricingModeChars
+		default:
+			return "task"
+		}
+	}
+	if overridden {
+		return operation_setting.ProfitPricingModeRequest
+	}
+	if billingexpr.IsTaskFixedRequestExpr(expr) {
+		switch {
+		case vars["video_seconds"]:
+			return operation_setting.ProfitPricingModeSecond
+		case vars["image_count"]:
+			return operation_setting.ProfitPricingModeOutput
+		default:
+			return operation_setting.ProfitPricingModeRequest
+		}
+	}
+	// A conditional token/request expression has no single unit. Its fixed
+	// branch must not silently inherit the channel's token multiplier.
+	if billingexpr.UsesFixedPricing(expr) {
+		return "task"
+	}
+	return ""
+}
+
 func (book profitPriceBook) resolve(route ProfitRoute) (operation_setting.ProfitChannelCostConfig, string) {
+	// Historical usage retains the submitted ID, but procurement rules move
+	// with the public model. Never rewrite the original log lookup key.
+	if name, ok := book.renamed[route.ModelName]; ok {
+		route.ModelName = name
+	}
 	rule := book.manualRule(route)
 	info := book.upstream[route.ChannelID]
 	explicitRatio := rule.PricingMode == operation_setting.ProfitPricingModeRatio && rule.UpstreamValue != nil && rule.PlatformValue == nil
-	if !explicitRatio && (rule.CostRatio != nil || rule.UpstreamValue != nil) {
+	if !explicitRatio && (rule.CostRatio != nil || rule.UpstreamValue != nil || rule.VideoRates != nil || rule.ImageRates != nil) {
 		return rule, ProfitCostSourceOverride
+	}
+	// A token multiplier alone is not a quote for an independently billed
+	// request, output or task. Explicit operator rules still take precedence.
+	if !explicitRatio && info.sellingUnit(route.ModelName, route.UseGroup) != "" {
+		return rule, ProfitCostSourcePending
 	}
 	source := ProfitCostSourceChannel
 	upstream := info.Ratio
@@ -220,6 +315,9 @@ type profitQuantity struct {
 	mode        string
 	pricedQuota int64
 	pricedLogs  int64
+	videoRates  operation_setting.VideoRates
+	imageRates  operation_setting.ImageRates
+	tierCost    float64
 	seconds     float64
 	units       int64
 	fallback    int64
@@ -233,10 +331,33 @@ func loadProfitUsage(query *gorm.DB, start, end int64) ([]profitUsageRow, error)
 	return rows, err
 }
 
+type procurementLog struct {
+	TaskID       string            `json:"task_id"`
+	Failed       bool              `json:"task_failed"`
+	Actual       *int              `json:"actual_quota"`
+	Pre          *int              `json:"pre_consumed_quota"`
+	Facts        common.RawMessage `json:"usage_facts,omitempty"`
+	VideoSeconds *float64          `json:"video_seconds,omitempty"`
+	ImageCount   *int              `json:"image_count,omitempty"`
+}
+
+func (entry procurementLog) adjustment() bool {
+	return entry.Actual != nil && entry.Pre != nil
+}
+
+// Strip the delta markers before pricing a final usage vector in place of
+// its reservation. The public log remains unchanged.
+func (entry procurementLog) settledUsage() string {
+	entry.Actual, entry.Pre = nil, nil
+	raw, _ := common.Marshal(entry)
+	return string(raw)
+}
+
 // Prefer structured settlement quantities. Earlier image handlers also saved
 // the settled count in a structured message. Never count input references.
 func profitLogUnits(other string, byOutput bool) (units int64, fallback bool) {
 	var usage struct {
+		Failed      bool             `json:"task_failed"`
 		ImageCount  *int64           `json:"image_count"`
 		OutputCount *int64           `json:"output_count"`
 		ActualQuota *int64           `json:"actual_quota"`
@@ -247,7 +368,7 @@ func profitLogUnits(other string, byOutput bool) (units int64, fallback bool) {
 	if common.UnmarshalJsonStr(other, &usage) != nil {
 		return 1, byOutput
 	}
-	if usage.ActualQuota != nil && usage.PreQuota != nil {
+	if usage.Failed || usage.ActualQuota != nil && usage.PreQuota != nil {
 		// A task's positive settlement delta is another consume log, not a generation.
 		return 0, false
 	}
@@ -276,6 +397,7 @@ func profitLogUnits(other string, byOutput bool) (units int64, fallback bool) {
 
 func profitLogSeconds(other string) (float64, bool) {
 	var usage struct {
+		Failed       bool    `json:"task_failed"`
 		VideoSeconds float64 `json:"video_seconds"`
 		Facts        struct {
 			Seconds      float64 `json:"seconds"`
@@ -288,7 +410,7 @@ func profitLogSeconds(other string) (float64, bool) {
 	if common.UnmarshalJsonStr(other, &usage) != nil {
 		return 0, false
 	}
-	if usage.ActualQuota != nil && usage.PreQuota != nil {
+	if usage.Failed || usage.ActualQuota != nil && usage.PreQuota != nil {
 		return 0, true
 	}
 	for _, seconds := range []float64{usage.Facts.Seconds, usage.Facts.VideoSeconds, usage.Facts.Duration, usage.VideoSeconds} {
@@ -297,6 +419,119 @@ func profitLogSeconds(other string) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// Tiered quotes require the actual usage vector. Do not treat a missing
+// reference fact as zero or charge a second time for a settlement log.
+func videoPurchaseCost(rates operation_setting.VideoRates, mode, other string) (float64, bool) {
+	var detail struct {
+		Failed bool `json:"task_failed"`
+		Actual *int `json:"actual_quota"`
+		Pre    *int `json:"pre_consumed_quota"`
+		Facts  struct {
+			Resolution string   `json:"resolution"`
+			Duration   string   `json:"duration_tier"`
+			Reference  string   `json:"has_reference_video"`
+			Seconds    float64  `json:"seconds"`
+			Calls      float64  `json:"calls"`
+			Input      *float64 `json:"input_video_seconds"`
+			Extra      *float64 `json:"extra_reference_images"`
+		} `json:"usage_facts"`
+	}
+	if common.UnmarshalJsonStr(other, &detail) != nil {
+		return 0, false
+	}
+	if detail.Failed || detail.Actual != nil && detail.Pre != nil {
+		return 0, true
+	}
+	facts := detail.Facts
+	key := strings.ToLower(facts.Resolution)
+	if _, byDuration := rates["short"]; byDuration {
+		key = facts.Duration
+	} else if _, audio := rates["audio"]; audio {
+		key = "audio"
+	}
+	rate, found := rates[key]
+	if !found {
+		return 0, false
+	}
+	if rate.ReferencePending && facts.Reference != "none" {
+		return 0, false
+	}
+	unit := rate.Price
+	if rate.WithReference != nil {
+		switch facts.Reference {
+		case "video":
+			unit = *rate.WithReference
+		case "none":
+		default:
+			return 0, false
+		}
+	}
+	quantity := facts.Seconds
+	if mode == operation_setting.ProfitPricingModeRequest {
+		if facts.Calls != 1 {
+			return 0, false
+		}
+		quantity = 1
+	}
+	if quantity <= 0 || quantity > billingexpr.MaxVideoSeconds {
+		return 0, false
+	}
+	cost := quantity * unit
+	if rate.InputSecond != nil {
+		if facts.Input == nil || *facts.Input < 0 || *facts.Input > billingexpr.MaxVideoSeconds {
+			return 0, false
+		}
+		cost += *facts.Input * *rate.InputSecond
+	}
+	if rate.ExtraImage != nil {
+		if facts.Extra == nil || *facts.Extra < 0 || *facts.Extra > dto.MaxImageN || math.Trunc(*facts.Extra) != *facts.Extra {
+			return 0, false
+		}
+		cost += *facts.Extra * *rate.ExtraImage
+	}
+	return cost, true
+}
+
+// A missing tier or text unit is not one default-priced request. Only the
+// delivered count, or one output on a fixed single-image route, is billable.
+func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64, other string) (float64, int64, bool) {
+	var detail struct {
+		procurementLog
+		Tier  string `json:"matched_tier"`
+		Admin struct {
+			Tier string `json:"image_cost_tier"`
+		} `json:"admin_info"`
+	}
+	if common.UnmarshalJsonStr(other, &detail) != nil {
+		return 0, 0, false
+	}
+	if detail.Failed || detail.adjustment() {
+		return 0, 0, true
+	}
+	if images == nil {
+		var facts struct {
+			Units int64 `json:"units"`
+		}
+		// The speech adapter bills 1–10 started blocks of 1,000 characters.
+		if perThousand == nil || common.Unmarshal(detail.Facts, &facts) != nil || facts.Units < 1 || facts.Units > 10 {
+			return 0, 0, false
+		}
+		return *perThousand * float64(facts.Units), facts.Units, true
+	}
+	tier := detail.Admin.Tier
+	if tier == "" && (detail.Tier == "1k" || detail.Tier == "2k" || detail.Tier == "4k" || detail.Tier == "768") {
+		// Historical FLUX logs have explicit resolution tiers. A generic
+		// "image" label or an approximate pixel bucket cannot identify a rate.
+		tier = detail.Tier
+	}
+	price, ok := images[tier]
+	if !ok || detail.ImageCount != nil && (*detail.ImageCount < 0 || *detail.ImageCount > dto.MaxImageN) {
+		return 0, 0, false
+	}
+	units, _ := profitLogUnits(other, true)
+	return price * float64(units), units, true
 }
 
 // The hourly ledger lacks individual price tiers, output counts and durations.
@@ -308,18 +543,18 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 	var byRequest, detailed []int
 	for _, row := range usage {
 		rule, _ := book.resolve(row.route())
-		quantity := profitQuantity{mode: rule.PricingMode}
-		switch rule.PricingMode {
-		case operation_setting.ProfitPricingModeSecond:
+		quantity := profitQuantity{mode: rule.PricingMode, videoRates: rule.VideoRates, imageRates: rule.ImageRates}
+		switch {
+		case rule.VideoRates != nil || rule.ImageRates != nil || rule.PricingMode == operation_setting.ProfitPricingModeChars || rule.PricingMode == operation_setting.ProfitPricingModeSecond:
 			// Missing duration stays pending. A request count cannot estimate seconds.
-		case operation_setting.ProfitPricingModeOutput:
+		case rule.PricingMode == operation_setting.ProfitPricingModeOutput:
 			quantity.units, quantity.fallback = row.Count, row.Count
-		case operation_setting.ProfitPricingModeRequest:
+		case rule.PricingMode == operation_setting.ProfitPricingModeRequest:
 			quantity.units = row.Count
 		default:
 			continue
 		}
-		needsDetails[row.ChannelID] = needsDetails[row.ChannelID] || rule.PricingMode != operation_setting.ProfitPricingModeRequest
+		needsDetails[row.ChannelID] = needsDetails[row.ChannelID] || rule.VideoRates != nil || rule.PricingMode != operation_setting.ProfitPricingModeRequest
 		remaining[row.ProfitUsageKey] = row.Count
 		quantities[row.ProfitUsageKey] = quantity
 	}
@@ -342,18 +577,78 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 			filter = filter.Or("channel_id IN ?", detailed)
 		}
 	}
-	logs, err := LOG_DB.Model(&Log{}).Select("created_at", "user_id", "channel_id", "model_name", "group", "other", "prompt_tokens", "completion_tokens", "quota").
+	// Attribute final cost and any refund to the original request, even
+	// when settlement falls in the next report. Only adjustments may cross
+	// the boundary; the original consumes below stay in the requested period.
+	settlementEnd := max(end, common.GetTimestamp())
+	if constant.TaskTimeoutMinutes > 0 {
+		settlementEnd = min(settlementEnd, end+int64(constant.TaskTimeoutMinutes)*60)
+	}
+	type taskKey struct {
+		ProfitRoute
+		user int
+		id   string
+	}
+	type adjustment struct {
+		entry  procurementLog
+		refund int
+	}
+	adjustments := make(map[taskKey]adjustment)
+	var channels []int
+	for channel := range needsDetails {
+		channels = append(channels, channel)
+	}
+	changes, err := LOG_DB.Model(&Log{}).Select("user_id", "channel_id", "model_name", "group", "other", "type", "quota").
+		Where("channel_id IN ? AND created_at >= ? AND created_at <= ?", channels, start, settlementEnd).
+		Where("type = ? OR (type = ? AND other LIKE ?)", LogTypeRefund, LogTypeConsume, `%"actual_quota"%`).
+		Order("created_at ASC").Rows()
+	if err != nil {
+		return nil, err
+	}
+	for changes.Next() {
+		var key taskKey
+		var other *string
+		var change adjustment
+		var kind, quota int
+		if err := changes.Scan(&key.user, &key.ChannelID, &key.ModelName, &key.UseGroup, &other, &kind, &quota); err != nil {
+			changes.Close()
+			return nil, err
+		}
+		if other == nil || common.UnmarshalJsonStr(*other, &change.entry) != nil || change.entry.TaskID == "" {
+			continue
+		}
+		key.id = change.entry.TaskID
+		if kind == LogTypeRefund {
+			change.refund = quota
+			if !change.entry.adjustment() {
+				change.entry.Failed = true
+			}
+		}
+		adjustments[key] = change
+	}
+	changes.Close()
+	if err := changes.Err(); err != nil {
+		return nil, err
+	}
+	if len(byRequest) > 0 {
+		filter = filter.Or("channel_id IN ? AND other LIKE ?", byRequest, `%"task_id"%`)
+	}
+	logs, err := LOG_DB.Model(&Log{}).Select("created_at", "user_id", "channel_id", "model_name", "group", "other", "quota").
 		Where("type = ? AND created_at >= ? AND created_at <= ?", LogTypeConsume, start, end).
 		Where(filter).Order("created_at ASC").Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer logs.Close()
+	rows := make(map[ProfitUsageKey]*profitUsageRow, len(quantities))
+	for i := range usage {
+		rows[usage[i].ProfitUsageKey] = &usage[i]
+	}
 	for logs.Next() {
 		var key ProfitUsageKey
 		var other *string
 		var log Log
-		if err := logs.Scan(&key.CreatedAt, &key.UserID, &key.ChannelID, &key.ModelName, &key.UseGroup, &other, &log.PromptTokens, &log.CompletionTokens, &log.Quota); err != nil {
+		if err := logs.Scan(&key.CreatedAt, &key.UserID, &key.ChannelID, &key.ModelName, &key.UseGroup, &other, &log.Quota); err != nil {
 			return nil, err
 		}
 		key.CreatedAt -= key.CreatedAt % 3600
@@ -365,8 +660,44 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 		if other != nil {
 			log.Other = *other
 		}
-		switch quantity.mode {
-		case operation_setting.ProfitPricingModeSecond:
+		if len(adjustments) > 0 {
+			var primary procurementLog
+			if common.UnmarshalJsonStr(log.Other, &primary) == nil && primary.TaskID != "" && !primary.adjustment() {
+				row := rows[key]
+				id := taskKey{row.route(), key.UserID, primary.TaskID}
+				if change, ok := adjustments[id]; ok && change.refund >= 0 && change.refund <= log.Quota && int64(change.refund) <= row.Quota {
+					delete(adjustments, id)
+					row.Quota -= int64(change.refund)
+					log.Quota -= change.refund
+					if change.entry.Failed || len(change.entry.Facts) > 0 || change.entry.VideoSeconds != nil || change.entry.ImageCount != nil {
+						log.Other = change.entry.settledUsage()
+					}
+				}
+			}
+		}
+		switch {
+		case quantity.imageRates != nil || quantity.mode == operation_setting.ProfitPricingModeChars:
+			rule, _ := book.resolve(rows[key].route())
+			cost, units, known := mediaPurchaseCost(quantity.imageRates, rule.UpstreamValue, log.Other)
+			if !known {
+				continue
+			}
+			quantity.tierCost += cost
+			quantity.units += units
+		case quantity.videoRates != nil:
+			cost, known := videoPurchaseCost(quantity.videoRates, quantity.mode, log.Other)
+			if !known {
+				continue
+			}
+			quantity.tierCost += cost
+			if quantity.mode == operation_setting.ProfitPricingModeSecond {
+				seconds, _ := profitLogSeconds(log.Other)
+				quantity.seconds += seconds
+			} else {
+				units, _ := profitLogUnits(log.Other, false)
+				quantity.units += units
+			}
+		case quantity.mode == operation_setting.ProfitPricingModeSecond:
 			seconds, known := profitLogSeconds(log.Other)
 			if !known {
 				continue
@@ -407,16 +738,18 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		return 0, false
 	}
 	var eventMeta struct {
+		procurementLog
 		ViolationFee bool `json:"violation_fee"`
-		ActualQuota  *int `json:"actual_quota"`
-		PreQuota     *int `json:"pre_consumed_quota"`
 	}
 	isSettlementDelta := false
 	if strings.TrimSpace(event.OtherJSON) != "" && common.UnmarshalJsonStr(event.OtherJSON, &eventMeta) == nil {
 		if eventMeta.ViolationFee {
 			return 0, false
 		}
-		isSettlementDelta = eventMeta.ActualQuota != nil && eventMeta.PreQuota != nil
+		if eventMeta.Failed {
+			return 0, true
+		}
+		isSettlementDelta = eventMeta.adjustment()
 	}
 
 	groupRatios, defaultGroupRatio := loadProfitGroupRatios()
@@ -427,7 +760,7 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 	currency := profitCurrencyMeta()
 	cfg := operation_setting.GetProfitAnalyticsSettingSnapshot()
 	book := newProfitPriceBook(cfg, map[int]channelUpstreamRatioInfo{
-		ch.Id: parseChannelUpstreamRatio(ch.Setting, ch.Group),
+		ch.Id: parseChannelUpstreamRatio(ch),
 	}, pricing)
 	book.currencyRate = currency.USDToCurrencyRate
 
@@ -443,9 +776,56 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		return 0, true
 	}
 
+	// A final usage vector replaces the reservation. The task row still
+	// holds the original snapshot because polling only persists the new quota.
+	if isSettlementDelta && eventMeta.TaskID != "" && (rule.VideoRates != nil || rule.PricingMode == operation_setting.ProfitPricingModeSecond || rule.PricingMode == operation_setting.ProfitPricingModeOutput) {
+		if len(eventMeta.Facts) == 0 && eventMeta.VideoSeconds == nil && eventMeta.ImageCount == nil {
+			return 0, true
+		}
+		if DB == nil {
+			return 0, false
+		}
+		var tasks []Task
+		if err := DB.Select("private_data").Where("task_id = ? AND channel_id = ?", eventMeta.TaskID, ch.Id).Limit(2).Find(&tasks).Error; err != nil || len(tasks) != 1 {
+			return 0, false
+		}
+		bc := tasks[0].PrivateData.BillingContext
+		if bc == nil || bc.TieredSnapshot == nil || bc.OriginModelName != event.ModelName {
+			return 0, false
+		}
+		snap := bc.TieredSnapshot
+		original, err := common.Marshal(map[string]any{"usage_facts": snap.UsageFacts, "video_seconds": snap.EstimatedVideoSeconds})
+		if err != nil {
+			return 0, false
+		}
+		event.IsRefund = false
+		event.OtherJSON = string(original)
+		before, known := CalculateChannelUpstreamCostCNY(ch, event)
+		if !known {
+			return 0, false
+		}
+		event.OtherJSON = eventMeta.settledUsage()
+		after, known := CalculateChannelUpstreamCostCNY(ch, event)
+		if !known {
+			return 0, false
+		}
+		return after - before, true
+	}
 	var costLocal float64
-	switch rule.PricingMode {
-	case operation_setting.ProfitPricingModeSecond:
+	switch {
+	case rule.ImageRates != nil || rule.PricingMode == operation_setting.ProfitPricingModeChars:
+		var known bool
+		costLocal, _, known = mediaPurchaseCost(rule.ImageRates, rule.UpstreamValue, event.OtherJSON)
+		if !known {
+			return 0, false
+		}
+	case rule.VideoRates != nil:
+		var known bool
+		costLocal, known = videoPurchaseCost(rule.VideoRates, rule.PricingMode, event.OtherJSON)
+		if !known {
+			return 0, false
+		}
+	case rule.PricingMode == operation_setting.ProfitPricingModeSecond:
 		if event.IsRefund && isSettlementDelta {
 			return 0, true
 		}
@@ -457,7 +837,7 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 			return 0, false
 		}
 		costLocal = seconds * *rule.UpstreamValue
-	case operation_setting.ProfitPricingModeRequest:
+	case rule.PricingMode == operation_setting.ProfitPricingModeRequest:
 		if event.IsRefund && isSettlementDelta {
 			return 0, true
 		}
@@ -466,7 +846,7 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		}
 		units, _ := profitLogUnits(event.OtherJSON, false)
 		costLocal = float64(units) * *rule.UpstreamValue
-	case operation_setting.ProfitPricingModeOutput:
+	case rule.PricingMode == operation_setting.ProfitPricingModeOutput:
 		if event.IsRefund && isSettlementDelta {
 			return 0, true
 		}
@@ -504,8 +884,8 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 func (row profitUsageRow) upstreamCost(book profitPriceBook, billed float64, quantities map[ProfitUsageKey]profitQuantity) (float64, ProfitCoverage) {
 	rule, source := book.resolve(row.route())
 	quantity := quantities[row.ProfitUsageKey]
-	switch quantity.mode {
-	case operation_setting.ProfitPricingModeSecond:
+	switch {
+	case quantity.videoRates != nil || quantity.imageRates != nil || quantity.mode == operation_setting.ProfitPricingModeChars || quantity.mode == operation_setting.ProfitPricingModeSecond:
 		var pending ProfitCoverage
 		if quantity.pricedLogs < row.Count {
 			if quantity.pricedQuota < 0 || quantity.pricedQuota > row.Quota {
@@ -516,8 +896,11 @@ func (row profitUsageRow) upstreamCost(book profitPriceBook, billed float64, qua
 				pending.PendingBilled = billed * float64(row.Quota-quantity.pricedQuota) / float64(row.Quota)
 			}
 		}
+		if quantity.imageRates != nil || quantity.videoRates != nil || quantity.mode == operation_setting.ProfitPricingModeChars {
+			return quantity.tierCost, pending
+		}
 		return quantity.seconds * *rule.UpstreamValue, pending
-	case operation_setting.ProfitPricingModeRequest, operation_setting.ProfitPricingModeOutput:
+	case quantity.mode == operation_setting.ProfitPricingModeRequest || quantity.mode == operation_setting.ProfitPricingModeOutput:
 		return float64(quantity.units) * *rule.UpstreamValue, ProfitCoverage{}
 	}
 	if source == ProfitCostSourcePending || rule.CostRatio == nil {

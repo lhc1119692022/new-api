@@ -83,6 +83,9 @@ export function ChannelCostRule(props: RuleProps) {
     { value: 'free', label: t('No upstream cost') },
     { value: 'at_cost', label: t('At cost') },
   ]
+  if (mode === 'per_1k_chars') {
+    options.push({ value: mode, label: t('Per 1,000 characters') })
+  }
   if (mode === 'unit_price') {
     options.push({ value: 'unit_price', label: t('Unit price ratio') })
   }
@@ -143,8 +146,66 @@ export function ChannelCostRule(props: RuleProps) {
   }
 
   let inputs = null
-  if (mode === 'per_request') {
+  if (rule.image_rates) {
+    inputs = Object.entries(rule.image_rates).map(([tier, value]) => {
+      const label = `${tier} · ${t('Cost per output')}`
+      return (
+        <Label key={tier} className='grid min-w-0 gap-1 text-xs'>
+          {label}
+          <ChannelCostInput
+            scope={props.scope}
+            label={label}
+            value={formatEditableDecimal(value)}
+            invalid={invalid && value <= 0}
+            onChange={(next) =>
+              props.onChange({
+                ...rule,
+                image_rates: { ...rule.image_rates, [tier]: next ?? 0 },
+              })
+            }
+          />
+        </Label>
+      )
+    })
+  } else if (rule.video_rates) {
+    inputs = Object.entries(rule.video_rates).flatMap(([tier, rate]) => {
+      const labels = {
+        price:
+          mode === 'per_request' ? t('Cost per request') : t('Cost per second'),
+        input_second: t('Input video / s'),
+        extra_image: t('Additional image'),
+        with_reference: t('With reference video'),
+      }
+      return (Object.keys(labels) as (keyof typeof labels)[]).map((field) => {
+        const value = rate[field]
+        if (value == null) return null
+        const label = `${tier} · ${labels[field]}`
+        return (
+          <Label key={label} className='grid min-w-0 gap-1 text-xs'>
+            {label}
+            <ChannelCostInput
+              scope={props.scope}
+              label={label}
+              invalid={invalid && value <= 0}
+              value={formatEditableDecimal(value)}
+              onChange={(next) =>
+                props.onChange({
+                  ...rule,
+                  video_rates: {
+                    ...rule.video_rates,
+                    [tier]: { ...rate, [field]: next ?? 0 },
+                  },
+                })
+              }
+            />
+          </Label>
+        )
+      })
+    })
+  } else if (mode === 'per_request') {
     inputs = input('upstream_value', t('Cost per request'))
+  } else if (mode === 'per_1k_chars') {
+    inputs = input('upstream_value', t('Cost per 1,000 characters'))
   } else if (mode === 'per_output') {
     inputs = input('upstream_value', t('Cost per output'))
   } else if (mode === 'per_second') {
