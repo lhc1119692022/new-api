@@ -1,9 +1,11 @@
 import contextlib
+from email.message import Message
 import importlib.util
 import io
 import json
 from pathlib import Path
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 
@@ -18,6 +20,7 @@ class CreationSitesTest(unittest.TestCase):
     def setUp(self):
         self.origin = "https://site.invalid"
         self.nav = {"creation": True, "workspaceUrl": "/workspace/", "canvasUrl": "/canvas/"}
+        self.favorites = (401, "application/json", b"{}")
         self.routes = {}
         for path, title, script in (
             ("/", "Home", "/static/js/index.1.js"),
@@ -39,9 +42,13 @@ class CreationSitesTest(unittest.TestCase):
             return "application/json", json.dumps(body).encode()
         return self.routes[path]
 
+    def fetch_status(self, url):
+        self.assertEqual(url, self.origin + "/api/user/media/favorites")
+        return self.favorites
+
     def check(self, require=True):
         with contextlib.redirect_stdout(io.StringIO()):
-            sites.check_site(self.origin, require, self.fetch)
+            sites.check_site(self.origin, require, self.fetch, self.fetch_status)
 
     def test_separate_apps_and_bridge(self):
         self.check()
@@ -58,6 +65,22 @@ class CreationSitesTest(unittest.TestCase):
             request = opened.call_args.args[0]
             self.assertEqual(request.get_header("User-agent"), "MagiRouter-Release-Check/1.0")
             self.assertEqual(request.get_header("Cache-control"), "no-cache")
+
+    def test_error_status_is_reported_with_its_type(self):
+        url = self.origin + "/api/user/media/favorites"
+        headers = Message()
+        headers["Content-Type"] = "application/json; charset=utf-8"
+        error = HTTPError(url, 401, "Unauthorized", headers, io.BytesIO(b"{}"))
+        with patch.object(sites, "urlopen", side_effect=error):
+            self.assertEqual(sites.read_status(url), (401, "application/json", b"{}"))
+
+    def test_main_site_without_favorites_is_rejected(self):
+        for answer in ((404, "application/json", b"{}"), (200, "text/html", b"<html></html>"),
+                       (401, "text/html", b"<html></html>"), (502, "text/html", b"")):
+            with self.subTest(answer=answer):
+                self.favorites = answer
+                with self.assertRaisesRegex(ValueError, "favorites API unavailable"):
+                    self.check()
 
     def test_fallback_pages_are_not_successful_mounts(self):
         for path, fallback in (("/workspace/", "/"), ("/canvas/asset-bridge.html", "/canvas/")):

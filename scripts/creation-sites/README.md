@@ -18,7 +18,7 @@ python3 -B -m unittest discover -p 'test_*.py'
 ## 发布和回退
 
 1. 比对现用入口与渲染结果，保留当前镜像、静态站点、导航设置、配置和可读数据库备份。确认回滚版本可以使用升级后的数据库。
-2. 主站只替换应用镜像，确认服务健康和数据迁移完成。将源站配置、公共页面和入口片段更新到对应路径，校验 `nginx -t` 后重载。`install-origin.sh` 供首次安装使用。
+2. 先发布主站，再发布画布和工作台，两个子站的收藏等数据接口由主站提供。主站只替换应用镜像，确认服务健康和数据迁移完成。将源站配置、公共页面和入口片段更新到对应路径，校验 `nginx -t` 后重载。`install-origin.sh` 供首次安装使用。
 3. 在源站分别运行 `sh deploy-magicanva.sh canvas.tar.gz` 和 `sh deploy-magistudio.sh workspace.tar.gz`，检查实际返回的 HTML 和脚本。两个脚本会保留上一版资源并在校验失败时恢复原目录。清理旧版本时保留 `.previous` 下符号链接指向的目录。
 4. 更新边缘入口，核对 `/canvas` 和 `/workspace` 补斜杠后保留查询参数。对每个网页域名运行 `python3 verify-creation-sites.py https://example.org`。两个入口和素材桥均通过后再启用导航，使用 `--require-navigation` 复验。另行确认登录回跳、跨站交接、刷新保存和原任务续查。
 5. 任一环节失败时，先撤回对外导航变更，再按切换的相反顺序恢复备份并复核。恢复应用时保留当前业务数据，避免覆盖上线期间产生的记录。

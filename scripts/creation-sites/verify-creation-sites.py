@@ -4,6 +4,7 @@ import argparse
 from html.parser import HTMLParser
 import json
 import sys
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 
@@ -43,7 +44,25 @@ def read(url):
         return response.headers.get_content_type(), response.read()
 
 
-def check_site(origin, require_navigation=False, fetch=read):
+def read_status(url):
+    """Like read, but an HTTP error status is an answer instead of a failure."""
+    try:
+        return (200, *read(url))
+    except HTTPError as error:
+        with error:
+            return error.code, error.headers.get_content_type(), error.read()
+
+
+def check_favorites(base, fetch_status):
+    # Both apps keep favorites in the main site. An older main site answers 404
+    # here, and stars set in either app would then fail to save.
+    status, mime, _ = fetch_status(base + "/api/user/media/favorites")
+    if status != 401 or mime != "application/json":
+        raise ValueError(f"favorites API unavailable on the main site (HTTP {status}, {mime})")
+    print("PASS favorites API requires sign-in")
+
+
+def check_site(origin, require_navigation=False, fetch=read, fetch_status=read_status):
     base = origin.rstrip("/")
     parsed = urlsplit(base)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
@@ -68,6 +87,7 @@ def check_site(origin, require_navigation=False, fetch=read):
         if not isinstance(target, str) or urljoin(base + "/", target.strip()).rstrip("/") != base + "/" + site:
             issues.append(f"{site} navigation missing or points to another destination")
 
+    check_favorites(base, fetch_status)
     modules = set()
     for path, title, prefix in (
         ("/", "", "/static/js/"),
