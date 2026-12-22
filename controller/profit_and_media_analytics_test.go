@@ -367,6 +367,188 @@ func TestPersonalMediaAssets(t *testing.T) {
 	assert.Zero(t, quota.AssetStorageUsedBytes)
 }
 
+func TestPersonalMediaFavorites(t *testing.T) {
+	owner, _ := setupAccessTokenAudit(t)
+	_, session := createAccessTokenTestSession(t, owner.Id, "fav-owner")
+	reader, _ := createScopedAccessToken(t, owner.Id, 0, "profile:read")
+	other := model.User{Username: "fav-other", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1, AffCode: "fav-02"}
+	require.NoError(t, model.DB.Create(&other).Error)
+	_, otherSession := createAccessTokenTestSession(t, other.Id, "fav-other")
+	_, _ = startMockMediaRelayOSS(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.MediaAssetFavorite{}))
+
+	const favPath = "/api/user/media/favorites"
+	const assetPath = "/api/user/media/assets"
+	router := gin.New()
+	media := router.Group("/api/user/media", middleware.DisableCache(), middleware.UserAuth())
+	media.POST("/assets", SaveMediaAsset)
+	media.POST("/assets/move", MoveMediaAssets)
+	media.GET("/favorites", ListMediaFavorites)
+	media.PUT("/favorites/:target_type/:target_key", PutMediaFavorite)
+	media.DELETE("/favorites/:target_type/:target_key", DeleteMediaFavorite)
+
+	do := func(method, target, token, contentType, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		req.Header.Set("X-Asset-Title", "%E6%94%B6%E8%97%8F%E6%B5%8B%E8%AF%95")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	sampleHash := strings.Repeat("a", 64)
+	t.Setenv("MEDIA_ASSET_BUCKET", "")
+
+	// Auth checks
+	assert.Equal(t, http.StatusUnauthorized, do(http.MethodGet, favPath, "", "", "").Code)
+	assert.Equal(t, http.StatusForbidden, do(http.MethodGet, favPath, reader, "", "").Code)
+	assert.Equal(t, http.StatusForbidden, do(http.MethodPut, favPath+"/public/public-lead", reader, "", "").Code)
+
+	// Unconfigured bucket: list and public favorites still work, cloud favorite returns 503
+	empty := do(http.MethodGet, favPath, session, "", "")
+	require.Equal(t, http.StatusOK, empty.Code, empty.Body.String())
+	assert.Contains(t, empty.Body.String(), `"items":[]`)
+	pubPut := do(http.MethodPut, favPath+"/public/public-lead", session, "", "")
+	require.Equal(t, http.StatusOK, pubPut.Code, pubPut.Body.String())
+	assert.Contains(t, pubPut.Body.String(), `"target_type":"public"`)
+	assert.Contains(t, pubPut.Body.String(), `"target_key":"public-lead"`)
+	cloudDisabled := do(http.MethodPut, favPath+"/cloud/"+sampleHash, session, "", "")
+	assert.Equal(t, http.StatusServiceUnavailable, cloudDisabled.Code)
+	assert.Contains(t, cloudDisabled.Body.String(), "ASSET_STORAGE_DISABLED")
+
+	// Input validation
+	for _, invalid := range []string{
+		"/other/public-lead",
+		"/public/UPPER",
+		"/public/" + strings.Repeat("a", 81),
+		"/public/-bad",
+		"/cloud/" + strings.Repeat("A", 64),
+		"/cloud/abc123",
+	} {
+		assert.Equal(t, http.StatusBadRequest, do(http.MethodPut, favPath+invalid, session, "", "").Code, invalid)
+		assert.Equal(t, http.StatusBadRequest, do(http.MethodDelete, favPath+invalid, session, "", "").Code, invalid)
+	}
+
+	// With personal bucket enabled
+	const bucket = "fav-asset-test"
+	t.Setenv("MEDIA_ASSET_BUCKET", bucket)
+	saved := do(http.MethodPost, assetPath, session, "text/plain", "favorite original content")
+	require.Equal(t, http.StatusOK, saved.Code, saved.Body.String())
+	var savedResp struct {
+		Data struct {
+			Item mediaAssetView `json:"item"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(saved.Body.Bytes(), &savedResp))
+	item := savedResp.Data.Item
+
+	// Other user cannot favorite owner's asset by SHA-256
+	otherAttempt := do(http.MethodPut, favPath+"/cloud/"+item.SHA256, otherSession, "", "")
+	assert.Equal(t, http.StatusNotFound, otherAttempt.Code)
+	assert.Contains(t, otherAttempt.Body.String(), "ASSET_NOT_FOUND")
+
+	// Owner favorites cloud asset idempotently
+	put1 := do(http.MethodPut, favPath+"/cloud/"+item.SHA256, session, "", "")
+	require.Equal(t, http.StatusOK, put1.Code, put1.Body.String())
+	put2 := do(http.MethodPut, favPath+"/cloud/"+item.SHA256, session, "", "")
+	require.Equal(t, http.StatusOK, put2.Code, put2.Body.String())
+	rows, err := model.ListMediaFavorites(owner.Id)
+	require.NoError(t, err)
+	assert.Len(t, rows, 2)
+
+	// Isolation: other user sees empty list
+	assert.Contains(t, do(http.MethodGet, favPath, otherSession, "", "").Body.String(), `"items":[]`)
+
+	// Recycle and restore changes asset ID while preserving SHA-256 favorite
+	trashResp := do(http.MethodPost, assetPath+"/move", session, "application/json", `{"action":"trash","ids":[`+strconv.Itoa(item.ID)+`]}`)
+	require.Equal(t, http.StatusOK, trashResp.Code, trashResp.Body.String())
+	var moveResp struct {
+		Data struct {
+			Results []struct {
+				Item mediaAssetView `json:"item"`
+			} `json:"results"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(trashResp.Body.Bytes(), &moveResp))
+	require.Len(t, moveResp.Data.Results, 1)
+	trashedID := moveResp.Data.Results[0].Item.ID
+	restoreResp := do(http.MethodPost, assetPath+"/move", session, "application/json", `{"action":"restore","ids":[`+strconv.Itoa(trashedID)+`]}`)
+	require.Equal(t, http.StatusOK, restoreResp.Code, restoreResp.Body.String())
+	require.NoError(t, common.Unmarshal(restoreResp.Body.Bytes(), &moveResp))
+	require.NotEqual(t, item.ID, moveResp.Data.Results[0].Item.ID)
+	assert.Equal(t, item.SHA256, moveResp.Data.Results[0].Item.SHA256)
+	listResp := do(http.MethodGet, favPath, session, "", "")
+	require.Equal(t, http.StatusOK, listResp.Code)
+	assert.Contains(t, listResp.Body.String(), item.SHA256)
+
+	// Deleting favorites works idempotently and even after cloud asset is trashed
+	trashAgain := do(http.MethodPost, assetPath+"/move", session, "application/json", `{"action":"trash","ids":[`+strconv.Itoa(moveResp.Data.Results[0].Item.ID)+`]}`)
+	require.Equal(t, http.StatusOK, trashAgain.Code, trashAgain.Body.String())
+	delCloud := do(http.MethodDelete, favPath+"/cloud/"+item.SHA256, session, "", "")
+	require.Equal(t, http.StatusOK, delCloud.Code)
+	delCloudRepeat := do(http.MethodDelete, favPath+"/cloud/"+item.SHA256, session, "", "")
+	require.Equal(t, http.StatusOK, delCloudRepeat.Code)
+	delPub := do(http.MethodDelete, favPath+"/public/public-lead", session, "", "")
+	require.Equal(t, http.StatusOK, delPub.Code)
+	assert.Contains(t, do(http.MethodGet, favPath, session, "", "").Body.String(), `"items":[]`)
+}
+
+func TestPersonalMediaFavoritesDialects(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{
+		{"sqlite", ""},
+		{"mysql", "TEST_MYSQL_DSN"},
+		{"postgres", "TEST_POSTGRES_DSN"},
+	} {
+		if dialect.env != "" && os.Getenv(dialect.env) == "" {
+			continue
+		}
+		t.Run(dialect.kind, func(t *testing.T) {
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			if dialect.kind == "sqlite" {
+				connection, err := db.DB()
+				require.NoError(t, err)
+				connection.SetMaxOpenConns(1)
+			}
+			// Run AutoMigrate twice to prove upgrade compatibility and idempotency.
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.MediaRelayObject{}, &model.MediaAssetFavorite{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.MediaRelayObject{}, &model.MediaAssetFavorite{}))
+
+			owner := model.User{Username: "fav-dialect-user", AffCode: "favd01", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&owner).Error)
+
+			now := time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC)
+			cloudHash := strings.Repeat("b", 64)
+			first, err := model.PutMediaFavorite(owner.Id, model.MediaFavoriteTargetCloud, cloudHash, now)
+			require.NoError(t, err)
+			dup, err := model.PutMediaFavorite(owner.Id, model.MediaFavoriteTargetCloud, cloudHash, now.Add(time.Minute))
+			require.NoError(t, err)
+			assert.Equal(t, first.Id, dup.Id)
+
+			_, err = model.PutMediaFavorite(owner.Id, model.MediaFavoriteTargetPublic, "public-lead", now.Add(2*time.Minute))
+			require.NoError(t, err)
+
+			rows, err := model.ListMediaFavorites(owner.Id)
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			assert.Equal(t, model.MediaFavoriteTargetPublic, rows[0].TargetType)
+			assert.Equal(t, "public-lead", rows[0].TargetKey)
+			assert.Equal(t, model.MediaFavoriteTargetCloud, rows[1].TargetType)
+			assert.Equal(t, cloudHash, rows[1].TargetKey)
+
+			require.NoError(t, model.DeleteMediaFavorite(owner.Id, model.MediaFavoriteTargetPublic, "public-lead"))
+			rows, err = model.ListMediaFavorites(owner.Id)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, cloudHash, rows[0].TargetKey)
+		})
+	}
+}
+
 func TestMediaUploadReservationRecovery(t *testing.T) {
 	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
 		if dialect.env != "" && os.Getenv(dialect.env) == "" {

@@ -383,6 +383,7 @@ func migrateDB() error {
 		&MediaDailyTraffic{},
 		&MediaTrafficOverride{},
 		&MediaRelayObject{},
+		&MediaAssetFavorite{},
 	)
 	if err != nil {
 		return err

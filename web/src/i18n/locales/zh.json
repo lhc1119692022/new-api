@@ -3,6 +3,8 @@
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Favorite limit exceeded": "收藏数量已达上限",
+    "Favorites are unavailable": "收藏暂不可用",
     "Prompt enhancement": "提示词增强",
     "Frame rate": "帧率",
     "Other aspect ratios (default)": "其他比例（默认）",
