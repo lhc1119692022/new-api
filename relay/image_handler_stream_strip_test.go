@@ -38,6 +38,13 @@ func TestImagePurchaseTierUsesOutboundFields(t *testing.T) {
 		{"flux-3-image", `{"resolution":"4K"}`, "4k"},
 		{"flux-3-image", `{"resolution":768}`, "768"},
 		{"flux-3-image", `{}`, "1k"},
+		{"gemini-nano-banana-3", `{"resolution":"8K"}`, "8k"},
+		{"gemini-nano-banana-3", `{"resolution":"4k"}`, "4k"},
+		{"gemini-nano-banana-3", `{"resolution":"2k"}`, "2k"},
+		{"gemini-nano-banana-3", `{}`, "1k"},
+		{"gemini-nano-banana-3", `{"size":"8K"}`, "8k"},
+		{"gemini-nano-banana-3", `{"size":"4096x2048"}`, ""},
+		{"nano-banana-3", `{"resolution":"8K"}`, "8k"},
 		{"other", `{"resolution":"2k"}`, ""},
 	} {
 		var fields outboundImageFields

@@ -11,8 +11,9 @@ import (
 
 func TestGeminiGenerationConfigResponseFormatAndExtraRoundTrip(t *testing.T) {
 	cases := []struct {
-		name string
-		raw  string
+		name            string
+		raw             string
+		wantImageConfig string
 	}{
 		{
 			name: "camelCase responseFormat and extra fields",
@@ -27,6 +28,7 @@ func TestGeminiGenerationConfigResponseFormatAndExtraRoundTrip(t *testing.T) {
 				},
 				"customTopField":{"nested":1}
 			}`,
+			wantImageConfig: `{"aspectRatio":"16:9","imageSize":"4K"}`,
 		},
 		{
 			name: "snake_case generation_config and response_format",
@@ -38,6 +40,32 @@ func TestGeminiGenerationConfigResponseFormatAndExtraRoundTrip(t *testing.T) {
 					"response_format":{"image":{"mimeType":"IMAGE_PNG"}}
 				}
 			}`,
+			wantImageConfig: `{"aspectRatio":"1:1","imageSize":"8K"}`,
+		},
+		{
+			name: "snake_case inner image_config and response_format canonicalized",
+			raw: `{
+				"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}],
+				"generationConfig":{
+					"responseModalities":["IMAGE"],
+					"image_config":{"aspect_ratio":"1:1","image_size":"8K","image_output_options":{"mime_type":"image/png","compression_quality":95},"customKeep":1},
+					"response_format":{"image":{"mime_type":"IMAGE_PNG"}}
+				}
+			}`,
+			wantImageConfig: `{"aspectRatio":"1:1","imageSize":"8K","imageOutputOptions":{"mimeType":"image/png","compressionQuality":95},"customKeep":1}`,
+		},
+		{
+			name: "null snake_case aliases do not clobber camelCase config",
+			raw: `{
+				"contents":[{"role":"user","parts":[{"text":"draw a cat"}]}],
+				"generationConfig":{
+					"imageConfig":{"aspectRatio":"1:1","imageSize":"8K"},
+					"image_config":null,
+					"responseFormat":{"image":{"mimeType":"IMAGE_PNG"}},
+					"response_format":null
+				}
+			}`,
+			wantImageConfig: `{"aspectRatio":"1:1","imageSize":"8K"}`,
 		},
 	}
 
@@ -55,7 +83,9 @@ func TestGeminiGenerationConfigResponseFormatAndExtraRoundTrip(t *testing.T) {
 			var genCfg map[string]json.RawMessage
 			require.NoError(t, kitutil.Unmarshal(out["generationConfig"], &genCfg))
 			assert.JSONEq(t, `{"image":{"mimeType":"IMAGE_PNG"}}`, string(genCfg["responseFormat"]))
+			assert.JSONEq(t, tc.wantImageConfig, string(genCfg["imageConfig"]))
 			assert.NotContains(t, genCfg, "response_format")
+			assert.NotContains(t, genCfg, "image_config")
 			assert.NotContains(t, out, "generation_config")
 
 			if tc.name == "camelCase responseFormat and extra fields" {

@@ -545,7 +545,9 @@ func TestMediaPurchaseMatchesActualUnitsAndTiers(t *testing.T) {
 			{"channel_id":221,"model_name":"seed-audio-1-5","pricing_mode":"per_second","video_rates":{"audio":{"price":0.015,"with_reference":0.07}}},
 			{"channel_id":224,"model_name":"moss-image-sft-1.0","pricing_mode":"per_output","image_rates":{"std":0.2,"std_enhance":0.25,"hd":0.3,"hd_enhance":0.35}},
 			{"channel_id":228,"model_name":"seedream-5-5","pricing_mode":"per_output","image_rates":{"standard":0.07,"4k":0.12}},
-			{"channel_id":230,"model_name":"flux-3-image","pricing_mode":"per_output","image_rates":{"1k":0.19,"2k":0.38,"4k":2}}
+			{"channel_id":230,"model_name":"flux-3-image","pricing_mode":"per_output","image_rates":{"1k":0.19,"2k":0.38,"4k":2}},
+			{"channel_id":225,"model_name":"gemini-nano-banana-3","pricing_mode":"per_output","image_rates":{"1k":0.07,"2k":0.07,"4k":0.07,"8k":0.12005}},
+			{"channel_id":226,"model_name":"gemini-nano-banana-3","pricing_mode":"per_output","image_rates":{"standard":0.07,"8k":0.12005}}
 		]`,
 	}))
 	for _, tc := range []struct {
@@ -567,6 +569,17 @@ func TestMediaPurchaseMatchesActualUnitsAndTiers(t *testing.T) {
 		{230, "flux-3-image", `{"matched_tier":"2k"}`, 0.38, true},
 		{230, "flux-3-image", `{"matched_tier":"768"}`, 0, false},
 		{230, "flux-3-image", `{"matched_tier":"1k","admin_info":{"image_cost_tier":"4k"}}`, 2, true},
+		{225, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"1k"},"image_count":1}`, 0.07, true},
+		{225, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"2k"},"image_count":1}`, 0.07, true},
+		{225, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"4k"},"image_count":1}`, 0.07, true},
+		{225, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"8k"},"image_count":1}`, 0.12005, true},
+		{225, "gemini-nano-banana-3", `{"matched_tier":"8k"}`, 0.12005, true},
+		{225, "gemini-nano-banana-3", `{"image_count":1}`, 0, false},
+		{226, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"1k"},"image_count":1}`, 0.07, true},
+		{226, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"2k"},"image_count":1}`, 0.07, true},
+		{226, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"4k"},"image_count":1}`, 0.07, true},
+		{226, "gemini-nano-banana-3", `{"admin_info":{"image_cost_tier":"8k"},"image_count":1}`, 0.12005, true},
+		{226, "gemini-nano-banana-3", `{"image_count":1}`, 0, false},
 	} {
 		ch := model.Channel{Id: tc.id, Models: tc.name, Group: "default"}
 		pending, err := model.PendingChannelPriceModels([]*model.Channel{&ch})

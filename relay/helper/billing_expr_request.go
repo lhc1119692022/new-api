@@ -81,6 +81,23 @@ func ResolveImageBillingRequestInput(c *gin.Context, info *relaycommon.RelayInfo
 	if request.BillingParameters != nil {
 		body["parameters"] = request.BillingParameters
 	}
+	if raw, exists := request.Extra["resolution"]; exists && len(raw) > 0 && len(raw) <= 32 {
+		var str string
+		if common.Unmarshal(raw, &str) == nil {
+			body["resolution"] = str
+		} else {
+			var num int
+			if common.Unmarshal(raw, &num) == nil {
+				body["resolution"] = num
+			}
+		}
+	}
+	if raw, exists := request.Extra["prompt_enhance"]; exists && len(raw) > 0 && len(raw) <= 16 {
+		var enhance bool
+		if common.Unmarshal(raw, &enhance) == nil {
+			body["prompt_enhance"] = enhance
+		}
+	}
 	encoded, err := common.Marshal(body)
 	if err != nil {
 		return input, err

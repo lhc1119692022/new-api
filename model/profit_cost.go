@@ -560,12 +560,15 @@ func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64
 		return *perThousand * float64(facts.Units), facts.Units, true
 	}
 	tier := detail.Admin.Tier
-	if tier == "" && (detail.Tier == "1k" || detail.Tier == "2k" || detail.Tier == "4k" || detail.Tier == "768") {
+	if tier == "" && (detail.Tier == "1k" || detail.Tier == "2k" || detail.Tier == "4k" || detail.Tier == "8k" || detail.Tier == "768") {
 		// Historical FLUX logs have explicit resolution tiers. A generic
 		// "image" label or an approximate pixel bucket cannot identify a rate.
 		tier = detail.Tier
 	}
 	price, ok := images[tier]
+	if !ok && (tier == "1k" || tier == "2k" || tier == "4k") && images["8k"] > 0 {
+		price, ok = images["standard"]
+	}
 	if !ok || detail.ImageCount != nil && (*detail.ImageCount < 0 || *detail.ImageCount > dto.MaxImageN) {
 		return 0, 0, false
 	}

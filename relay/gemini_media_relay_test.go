@@ -60,6 +60,7 @@ func TestResolveGeminiMediaRelayFileDataRewritesOwnedOSSOnly(t *testing.T) {
 							MimeType: "image/png",
 							FileUri:  "https://media-oss.magirouter.com/" + expectedKey,
 						},
+						ImageMetadata: []byte(`{"referenceType":"MASK"}`),
 					},
 					{
 						FileData: &dto.GeminiFileData{
@@ -87,6 +88,7 @@ func TestResolveGeminiMediaRelayFileDataRewritesOwnedOSSOnly(t *testing.T) {
 	require.NotNil(t, ossPart.InlineData)
 	assert.Equal(t, "image/png", ossPart.InlineData.MimeType)
 	assert.Equal(t, base64.StdEncoding.EncodeToString(pngPayload), ossPart.InlineData.Data)
+	assert.JSONEq(t, `{"referenceType":"MASK"}`, string(ossPart.ImageMetadata))
 
 	externalPart := req.Contents[0].Parts[2]
 	require.NotNil(t, externalPart.FileData)

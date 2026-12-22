@@ -104,7 +104,7 @@ type ImageRates map[string]float64
 
 func (rates ImageRates) valid() bool {
 	for name, rate := range rates {
-		if !slices.Contains([]string{"1k", "2k", "4k", "768", "standard", "std", "hd", "std_enhance", "hd_enhance"}, name) || rate <= 0 || rate > MaxProfitFixedCost || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		if !slices.Contains([]string{"1k", "2k", "4k", "8k", "768", "standard", "std", "hd", "std_enhance", "hd_enhance"}, name) || rate <= 0 || rate > MaxProfitFixedCost || math.IsNaN(rate) || math.IsInf(rate, 0) {
 			return false
 		}
 	}

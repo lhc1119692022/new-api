@@ -132,6 +132,31 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 				if task, ok := imageConfig["task"]; ok {
 					geminiImageConfig["task"] = task
 				}
+				if personGeneration, ok := imageConfig["person_generation"]; ok {
+					geminiImageConfig["personGeneration"] = personGeneration
+				}
+				if outputMimeType, ok := imageConfig["output_mime_type"]; ok {
+					geminiImageConfig["outputMimeType"] = outputMimeType
+				}
+				if outputCompressionQuality, ok := imageConfig["output_compression_quality"]; ok {
+					geminiImageConfig["outputCompressionQuality"] = outputCompressionQuality
+				}
+				if outputOpts, ok := imageConfig["image_output_options"].(map[string]any); ok {
+					normalizedOpts := make(map[string]any, len(outputOpts))
+					for optKey, optVal := range outputOpts {
+						switch optKey {
+						case "mime_type":
+							normalizedOpts["mimeType"] = optVal
+						case "compression_quality":
+							normalizedOpts["compressionQuality"] = optVal
+						default:
+							normalizedOpts[optKey] = optVal
+						}
+					}
+					if len(normalizedOpts) > 0 {
+						geminiImageConfig["imageOutputOptions"] = normalizedOpts
+					}
+				}
 
 				if len(geminiImageConfig) > 0 {
 					imageConfigBytes, err := kitutil.Marshal(geminiImageConfig)

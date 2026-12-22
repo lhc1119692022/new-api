@@ -220,7 +220,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			c.Request.PostForm = formData
 			imageRequest.Prompt = formData.Get("prompt")
 			imageRequest.Model = formData.Get("model")
-			for _, key := range []string{"n", "output_format", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition"} {
+			for _, key := range []string{"n", "output_format", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition", "resolution", "prompt_enhance"} {
 				if len(formData[key]) > 1 {
 					return nil, fmt.Errorf("duplicate image parameter: %s", key)
 				}
@@ -245,6 +245,14 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			}
 			if mode := formData.Get("sequential_image_generation"); mode != "" {
 				imageRequest.Extra["sequential_image_generation"], _ = common.Marshal(mode)
+			}
+			if resolution := strings.TrimSpace(formData.Get("resolution")); resolution != "" {
+				imageRequest.Extra["resolution"], _ = common.Marshal(resolution)
+			}
+			if enhanceValue := strings.TrimSpace(formData.Get("prompt_enhance")); enhanceValue != "" {
+				if enhance, parseErr := strconv.ParseBool(enhanceValue); parseErr == nil {
+					imageRequest.Extra["prompt_enhance"], _ = common.Marshal(enhance)
+				}
 			}
 			if streamValue := strings.TrimSpace(formData.Get("stream")); streamValue != "" {
 				stream, err := strconv.ParseBool(streamValue)

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
@@ -40,10 +41,142 @@ type outboundImageFields struct {
 	Enhance    common.RawMessage `json:"prompt_enhance"`
 }
 
+func isGeminiNanoBanana3Model(target string) bool {
+	name := strings.ToLower(strings.TrimSpace(target))
+	name = strings.TrimPrefix(name, "models/")
+	return name == "gemini-nano-banana-3" || name == "nano-banana-3"
+}
+
+func normalizeNanoBanana3ImageTier(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1k", "2k", "4k", "8k":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+var nanoBanana3ImageSizePaths = []string{
+	"generationConfig.imageConfig.imageSize",
+	"generationConfig.imageConfig.image_size",
+	"generation_config.image_config.image_size",
+	"generation_config.image_config.imageSize",
+	"generationConfig.responseFormat.image.imageSize",
+	"generationConfig.responseFormat.image.image_size",
+	"generation_config.response_format.image.image_size",
+	"generation_config.response_format.image.imageSize",
+	"response_format.image_size",
+	"responseFormat.imageSize",
+	"extra_body.google.image_config.image_size",
+	"imageConfig.imageSize",
+	"resolution",
+	"size",
+}
+
+var nanoBanana3TaskPaths = []string{
+	"generationConfig.imageConfig.task",
+	"generation_config.image_config.task",
+	"extra_body.google.image_config.task",
+	"imageConfig.task",
+}
+
+func nanoBanana3TierFromRawPaths(raw []byte, sizePaths, taskPaths []string) (tier string, decided bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	for _, path := range sizePaths {
+		res := ojson.GetBytes(raw, path)
+		if !res.Exists() || res.Type == ojson.Null {
+			continue
+		}
+		if res.Type != ojson.String {
+			return "", true
+		}
+		val := strings.TrimSpace(res.String())
+		if val == "" {
+			continue
+		}
+		if path == "size" && (strings.EqualFold(val, "auto") || strings.Contains(val, ":")) {
+			continue
+		}
+		return normalizeNanoBanana3ImageTier(val), true
+	}
+	for _, path := range taskPaths {
+		res := ojson.GetBytes(raw, path)
+		if res.Exists() && res.Type == ojson.String && strings.EqualFold(strings.TrimSpace(res.String()), "UPSCALE") {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+func geminiImagePurchaseTierFromJSON(target string, body []byte) string {
+	if !isGeminiNanoBanana3Model(target) || len(body) == 0 {
+		return ""
+	}
+	if tier, decided := nanoBanana3TierFromRawPaths(body, nanoBanana3ImageSizePaths, nanoBanana3TaskPaths); decided {
+		return tier
+	}
+	return "1k"
+}
+
+func geminiImagePurchaseTierFromGeminiRequest(target string, req *dto.GeminiChatRequest) string {
+	if !isGeminiNanoBanana3Model(target) || req == nil {
+		return ""
+	}
+	if tier, decided := nanoBanana3TierFromRawPaths(req.GenerationConfig.ImageConfig, []string{"imageSize", "image_size"}, nil); decided {
+		return tier
+	}
+	if tier, decided := nanoBanana3TierFromRawPaths(req.GenerationConfig.ResponseFormat, []string{"image.imageSize", "image.image_size", "imageSize", "image_size"}, nil); decided {
+		return tier
+	}
+	if tier, decided := nanoBanana3TierFromRawPaths(req.Extra["response_format"], []string{"image_size", "imageSize"}, nil); decided {
+		return tier
+	}
+	if _, decided := nanoBanana3TierFromRawPaths(req.GenerationConfig.ImageConfig, nil, []string{"task"}); decided {
+		return ""
+	}
+	return "1k"
+}
+
+func geminiImagePurchaseTierFromOpenAIRequest(target string, req *dto.GeneralOpenAIRequest) string {
+	if !isGeminiNanoBanana3Model(target) || req == nil {
+		return ""
+	}
+	if tier, decided := nanoBanana3TierFromRawPaths(req.ExtraBody, []string{"google.image_config.image_size", "google.response_format.image.image_size"}, nil); decided {
+		return tier
+	}
+	if tier, decided := nanoBanana3TierFromRawPaths(req.ImageConfig, []string{"imageSize", "image_size"}, nil); decided {
+		return tier
+	}
+	if _, decided := nanoBanana3TierFromRawPaths(req.ExtraBody, nil, []string{"google.image_config.task"}); decided {
+		return ""
+	}
+	if _, decided := nanoBanana3TierFromRawPaths(req.ImageConfig, nil, []string{"task"}); decided {
+		return ""
+	}
+	return "1k"
+}
+
 func (fields outboundImageFields) purchaseTier(target string) string {
 	var size string
 	if len(fields.Size) > 0 && common.Unmarshal(fields.Size, &size) != nil {
 		return ""
+	}
+	if isGeminiNanoBanana3Model(target) {
+		var resolution string
+		if len(fields.Resolution) > 0 && string(fields.Resolution) != "null" && common.Unmarshal(fields.Resolution, &resolution) != nil {
+			return ""
+		}
+		resolution = strings.TrimSpace(resolution)
+		if resolution != "" {
+			return normalizeNanoBanana3ImageTier(resolution)
+		}
+		trimmedSize := strings.TrimSpace(size)
+		if trimmedSize != "" && !strings.EqualFold(trimmedSize, "auto") && !strings.Contains(trimmedSize, ":") {
+			return normalizeNanoBanana3ImageTier(trimmedSize)
+		}
+		return "1k"
 	}
 	switch target {
 	case "moss-image-sft-1.0":

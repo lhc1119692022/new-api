@@ -2,6 +2,7 @@ package helper
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -229,4 +230,35 @@ func TestResolveGeminiNativeImageBillingRequestPreservesBody(t *testing.T) {
 			assert.Equal(t, 1, *trace.ImageCount)
 		})
 	}
+}
+
+func TestResolveImageBillingRequestInputPreservesScalarResolutionAndExcludesMedia(t *testing.T) {
+	const expr = `(tier("image", fixed(0.1)) * image_count) * (param("resolution") == "8k" || param("resolution") == "8K" ? 2.5 : 1)`
+
+	req := &dto.ImageRequest{
+		Model:  "gemini-nano-banana-3",
+		Prompt: "huge prompt that must stay excluded",
+		N:      lo.ToPtr(uint(2)),
+		Image:  []byte(`"data:image/png;base64,AAAA"`),
+		Extra: map[string]json.RawMessage{
+			"resolution":     []byte(`"8k"`),
+			"prompt_enhance": []byte(`true`),
+		},
+	}
+	info := &relaycommon.RelayInfo{Request: req, OriginModelName: req.Model}
+	input, err := ResolveImageBillingRequestInput(nil, info, billingexpr.RequestInput{})
+	require.NoError(t, err)
+	assert.Equal(t, "8k", ojson.GetBytes(input.Body, "resolution").String())
+	assert.True(t, ojson.GetBytes(input.Body, "prompt_enhance").Bool())
+	assert.False(t, ojson.GetBytes(input.Body, "prompt").Exists())
+	assert.False(t, ojson.GetBytes(input.Body, "image").Exists())
+	require.NotNil(t, input.ImageCount)
+	assert.Equal(t, 2, *input.ImageCount)
+
+	rawCost, trace, err := billingexpr.RunExprWithRequest(expr, billingexpr.TokenParams{}, input)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.5*1_000_000, rawCost, 1e-6)
+	assert.Equal(t, billingexpr.BillingUnitRequest, trace.BillingUnit)
+	require.NotNil(t, trace.ImageCount)
+	assert.Equal(t, 2, *trace.ImageCount)
 }

@@ -26,6 +26,7 @@ import (
 func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	info.BillingImageCount = nil
+	info.ImageCostTier = ""
 
 	geminiReq, ok := info.Request.(*dto.GeminiChatRequest)
 	if !ok {
@@ -107,6 +108,15 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
 			return newAPIError
 		}
+		if isGeminiNanoBanana3Model(info.UpstreamModelName) {
+			if !storage.IsDisk() {
+				if raw, bErr := storage.Bytes(); bErr == nil {
+					info.ImageCostTier = geminiImagePurchaseTierFromJSON(info.UpstreamModelName, raw)
+				}
+			} else {
+				info.ImageCostTier = geminiImagePurchaseTierFromGeminiRequest(info.UpstreamModelName, request)
+			}
+		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		// 使用 ConvertGeminiRequest 转换请求格式
@@ -133,6 +143,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
 			return newAPIError
 		}
+		info.ImageCostTier = geminiImagePurchaseTierFromJSON(info.UpstreamModelName, jsonData)
 
 		logger.LogDebug(c, "Gemini request body: %s", jsonData)
 

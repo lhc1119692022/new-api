@@ -213,6 +213,37 @@ test('FLUX price checks require only the three offered resolutions', () => {
   expect(screen.queryByText(/768/)).not.toBeInTheDocument()
 })
 
+test('nano banana 3 four-tier image rates including 8k render without pending warning', () => {
+  const base = { monthly_fixed_cost: 0, note: '' }
+  render(
+    <ChannelCosts
+      channelId={225}
+      groups={['「生图」专线']}
+      models={['gemini-nano-banana-3']}
+      saved={{
+        default_rule: base,
+        overrides: [
+          {
+            ...base,
+            channel_id: 225,
+            model_name: 'gemini-nano-banana-3',
+            use_group: '「生图」专线',
+            pricing_mode: 'per_output',
+            image_rates: { '1k': 0.07, '2k': 0.07, '4k': 0.07, '8k': 0.12005 },
+          },
+        ],
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  )
+  expect(
+    screen.getByText(/1k: 0.07.*2k: 0.07.*4k: 0.07.*8k: 0.12005/)
+  ).toBeVisible()
+  expect(screen.queryByText(/Price pending/)).not.toBeInTheDocument()
+})
+
 test('a saved partial video tariff still flags the missing reference price', () => {
   const rate = { price: 0.44278, reference_pending: true }
   render(

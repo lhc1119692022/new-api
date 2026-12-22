@@ -860,6 +860,11 @@ func TestConvertRequestOpenAIChatToGeminiImageConfig(t *testing.T) {
 			want:   `{"background":"TRANSPARENT","task":"UPSCALE"}`,
 		},
 		{
+			name:   "google extra body image_output_options",
+			fields: `,"extra_body":{"google":{"image_config":{"image_size":"8K","image_output_options":{"mime_type":"image/png","compression_quality":95}}}}`,
+			want:   `{"imageSize":"8K","imageOutputOptions":{"mimeType":"image/png","compressionQuality":95}}`,
+		},
+		{
 			name:   "google extra body takes precedence",
 			fields: `,"imageConfig":{"imageSize":"1K"},"extra_body":{"google":{"image_config":{"image_size":"4K"}}}`,
 			want:   `{"imageSize":"4K"}`,

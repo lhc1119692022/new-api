@@ -81,6 +81,47 @@ func TestConvertRequestSafePolicyReturnsConversionLossError(t *testing.T) {
 	assert.True(t, hasConversionDiagnosticCode(result.Diagnostics, "unsupported_hosted_tool"))
 }
 
+func TestConvertRequestGeminiImageMetadataToOpenAIEmitsDiagnostic(t *testing.T) {
+	t.Parallel()
+
+	req := &dto.GeminiChatRequest{
+		Contents: []dto.GeminiChatContent{
+			{
+				Role: "user",
+				Parts: []dto.GeminiPart{
+					{Text: "replace masked area"},
+					{
+						InlineData:    &dto.GeminiInlineData{MimeType: "image/png", Data: "iVBORw0KGgo="},
+						ImageMetadata: []byte(`{"referenceType":"MASK"}`),
+					},
+				},
+			},
+		},
+	}
+
+	result, err := ConvertRequest(nil, nil, types.RelayFormatOpenAI, req)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	var matched *types.ConversionDiagnostic
+	for i := range result.Diagnostics {
+		if result.Diagnostics[i].Code == "unsupported_image_metadata" {
+			matched = &result.Diagnostics[i]
+			break
+		}
+	}
+	require.NotNil(t, matched)
+	assert.Equal(t, "contents[0].parts[1].imageMetadata", matched.Path)
+	assert.Equal(t, types.ConversionDiagnosticError, matched.Severity)
+	assert.Equal(t, types.RelayFormat(types.RelayFormatGemini), matched.From)
+	assert.Equal(t, types.RelayFormat(types.RelayFormatOpenAI), matched.To)
+
+	lossErr := types.RejectConversionLoss(types.ConversionLossPolicySafe, result.Diagnostics)
+	require.Error(t, lossErr)
+	var loss *types.ConversionLossError
+	require.ErrorAs(t, lossErr, &loss)
+	assert.True(t, hasConversionDiagnosticCode(loss.Diagnostics, "unsupported_image_metadata"))
+}
+
 func hasConversionDiagnosticCode(diagnostics []types.ConversionDiagnostic, code string) bool {
 	for _, diagnostic := range diagnostics {
 		if diagnostic.Code == code {

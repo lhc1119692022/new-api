@@ -26,6 +26,16 @@ func TestGeminiPartImageMetadataRoundTrip(t *testing.T) {
 			wantImageMetadata: `{"referenceType":"MASK"}`,
 		},
 		{
+			name:              "snake_case image_metadata reference_type canonicalized with extra field preserved",
+			raw:               `{"inline_data":{"mime_type":"image/png","data":"BBBB"},"image_metadata":{"reference_type":"MASK","customFlag":true}}`,
+			wantImageMetadata: `{"referenceType":"MASK","customFlag":true}`,
+		},
+		{
+			name:              "null snake_case image_metadata does not clobber camelCase",
+			raw:               `{"imageMetadata":{"referenceType":"BASE_IMAGE"},"image_metadata":null}`,
+			wantImageMetadata: `{"referenceType":"BASE_IMAGE"}`,
+		},
+		{
 			name:              "snake_case image_metadata takes precedence",
 			raw:               `{"imageMetadata":{"referenceType":"BASE_IMAGE"},"image_metadata":{"referenceType":"MASK"}}`,
 			wantImageMetadata: `{"referenceType":"MASK"}`,

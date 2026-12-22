@@ -635,6 +635,95 @@ func (g GeminiFileData) MarshalJSON() ([]byte, error) {
 	return mergeExtraJSONFields(knownJSON, g.Extra)
 }
 
+func isNonNullRawJSON(raw json.RawMessage) bool {
+	return len(raw) > 0 && kitutil.GetJsonType(raw) != "null"
+}
+
+func canonicalizeJSONObjectKeys(raw json.RawMessage, aliases map[string]string, nested map[string]func(json.RawMessage) json.RawMessage) json.RawMessage {
+	if !isNonNullRawJSON(raw) || kitutil.GetJsonType(raw) != "object" {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if err := kitutil.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
+		return raw
+	}
+	changed := false
+	for snake, camel := range aliases {
+		val, ok := obj[snake]
+		if !ok {
+			continue
+		}
+		delete(obj, snake)
+		changed = true
+		if isNonNullRawJSON(val) {
+			obj[camel] = val
+		} else if _, hasCamel := obj[camel]; !hasCamel {
+			obj[camel] = val
+		}
+	}
+	for key, fn := range nested {
+		val, ok := obj[key]
+		if !ok || !isNonNullRawJSON(val) {
+			continue
+		}
+		next := fn(val)
+		if string(next) != string(val) {
+			obj[key] = next
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	encoded, err := kitutil.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+func canonicalizeGeminiImageMetadata(raw json.RawMessage) json.RawMessage {
+	return canonicalizeJSONObjectKeys(raw, map[string]string{
+		"reference_type": "referenceType",
+	}, nil)
+}
+
+func canonicalizeGeminiImageOutputOptions(raw json.RawMessage) json.RawMessage {
+	return canonicalizeJSONObjectKeys(raw, map[string]string{
+		"mime_type":           "mimeType",
+		"compression_quality": "compressionQuality",
+	}, nil)
+}
+
+func canonicalizeGeminiImageConfig(raw json.RawMessage) json.RawMessage {
+	return canonicalizeJSONObjectKeys(raw, map[string]string{
+		"aspect_ratio":               "aspectRatio",
+		"image_size":                 "imageSize",
+		"person_generation":          "personGeneration",
+		"output_mime_type":           "outputMimeType",
+		"output_compression_quality": "outputCompressionQuality",
+		"image_output_options":       "imageOutputOptions",
+	}, map[string]func(json.RawMessage) json.RawMessage{
+		"imageOutputOptions": canonicalizeGeminiImageOutputOptions,
+	})
+}
+
+func canonicalizeGeminiResponseFormatImage(raw json.RawMessage) json.RawMessage {
+	return canonicalizeJSONObjectKeys(raw, map[string]string{
+		"mime_type":  "mimeType",
+		"image_size": "imageSize",
+	}, nil)
+}
+
+func canonicalizeGeminiResponseFormat(raw json.RawMessage) json.RawMessage {
+	return canonicalizeJSONObjectKeys(raw, map[string]string{
+		"mime_type":  "mimeType",
+		"image_size": "imageSize",
+	}, map[string]func(json.RawMessage) json.RawMessage{
+		"image": canonicalizeGeminiResponseFormatImage,
+	})
+}
+
 type GeminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
@@ -688,11 +777,14 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	if len(aux.MediaResolutionSnake) > 0 {
 		p.MediaResolution = aux.MediaResolutionSnake
 	}
-	if aux.MediaProcessingSnake != nil {
+	if isNonNullRawJSON(aux.MediaProcessingSnake) {
 		p.MediaProcessing = aux.MediaProcessingSnake
 	}
-	if aux.ImageMetadataSnake != nil {
+	if isNonNullRawJSON(aux.ImageMetadataSnake) {
 		p.ImageMetadata = aux.ImageMetadataSnake
+	}
+	if isNonNullRawJSON(p.ImageMetadata) {
+		p.ImageMetadata = canonicalizeGeminiImageMetadata(p.ImageMetadata)
 	}
 	if aux.FileDataSnake != nil {
 		p.FileData = aux.FileDataSnake
@@ -868,11 +960,14 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	if aux.ResponseSchemaSnake != nil {
 		c.ResponseSchema = aux.ResponseSchemaSnake
 	}
-	if len(aux.ResponseJsonSchemaSnake) > 0 {
+	if isNonNullRawJSON(aux.ResponseJsonSchemaSnake) {
 		c.ResponseJsonSchema = aux.ResponseJsonSchemaSnake
 	}
-	if len(aux.ResponseFormatSnake) > 0 {
+	if isNonNullRawJSON(aux.ResponseFormatSnake) {
 		c.ResponseFormat = aux.ResponseFormatSnake
+	}
+	if isNonNullRawJSON(c.ResponseFormat) {
+		c.ResponseFormat = canonicalizeGeminiResponseFormat(c.ResponseFormat)
 	}
 	if aux.PresencePenaltySnake != nil {
 		c.PresencePenalty = aux.PresencePenaltySnake
@@ -889,7 +984,7 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	if aux.MediaResolutionSnake != "" {
 		c.MediaResolution = aux.MediaResolutionSnake
 	}
-	if aux.MediaProcessingSnake != nil {
+	if isNonNullRawJSON(aux.MediaProcessingSnake) {
 		c.MediaProcessing = aux.MediaProcessingSnake
 	}
 	if len(aux.ResponseModalitiesSnake) > 0 {
@@ -898,11 +993,14 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 	if aux.ThinkingConfigSnake != nil {
 		c.ThinkingConfig = aux.ThinkingConfigSnake
 	}
-	if len(aux.SpeechConfigSnake) > 0 {
+	if isNonNullRawJSON(aux.SpeechConfigSnake) {
 		c.SpeechConfig = aux.SpeechConfigSnake
 	}
-	if len(aux.ImageConfigSnake) > 0 {
+	if isNonNullRawJSON(aux.ImageConfigSnake) {
 		c.ImageConfig = aux.ImageConfigSnake
+	}
+	if isNonNullRawJSON(c.ImageConfig) {
+		c.ImageConfig = canonicalizeGeminiImageConfig(c.ImageConfig)
 	}
 
 	extra, err := extractExtraJSONFields(data, reflect.TypeFor[GeminiChatGenerationConfig](),

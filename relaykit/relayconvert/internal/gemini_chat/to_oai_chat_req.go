@@ -94,6 +94,14 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				}
 				mediaContents = append(mediaContents, mediaContent)
 			} else if part.InlineData != nil || part.FileData != nil {
+				if len(part.ImageMetadata) > 0 && kitutil.GetJsonType(part.ImageMetadata) != "null" {
+					convdiag.Add(ctx, types.ConversionDiagnostic{
+						Code:     "unsupported_image_metadata",
+						Path:     fmt.Sprintf("contents[%d].parts[%d].imageMetadata", contentIndex, partIndex),
+						Message:  "Chat Completions content cannot carry Gemini imageMetadata (e.g. BASE_IMAGE/MASK); the metadata was omitted",
+						Severity: types.ConversionDiagnosticError,
+					})
+				}
 				mediaContent, reason := geminiMediaToChatContent(part.InlineData, part.FileData)
 				if reason != "" {
 					kind := "inlineData"

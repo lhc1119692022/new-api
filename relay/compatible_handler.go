@@ -25,6 +25,7 @@ import (
 
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
+	info.ImageCostTier = ""
 
 	textReq, ok := info.Request.(*dto.GeneralOpenAIRequest)
 	if !ok {
@@ -110,6 +111,15 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
 			return newAPIError
 		}
+		if isGeminiNanoBanana3Model(info.UpstreamModelName) {
+			if !storage.IsDisk() {
+				if raw, bErr := storage.Bytes(); bErr == nil {
+					info.ImageCostTier = geminiImagePurchaseTierFromJSON(info.UpstreamModelName, raw)
+				}
+			} else {
+				info.ImageCostTier = geminiImagePurchaseTierFromOpenAIRequest(info.UpstreamModelName, request)
+			}
+		}
 		if common.DebugEnabled {
 			if debugBytes, bErr := storage.Bytes(); bErr == nil {
 				logger.LogDebug(c, "requestBody: %s", debugBytes)
@@ -151,6 +161,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
 			return newAPIError
 		}
+		info.ImageCostTier = geminiImagePurchaseTierFromJSON(info.UpstreamModelName, jsonData)
 
 		logger.LogDebug(c, "text request body: %s", jsonData)
 
