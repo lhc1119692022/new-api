@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	channelrouting "github.com/QuantumNous/new-api/pkg/channel_routing"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
@@ -37,7 +38,7 @@ import (
 )
 
 const (
-	asyncImageTaskTimeout        = 10 * time.Minute
+	asyncImageTaskTimeout        = 12 * time.Minute
 	asyncImageDownloadTimeout    = 30 * time.Second
 	maxAsyncImageDownloadBytes   = 32 << 20
 	asyncImageShutdownCancelWait = 4 * time.Second
@@ -298,7 +299,9 @@ func snapshotAsyncImageRequest(c *gin.Context, body []byte) (asyncImageRequestSn
 			"event_stream_headers_set", "request_policy_state",
 			string(constant.ContextKeyFileSourcesToCleanup), string(constant.ContextKeyConsumeLog),
 			string(constant.ContextKeyClientDisconnected), string(constant.ContextKeyClientDisconnectErr),
-			string(constant.ContextKeyRecoveredTaskId), string(constant.ContextKeyAsyncImageTaskId):
+			string(constant.ContextKeyRecoveredTaskId), string(constant.ContextKeyAsyncImageTaskId),
+			string(constant.ContextKeyImageRequestTask), string(constant.ContextKeyUpstreamImageTaskId),
+			string(constant.ContextKeyUpstreamAsync), string(constant.ContextKeyErrorLogRecorded):
 			continue
 		}
 		copiedKeys[key] = value
@@ -342,7 +345,10 @@ func RelayAsyncImage(c *gin.Context) {
 			if !handedOff && relayInfo != nil {
 				newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 			}
-			logger.LogError(c, common.LogText("async image submit error: %s", common.LocalLogPreview(newAPIError.Error())))
+			if !handedOff && c.GetInt("id") > 0 {
+				service.RecordRelayErrorLog(c, 0, newAPIError, relayInfo)
+			}
+			logger.LogError(c, common.LogText("async image submit error: %s", common.LocalLogPreview(newAPIError.MaskSensitiveError(common.UpstreamAddresses(c)...))))
 			upstreamURLs := common.UpstreamAddresses(c)
 			c.Header("Content-Type", "application/json; charset=utf-8")
 			c.JSON(newAPIError.StatusCode, gin.H{
@@ -521,6 +527,7 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 	task.Progress = "10%"
 	task.StartTime = time.Now().Unix()
 	if updated, err := task.UpdateWithStatus(model.TaskStatusQueued); err != nil || !updated {
+		logger.LogError(bgCtx, common.LogText("failed to persist image task %s status %s: updated=%t err=%v", task.TaskID, task.Status, updated, err))
 		return
 	}
 
@@ -542,7 +549,6 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 
-	errorLogRecorded := false
 	lastChannelID := 0
 	var rateLimitBackoff rateLimitRetryBackoff
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
@@ -562,19 +568,27 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		for headerKey := range recorder.Header() {
 			delete(recorder.Header(), headerKey)
 		}
-		if retryParam.GetRetry() > 0 {
+		isRetryAttempt := retryParam.GetRetry() > 0 || len(bgCtx.GetStringSlice("use_channel")) > 0
+		if isRetryAttempt {
 			relayInfo.ResetAttemptTiming()
 		}
 		relayInfo.RetryIndex = retryParam.GetRetry()
 
 		channel, channelErr := getChannel(bgCtx, relayInfo, retryParam)
 		if channelErr != nil {
-			attemptErr = channelErr
+			if attemptErr == nil || (attemptErr.StatusCode != http.StatusBadRequest && attemptErr.StatusCode != http.StatusGatewayTimeout && attemptErr.StatusCode != 524) {
+				attemptErr = channelErr
+			}
 			break
 		}
 		channelKey := common.GetContextKeyString(bgCtx, constant.ContextKeyChannelKey)
-		if retryParam.GetRetry() > 0 {
-			waited, budgetExceeded, waitErr := rateLimitBackoff.wait(bgCtx, channel.Id, channelKey, retryParam.GetRetry())
+		if isRetryAttempt {
+			if service.RepeatsChannelRejection(bgCtx, channel) {
+				recordRetryStopPolicy(bgCtx, channel.Id, attemptErr, service.PolicyDecision{Action: "stop", Reason: "no_other_channel", Source: "routing"})
+				break
+			}
+			retryIndex := max(retryParam.GetRetry(), len(bgCtx.GetStringSlice("use_channel")))
+			waited, budgetExceeded, waitErr := rateLimitBackoff.wait(bgCtx, channel.Id, channelKey, retryIndex)
 			if waitErr != nil {
 				if errors.Is(context.Cause(bgCtx.Request.Context()), errAsyncImageServerShutdown) {
 					attemptErr = types.NewErrorWithStatusCode(errAsyncImageServerShutdown, types.ErrorCodeBadResponse, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
@@ -594,11 +608,34 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		}
 		lastChannelID = channel.Id
 		service.AppendUsedChannel(bgCtx, channel.Id)
+		task.ChannelId, task.Group = channel.Id, relayInfo.UsingGroup
+		task.PrivateData.UpstreamTaskID = ""
 		if billingErr := relay.PrepareBillingForSelectedGroup(bgCtx, relayInfo); billingErr != nil {
 			attemptErr = billingErr
 			break
 		}
-		if relayInfo.FinalPreConsumedQuota != task.Quota {
+		if isRetryAttempt {
+			// The previous upstream may have published progress. A synchronous
+			// replacement will not call the poller to clear its predecessor.
+			task.Progress = "10%"
+			task.Properties.UpstreamModelName = ""
+			task.Quota = relayInfo.FinalPreConsumedQuota
+			updated, err := task.UpdateWithStatus(model.TaskStatusInProgress)
+			if err == nil && !updated {
+				// MySQL can report zero changes on a same-channel retry. Make
+				// sure a concurrent timeout hasn't already settled this task.
+				var current model.Task
+				err = model.DB.Select("status").First(&current, task.ID).Error
+				if err == nil && current.Status != model.TaskStatusInProgress {
+					return
+				}
+			}
+			if err != nil {
+				logger.LogError(bgCtx, common.LogText("failed to persist image task %s status %s: updated=%t err=%v", task.TaskID, task.Status, updated, err))
+				attemptErr = types.NewErrorWithStatusCode(errors.New("failed to update async image task"), types.ErrorCodeUpdateDataError, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+				break
+			}
+		} else if relayInfo.FinalPreConsumedQuota != task.Quota {
 			task.Quota = relayInfo.FinalPreConsumedQuota
 			_ = task.UpdateQuota()
 		}
@@ -618,7 +655,7 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 		attemptStart := relayInfo.EffectiveAttemptStartTime()
 		var result *service.OpenAIImageTaskResult
 		func() {
-			releaseInFlight := channelrouting.AcquireInFlight(channel.Id)
+			releaseInFlight := channelrouting.AcquireInFlight(channel.Id, relayInfo.OriginModelName)
 			defer releaseInFlight()
 			attemptErr = relay.ImageHelperWithDelivery(bgCtx, relayInfo, func() (int, error) {
 				images, err := service.ExtractOpenAIImageArtifacts(task.TaskID, recorder.Body.Bytes())
@@ -634,22 +671,28 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			})
 		}()
 
+		task.PrivateData.UpstreamTaskID = common.GetContextKeyString(bgCtx, constant.ContextKeyUpstreamImageTaskId)
+		if relayInfo.ChannelMeta != nil {
+			task.Properties.UpstreamModelName = relayInfo.UpstreamModelName
+		}
+
 		if attemptErr != nil && errors.Is(context.Cause(ctx), errAsyncImageServerShutdown) {
 			attemptErr = types.NewErrorWithStatusCode(errAsyncImageServerShutdown, types.ErrorCodeBadResponse, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			break
 		}
 
-		ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(bgCtx, attemptErr, nil)
-		if !ignore {
+		outcome := service.ClassifyChannelAttemptWithStream(bgCtx, attemptErr, nil)
+		if !outcome.Ignore {
 			var latencyMs int64
 			if !attemptStart.IsZero() {
 				latencyMs = max(int64(0), time.Since(attemptStart).Milliseconds())
 			}
 			peerMedianMs := channelrouting.PeerMedianTtftMs(model.GetChannelPeerIDs(relayInfo.UsingGroup, relayInfo.OriginModelName))
 			channelrouting.RecordAttempt(channel.Id, channelrouting.AttemptSample{
+				Model:               relayInfo.OriginModelName,
 				LatencyMs:           latencyMs,
-				Success:             okOutcome,
-				IsTimeout:           isTimeout,
+				Success:             outcome.Success,
+				FailureKind:         outcome.FailureKind,
 				PeerMedianMs:        peerMedianMs,
 				SkipLatencyDemotion: true,
 			})
@@ -659,10 +702,7 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			service.MarkRequestPolicySuccess(bgCtx, nil)
 			perfmetrics.RecordRelayResult(bgCtx.Request.Context(), relayInfo, nil)
 
-			task.ChannelId = relayInfo.ChannelId
-			// The successful attempt may have left the group selected at submission.
-			task.Group = relayInfo.UsingGroup
-			task.Properties.UpstreamModelName = relayInfo.UpstreamModelName
+			task.ChannelId, task.Group = relayInfo.ChannelId, relayInfo.UsingGroup
 			if consumeLog, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](bgCtx, constant.ContextKeyConsumeLog); ok && consumeLog != nil {
 				task.Quota = consumeLog.Quota
 			}
@@ -670,7 +710,9 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			task.Status = model.TaskStatusSuccess
 			task.Progress = "100%"
 			task.FinishTime = time.Now().Unix()
-			_, _ = task.UpdateWithStatus(model.TaskStatusInProgress)
+			if updated, err := task.UpdateWithStatus(model.TaskStatusInProgress); err != nil || !updated {
+				logger.LogError(bgCtx, common.LogText("failed to persist image task %s status %s: updated=%t err=%v", task.TaskID, task.Status, updated, err))
+			}
 			return
 		}
 
@@ -686,21 +728,12 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			continue
 		}
 		disabled := processChannelErrorAndReportDisable(bgCtx, channelErrSnapshot, attemptErr, relayInfo)
-		errorLogRecorded = true
 		if service.ShouldEvictChannelAffinityOnFailure(bgCtx, attemptErr, disabled) {
 			service.ClearCurrentChannelAffinityCache(bgCtx)
 		}
 		break
 	}
 
-	if !errorLogRecorded && (lastChannelID > 0 || len(bgCtx.GetStringSlice("use_channel")) > 0 || retryParam.GetRetry() > 0) {
-		logErr := attemptErr
-		if logErr == nil {
-			logErr = types.NewErrorWithStatusCode(errors.New("async image generation failed"), types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
-		}
-		service.RecordRequestPolicyTermination(bgCtx, logErr)
-		service.RecordRelayErrorLog(bgCtx, lastChannelID, logErr, relayInfo)
-	}
 	failAsyncOpenAIImageTask(bgCtx, task, relayInfo, attemptErr)
 }
 
@@ -710,6 +743,11 @@ func failAsyncOpenAIImageTask(bgCtx *gin.Context, task *model.Task, relayInfo *r
 	}
 	perfmetrics.RecordRelayResult(bgCtx.Request.Context(), relayInfo, apiErr)
 	service.RecordRequestPolicyTermination(bgCtx, apiErr)
+	// RecordRelayErrorLog also covers panic and pre-attempt termination;
+	// its request guard deduplicates the normal channel-error path.
+	if bgCtx != nil && bgCtx.GetInt("id") > 0 {
+		service.RecordRelayErrorLog(bgCtx, task.ChannelId, apiErr, relayInfo)
+	}
 	apiErr = relay.RefundFailedRequestBilling(bgCtx, relayInfo, apiErr)
 
 	failReason := service.SanitizeClientOpenAIError(apiErr, bgCtx.GetString(common.RequestIdKey), common.UpstreamAddresses(bgCtx)...).Message
@@ -723,7 +761,9 @@ func failAsyncOpenAIImageTask(bgCtx *gin.Context, task *model.Task, relayInfo *r
 	task.Progress = "100%"
 	task.FinishTime = time.Now().Unix()
 	task.FailReason = failReason
-	_, _ = task.UpdateWithStatus(model.TaskStatusInProgress)
+	if updated, err := task.UpdateWithStatus(model.TaskStatusInProgress); err != nil || !updated {
+		logger.LogError(bgCtx, common.LogText("failed to persist image task %s status %s: updated=%t err=%v", task.TaskID, task.Status, updated, err))
+	}
 }
 
 func openAIImageTaskPublicStatus(status model.TaskStatus) string {
@@ -801,12 +841,24 @@ func reserveImageDownload(ctx *gin.Context, userID int, size int64, startedAt ti
 // asynchronous or disconnect-recovered OpenAI Images task.
 func GetOpenAIImageTask(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
-	task, exists, err := model.GetByTaskId(c.GetInt("id"), c.Param("task_id"))
+	taskID := c.Param("task_id")
+	task, exists, err := model.GetByTaskId(c.GetInt("id"), taskID)
 	if err != nil {
+		logger.LogError(c, common.LogText("Failed to query task %s: %s", "openai_image", "database_error"))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query image task")
 		return
 	}
-	if !exists || task == nil || task.Platform != constant.TaskPlatformOpenAIImage || !task.ResultRetrievable() {
+	// Match the exact task (including on case-insensitive databases) and
+	// submitting key before exposing its status, model, or a signed URL.
+	allowed := exists && task != nil && task.TaskID == taskID && task.Platform == constant.TaskPlatformOpenAIImage &&
+		task.ResultRetrievable() && task.UserId > 0 && task.PrivateData.TokenId > 0 && task.PrivateData.TokenId == c.GetInt("token_id")
+	if allowed && common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+		limits, ok := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+		name := task.Properties.OriginModelName
+		allowed = ok && name != "" && middleware.TokenModelLimitAllows(limits, name)
+	}
+	if !allowed {
+		logger.LogWarn(c, common.LogText("Failed to query task %s: %s", "openai_image", "not_found"))
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Image task not found")
 		return
 	}
@@ -816,6 +868,7 @@ func GetOpenAIImageTask(c *gin.Context) {
 		createdAt = task.SubmitTime
 	}
 	publicStatus := openAIImageTaskPublicStatus(task.Status)
+	defer auditImageTaskQuery(c, task, publicStatus)
 	response := gin.H{
 		"id":         task.TaskID,
 		"task_id":    task.TaskID,

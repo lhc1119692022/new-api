@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	stdbase64 "encoding/base64"
 	"errors"
 	"fmt"
 	"image"
@@ -12,9 +13,42 @@ import (
 	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
+	"golang.org/x/image/riff"
+	"golang.org/x/image/vp8"
+	"golang.org/x/image/vp8l"
 	"golang.org/x/image/webp"
 )
+
+// ImageFrameMatchesConfig checks that a WebP pixel limit based on DecodeConfig
+// also bounds the actual VP8/VP8L frame, not just the declared VP8X canvas.
+func ImageFrameMatchesConfig(data []byte, format string, config image.Config) bool {
+	if format != "webp" {
+		return true
+	}
+	_, chunks, err := riff.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	for {
+		id, length, chunk, err := chunks.Next()
+		if err != nil {
+			return false
+		}
+		switch id {
+		case riff.FourCC{'V', 'P', '8', ' '}:
+			decoder := vp8.NewDecoder()
+			decoder.Init(chunk, int(length))
+			header, err := decoder.DecodeFrameHeader()
+			return err == nil && header.Width == config.Width && header.Height == config.Height
+		case riff.FourCC{'V', 'P', '8', 'L'}:
+			frame, err := vp8l.DecodeConfig(chunk)
+			return err == nil && frame.Width == config.Width && frame.Height == config.Height
+		}
+	}
+}
 
 // ValidImageBase64 verifies the transport encoding without allocating a second
 // copy of a potentially large output. Accept the same padded, unpadded and
@@ -33,6 +67,29 @@ func ValidImageBase64(encoded string) bool {
 			return true
 		}
 	}
+	return false
+}
+
+// ObserveImageSize reads a raster header, never the pixel buffer or a remote
+// URL. Bound the encoded input too: a decoder can skip arbitrary CR/LF runs.
+// A missing, unsupported or oversized header is unknown, not a relay failure.
+func ObserveImageSize(sizes *relaycommon.ImageSizes, encoded string) bool {
+	encoded = strings.TrimSpace(encoded)
+	if strings.HasPrefix(encoded, "data:") {
+		_, encoded, _ = strings.Cut(encoded, ",")
+	}
+	if encoded != "" && len(sizes.Actual)+sizes.Unknown < dto.MaxImageN {
+		encoding := stdbase64.RawStdEncoding
+		if strings.HasSuffix(encoded, "=") {
+			encoding = stdbase64.StdEncoding
+		}
+		reader := stdbase64.NewDecoder(encoding, io.LimitReader(strings.NewReader(encoded), 96<<10))
+		if config, _, err := image.DecodeConfig(reader); err == nil && config.Width > 0 && config.Height > 0 {
+			sizes.Actual = append(sizes.Actual, fmt.Sprintf("%dx%d", config.Width, config.Height))
+			return true
+		}
+	}
+	sizes.Unknown++
 	return false
 }
 

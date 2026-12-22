@@ -13,6 +13,12 @@ export type PolicyEvent = {
   status?: number
   error_code?: string
   error_source?: string
+  error_type?: string
+  error_detail?: string
+  upstream_task_id?: string
+  poll?: number
+  progress?: string
+  delay_ms?: number
   elapsed_ms: number
   decision: PolicyDecision
   health?: string

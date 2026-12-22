@@ -1,19 +1,24 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
 func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
+	var errCode types.ErrorCode
 	codeStr := ""
 	if len(code) > 0 {
+		errCode = code[0]
 		codeStr = string(code[0])
 	}
 	userId := c.GetInt("id")
@@ -32,7 +37,26 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		})
 	}
 	c.Abort()
-	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
+	if userId > 0 {
+		service.RecordMiddlewareErrorLog(c, statusCode, errCode, message)
+	}
+	ctx := context.Background()
+	path := ""
+	if c.Request != nil {
+		ctx = c.Request.Context()
+		if c.Request.URL != nil {
+			path = c.Request.URL.Path
+		}
+	}
+	group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	if group == "" {
+		group = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	}
+	if group == "" {
+		group = common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	}
+	logger.LogError(ctx, common.LogText("user %d | token=%d | group=%s | model=%s | path=%s | status=%d | %s",
+		userId, c.GetInt("token_id"), group, c.GetString("original_model"), path, statusCode, message))
 }
 
 // invalidRequestStatus is the status of a request whose body could not be

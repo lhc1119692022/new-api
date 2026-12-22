@@ -85,8 +85,8 @@ function PulseCard(props: {
   children: React.ReactNode
 }) {
   return (
-    <div className='mr-card-paper overflow-hidden border border-transparent'>
-      <header className='border-b px-4 py-3'>
+    <div className='mr-card-paper flat-section'>
+      <header className='pb-3'>
         <h3 className='text-foreground inline-flex items-center gap-2 text-sm font-semibold'>
           {props.icon}
           {props.title}
@@ -102,7 +102,7 @@ function PulseCard(props: {
 
 function PulseEmpty(props: { label: string }) {
   return (
-    <div className='text-muted-foreground px-4 py-6 text-center text-xs'>
+    <div className='text-muted-foreground py-6 text-center text-xs'>
       {props.label}
     </div>
   )
@@ -110,7 +110,7 @@ function PulseEmpty(props: { label: string }) {
 
 function MoverRow(props: { row: RankingMover; intent: 'up' | 'down' }) {
   return (
-    <li className='flex items-center gap-3 px-4 py-2'>
+    <li className='flex items-center gap-3 py-2'>
       <span className='shrink-0'>{getLobeIcon(props.row.vendor_icon, 20)}</span>
       <div className='min-w-0 flex-1'>
         <ModelLink

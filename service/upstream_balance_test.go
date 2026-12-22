@@ -653,6 +653,64 @@ func TestUpstreamBalanceManualBalanceSite(t *testing.T) {
 	assert.InDelta(t, 35.0, *chView.Snapshot.RemainingPercent, 1e-6)
 }
 
+func TestUpstreamBalanceFreshEvidenceOnly(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}))
+	oldDisable, oldEnable, oldMemory := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled, common.MemoryCacheEnabled
+	common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled, common.MemoryCacheEnabled = true, true, false
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled, common.MemoryCacheEnabled = oldDisable, oldEnable, oldMemory
+	})
+	var reply atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/status" {
+			_, _ = io.WriteString(w, `{"success":true,"data":{"quota_per_unit":500000}}`)
+			return
+		}
+		body := reply.Load().(string)
+		if body == "" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+	ch := &model.Channel{Name: "account", Key: "test", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, BaseURL: &server.URL, Group: "default", Models: "m"}
+	require.NoError(t, model.DB.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(model.DB))
+	cfg := operation_setting.UpstreamBalanceSetting{Enabled: true, CheckIntervalMinutes: 20, AlertCooldownMinutes: 60,
+		Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{server.URL: {ProviderType: operation_setting.UpstreamBalanceProviderNewAPI}}}
+	saveTestUpstreamSetting(t, cfg)
+	check := func(body string, want int) {
+		t.Helper()
+		reply.Store(body)
+		_, err := RefreshUpstreamBalances(t.Context(), UpstreamBalanceRefreshOptions{ChannelID: ch.Id})
+		require.NoError(t, err)
+		current, err := model.GetChannelById(ch.Id, false)
+		require.NoError(t, err)
+		require.Equal(t, want, current.Status)
+		if want == common.ChannelStatusAutoDisabled {
+			require.Equal(t, model.ChannelStatusReasonUpstreamBalance, current.GetOtherInfo()["status_reason"])
+		}
+	}
+	check(`{"code":true,"data":{}}`, common.ChannelStatusEnabled)
+	check(`{"code":true,"data":{"total_available":1}}`, common.ChannelStatusEnabled)
+	check(`{"code":true,"data":{"unlimited_quota":true,"total_available":0}}`, common.ChannelStatusEnabled)
+	check(`{"code":true,"data":{"unlimited_quota":true,"user_quota":{"total_available":0}}}`, common.ChannelStatusAutoDisabled)
+	check("", common.ChannelStatusAutoDisabled)
+	check(`{"code":true,"data":{"unlimited_quota":true}}`, common.ChannelStatusAutoDisabled)
+	check(`{"code":true,"data":{"unlimited_quota":true,"user_quota":{"total_available":1}}}`, common.ChannelStatusEnabled)
+	check(`{"code":true,"data":{"total_available":0}}`, common.ChannelStatusAutoDisabled)
+	check(`{"code":true,"data":{"total_available":2}}`, common.ChannelStatusEnabled)
+	cfg.Sites[server.URL] = operation_setting.UpstreamBalanceSiteConfig{ProviderType: operation_setting.UpstreamBalanceProviderSub2API}
+	saveTestUpstreamSetting(t, cfg)
+	check(`{"balance":0,"subscription":{"daily_limit_usd":5,"daily_used_usd":5}}`, common.ChannelStatusEnabled)
+	check(`{"balance":0.000000001}`, common.ChannelStatusEnabled)
+	check(`{"balance":0}`, common.ChannelStatusAutoDisabled)
+	check(`{"balance":1}`, common.ChannelStatusEnabled)
+}
+
 func TestUpstreamBalancePreservesLastKnownBalanceOnQueryError(t *testing.T) {
 	setupUpstreamBalanceServiceTest(t)
 

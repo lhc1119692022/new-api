@@ -339,7 +339,7 @@ export function ApiInfoSection({
           />
         </div>
 
-        <div className='bg-muted/30 rounded-lg border px-4 py-3'>
+        <div className='mr-card px-4 py-3'>
           <SettingsSwitchField
             controlId='auth-page-domains-enabled'
             disabled={updateOption.isPending}

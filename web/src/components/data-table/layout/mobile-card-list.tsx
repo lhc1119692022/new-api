@@ -63,8 +63,7 @@ interface MobileCardListProps<TData> {
   getRowClassName?: (row: Row<TData>) => string | undefined
 }
 
-const listClassName =
-  'mr-card-inset divide-y overflow-hidden border border-transparent'
+const listClassName = 'mr-card-inset flat-table divide-y overflow-hidden'
 
 function ListSkeleton() {
   return (
@@ -111,7 +110,7 @@ function FallbackListSkeleton() {
 /**
  * Mobile-optimized list view for table data.
  *
- * Renders rows inside a single bordered container with dividers —
+ * Renders rows with one hairline between neighbours in a single card —
  * a Vercel/Stripe-style list rather than individual cards.
  *
  * Per-row content is shared with the desktop card view via
@@ -148,7 +147,7 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
 
   if (!rows || rows.length === 0) {
     return (
-      <div className='mr-card-inset border border-transparent p-6'>
+      <div className='mr-card-inset p-6'>
         <Empty className='border-none p-0'>
           <EmptyHeader>
             <EmptyMedia variant='icon'>

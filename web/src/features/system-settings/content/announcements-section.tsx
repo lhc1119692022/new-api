@@ -435,7 +435,7 @@ export function AnnouncementsSection({
           />
         </div>
 
-        <div className='bg-muted/30 rounded-lg border px-4 py-3'>
+        <div className='mr-card px-4 py-3'>
           <SettingsSwitchField
             controlId='auto-model-change-notice-enabled'
             checked={isAutoModelSyncEnabled}
@@ -716,7 +716,7 @@ export function AnnouncementsSection({
                     </Button>
                   </div>
                   {previewContent ? (
-                    <div className='bg-muted/20 min-h-24 space-y-3 rounded-lg border p-3 text-sm'>
+                    <div className='flat-section min-h-24 space-y-3 text-sm'>
                       {field.value.trim() ? (
                         <RichContent breaks content={field.value} />
                       ) : (

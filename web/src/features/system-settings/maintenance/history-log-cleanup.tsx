@@ -238,7 +238,7 @@ export function HistoryLogCleanup() {
         </Button>
       </div>
       {logCleanupTask && (
-        <div className='rounded-md border p-3'>
+        <div className='flat-section'>
           <div className='mb-2 flex items-center justify-between gap-3 text-sm'>
             <span className='font-medium'>{t('Log cleanup progress')}</span>
             <span className='text-muted-foreground tabular-nums'>

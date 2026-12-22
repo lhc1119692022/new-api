@@ -14,7 +14,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -64,6 +64,12 @@ import {
   type UpstreamFlowSelection,
   type UpstreamFlowSelectionDetail,
 } from './lib/upstream-flow'
+import {
+  EMPTY_UPSTREAM_FLOW_FILTERS,
+  hasActiveUpstreamFlowFilters,
+  UNASSIGNED_VENDOR_KEY,
+  type UpstreamFlowFilters,
+} from './lib/upstream-flow-filters'
 import type {
   UpstreamBalanceChannelConfig,
   UpstreamBalanceChannelView,
@@ -93,6 +99,10 @@ export function UpstreamBalance() {
   >(undefined)
   const [flowSelectionDetail, setFlowSelectionDetail] =
     useState<UpstreamFlowSelectionDetail | null>(null)
+  const [flowFilters, setFlowFilters] = useState<UpstreamFlowFilters>(
+    EMPTY_UPSTREAM_FLOW_FILTERS
+  )
+  const [filteredFlowSiteKeys, setFilteredFlowSiteKeys] = useState<string[]>([])
   const [filterByFlowSelection, setFilterByFlowSelection] = useState(false)
   const [globalSettingsOpen, setGlobalSettingsOpen] = useState(false)
   const [editingSiteTarget, setEditingSiteTarget] = useState<{
@@ -209,9 +219,25 @@ export function UpstreamBalance() {
     [displaySites, themeMode]
   )
 
+  const hasFlowFilters = hasActiveUpstreamFlowFilters(flowFilters)
+
+  // A single chart action can clear both values in the same render.
+  useEffect(() => {
+    if (!flowSelection && !hasFlowFilters) setFilterByFlowSelection(false)
+  }, [flowSelection, hasFlowFilters])
+
   const linkedSiteKeys = useMemo(() => {
     const keys = new Set<string>()
-    if (flowSelectionDetail) {
+    if (
+      flowFilters.channelIds.length > 0 &&
+      filteredFlowSiteKeys.length > 0 &&
+      flowSelection?.type === 'node' &&
+      flowSelection.kind === 'channel'
+    ) {
+      for (const siteKey of filteredFlowSiteKeys) {
+        keys.add(siteKey)
+      }
+    } else if (flowSelectionDetail) {
       for (const site of flowSelectionDetail.sites) {
         keys.add(site.siteKey)
       }
@@ -223,9 +249,60 @@ export function UpstreamBalance() {
       if (flowSelection.id.startsWith(prefix)) {
         keys.add(flowSelection.id.slice(prefix.length))
       }
+    } else if (hasFlowFilters) {
+      for (const siteKey of filteredFlowSiteKeys) {
+        keys.add(siteKey)
+      }
     }
     return keys
-  }, [flowSelection, flowSelectionDetail])
+  }, [
+    flowFilters.channelIds.length,
+    flowSelection,
+    flowSelectionDetail,
+    hasFlowFilters,
+    filteredFlowSiteKeys,
+  ])
+
+  let linkageBarTitle = t('{{count}} linked', { count: linkedSiteKeys.size })
+  if (flowSelectionDetail?.title) {
+    linkageBarTitle = flowSelectionDetail.title
+  } else if (
+    hasFlowFilters &&
+    flowFilters.models.length === 1 &&
+    flowFilters.vendors.length === 0 &&
+    flowFilters.groups.length === 0 &&
+    flowFilters.channelIds.length === 0
+  ) {
+    linkageBarTitle = flowFilters.models[0] ?? linkageBarTitle
+  } else if (
+    hasFlowFilters &&
+    flowFilters.vendors.length === 1 &&
+    flowFilters.models.length === 0 &&
+    flowFilters.groups.length === 0 &&
+    flowFilters.channelIds.length === 0
+  ) {
+    const vendor = flowFilters.vendors[0]
+    linkageBarTitle =
+      vendor === UNASSIGNED_VENDOR_KEY
+        ? t('Unassigned')
+        : (vendor ?? linkageBarTitle)
+  } else if (
+    hasFlowFilters &&
+    flowFilters.groups.length === 1 &&
+    flowFilters.vendors.length === 0 &&
+    flowFilters.models.length === 0 &&
+    flowFilters.channelIds.length === 0
+  ) {
+    linkageBarTitle = flowFilters.groups[0] ?? linkageBarTitle
+  } else if (
+    hasFlowFilters &&
+    flowFilters.channelIds.length === 1 &&
+    flowFilters.vendors.length === 0 &&
+    flowFilters.models.length === 0 &&
+    flowFilters.groups.length === 0
+  ) {
+    linkageBarTitle = `#${flowFilters.channelIds[0]}`
+  }
 
   const displayCounts = useMemo(() => {
     let monitored = 0
@@ -320,10 +397,7 @@ export function UpstreamBalance() {
     next: UpstreamFlowSelection | undefined
   ) => {
     setFlowSelection(next)
-    if (!next) {
-      setFlowSelectionDetail(null)
-      setFilterByFlowSelection(false)
-    }
+    if (!next) setFlowSelectionDetail(null)
   }
 
   const handleToggleMergeSameOrigin = (checked: boolean) => {
@@ -477,7 +551,7 @@ export function UpstreamBalance() {
           data-slot='upstream-balance-workspace'
           className='mr-card-paper overflow-hidden'
         >
-          <div className='bg-muted/15 grid grid-cols-1 divide-y border-b sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4'>
+          <div className='grid grid-cols-1 gap-y-1 py-1 sm:grid-cols-2 sm:divide-x lg:grid-cols-4'>
             <div className='flex items-start justify-between gap-3 px-4 py-3'>
               <div className='min-w-0 space-y-0.5'>
                 <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
@@ -586,6 +660,9 @@ export function UpstreamBalance() {
             selection={flowSelection}
             onSelectionChange={handleFlowSelectionChange}
             onSelectionDetailChange={setFlowSelectionDetail}
+            filters={flowFilters}
+            onFiltersChange={setFlowFilters}
+            onMatchedSiteKeysChange={setFilteredFlowSiteKeys}
             embedded
           />
         </div>
@@ -626,10 +703,7 @@ export function UpstreamBalance() {
                     className='text-primary h-3.5 w-3.5 shrink-0'
                     aria-hidden='true'
                   />
-                  <span className='font-medium'>
-                    {flowSelectionDetail?.title ||
-                      t('{{count}} linked', { count: linkedSiteKeys.size })}
-                  </span>
+                  <span className='font-medium'>{linkageBarTitle}</span>
                   <Button
                     type='button'
                     size='xs'
@@ -646,7 +720,10 @@ export function UpstreamBalance() {
                   </Button>
                   <button
                     type='button'
-                    onClick={() => handleFlowSelectionChange(undefined)}
+                    onClick={() => {
+                      handleFlowSelectionChange(undefined)
+                      setFlowFilters(EMPTY_UPSTREAM_FLOW_FILTERS)
+                    }}
                     aria-label={t('Clear topology link')}
                     className='text-muted-foreground hover:text-foreground inline-flex h-4 w-4 items-center justify-center rounded-full'
                   >

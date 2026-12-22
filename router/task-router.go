@@ -26,9 +26,9 @@ func SetTaskRouter(router *gin.Engine) {
 	}
 
 	imageTaskReadRouter := router.Group("/v1/images/tasks")
-	imageTaskReadRouter.Use(middleware.RouteTag("relay"), middleware.TokenAuth())
+	imageTaskReadRouter.Use(middleware.RouteTag("relay"))
 	{
-		imageTaskReadRouter.GET("/:task_id", controller.GetOpenAIImageTask)
+		imageTaskReadRouter.GET("/:task_id", middleware.ImageTaskQueryAuth(), controller.GetOpenAIImageTask)
 	}
 
 	taskContentRouter := router.Group("/v1/tasks")

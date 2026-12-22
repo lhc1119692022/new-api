@@ -166,7 +166,7 @@ export function ModelVideoConstraintsField(props: {
   }
 
   return (
-    <div className='rounded-lg border p-3'>
+    <div className='flat-section'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <button
           type='button'
@@ -456,8 +456,8 @@ export function ModelVideoConstraintsField(props: {
             )}
           </div>
 
-          <div className='grid grid-cols-1 gap-2.5 sm:grid-cols-3'>
-            <div className='flex items-center justify-between gap-2 rounded-md border px-3 py-2'>
+          <div className='flat-grid grid grid-cols-1 sm:grid-cols-3'>
+            <div className='flex items-center justify-between gap-2'>
               <Label
                 htmlFor={`${id}-disable-audio`}
                 className='cursor-pointer text-xs'
@@ -472,7 +472,7 @@ export function ModelVideoConstraintsField(props: {
                 }
               />
             </div>
-            <div className='flex items-center justify-between gap-2 rounded-md border px-3 py-2'>
+            <div className='flex items-center justify-between gap-2'>
               <Label
                 htmlFor={`${id}-disable-camera-fixed`}
                 className='cursor-pointer text-xs'
@@ -489,7 +489,7 @@ export function ModelVideoConstraintsField(props: {
                 }
               />
             </div>
-            <div className='flex items-center justify-between gap-2 rounded-md border px-3 py-2'>
+            <div className='flex items-center justify-between gap-2'>
               <Label
                 htmlFor={`${id}-disable-smart-duration`}
                 className='cursor-pointer text-xs'

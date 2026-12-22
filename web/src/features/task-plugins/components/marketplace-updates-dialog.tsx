@@ -235,7 +235,7 @@ export function MarketplaceUpdatesDialog(
         </Alert>
       )}
       {ready.length > 0 && (
-        <ul className='divide-y overflow-hidden rounded-lg border'>
+        <ul className='divide-y overflow-hidden border-y'>
           {ready.map((item) => {
             const key = item.plugin.key
             const result = results.get(key)

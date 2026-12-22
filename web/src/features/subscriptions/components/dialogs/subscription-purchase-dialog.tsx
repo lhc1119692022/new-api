@@ -241,7 +241,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
       bodyClassName='space-y-4'
     >
       <div className='space-y-3 sm:space-y-4'>
-        <div className='bg-muted/50 space-y-2.5 rounded-lg border p-3 sm:space-y-3 sm:p-4'>
+        <div className='flat-section space-y-2.5 sm:space-y-3'>
           <div className='flex justify-between'>
             <span className='text-muted-foreground text-sm'>
               {t('Plan Name')}
@@ -306,7 +306,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </Alert>
         )}
 
-        <div className='flex flex-col gap-2 rounded-md border p-3'>
+        <div className='flat-section flex flex-col gap-2'>
           <div className='flex items-center justify-between gap-2 text-xs'>
             <span className='text-muted-foreground'>{t('Required')}</span>
             <span>{formatQuota(balanceCost)}</span>

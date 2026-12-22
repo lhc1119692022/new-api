@@ -236,15 +236,15 @@ it('shows the established empty state when no logs exist', () => {
   expect(screen.getByText('No Logs Found')).toBeVisible()
 })
 
-it('keeps error and refund tints on separate mobile cards in both themes', () => {
+it('keeps error and refund tints on separate mobile entries in both themes', () => {
   renderLogs({
     logs: [
       { ...log, type: LOG_TYPE_ENUM.ERROR },
       { ...log, id: 2, type: LOG_TYPE_ENUM.REFUND },
     ],
   })
-  const error = screen.getByText('Error').closest('.mr-card-inset')
-  const refund = screen.getByText('Refund').closest('.mr-card-inset')
+  const error = screen.getByText('Error').closest('[data-slot="log-entry"]')
+  const refund = screen.getByText('Refund').closest('[data-slot="log-entry"]')
   expect(error).toHaveClass(/^bg-rose-/, /^dark:bg-rose-/)
   expect(refund).toHaveClass(/^bg-blue-/, /^dark:bg-blue-/)
   expect(error).not.toBe(refund)

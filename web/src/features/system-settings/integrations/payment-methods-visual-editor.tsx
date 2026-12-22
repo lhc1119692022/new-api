@@ -303,7 +303,7 @@ export function PaymentMethodsVisualEditor({
               )}
         </div>
       ) : (
-        <div className='rounded-md border'>
+        <div className='flat-table'>
           {/* Desktop table view */}
           <StaticDataTable
             className='hidden rounded-none border-0 md:block'

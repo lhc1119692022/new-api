@@ -180,7 +180,7 @@ export function ChannelAffinitySection(props: Props) {
     <>
       <section
         aria-label={t('Session rules')}
-        className='mr-card-paper min-w-0 overflow-hidden'
+        className='mr-card-paper flat-section min-w-0'
       >
         <div className='flex flex-col gap-1.5 px-4 pt-5 sm:px-5'>
           <div className='flex items-center gap-2'>

@@ -120,12 +120,15 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
 	filters := GetChannelConstraints(param.Ctx).Filters
+	var excludedSet map[int]struct{}
 	if param.Ctx != nil {
 		if usedRaw := param.Ctx.GetStringSlice("use_channel"); len(usedRaw) > 0 {
 			excludedIDs := make([]int, 0, len(usedRaw))
+			excludedSet = make(map[int]struct{}, len(usedRaw))
 			for _, rawID := range usedRaw {
 				if id, parseErr := strconv.Atoi(rawID); parseErr == nil && id > 0 {
 					excludedIDs = append(excludedIDs, id)
+					excludedSet[id] = struct{}{}
 				}
 			}
 			if len(excludedIDs) > 0 {
@@ -138,6 +141,14 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				filters = copied
 			}
 		}
+	}
+	selectCandidate := func(group string, retry int) (*model.Channel, error) {
+		var trace model.ChannelSelectionTrace
+		channel, err := trace.GetRandomSatisfiedChannel(group, param.ModelName, retry, filters)
+		if channel == nil && err == nil && len(trace.BudgetSkipped) > 0 {
+			recordBudgetSkips(param.Ctx, group, param.ModelName, trace.BudgetSkipped)
+		}
+		return channel, err
 	}
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
@@ -180,7 +191,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		var degradedGroup string
 		degradedIndex := -1
 		degradedGroupRetry := 0
-		degradedPendingDisable := false
+		degradedRank := 5
 		firstDegradedGroup := ""
 
 		for i := startGroupIndex; i < len(autoGroups); i++ {
@@ -195,12 +206,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			candidate, groupErr := model.GetRandomSatisfiedChannel(
-				autoGroup,
-				param.ModelName,
-				priorityRetry,
-				filters,
-			)
+			candidate, groupErr := selectCandidate(autoGroup, priorityRetry)
 			if groupErr != nil {
 				lookupErr = groupErr
 			}
@@ -220,19 +226,31 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				}
 				continue
 			}
+			_, candidateTried := excludedSet[candidate.Id]
+			alreadyTried := crossGroupRetry && candidateTried
 			pendingDisable := IsChannelPendingDisable(candidate.Id) || channelrouting.IsPendingDisable(candidate.Id)
-			if pendingDisable || channelrouting.IsDegraded(candidate.Id) {
-				if firstDegradedGroup == "" {
+			degraded := pendingDisable || channelrouting.IsDegraded(candidate.Id, param.ModelName)
+			if alreadyTried || degraded {
+				if !alreadyTried && degraded && firstDegradedGroup == "" {
 					firstDegradedGroup = autoGroup
 				}
-				if degradedCandidate == nil || (degradedPendingDisable && !pendingDisable) {
+				rank := 4
+				switch {
+				case !alreadyTried && !pendingDisable:
+					rank = 1
+				case alreadyTried && !pendingDisable && !degraded:
+					rank = 2
+				case alreadyTried && !pendingDisable && degraded:
+					rank = 3
+				}
+				if degradedCandidate == nil || rank < degradedRank {
 					degradedCandidate = candidate
 					degradedGroup = autoGroup
 					degradedIndex = i
 					degradedGroupRetry = groupRetry
-					degradedPendingDisable = pendingDisable
+					degradedRank = rank
 				}
-				logger.LogDebug(param.Ctx, "Channel #%d in group %s is degraded, trying next group", candidate.Id, autoGroup)
+				logger.LogDebug(param.Ctx, "Channel #%d in group %s is degraded or already tried, trying next group", candidate.Id, autoGroup)
 				continue
 			}
 			selectedCandidate = candidate
@@ -292,12 +310,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		return selectedCandidate, selectedGroup, nil
 	}
 
-	channel, err := model.GetRandomSatisfiedChannel(
-		param.TokenGroup,
-		param.ModelName,
-		max(param.GetRetry()-affinityRetryOffset, 0),
-		filters,
-	)
+	channel, err := selectCandidate(param.TokenGroup, max(param.GetRetry()-affinityRetryOffset, 0))
 	if err != nil {
 		return nil, param.TokenGroup, err
 	}
@@ -365,6 +378,16 @@ func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []strin
 		channelTypes = append(channelTypes, channelType)
 	}
 	return channelTypes, []string{expected}
+}
+
+func recordBudgetSkips(c *gin.Context, group, modelName string, ids []int) {
+	for _, id := range ids {
+		RequestPolicy(c).AddEvent(PolicyEvent{
+			ChannelID: id, Group: group,
+			Decision: PolicyDecision{Action: "skip", Reason: "upstream_budget_exhausted", Source: "routing"},
+		})
+	}
+	logger.LogWarn(c, common.LogText("routing paused by upstream budget: group=%q model=%q skipped_channels=%v", group, modelName, ids))
 }
 
 // ChannelSelectError explains why SelectChannelForRequest found no channel.
@@ -465,7 +488,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					targetGroup = usingGroup
 				}
 				if targetGroup != "" {
-					if RequestPolicy(c).SessionMode != "strict" && isStickyChannelUnhealthy(preferred.Id) {
+					if RequestPolicy(c).SessionMode != "strict" && isStickyChannelUnhealthy(preferred.Id, modelName) {
 						excludeFilters := make([]dto.ChannelFilter, len(constraints.Filters), len(constraints.Filters)+1)
 						copy(excludeFilters, constraints.Filters)
 						excludeFilters = append(excludeFilters, dto.ChannelFilter{
@@ -474,7 +497,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 						})
 						alt, altErr := model.GetRandomSatisfiedChannel(targetGroup, modelName, 0, excludeFilters)
 						hasSameGroupAlt := altErr == nil && alt != nil && alt.Id != preferred.Id
-						if hasSameGroupAlt && (usingGroup != "auto" || !isStickyChannelUnhealthy(alt.Id)) {
+						if hasSameGroupAlt && (usingGroup != "auto" || !isStickyChannelUnhealthy(alt.Id, modelName)) {
 							ClearCurrentChannelAffinityCache(c)
 							affinityEvictedForHealth = true
 							channel = alt
@@ -488,7 +511,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 								if candidateGroup == targetGroup {
 									continue
 								}
-								if fallbackCand, fallbackErr := model.GetRandomSatisfiedChannel(candidateGroup, modelName, 0, excludeFilters); fallbackErr == nil && fallbackCand != nil && fallbackCand.Id != preferred.Id && !isStickyChannelUnhealthy(fallbackCand.Id) {
+								if fallbackCand, fallbackErr := model.GetRandomSatisfiedChannel(candidateGroup, modelName, 0, excludeFilters); fallbackErr == nil && fallbackCand != nil && fallbackCand.Id != preferred.Id && !isStickyChannelUnhealthy(fallbackCand.Id, modelName) {
 									ClearCurrentChannelAffinityCache(c)
 									affinityEvictedForHealth = true
 									break
@@ -539,7 +562,13 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					groups = GetRequestAutoGroups(c, userGroup)
 				}
 			}
-			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+			var disabled map[string][]int
+			configured, disabled, err = model.ModelRoutingAvailability(groups, modelName)
+			for _, group := range groups {
+				if ids := disabled[group]; len(ids) > 0 {
+					recordBudgetSkips(c, group, modelName, ids)
+				}
+			}
 		}
 		if err != nil {
 			showGroup := usingGroup
@@ -585,16 +614,31 @@ func pinnedChannelUnavailable(pin dto.ChannelPin, statusCode int, messageID stri
 // trail, which the retry log and the consume log's admin_info both read.
 func AppendUsedChannel(c *gin.Context, channelID int) {
 	c.Set("use_channel", append(c.GetStringSlice("use_channel"), fmt.Sprintf("%d", channelID)))
+	if common.GetContextKeyBool(c, constant.ContextKeyUpstreamAsync) {
+		common.SetContextKey(c, constant.ContextKeyUpstreamAsync, false)
+		common.SetContextKey(c, constant.ContextKeyUpstreamImageTaskId, "")
+	}
+	if task := currentImageRequestTask(c); task != nil {
+		task.update(false, func(row *model.Task) {
+			row.ChannelId = channelID
+			row.Progress = "10%"
+			row.Properties.UpstreamModelName = ""
+			if group := imageTaskGroupFromContext(c, row.Group); group != "" {
+				row.Group = group
+			}
+			row.PrivateData.UpstreamTaskID = ""
+		})
+	}
 }
 
-func isStickyChannelUnhealthy(channelID int) bool {
+func isStickyChannelUnhealthy(channelID int, modelName string) bool {
 	if channelID <= 0 {
 		return false
 	}
 	if IsChannelPendingDisable(channelID) || HasChannelFailureCount(channelID) {
 		return true
 	}
-	if channelrouting.IsDegraded(channelID) {
+	if channelrouting.IsDegraded(channelID, modelName) {
 		return true
 	}
 	return false

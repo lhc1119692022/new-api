@@ -410,7 +410,7 @@ func TestDistributeModelAvailability(t *testing.T) {
 						require.Equal(t, tc.status, w.Code, w.Body.String())
 						if tc.status == http.StatusNotFound {
 							assert.Contains(t, w.Body.String(), `"code":"model_not_found"`)
-							assert.Contains(t, w.Body.String(), "Model "+tc.model+" is not configured for any group available to this request")
+							assert.Contains(t, w.Body.String(), "Model "+tc.model+" is not configured for group "+tc.group)
 						}
 					})
 				}

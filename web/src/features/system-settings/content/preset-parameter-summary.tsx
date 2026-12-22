@@ -37,7 +37,7 @@ export function PresetParameterSummary(props: { item: CreationPreset }) {
   return (
     <section
       aria-label={t('Parameters')}
-      className='bg-muted/35 grid gap-3 rounded-md border p-3 text-sm'
+      className='flat-section grid gap-3 text-sm'
     >
       <div className='flex min-w-0 flex-wrap items-center gap-2'>
         <Badge variant='secondary'>{t(mediaLabels[props.item.mode])}</Badge>

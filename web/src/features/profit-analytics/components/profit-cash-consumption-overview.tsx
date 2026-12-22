@@ -180,7 +180,7 @@ export function ProfitCashConsumptionOverview(
                 {formatMoney(summary.payment_fee_cost, symbol, locale)}
               </span>
             </div>
-            <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md px-3 py-2'>
+            <div className='flex items-center justify-between gap-2'>
               <div>
                 <div className='font-medium'>{t('Net cash inflow')}</div>
                 {summary.billed_local > 0 && (
@@ -364,7 +364,7 @@ export function ProfitCashConsumptionOverview(
                   {formatMoney(fixedCostTotal, symbol, locale)}
                 </span>
               </div>
-              <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md px-3 py-2'>
+              <div className='flex items-center justify-between gap-2'>
                 <div>
                   <div className='font-medium'>{t('Billed net profit')}</div>
                   <div className='text-muted-foreground text-xs tabular-nums'>
@@ -469,7 +469,7 @@ export function ProfitCashConsumptionOverview(
                   <div className='text-muted-foreground text-xs font-medium'>
                     {t('Top upstream channel spend & balance')}
                   </div>
-                  <div className='divide-y rounded-md border'>
+                  <div className='divide-y border-y'>
                     {spotlightChannels.map((item) => {
                       const chDelta = formatDeltaPercent(
                         item.variable_cost_change_pct,

@@ -51,16 +51,49 @@ func GetGroupEnabledModels(group string) []string {
 // IsModelConfiguredForGroups checks enabled and disabled channel abilities for
 // the requested model and its routing name.
 func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error) {
+	configured, _, err := ModelRoutingAvailability(groups, modelName)
+	return configured, err
+}
+
+// ModelRoutingAvailability uses the existing failed-selection lookup to
+// explain budget-disabled routes that no longer enter the candidate list.
+func ModelRoutingAvailability(groups []string, modelName string) (bool, map[string][]int, error) {
 	if DB == nil || len(groups) == 0 || strings.TrimSpace(modelName) == "" {
-		return false, nil
+		return false, nil, nil
 	}
 	names := []string{modelName}
 	if normalized := ratio_setting.RoutingMatchModelName(modelName); normalized != "" && normalized != modelName {
 		names = append(names, normalized)
 	}
-	var ability Ability
-	result := DB.Select("channel_id").Where(map[string]any{"group": groups, "model": names}).Limit(1).Find(&ability)
-	return result.RowsAffected > 0, result.Error
+	var rows []struct {
+		GroupName string
+		ChannelId int
+		Status    int
+		OtherInfo string
+	}
+	// Keep the ability model as the query owner so table prefixes and the
+	// same query callbacks as the normal routing lookup apply here too.
+	abilities := DB.NamingStrategy.TableName("Ability")
+	channels := DB.NamingStrategy.TableName("Channel")
+	groupCol := abilities + "." + perfMetricGroupCol()
+	result := DB.Model(&Ability{}).Distinct(groupCol+" AS group_name, "+abilities+".channel_id, ch.status, ch.other_info").
+		Joins("LEFT JOIN "+channels+" AS ch ON ch.id = "+abilities+".channel_id").
+		Where(groupCol+" IN ? AND "+abilities+".model IN ?", groups, names).
+		Order("ch.status DESC, "+abilities+".channel_id").Limit(8).Find(&rows)
+	if result.Error != nil {
+		return false, nil, result.Error
+	}
+	var skipped map[string][]int
+	for _, row := range rows {
+		ch := Channel{Id: row.ChannelId, Status: row.Status, OtherInfo: row.OtherInfo}
+		if ch.DisabledForBalance() {
+			if skipped == nil {
+				skipped = make(map[string][]int)
+			}
+			skipped[row.GroupName] = append(skipped[row.GroupName], ch.Id)
+		}
+	}
+	return len(rows) > 0, skipped, nil
 }
 
 func GetEnabledModels() []string {
@@ -279,12 +312,16 @@ func GetChannel(
 	retry int,
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
+	return (*ChannelSelectionTrace)(nil).getChannel(group, model, retry, filters)
+}
+
+func (trace *ChannelSelectionTrace) getChannel(group, model string, retry int, filters []dto.ChannelFilter) (*Channel, error) {
 	var abilities []Ability
 	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Order("priority DESC, weight DESC").Find(&abilities).Error
 	if err != nil {
 		return nil, err
 	}
-	abilities = filterAbilitiesByConstraints(abilities, model, filters)
+	abilities = trace.filterAbilitiesByConstraints(abilities, model, filters)
 	// Like the memory cache, retry with the routing name (for example without
 	// @ modifiers) when no channel serves the exact name.
 	if normalized := ratio_setting.RoutingMatchModelName(model); len(abilities) == 0 && normalized != "" && normalized != model {
@@ -292,7 +329,7 @@ func GetChannel(
 		if err != nil {
 			return nil, err
 		}
-		abilities = filterAbilitiesByConstraints(abilities, model, filters)
+		abilities = trace.filterAbilitiesByConstraints(abilities, model, filters)
 	}
 	if len(abilities) == 0 {
 		return nil, nil
@@ -327,7 +364,7 @@ func GetChannel(
 	if !useUntriedHighestTier {
 		startTierIdx = retry
 	}
-	selectedIdx := channelrouting.SelectTieredCandidate(candidates, startTierIdx)
+	selectedIdx := channelrouting.SelectTieredCandidate(candidates, startTierIdx, model)
 	if selectedIdx < 0 || selectedIdx >= len(pool) {
 		return nil, nil
 	}
@@ -339,7 +376,7 @@ func GetChannel(
 // filterAbilitiesByConstraints applies the same ChannelSatisfiesFilters
 // predicate used by the memory-cache path. A failed channel lookup fails
 // closed when a task-plugin identity is required and fails open otherwise.
-func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) []Ability {
+func (trace *ChannelSelectionTrace) filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) []Ability {
 	if len(abilities) == 0 {
 		return nil
 	}
@@ -370,7 +407,7 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 	filtered := make([]Ability, 0, len(abilities))
 	for _, ability := range abilities {
 		channel := channelsByID[ability.ChannelId]
-		if ok, _ := ChannelSatisfiesFilters(channel, modelName, filters); ok {
+		if ok, _ := trace.satisfiesFilters(channel, modelName, filters); ok {
 			filtered = append(filtered, ability)
 		}
 	}
@@ -504,7 +541,11 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 }
 
 func UpdateAbilityStatus(channelId int, status bool) error {
-	return DB.Model(&Ability{}).Where("channel_id = ?", channelId).Select("enabled").Update("enabled", status).Error
+	return updateAbilityStatus(DB, channelId, status)
+}
+
+func updateAbilityStatus(tx *gorm.DB, channelId int, status bool) error {
+	return tx.Model(&Ability{}).Where("channel_id = ?", channelId).Select("enabled").Update("enabled", status).Error
 }
 
 func UpdateAbilityStatusByTag(tag string, status bool) error {

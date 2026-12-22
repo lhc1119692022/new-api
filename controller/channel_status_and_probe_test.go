@@ -1,17 +1,29 @@
 package controller
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -117,6 +129,9 @@ func TestNormalizeChannelTestEndpointPrefersNativeProtocols(t *testing.T) {
 		{name: "openai o3 prefers responses", channelType: constant.ChannelTypeOpenAI, modelName: "o3-mini", want: string(constant.EndpointTypeOpenAIResponse), wantStream: true},
 		{name: "openai grok4 prefers responses", channelType: constant.ChannelTypeOpenAI, modelName: "grok-4.7", want: string(constant.EndpointTypeOpenAIResponse), wantStream: true},
 		{name: "openai gpt4 stays chat", channelType: constant.ChannelTypeOpenAI, modelName: "gpt-4o-mini", want: "", wantStream: false},
+		{name: "image generation uses images endpoint", channelType: constant.ChannelTypeOpenAI, modelName: "gpt-image-2", want: string(constant.EndpointTypeImageGeneration)},
+		{name: "native image retains gemini endpoint", channelType: constant.ChannelTypeGemini, modelName: "gemini-nano-banana-3", want: string(constant.EndpointTypeGemini)},
+		{name: "image explicit endpoint wins", channelType: constant.ChannelTypeNewAPI, modelName: "gpt-image-2", explicit: string(constant.EndpointTypeOpenAI), want: string(constant.EndpointTypeOpenAI)},
 		{name: "openai gemini proxy stays chat", channelType: constant.ChannelTypeOpenAI, modelName: "gemini-3.8-flash", want: "", wantStream: false},
 		{name: "openai embedding keeps auto detect", channelType: constant.ChannelTypeOpenAI, modelName: "text-embedding-3-large", want: "", wantStream: false},
 		{name: "deepseek official stays chat", channelType: constant.ChannelTypeDeepSeek, modelName: "deepseek-v4.1-flash", want: "", wantStream: false},
@@ -131,6 +146,283 @@ func TestNormalizeChannelTestEndpointPrefersNativeProtocols(t *testing.T) {
 			if tt.explicit == "" {
 				assert.Equal(t, tt.wantStream, shouldUseStreamForAutomaticChannelTest(channel, tt.modelName))
 			}
+		})
+	}
+}
+
+func TestManualImageProbeProviderRequests(t *testing.T) {
+	for _, tc := range []struct {
+		modelName   string
+		channelType int
+		fields      string
+	}{
+		{"gpt-image-2", constant.ChannelTypeOpenAI, `"n":1,"size":"1024x1024","quality":"low"`},
+		{"grok-imagine-image-2.0", constant.ChannelTypeXai, `"n":1,"resolution":"1k","aspect_ratio":"1:1","quality":"low"`},
+		{"seedream-5-5", constant.ChannelTypeVolcEngine, `"size":"1024x1024"`},
+		{"flux-2-pro", constant.ChannelTypeNewAPI, `"n":1,"size":"1:1"`},
+		{"midjourney-v9", constant.ChannelTypeOpenAI, `"n":1,"aspect_ratio":"1:1"`},
+		{"gemini-nano-banana-2.1", constant.ChannelTypeOpenAI, `"n":1,"size":"512x512"`},
+		{"google/gemini-nano-banana-3", constant.ChannelTypeOpenAI, `"n":1,"size":"1024x1024"`},
+		{"moss-image-sft-1.0", constant.ChannelTypeNewAPI, `"n":1,"size":"256x256","prompt_enhance":false`},
+	} {
+		t.Run(tc.modelName, func(t *testing.T) {
+			channel := &model.Channel{Type: tc.channelType}
+			endpoint := normalizeChannelTestEndpoint(channel, tc.modelName, "")
+			require.Equal(t, string(constant.EndpointTypeImageGeneration), endpoint)
+			request := buildTestRequest(tc.modelName, endpoint, channel, false)
+			require.IsType(t, &dto.ImageRequest{}, request)
+			prompt := request.(*dto.ImageRequest).Prompt
+			require.NotEmpty(t, prompt)
+			body, err := common.Marshal(request)
+			require.NoError(t, err)
+			assert.JSONEq(t, fmt.Sprintf(`{"model":%q,"prompt":%q,%s}`, tc.modelName, prompt, tc.fields), string(body))
+		})
+	}
+}
+
+func TestManualImageProbeMOSSRequiresEnabledPluginRoute(t *testing.T) {
+	const name = "moss-image-sft-1.0"
+	channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin}
+	require.Empty(t, normalizeChannelTestEndpoint(channel, name, ""))
+	source, err := plugins.Source("moss")
+	require.NoError(t, err)
+	plugin, err := jsplugin.NewRegistry().RegisterFactory(source, jsplugin.Options{Key: "moss"})
+	require.NoError(t, err)
+	endpoint, ok := providerTestEndpoint(plugin.Meta, nil, "/v1/chat/completions", name)
+	require.True(t, ok)
+	require.Equal(t, constant.EndpointTypeImageGeneration, endpoint)
+	info, ok := common.GetDefaultEndpointInfo(endpoint)
+	require.True(t, ok)
+	route, ok := plugin.Meta.RelayRoute(info.Path, name)
+	require.True(t, ok)
+	_, ok = providerTestEndpoint(plugin.Meta, map[string]bool{jsplugin.RelayRouteKey(route): false}, "/v1/chat/completions", name)
+	assert.False(t, ok)
+	body, err := common.Marshal(buildTestRequest(name, string(endpoint), channel, false))
+	require.NoError(t, err)
+	converted, err := plugin.CallConvertRequest(t.Context(), jsplugin.HookContext{}, jsplugin.ConvertInput{Path: info.Path, Model: name, Body: body})
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/images/generations", converted.Path)
+	assert.JSONEq(t, `{"model":"moss-image-sft-1.0","prompt":"A blue circle on white.","n":1,"size":"256x256","prompt_enhance":false,"response_format":"url","output_watermark":{"enabled":false}}`, string(converted.Body))
+}
+
+func probePNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 2, 1))))
+	return buf.Bytes()
+}
+
+func TestImageProbeRequestAndDelivery(t *testing.T) {
+	flux := buildTestRequest("flux-3-image", string(constant.EndpointTypeImageGeneration), &model.Channel{}, false).(*dto.ImageRequest)
+	require.NotNil(t, flux.N)
+	assert.EqualValues(t, 1, *flux.N)
+	assert.Empty(t, flux.Size)
+	assert.Empty(t, flux.Quality)
+	assert.JSONEq(t, `"1k"`, string(flux.Extra["resolution"]))
+	assert.JSONEq(t, `"1:1"`, string(flux.Extra["aspect_ratio"]))
+	for _, tc := range []struct {
+		modelName string
+		imageSize string
+	}{
+		{"gemini-nano-banana-2.1", "512px"},
+		{"gemini-nano-banana-3", "1K"},
+	} {
+		channel := &model.Channel{Type: constant.ChannelTypeNewAPI}
+		endpoint := normalizeChannelTestEndpoint(channel, tc.modelName, "")
+		require.Equal(t, string(constant.EndpointTypeGemini), endpoint)
+		gem := buildTestRequest(tc.modelName, endpoint, channel, false).(*dto.GeminiChatRequest)
+		assert.Equal(t, []string{"IMAGE"}, gem.GenerationConfig.ResponseModalities)
+		assert.JSONEq(t, fmt.Sprintf(`{"imageSize":%q,"aspectRatio":"1:1"}`, tc.imageSize), string(gem.GenerationConfig.ImageConfig))
+		assert.Nil(t, gem.GenerationConfig.ThinkingConfig)
+		assert.Nil(t, gem.GenerationConfig.MaxOutputTokens)
+	}
+	text := buildTestRequest("gemini-3.8-flash", string(constant.EndpointTypeGemini), &model.Channel{}, false).(*dto.GeminiChatRequest)
+	assert.Empty(t, text.GenerationConfig.ResponseModalities)
+	assert.Empty(t, text.GenerationConfig.ImageConfig)
+	require.NotNil(t, text.GenerationConfig.MaxOutputTokens)
+	assert.EqualValues(t, 3000, *text.GenerationConfig.MaxOutputTokens)
+
+	allowPrivateTaskMediaTest(t)
+	pixel := probePNG(t)
+	encoded := base64.StdEncoding.EncodeToString(pixel)
+	truncated := base64.StdEncoding.EncodeToString(pixel[:len(pixel)-12])
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Cookie"))
+		w.Header().Set("Content-Type", "image/png")
+		switch r.URL.Path {
+		case "/image":
+			_, _ = w.Write(pixel)
+		case "/not-image":
+			_, _ = io.WriteString(w, "<html>not an image</html>")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer cdn.Close()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/1", nil)
+	for _, tc := range []struct {
+		format types.RelayFormat
+		body   string
+		want   bool
+	}{
+		{types.RelayFormatOpenAIImage, `{"data":[]}`, false},
+		{types.RelayFormatOpenAIImage, `{"data":[{"b64_json":"!!!!"}]}`, false},
+		{types.RelayFormatOpenAIImage, `{"data":[{"b64_json":"YQ=="}]}`, false},
+		{types.RelayFormatOpenAIImage, `{"data":[{"b64_json":"` + truncated + `"}]}`, false},
+		{types.RelayFormatOpenAIImage, `{"data":[{"revised_prompt":"ok"},{"b64_json":"` + encoded + `"}]}`, true},
+		{types.RelayFormatOpenAIImage, `{"data":{"b64_json":"data:image/png;base64,` + encoded + `"}}`, true},
+		{types.RelayFormatOpenAIImage, `{"data":[{"url":"` + cdn.URL + `/not-image"}]}`, false},
+		{types.RelayFormatOpenAIImage, `{"data":[{"url":"` + cdn.URL + `/missing"}]}`, false},
+		{types.RelayFormatOpenAIImage, `{"data":[{"url":"` + cdn.URL + `/image"}]}`, true},
+		{types.RelayFormatOpenAIImage, `data: {"type":"image_generation.partial_image","b64_json":"` + encoded + `"}`, false},
+		{types.RelayFormatOpenAIImage, `data: {"type":"image_generation.completed","b64_json":"` + encoded + `"}`, true},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"text":"done"}]}}]}`, false},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + encoded + `"}}]}}]}`, false},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"YQ=="}}]}}]}`, false},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"` + encoded + `"}}]}}]}`, true},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"!!!!"}}]}}]}`, false},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"fileData":{"mimeType":"image/png","fileUri":"` + cdn.URL + `/not-image"}}]}}]}`, false},
+		{types.RelayFormatGemini, `{"candidates":[{"content":{"parts":[{"fileData":{"mimeType":"image/png","fileUri":"` + cdn.URL + `/image"}}]}}]}`, true},
+	} {
+		delivery := verifyProbeImage(c, []byte(tc.body), tc.format)
+		assert.Equal(t, tc.want, delivery.reason == "", tc.body)
+		if tc.want {
+			assert.Equal(t, "2x1", delivery.size)
+		}
+	}
+}
+
+func TestManualImageProbeFollowsTaskAndRecordsOutcome(t *testing.T) {
+	oldInterval := service.UpstreamImagePollInterval
+	service.UpstreamImagePollInterval = 0
+	t.Cleanup(func() { service.UpstreamImagePollInterval = oldInterval })
+	allowPrivateTaskMediaTest(t)
+	pixel := probePNG(t)
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env)
+			}
+			testImageProbeDeliveryOutcomes(t, dialect.kind, os.Getenv(dialect.env), pixel)
+		})
+	}
+}
+
+func testImageProbeDeliveryOutcomes(t *testing.T, kind, dsn string, pixel []byte) {
+	t.Helper()
+	for _, outcome := range []string{"delivered", "task-failed", "download-timeout", "invalid-image"} {
+		t.Run(outcome, func(t *testing.T) {
+			success := outcome == "delivered"
+			perfmetrics.ResetChannelProbesForTest()
+			t.Cleanup(perfmetrics.ResetChannelProbesForTest)
+			var posts, polls, downloads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/result" {
+					downloads.Add(1)
+					assert.Equal(t, http.MethodGet, r.Method)
+					assert.Empty(t, r.Header.Get("Authorization"))
+					switch outcome {
+					case "download-timeout":
+						w.WriteHeader(http.StatusGatewayTimeout)
+					case "invalid-image":
+						_, _ = io.WriteString(w, "not an image")
+					default:
+						_, _ = w.Write(pixel)
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					assert.Equal(t, "/v1/images/generations", r.URL.Path)
+					var req dto.ImageRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &req))
+					assert.Equal(t, "low", req.Quality)
+					if assert.NotNil(t, req.N) {
+						assert.EqualValues(t, 1, *req.N)
+					}
+					w.Header().Set("Location", "/job/1")
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
+				polls.Add(1)
+				assert.Equal(t, "/job/1", r.URL.Path)
+				if outcome != "task-failed" {
+					_, _ = fmt.Fprintf(w, `{"status":"completed","data":[{"url":"http://%s/result?signature=redaction-test"}]}`, r.Host)
+				} else {
+					_, _ = io.WriteString(w, `{"status":"failed","error":{"code":"no_capacity","message":"busy"}}`)
+				}
+			}))
+			defer server.Close()
+			service.InitHttpClient()
+			db := modelManagementDB(t, kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.QuotaData{}, &model.Log{}))
+			require.NoError(t, db.Create(&model.User{Id: 1, Username: "probe", Group: "default", Status: common.UserStatusEnabled}).Error)
+			channel := &model.Channel{Id: 102, Type: constant.ChannelTypeOpenAI, Name: "image-probe", Models: "gpt-image-2.5-sunburst", Group: "default", Status: common.ChannelStatusEnabled, Key: "test-only", BaseURL: &server.URL}
+			require.NoError(t, db.Create(channel).Error)
+			oldPrices := ratio_setting.ModelPrice2JSONString()
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2.5-sunburst":0.04}`))
+			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices)) })
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/channel/test/102?model="+channel.Models, nil)
+			c.Set("id", 1)
+			c.Params = gin.Params{{Key: "id", Value: "102"}}
+			TestChannel(c)
+			// Successful probes persist the channel timestamp asynchronously.
+			require.Eventually(t, func() bool {
+				var stored model.Channel
+				return db.First(&stored, channel.Id).Error == nil && stored.TestTime > 0
+			}, 2*time.Second, 20*time.Millisecond)
+			assert.EqualValues(t, 1, posts.Load())
+			assert.EqualValues(t, 1, polls.Load())
+			assert.Contains(t, recorder.Body.String(), fmt.Sprintf(`"success":%t`, success))
+			assert.NotContains(t, recorder.Body.String(), "redaction-test")
+			if outcome == "task-failed" {
+				assert.Contains(t, recorder.Body.String(), "no_capacity")
+				assert.Zero(t, downloads.Load())
+			} else {
+				assert.EqualValues(t, 1, downloads.Load())
+			}
+			// An upstream response with usage is still a procurement event if
+			// the CDN subsequently fails. It is never a user charge.
+			var logs []model.Log
+			require.NoError(t, db.Where("type = ? AND channel_id = ?", model.LogTypeConsume, channel.Id).Find(&logs).Error)
+			if outcome == "task-failed" {
+				assert.Empty(t, logs)
+			} else {
+				require.Len(t, logs, 1)
+				assert.Equal(t, model.ChannelTestTokenName, logs[0].TokenName)
+				assert.Zero(t, logs[0].TokenId)
+				assert.Contains(t, logs[0].Other, `"probe_log_only":true`)
+				assert.NotContains(t, logs[0].Other, "redaction-test")
+				if success {
+					assert.Contains(t, logs[0].Other, `"image_actual_sizes":["2x1"]`)
+					assert.Contains(t, logs[0].Other, `"image_size_mismatch":true`)
+				} else {
+					assert.NotContains(t, logs[0].Other, `"request_completed"`)
+					assert.Contains(t, logs[0].Other, `"action":"stop"`)
+					if outcome == "download-timeout" {
+						assert.Contains(t, logs[0].Content, "Image delivery could not be verified")
+						assert.Contains(t, logs[0].Other, `"status":504`)
+					} else {
+						assert.Contains(t, logs[0].Content, "The returned image is missing, inaccessible or invalid.")
+						assert.Contains(t, logs[0].Other, `"reason":"image_delivery_invalid"`)
+					}
+				}
+			}
+			summary := perfmetrics.GetGroupProbeSummaryForModels(channel.Group, []string{channel.Models})
+			if outcome == "download-timeout" {
+				assert.Contains(t, recorder.Body.String(), `"error_code":"channel_test_unconfirmed"`)
+				assert.Nil(t, summary)
+				return
+			}
+			require.NotNil(t, summary)
+			assert.Equal(t, success, summary.Success)
+			assert.Equal(t, 1, summary.RecentSamples)
 		})
 	}
 }

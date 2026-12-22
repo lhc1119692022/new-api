@@ -731,7 +731,7 @@ export function MediaRelaySettingsSection() {
             ) : null}
 
             {testResult ? (
-              <div className='border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-xs'>
+              <div className='flat-section flex flex-wrap items-center justify-between gap-2 text-xs'>
                 <div className='flex items-center gap-2'>
                   {testResult.reachable ? (
                     <CheckCircle2 className='h-4 w-4 text-emerald-600' />
@@ -747,7 +747,7 @@ export function MediaRelaySettingsSection() {
               </div>
             ) : null}
 
-            <div className='border-border/80 bg-muted/30 text-muted-foreground space-y-1 rounded-lg border px-3.5 py-3 text-xs'>
+            <div className='flat-section text-muted-foreground space-y-1 text-xs'>
               <p className='text-foreground font-medium'>
                 {t('Aliyun OSS China (Hong Kong) Bucket Checklist')}
               </p>
@@ -1269,7 +1269,7 @@ export function MediaRelaySettingsSection() {
                 </Button>
               </div>
 
-              <div className='border-border overflow-x-auto rounded-lg border'>
+              <div className='flat-table overflow-x-auto'>
                 <Table>
                   <TableHeader>
                     <TableRow>

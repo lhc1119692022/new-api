@@ -80,8 +80,8 @@ export function MediaCostSummary(props: MediaCostSummaryProps) {
 
   return (
     <section aria-label={t('Estimated cost')} className='space-y-2.5'>
-      <dl className='divide-border border-border grid divide-y border-y tabular-nums md:grid-cols-3 md:divide-x md:divide-y-0'>
-        <div className='space-y-1 py-3 md:pr-5'>
+      <dl className='divide-border grid divide-y tabular-nums md:grid-cols-3 md:divide-x md:divide-y-0'>
+        <div className='space-y-1 py-1 md:pr-5'>
           <dt className='text-sm font-medium'>{t('Estimated cost')} · USD</dt>
           <dd className='text-xl'>{total === null ? '—' : formatUSD(total)}</dd>
           <dd className='text-muted-foreground text-xs'>
@@ -89,7 +89,7 @@ export function MediaCostSummary(props: MediaCostSummaryProps) {
           </dd>
         </div>
         {items.map((item) => (
-          <div key={item.unit} className='space-y-1 py-3 md:px-5'>
+          <div key={item.unit} className='space-y-1 py-1 md:px-5'>
             <dt className='text-sm font-medium'>{item.label}</dt>
             <dd className='text-xl'>
               {item.cost === null ? '—' : formatUSD(item.cost)}

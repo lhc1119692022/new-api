@@ -230,12 +230,12 @@ export function RequestPluginConfigRows(props: RequestPluginConfigRowsProps) {
         </div>
       )}
       {!table && props.rows.length > 0 && (
-        <ol className='space-y-2'>
+        <ol className='flat-rows'>
           {props.rows.map((row, index) => (
             <li
               key={row.key}
               aria-label={`${itemTitle} ${index + 1}`}
-              className='bg-muted/30 space-y-3 rounded-lg border p-3'
+              className='space-y-3'
             >
               <div className='flex items-center justify-between gap-2'>
                 <span className='text-muted-foreground text-xs font-medium'>

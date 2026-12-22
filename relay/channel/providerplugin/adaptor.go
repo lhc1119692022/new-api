@@ -258,6 +258,14 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 			return nil, types.NewError(fmt.Errorf("plugin %s convertRequest result: %w", a.plugin.Meta.Key, err), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 	}
+	if info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits || info.ImageSizes.Upstream != "" {
+		// Provider conversion/prepare hooks run after channel overrides. A
+		// binary or multipart replacement no longer proves the old JSON size.
+		info.ImageSizes.Upstream = ""
+		if !formOrFile && gjson.ValidBytes(body) {
+			info.ImageSizes.Upstream = relaycommon.ImageSizeFromJSON(body)
+		}
+	}
 	if pluginRoute {
 		return a.runChain(c, info, first, body, a.contentType, files)
 	}

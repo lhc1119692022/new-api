@@ -181,7 +181,7 @@ export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
 
   return (
     <>
-      <ol className='grid grid-cols-1 gap-3 @min-[630px]/overview-main:grid-cols-3'>
+      <ol className='flat-grid grid grid-cols-1 @min-[630px]/overview-main:grid-cols-3'>
         <li
           className='mr-card-paper setup-step-card'
           aria-current={props.currentStep === 1 ? 'step' : undefined}

@@ -1353,7 +1353,7 @@ export function PaymentSettingsSection({
                   />
                 </div>
 
-                <div className='space-y-4 rounded-xl border p-4 sm:p-5'>
+                <div className='flat-section space-y-4'>
                   <div>
                     <h4 className='text-base font-medium'>
                       {t('Daily Top-up Limit & Whitelist')}

@@ -13,7 +13,7 @@
 }
 
 .identity-settings .identity-column {
-  gap: 24px;
+  gap: 16px;
 }
 
 @media (min-width: 1024px) {
@@ -39,14 +39,14 @@
 }
 
 .identity-settings .identity-stack > [data-action='delete'] {
-  --card-paper-edge: color-mix(in srgb, var(--destructive) 36%, transparent);
+  border-color: color-mix(in srgb, var(--destructive) 36%, transparent);
 }
 
 .identity-settings
   .identity-stack
   > [data-slot='card']
   > [data-slot='card-header'] {
-  padding: 20px 22px 0;
+  padding: 20px 20px 0;
   gap: 4px 12px;
   border: 0;
 }
@@ -56,7 +56,7 @@
   > [data-slot='card']
   > [data-slot='card-content'] {
   min-width: 0;
-  padding: 16px 22px 20px;
+  padding: 16px 20px 20px;
 }
 
 .identity-settings
@@ -64,7 +64,7 @@
   > [data-slot='card']
   > [data-slot='card-header'].border-b
   + [data-slot='card-content'] {
-  padding-top: 0;
+  padding-top: 16px;
 }
 
 .identity-settings
@@ -75,15 +75,11 @@
 }
 
 .identity-settings .identity-checkin-stats {
-  margin: 16px 22px 0;
-  border-radius: var(--rounded-card-sm);
-  overflow: hidden;
-  background: var(--ring-color);
+  margin: 16px 20px 0;
 }
 
 .identity-settings .identity-checkin-stats > div {
-  background: var(--bg-subtle);
-  padding: 12px 6px;
+  padding: 4px 6px;
 }
 
 .identity-settings[data-surface]
@@ -127,14 +123,14 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  padding: 20px 22px;
+  padding: 20px;
 }
 
 .identity-hero-body {
   flex-direction: column;
   align-items: stretch;
-  gap: 24px;
-  padding: 24px;
+  gap: 22px;
+  padding: 22px 20px;
 }
 
 .identity-hero-person,
@@ -175,8 +171,6 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: stretch;
   gap: 16px 0;
-  padding-top: 20px;
-  border-top: 1px solid var(--border);
 }
 
 .identity-metrics > div {
@@ -226,10 +220,6 @@
 }
 
 @container identity-panel (max-width: 650px) {
-  .identity-hero-body {
-    padding: 20px;
-  }
-
   .identity-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px 16px;
@@ -244,13 +234,6 @@
 .identity-bindings {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
-  gap: 8px;
-}
-
-.identity-bindings > li {
-  background: var(--bg-subtle);
-  border-radius: 12px;
-  border-color: var(--ring-color);
 }
 
 .identity-settings .identity-language {

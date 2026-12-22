@@ -9,6 +9,16 @@ import type {
   UpstreamBalanceSiteView,
   UpstreamBalanceStatus,
 } from '../types'
+import {
+  isChannelEnabled,
+  parseChannelGroups,
+  parseChannelModels,
+  resolveFlowModelVendorKey,
+  type UpstreamFlowFilters,
+  type UpstreamFlowVendorCatalog,
+} from './upstream-flow-filters'
+
+export { isChannelEnabled, parseChannelGroups, parseChannelModels }
 
 export type UpstreamFlowWeightMode =
   | 'topology'
@@ -67,6 +77,7 @@ export interface UpstreamFlowNode {
   channelStatus?: number
   channelAvailability?: UpstreamChannelAvailability
   groupAvailability?: UpstreamGroupAvailability
+  modelAvailability?: UpstreamGroupAvailability
   channelTypeName?: string
   balanceStatus?: UpstreamBalanceStatus
   balanceSource?: UpstreamChannelBalanceSource
@@ -172,6 +183,7 @@ export interface UpstreamFlowSelectionDetail {
   balanceUsd?: number | null
   remainingPercent?: number | null
   groupAvailability?: UpstreamGroupAvailability
+  modelAvailability?: UpstreamGroupAvailability
   hasLowBalanceAlert?: boolean
   hasQueryErrorAlert?: boolean
   lowBalanceChannelCount?: number
@@ -215,6 +227,8 @@ export interface UpstreamFlowBuildResult {
   alertSites: UpstreamFlowSiteSummaryItem[]
   partialGroups: UpstreamFlowGroupSummaryItem[]
   unavailableGroups: UpstreamFlowGroupSummaryItem[]
+  matchedSiteKeys: string[]
+  hasPeerContext?: boolean
 }
 
 export interface UpstreamFlowNodeLabelStrings {
@@ -247,6 +261,8 @@ export interface UpstreamFlowBuildParams {
   locale?: string
   nodeLabels?: UpstreamFlowNodeLabelStrings
   palette?: readonly string[]
+  filters?: Partial<UpstreamFlowFilters>
+  vendorCatalog?: UpstreamFlowVendorCatalog
 }
 
 export interface UpstreamFlowSankeyLabels {
@@ -266,6 +282,7 @@ export interface UpstreamFlowSankeyLabels {
   manualDisabled: string
   autoDisabled: string
   availability: string
+  modelAvailability?: string
   groupAvailable: string
   groupPartial: string
   groupUnavailable: string
@@ -299,7 +316,6 @@ export interface UpstreamFlowSankeyLabels {
   theme?: UpstreamFlowThemeMode
 }
 
-const CHANNEL_STATUS_ENABLED = 1
 const CHANNEL_STATUS_AUTO_DISABLED = 3
 const DEFAULT_TOP_MODEL_LIMIT = 15
 const OTHER_MODEL_NODE_ID = 'model:__other__'
@@ -403,42 +419,12 @@ function finiteNumber(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-export function isChannelEnabled(status: number): boolean {
-  return status === CHANNEL_STATUS_ENABLED
-}
-
 export function getChannelAvailability(
   status: number
 ): UpstreamChannelAvailability {
-  if (status === CHANNEL_STATUS_ENABLED) return 'available'
+  if (isChannelEnabled(status)) return 'available'
   if (status === CHANNEL_STATUS_AUTO_DISABLED) return 'auto_disabled'
   return 'manually_disabled'
-}
-
-export function parseChannelGroups(group: string | undefined): string[] {
-  if (!group) return ['default']
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const part of group.split(',')) {
-    const trimmed = part.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    result.push(trimmed)
-  }
-  return result.length > 0 ? result : ['default']
-}
-
-export function parseChannelModels(models: string | undefined): string[] {
-  if (!models) return []
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const part of models.split(',')) {
-    const trimmed = part.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    result.push(trimmed)
-  }
-  return result
 }
 
 export function computeUpstreamFlowRangeTimestamps(
@@ -472,6 +458,18 @@ export function isSameUpstreamFlowSelection(
 
 export function upstreamNodeId(siteKey: string): string {
   return `upstream:${siteKey}`
+}
+
+export function parseChannelNodeId(id: string): number | null {
+  if (!id.startsWith('channel:')) return null
+  const parsed = Number(id.slice('channel:'.length))
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+export function parseGroupNodeId(id: string): string | null {
+  if (!id.startsWith('group:')) return null
+  const groupName = id.slice('group:'.length)
+  return groupName.length > 0 ? groupName : null
 }
 
 function channelNodeId(channelId: number): string {
@@ -917,7 +915,25 @@ function buildSelectionDetail(
 
     groupSet.add(record.group)
 
-    if (mode === 'topology' || mode === 'balance') {
+    if (record.rawModelName) {
+      const modelName = record.rawModelName
+      const existing = modelAccMap.get(modelName) ?? {
+        model: modelName,
+        channelIds: new Set<number>(),
+        quota: 0,
+        tokens: 0,
+        requests: 0,
+        value: 0,
+      }
+      existing.channelIds.add(record.channel.channel_id)
+      if (mode !== 'topology' && mode !== 'balance') {
+        existing.quota += record.quota
+        existing.tokens += record.tokens
+        existing.requests += record.requests
+        existing.value += record.value
+      }
+      modelAccMap.set(modelName, existing)
+    } else if (mode === 'topology' || mode === 'balance') {
       for (const modelName of record.models) {
         const existing = modelAccMap.get(modelName) ?? {
           model: modelName,
@@ -930,22 +946,6 @@ function buildSelectionDetail(
         existing.channelIds.add(record.channel.channel_id)
         modelAccMap.set(modelName, existing)
       }
-    } else if (record.rawModelName) {
-      const modelName = record.rawModelName
-      const existing = modelAccMap.get(modelName) ?? {
-        model: modelName,
-        channelIds: new Set<number>(),
-        quota: 0,
-        tokens: 0,
-        requests: 0,
-        value: 0,
-      }
-      existing.channelIds.add(record.channel.channel_id)
-      existing.quota += record.quota
-      existing.tokens += record.tokens
-      existing.requests += record.requests
-      existing.value += record.value
-      modelAccMap.set(modelName, existing)
     }
   }
 
@@ -984,6 +984,7 @@ function buildSelectionDetail(
   let balanceUsd: number | null | undefined
   let remainingPercent: number | null | undefined
   let groupAvailability: UpstreamGroupAvailability | undefined
+  let modelAvailability: UpstreamGroupAvailability | undefined
   let hasLowBalanceAlert: boolean | undefined
   let hasQueryErrorAlert: boolean | undefined
   let lowBalanceChannelCount: number | undefined
@@ -1011,6 +1012,8 @@ function buildSelectionDetail(
       hasQueryErrorAlert = node.hasQueryErrorAlert
       lowBalanceChannelCount = node.lowBalanceChannelCount
       queryErrorChannelCount = node.queryErrorChannelCount
+    } else if (node?.kind === 'model') {
+      modelAvailability = node.modelAvailability
     }
   } else if (selection.type === 'group_status') {
     kind = 'group'
@@ -1044,6 +1047,7 @@ function buildSelectionDetail(
     balanceUsd,
     remainingPercent,
     groupAvailability,
+    modelAvailability,
     hasLowBalanceAlert,
     hasQueryErrorAlert,
     lowBalanceChannelCount,
@@ -1079,9 +1083,33 @@ export function buildUpstreamFlowData(
     locale,
     nodeLabels = {},
     palette,
+    filters,
+    vendorCatalog,
   } = params
 
   const activeSites = sitesOverride ?? overview.sites
+  const vendorFilterSet = new Set(filters?.vendors ?? [])
+  const modelFilterSet = new Set(filters?.models ?? [])
+  const channelFilterSet = new Set(filters?.channelIds ?? [])
+  const groupFilterSet = new Set(filters?.groups ?? [])
+  const hasVendorFilter = vendorFilterSet.size > 0
+  const hasModelFilter = modelFilterSet.size > 0
+  const hasChannelFilter = channelFilterSet.size > 0
+  const hasGroupFilter = groupFilterSet.size > 0
+  const hasModelScope = hasVendorFilter || hasModelFilter
+  const hasFocusScope = hasChannelFilter || hasGroupFilter
+
+  const vendorKeyCache = new Map<string, string>()
+  const matchesModelScope = (modelName: string): boolean => {
+    if (hasModelFilter && !modelFilterSet.has(modelName)) return false
+    if (!hasVendorFilter) return true
+    let vendorKey = vendorKeyCache.get(modelName)
+    if (vendorKey === undefined) {
+      vendorKey = resolveFlowModelVendorKey(modelName, vendorCatalog)
+      vendorKeyCache.set(modelName, vendorKey)
+    }
+    return vendorFilterSet.has(vendorKey)
+  }
   const semantic = UPSTREAM_FLOW_SEMANTIC_COLORS[theme]
   let healthyPalette: readonly string[] =
     theme === 'dark' ? UPSTREAM_FLOW_DARK_PALETTE : UPSTREAM_FLOW_LIGHT_PALETTE
@@ -1097,10 +1125,8 @@ export function buildUpstreamFlowData(
     semantic.disabled,
   ])
   const isStaticMode = mode === 'topology' || mode === 'balance'
-  const includeModelStage = !isStaticMode && showModelColumn
-  const stages: UpstreamFlowStage[] = includeModelStage
-    ? ['upstream', 'channel', 'group', 'model']
-    : ['upstream', 'channel', 'group']
+  const wantsModelStage =
+    hasModelScope || hasFocusScope || (!isStaticMode && showModelColumn)
 
   const siteColorMap = buildSiteColorMap(activeSites, theme, palette)
   const channelIndex = indexChannels(activeSites)
@@ -1109,63 +1135,172 @@ export function buildUpstreamFlowData(
   let unmappedFlowRowCount = 0
 
   if (isStaticMode) {
-    for (const site of activeSites) {
-      const siteDisplayName = site.display_name || site.site_key
-      const uNode: StageNodeRef = {
-        id: upstreamNodeId(site.site_key),
-        label: siteDisplayName,
-        kind: 'upstream',
-      }
-      const includedChannels: IndexedChannel[] = []
-      for (const channel of site.channels) {
-        if (enabledOnly && !isChannelEnabled(channel.channel_status)) {
-          continue
-        }
-        const indexed = channelIndex.get(channel.channel_id)
-        if (!indexed) continue
-        includedChannels.push(indexed)
-      }
+    let effectiveGroupFilterSet: ReadonlySet<string> | null = hasGroupFilter
+      ? groupFilterSet
+      : null
+    let emptyInferredGroups = false
 
-      const balanceWeights =
-        mode === 'balance'
-          ? computeSiteChannelBalanceWeights(site, includedChannels)
-          : null
-
-      for (const indexed of includedChannels) {
-        const channelWeight =
-          balanceWeights !== null
-            ? (balanceWeights.get(indexed.channel.channel_id) ?? 0)
-            : 1
-        if (channelWeight <= 0) continue
-        const perGroupWeight = channelWeight / indexed.groups.length
-        const cNode: StageNodeRef = {
-          id: channelNodeId(indexed.channel.channel_id),
-          label: indexed.channelLabel,
-          kind: 'channel',
-        }
-        for (const groupName of indexed.groups) {
-          const gNode: StageNodeRef = {
-            id: groupNodeId(groupName),
-            label: groupName,
-            kind: 'group',
+    if (hasChannelFilter) {
+      const inferredGroupSet = new Set<string>()
+      for (const site of activeSites) {
+        for (const channel of site.channels) {
+          if (!channelFilterSet.has(channel.channel_id)) continue
+          if (enabledOnly && !isChannelEnabled(channel.channel_status)) {
+            continue
           }
-          preparedPaths.push({
-            nodes: [uNode, cNode, gNode],
-            value: perGroupWeight,
-            quota: 0,
-            tokens: 0,
-            requests: 0,
-            site,
-            channel: indexed.channel,
-            indexed,
-            channelLabel: indexed.channelLabel,
-            group: groupName,
-            models: indexed.models,
-          })
+          const indexed = channelIndex.get(channel.channel_id)
+          if (!indexed) continue
+          const matchedGroups = hasGroupFilter
+            ? indexed.groups.filter((groupName) =>
+                groupFilterSet.has(groupName)
+              )
+            : indexed.groups
+          if (matchedGroups.length === 0) continue
+          const matchedModels = hasModelScope
+            ? indexed.models.filter(matchesModelScope)
+            : indexed.models
+          if (hasModelScope && matchedModels.length === 0) continue
+          for (const groupName of matchedGroups) {
+            inferredGroupSet.add(groupName)
+          }
+        }
+      }
+      if (inferredGroupSet.size === 0) {
+        emptyInferredGroups = true
+      } else {
+        effectiveGroupFilterSet = inferredGroupSet
+      }
+    }
+
+    if (!emptyInferredGroups) {
+      for (const site of activeSites) {
+        const siteDisplayName = site.display_name || site.site_key
+        const uNode: StageNodeRef = {
+          id: upstreamNodeId(site.site_key),
+          label: siteDisplayName,
+          kind: 'upstream',
+        }
+        const includedEntries: Array<{
+          indexed: IndexedChannel
+          matchedGroups: string[]
+          matchedModels: string[]
+        }> = []
+        for (const channel of site.channels) {
+          if (enabledOnly && !isChannelEnabled(channel.channel_status)) {
+            continue
+          }
+          const indexed = channelIndex.get(channel.channel_id)
+          if (!indexed) continue
+          const matchedGroups = effectiveGroupFilterSet
+            ? indexed.groups.filter((groupName) =>
+                effectiveGroupFilterSet.has(groupName)
+              )
+            : indexed.groups
+          if (matchedGroups.length === 0) continue
+          const matchedModels = hasModelScope
+            ? indexed.models.filter(matchesModelScope)
+            : indexed.models
+          if (hasModelScope && matchedModels.length === 0) continue
+          includedEntries.push({ indexed, matchedGroups, matchedModels })
+        }
+
+        const balanceWeights =
+          mode === 'balance'
+            ? computeSiteChannelBalanceWeights(
+                site,
+                includedEntries.map((entry) => entry.indexed)
+              )
+            : null
+
+        for (const entry of includedEntries) {
+          const { indexed, matchedGroups, matchedModels } = entry
+          const channelWeight =
+            balanceWeights !== null
+              ? (balanceWeights.get(indexed.channel.channel_id) ?? 0)
+              : 1
+          if (channelWeight <= 0) continue
+          const perGroupWeight = channelWeight / matchedGroups.length
+          const cNode: StageNodeRef = {
+            id: channelNodeId(indexed.channel.channel_id),
+            label: indexed.channelLabel,
+            kind: 'channel',
+          }
+          for (const groupName of matchedGroups) {
+            const gNode: StageNodeRef = {
+              id: groupNodeId(groupName),
+              label: groupName,
+              kind: 'group',
+            }
+            if (wantsModelStage && matchedModels.length > 0) {
+              const perModelWeight = perGroupWeight / matchedModels.length
+              for (const modelName of matchedModels) {
+                const mNode: StageNodeRef = {
+                  id: modelNodeId(modelName),
+                  label: modelName,
+                  kind: 'model',
+                }
+                preparedPaths.push({
+                  nodes: [uNode, cNode, gNode, mNode],
+                  value: perModelWeight,
+                  quota: 0,
+                  tokens: 0,
+                  requests: 0,
+                  site,
+                  channel: indexed.channel,
+                  indexed,
+                  channelLabel: indexed.channelLabel,
+                  group: groupName,
+                  models: matchedModels,
+                  rawModelName: modelName,
+                })
+              }
+            } else {
+              preparedPaths.push({
+                nodes: [uNode, cNode, gNode],
+                value: perGroupWeight,
+                quota: 0,
+                tokens: 0,
+                requests: 0,
+                site,
+                channel: indexed.channel,
+                indexed,
+                channelLabel: indexed.channelLabel,
+                group: groupName,
+                models: matchedModels,
+              })
+            }
+          }
         }
       }
     }
   } else {
+    let effectiveGroupFilterSet: ReadonlySet<string> | null = hasGroupFilter
+      ? groupFilterSet
+      : null
+    if (hasChannelFilter) {
+      const inferredGroupSet = new Set<string>()
+      for (const channelId of channelFilterSet) {
+        const indexed = channelIndex.get(channelId)
+        if (!indexed) continue
+        for (const groupName of indexed.groups) {
+          if (!hasGroupFilter || groupFilterSet.has(groupName)) {
+            inferredGroupSet.add(groupName)
+          }
+        }
+      }
+      for (const row of flowRows) {
+        const value = usageMetricValue(mode, row)
+        if (value <= 0) continue
+        const channelId = finiteNumber(row.channel_id)
+        if (!channelFilterSet.has(channelId)) continue
+        const groupName = row.use_group?.trim() || 'default'
+        if (!hasGroupFilter || groupFilterSet.has(groupName)) {
+          inferredGroupSet.add(groupName)
+        }
+      }
+      effectiveGroupFilterSet = inferredGroupSet
+    }
+
     const modelTotals = new Map<string, number>()
     const validRows: Array<{
       row: FlowQuotaDataItem
@@ -1188,7 +1323,13 @@ export function buildUpstreamFlowData(
         continue
       }
       const groupName = row.use_group?.trim() || 'default'
+      if (effectiveGroupFilterSet && !effectiveGroupFilterSet.has(groupName)) {
+        continue
+      }
       const modelName = row.model_name?.trim() || 'unknown'
+      if (hasModelScope && !matchesModelScope(modelName)) {
+        continue
+      }
       validRows.push({
         row,
         indexed,
@@ -1203,7 +1344,12 @@ export function buildUpstreamFlowData(
     }
 
     let topModelSet: Set<string> | undefined
-    if (includeModelStage && topModelLimit > 0) {
+    if (
+      wantsModelStage &&
+      !hasModelScope &&
+      !hasFocusScope &&
+      topModelLimit > 0
+    ) {
       const rankedModels = [...modelTotals.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .slice(0, topModelLimit)
@@ -1232,7 +1378,7 @@ export function buildUpstreamFlowData(
           kind: 'group',
         },
       ]
-      if (includeModelStage) {
+      if (wantsModelStage) {
         const isTop = !topModelSet || topModelSet.has(modelName)
         nodes.push({
           id: isTop ? modelNodeId(modelName) : OTHER_MODEL_NODE_ID,
@@ -1257,6 +1403,15 @@ export function buildUpstreamFlowData(
     }
   }
 
+  const hasRenderedModelStage =
+    wantsModelStage &&
+    preparedPaths.some((record) =>
+      record.nodes.some((node) => node.kind === 'model')
+    )
+  const stages: UpstreamFlowStage[] = hasRenderedModelStage
+    ? ['upstream', 'channel', 'group', 'model']
+    : ['upstream', 'channel', 'group']
+
   // Sort paths descending so downstream nodes inherit color from their dominant upstream.
   preparedPaths.sort(
     (a, b) =>
@@ -1265,7 +1420,8 @@ export function buildUpstreamFlowData(
         Number(isChannelEnabled(a.channel.channel_status)) ||
       a.site.site_key.localeCompare(b.site.site_key) ||
       a.channel.channel_id - b.channel.channel_id ||
-      a.group.localeCompare(b.group)
+      a.group.localeCompare(b.group) ||
+      (a.rawModelName ?? '').localeCompare(b.rawModelName ?? '')
   )
 
   const nodeMap = new Map<string, UpstreamFlowNode>()
@@ -1322,12 +1478,12 @@ export function buildUpstreamFlowData(
     summaryChannels.add(record.channel.channel_id)
     summaryGroups.add(record.group)
 
-    if (isStaticMode) {
+    if (record.rawModelName) {
+      summaryModels.add(record.rawModelName)
+    } else if (isStaticMode) {
       for (const modelName of record.models) {
         summaryModels.add(modelName)
       }
-    } else if (record.rawModelName) {
-      summaryModels.add(record.rawModelName)
     }
 
     for (const ref of record.nodes) {
@@ -1448,12 +1604,12 @@ export function buildUpstreamFlowData(
         }
       }
       trackNodeSet(nodeGroups, ref.id, record.group)
-      if (isStaticMode) {
+      if (record.rawModelName) {
+        trackNodeSet(nodeModels, ref.id, record.rawModelName)
+      } else if (isStaticMode) {
         for (const modelName of record.models) {
           trackNodeSet(nodeModels, ref.id, modelName)
         }
-      } else if (record.rawModelName) {
-        trackNodeSet(nodeModels, ref.id, record.rawModelName)
       }
     }
 
@@ -1551,6 +1707,27 @@ export function buildUpstreamFlowData(
       } else if (node.hasLowBalanceAlert) {
         node.color = semantic.low
         node.displayLabel = `${node.label} · ${nodeLabels.lowBalanceBadge ?? 'Low bal'}`
+      } else if (semanticOnlyColors.has(node.color)) {
+        node.color = healthyPalette[0] ?? DEFAULT_NODE_COLOR
+      }
+    } else if (node.kind === 'model' && node.id !== OTHER_MODEL_NODE_ID) {
+      const enabledCount = node.enabledChannelCount ?? 0
+      const totalCount = node.channelCount
+      let modelAvailability: UpstreamGroupAvailability = 'available'
+      if (totalCount > 0 && enabledCount === 0) {
+        modelAvailability = 'unavailable'
+      } else if (enabledCount < totalCount) {
+        modelAvailability = 'partial'
+      }
+      node.modelAvailability = modelAvailability
+
+      if (modelAvailability === 'unavailable') {
+        node.color = semantic.unavailable
+        node.displayLabel = `${node.label} · ${nodeLabels.unavailableLabel ?? 'Unavailable'}`
+      } else if (modelAvailability === 'partial') {
+        node.color = semantic.partial
+        const ratioSuffix = nodeLabels.availableRatioSuffix ?? 'active'
+        node.displayLabel = `${node.label} · ${enabledCount}/${totalCount} ${ratioSuffix}`
       } else if (semanticOnlyColors.has(node.color)) {
         node.color = healthyPalette[0] ?? DEFAULT_NODE_COLOR
       }
@@ -1715,6 +1892,10 @@ export function buildUpstreamFlowData(
       a.name.localeCompare(b.name)
   )
 
+  const hasPeerContext =
+    hasChannelFilter &&
+    [...summaryChannels].some((id) => !channelFilterSet.has(id))
+
   return {
     mode,
     stages,
@@ -1741,6 +1922,8 @@ export function buildUpstreamFlowData(
     alertSites,
     partialGroups,
     unavailableGroups,
+    matchedSiteKeys: [...summarySites],
+    hasPeerContext,
   }
 }
 
@@ -1832,6 +2015,7 @@ export function buildUpstreamFlowSankeySpec(
 ): UpstreamFlowVChartSpec {
   const labelColor = textColor ?? DEFAULT_LABEL_COLOR
   const isStaticMode = data.mode === 'topology' || data.mode === 'balance'
+  const peerContext = data.hasPeerContext === true
   const locale = labels.locale
   const theme = labels.theme ?? 'light'
 
@@ -1909,8 +2093,12 @@ export function buildUpstreamFlowSankeySpec(
       | UpstreamFlowStage
       | undefined
     const dimmed = datumFlag(datum, 'dimmed')
-    const textOpacity = dimmed ? 0.36 : 1
-    const badgeBgOpacity = dimmed ? 0.32 : 1
+    let textOpacity = 1
+    let badgeBgOpacity = 1
+    if (dimmed) {
+      textOpacity = peerContext ? 0.82 : 0.36
+      badgeBgOpacity = peerContext ? 0.72 : 0.32
+    }
 
     const makeBadge = (text: string, bg: string, fg: string) => ({
       text: ` ${text} `,
@@ -2175,6 +2363,57 @@ export function buildUpstreamFlowSankeySpec(
       }
     }
 
+    if (kind === 'model') {
+      const avail = sankeyDatumField(datum, 'modelAvailability') as
+        | UpstreamGroupAvailability
+        | undefined
+      const enabledCount = datumNumber(datum, 'enabledChannelCount')
+      const totalCount = datumNumber(datum, 'channelCount')
+
+      if (avail === 'unavailable') {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 24),
+              fill: richPalette.dangerText,
+              fontSize: 11,
+              fontWeight: '600',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `✕ ${labels.groupUnavailable}`,
+              richPalette.dangerBadgeBg,
+              richPalette.dangerBadgeText
+            ),
+          ],
+        }
+      }
+      if (avail === 'partial') {
+        return {
+          type: 'rich',
+          text: [
+            {
+              text: trimForBadge(rawLabel, 24),
+              fill: richPalette.text,
+              fontSize: 11,
+              fontWeight: '600',
+              lineHeight: 16,
+              fillOpacity: textOpacity,
+            },
+            spacer,
+            makeBadge(
+              `▲ ${labels.availableRatio(enabledCount, totalCount)}`,
+              richPalette.warnBadgeBg,
+              richPalette.warnBadgeText
+            ),
+          ],
+        }
+      }
+    }
+
     return {
       type: 'rich',
       text: [
@@ -2223,6 +2462,20 @@ export function buildUpstreamFlowSankeySpec(
       return `${labels.balanceShared} · ${base}`
     }
     return base
+  }
+
+  const formatAvailabilityText = (
+    avail: UpstreamGroupAvailability | undefined,
+    en: number,
+    total: number
+  ) => {
+    if (avail === 'unavailable') {
+      return `${labels.groupUnavailable} (${en}/${total})`
+    }
+    if (avail === 'partial') {
+      return `${labels.groupPartial} (${en}/${total})`
+    }
+    return `${labels.groupAvailable} (${en}/${total})`
   }
 
   const tooltipContent = isStaticMode
@@ -2279,22 +2532,31 @@ export function buildUpstreamFlowSankeySpec(
         },
         {
           key: labels.availability,
-          value: (datum: Record<string, unknown>) => {
-            const avail = sankeyDatumField(datum, 'groupAvailability') as
-              | UpstreamGroupAvailability
-              | undefined
-            const en = datumNumber(datum, 'enabledChannelCount')
-            const total = datumNumber(datum, 'channelCount')
-            if (avail === 'unavailable') {
-              return `${labels.groupUnavailable} (${en}/${total})`
-            }
-            if (avail === 'partial') {
-              return `${labels.groupPartial} (${en}/${total})`
-            }
-            return `${labels.groupAvailable} (${en}/${total})`
-          },
+          value: (datum: Record<string, unknown>) =>
+            formatAvailabilityText(
+              sankeyDatumField(datum, 'groupAvailability') as
+                | UpstreamGroupAvailability
+                | undefined,
+              datumNumber(datum, 'enabledChannelCount'),
+              datumNumber(datum, 'channelCount')
+            ),
           visible: (datum: Record<string, unknown>) =>
             !isLinkDatum(datum) && sankeyDatumField(datum, 'kind') === 'group',
+        },
+        {
+          key: labels.modelAvailability ?? labels.availability,
+          value: (datum: Record<string, unknown>) =>
+            formatAvailabilityText(
+              sankeyDatumField(datum, 'modelAvailability') as
+                | UpstreamGroupAvailability
+                | undefined,
+              datumNumber(datum, 'enabledChannelCount'),
+              datumNumber(datum, 'channelCount')
+            ),
+          visible: (datum: Record<string, unknown>) =>
+            !isLinkDatum(datum) &&
+            sankeyDatumField(datum, 'kind') === 'model' &&
+            sankeyDatumField(datum, 'key') !== OTHER_MODEL_NODE_ID,
         },
         {
           key: labels.alerts,
@@ -2316,7 +2578,9 @@ export function buildUpstreamFlowSankeySpec(
           value: (datum: Record<string, unknown>) =>
             formatNumber(datumNumber(datum, 'siteCount'), locale),
           visible: (datum: Record<string, unknown>) =>
-            !isLinkDatum(datum) && sankeyDatumField(datum, 'kind') === 'group',
+            !isLinkDatum(datum) &&
+            (sankeyDatumField(datum, 'kind') === 'group' ||
+              sankeyDatumField(datum, 'kind') === 'model'),
         },
         {
           key: labels.groups,
@@ -2329,7 +2593,8 @@ export function buildUpstreamFlowSankeySpec(
           key: labels.configuredModels,
           value: (datum: Record<string, unknown>) =>
             formatNumber(datumNumber(datum, 'modelCount'), locale),
-          visible: (datum: Record<string, unknown>) => !isLinkDatum(datum),
+          visible: (datum: Record<string, unknown>) =>
+            !isLinkDatum(datum) && sankeyDatumField(datum, 'kind') !== 'model',
         },
         {
           key: labels.priorityWeight,
@@ -2380,22 +2645,31 @@ export function buildUpstreamFlowSankeySpec(
         },
         {
           key: labels.availability,
-          value: (datum: Record<string, unknown>) => {
-            const avail = sankeyDatumField(datum, 'groupAvailability') as
-              | UpstreamGroupAvailability
-              | undefined
-            const en = datumNumber(datum, 'enabledChannelCount')
-            const total = datumNumber(datum, 'channelCount')
-            if (avail === 'unavailable') {
-              return `${labels.groupUnavailable} (${en}/${total})`
-            }
-            if (avail === 'partial') {
-              return `${labels.groupPartial} (${en}/${total})`
-            }
-            return `${labels.groupAvailable} (${en}/${total})`
-          },
+          value: (datum: Record<string, unknown>) =>
+            formatAvailabilityText(
+              sankeyDatumField(datum, 'groupAvailability') as
+                | UpstreamGroupAvailability
+                | undefined,
+              datumNumber(datum, 'enabledChannelCount'),
+              datumNumber(datum, 'channelCount')
+            ),
           visible: (datum: Record<string, unknown>) =>
             !isLinkDatum(datum) && sankeyDatumField(datum, 'kind') === 'group',
+        },
+        {
+          key: labels.modelAvailability ?? labels.availability,
+          value: (datum: Record<string, unknown>) =>
+            formatAvailabilityText(
+              sankeyDatumField(datum, 'modelAvailability') as
+                | UpstreamGroupAvailability
+                | undefined,
+              datumNumber(datum, 'enabledChannelCount'),
+              datumNumber(datum, 'channelCount')
+            ),
+          visible: (datum: Record<string, unknown>) =>
+            !isLinkDatum(datum) &&
+            sankeyDatumField(datum, 'kind') === 'model' &&
+            sankeyDatumField(datum, 'key') !== OTHER_MODEL_NODE_ID,
         },
         {
           key: labels.alerts,
@@ -2432,6 +2706,21 @@ export function buildUpstreamFlowSankeySpec(
         },
       ]
 
+  const stageCounts = new Map<UpstreamFlowStage, number>()
+  for (const node of data.nodes) {
+    stageCounts.set(node.kind, (stageCounts.get(node.kind) ?? 0) + 1)
+  }
+  const maxStageNodes = Math.max(1, ...stageCounts.values())
+  let nodeGap = 14
+  let minNodeHeight = 10
+  if (maxStageNodes > 36) {
+    nodeGap = 4
+    minNodeHeight = 6
+  } else if (maxStageNodes > 20) {
+    nodeGap = 8
+    minNodeHeight = 8
+  }
+
   return {
     type: 'sankey',
     data: [
@@ -2454,6 +2743,7 @@ export function buildUpstreamFlowSankeySpec(
               channelStatus: node.channelStatus,
               channelAvailability: node.channelAvailability,
               groupAvailability: node.groupAvailability,
+              modelAvailability: node.modelAvailability,
               balanceStatus: node.balanceStatus,
               balanceSource: node.balanceSource,
               balanceCny: node.balanceCny,
@@ -2515,10 +2805,10 @@ export function buildUpstreamFlowSankeySpec(
         `${b.source ?? ''}\u0000${b.target ?? ''}`
       ) ||
       finiteNumber(a.index) - finiteNumber(b.index),
-    nodeGap: 14,
+    nodeGap,
     nodeWidth: 12,
     minLinkHeight: 2,
-    minNodeHeight: 10,
+    minNodeHeight,
     title: {
       visible: false,
       text: title,
@@ -2528,7 +2818,7 @@ export function buildUpstreamFlowSankeySpec(
       visible: true,
       position: 'outside',
       offset: 6,
-      limit: 300,
+      limit: data.stages.length >= 4 ? 150 : 300,
       interactive: false,
       formatMethod: (text: string, datum: Record<string, unknown>) => {
         const label = buildNodeRichLabel(text, datum)
@@ -2536,6 +2826,10 @@ export function buildUpstreamFlowSankeySpec(
         const ratio = sankeyDatumField(datum, 'ratioLabel')
         if (typeof ratio !== 'string') return label
         const [name, ...status] = label.text
+        let ratioOpacity = 1
+        if (datumFlag(datum, 'dimmed')) {
+          ratioOpacity = peerContext ? 0.82 : 0.36
+        }
         return {
           ...label,
           text: [
@@ -2546,7 +2840,7 @@ export function buildUpstreamFlowSankeySpec(
               fontSize: 11,
               fontWeight: '500',
               lineHeight: 16,
-              fillOpacity: datumFlag(datum, 'dimmed') ? 0.36 : 1,
+              fillOpacity: ratioOpacity,
             },
             ...status,
           ],
@@ -2569,7 +2863,7 @@ export function buildUpstreamFlowSankeySpec(
         fill: (datum: Record<string, unknown>) =>
           String(sankeyDatumField(datum, 'color') ?? DEFAULT_NODE_COLOR),
         fillOpacity: (datum: Record<string, unknown>) => {
-          if (datumFlag(datum, 'dimmed')) return 0.16
+          if (datumFlag(datum, 'dimmed')) return peerContext ? 0.65 : 0.16
           if (datumFlag(datum, 'highlighted')) return 1
           if (
             sankeyDatumField(datum, 'kind') === 'channel' &&
@@ -2613,7 +2907,10 @@ export function buildUpstreamFlowSankeySpec(
               DEFAULT_NODE_COLOR
           ),
         fillOpacity: (datum: Record<string, unknown>) => {
-          if (datumFlag(datum, 'dimmed')) return 0.025
+          if (datumFlag(datum, 'dimmed')) {
+            if (peerContext) return theme === 'dark' ? 0.16 : 0.12
+            return 0.025
+          }
           if (datumFlag(datum, 'highlighted')) {
             return theme === 'dark' ? 0.52 : 0.48
           }

@@ -1017,7 +1017,7 @@ export function ModelMutateDrawer(props: {
                               },
                             ]
                             return (
-                              <FormItem className='space-y-2 rounded-lg border p-3'>
+                              <FormItem className='flat-section space-y-2'>
                                 <FormLabel className='text-base'>
                                   {t(
                                     'Image delivery mode (Playground & Canvas)'

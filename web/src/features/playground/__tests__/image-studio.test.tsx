@@ -1365,6 +1365,12 @@ describe('Image Playground Studio', () => {
     expect(
       await screen.findByText('Upstream image renderer failed')
     ).toBeVisible()
+    expect(screen.getByText('调用失败')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Resume polling' })).toBeNull()
+    expect(screen.getByTestId('pg-session-run-item')).toHaveTextContent(
+      'Upstream image renderer failed'
+    )
+    expect(gateway).toHaveBeenCalledTimes(2)
   })
 
   it('surfaces requested vs returned pixel mismatch below the preview and in session run records', async () => {

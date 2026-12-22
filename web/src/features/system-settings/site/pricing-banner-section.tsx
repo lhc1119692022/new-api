@@ -177,7 +177,7 @@ function PricingBannerEditor({
           return (
             <fieldset
               key={field.id}
-              className='grid min-w-0 gap-3 rounded-xl border p-4'
+              className='flat-section grid min-w-0 gap-3'
             >
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <legend className='text-sm font-semibold'>

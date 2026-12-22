@@ -193,8 +193,8 @@ function GroupSection(props: GroupSectionProps) {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <div className='rounded-lg border'>
-        <div className='flex items-center justify-between gap-2 p-3'>
+      <div className='flat-section pt-2'>
+        <div className='flex items-center justify-between gap-2 pb-2'>
           <CollapsibleTrigger
             render={
               <Button
@@ -247,7 +247,7 @@ function GroupSection(props: GroupSectionProps) {
           </div>
         </div>
         <CollapsibleContent>
-          <div className='space-y-2 border-t p-3'>
+          <div className='flat-rows pb-2 pl-3'>
             {props.items.map((rule) => {
               const isUserManagementTarget =
                 Boolean(rule.targetGroup) &&
@@ -260,7 +260,7 @@ function GroupSection(props: GroupSectionProps) {
               return (
                 <div
                   key={rule._id}
-                  className='grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border p-3 sm:grid-cols-[130px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:border-0 sm:p-0'
+                  className='grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[130px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:border-0'
                 >
                   <Select
                     value={rule.visible ? 'visible' : 'hidden'}

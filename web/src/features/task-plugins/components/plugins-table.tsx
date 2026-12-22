@@ -461,7 +461,7 @@ export function PluginsTable(props: PluginsTableProps) {
             revoked={findRevokedEntry(communityIndex, row.original.source_hash)}
           />
         )}
-        cardGridClassName='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3'
+        cardGridClassName='grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
         toolbarProps={{
           searchPlaceholder: t('Filter plugins...'),
           additionalSearch: (

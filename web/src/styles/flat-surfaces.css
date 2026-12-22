@@ -1,0 +1,236 @@
+/* ===== Flat Surfaces =====
+   At most one card layer. A module or object that has a card keeps it, with an
+   edge that stands out from the page; content that never had one gets none. A
+   card inside a card, a dialog or a drawer loses its frame and is told apart by
+   spacing or one hairline. Inside a card there is no header band, no footer
+   band and no line above and below the same content. */
+
+:root,
+body {
+  --flat-rule: var(--hairline) solid var(--grid-rule);
+}
+
+/* The outer layer: an independent module or object keeps the one card it has.
+   Layered, so a call site can still pick its own edge, radius or fill. */
+@layer components {
+  :is(
+    [data-slot='card'],
+    [data-slot='upstream-balance-site-card'],
+    .dash-panel,
+    .dash-surface,
+    .el-console-card,
+    .keys-table-card,
+    .keys-editorial-card,
+    .logs-editorial-card,
+    .logs-stat-strip,
+    .billing-balance-hero,
+    .billing-compare-shell,
+    .billing-empty-shell,
+    .el-table-wrap,
+    .timeline-notice-plain,
+    .timeline-feed-card,
+    .timeline-rank-share,
+    .pg-panel,
+    .pg-chat-shell,
+    .pg-discovery-content,
+    .mr-card,
+    .mr-card-paper,
+    .mr-card-inset,
+    .flat-section,
+    .flat-table,
+    .flat-grid > :where(*)
+  ) {
+    border: 1px solid var(--card-paper-edge);
+    border-radius: var(--rounded-card);
+    background-color: var(--data-table-card-bg, var(--card-paper));
+  }
+
+  :is(
+    .mr-card,
+    .logs-stat-strip,
+    .billing-balance-hero,
+    .billing-empty-shell,
+    .timeline-notice-plain
+  ) {
+    background-color: var(--card-surface);
+  }
+
+  [data-slot='card'][data-size='sm'],
+  .mr-card-inset {
+    border-radius: var(--rounded-card-sm);
+  }
+}
+
+/* The second layer: same hook, no frame. */
+:is(
+    [data-slot='card'],
+    .dash-panel,
+    .dash-surface,
+    .el-console-card,
+    .keys-table-card,
+    .keys-editorial-card,
+    .logs-editorial-card,
+    .billing-balance-hero,
+    .pg-panel,
+    .mr-card,
+    .mr-card-paper,
+    .flat-section,
+    .flat-table,
+    .flat-grid,
+    [data-slot='dialog-content'],
+    [data-slot='alert-dialog-content'],
+    [data-slot='sheet-content'],
+    [data-slot='drawer-content'],
+    [data-slot='popover-content']
+  )
+  :is(
+    [data-slot='card'],
+    .dash-panel,
+    .dash-surface,
+    .el-console-card,
+    .keys-table-card,
+    .billing-balance-hero,
+    .mr-card,
+    .mr-card-paper,
+    .mr-card-inset,
+    .el-table-wrap,
+    .flat-section,
+    .flat-table
+  ):not(.flat-grid > *) {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+:is(
+    [data-slot='card'],
+    [data-slot='dialog-content'],
+    [data-slot='sheet-content'],
+    [data-slot='drawer-content'],
+    .flat-grid
+  )
+  [data-slot='card'] {
+  overflow: visible;
+  padding-block: 0;
+
+  > :is(
+    [data-slot='card-header'],
+    [data-slot='card-content'],
+    [data-slot='card-footer']
+  ) {
+    padding-inline: 0;
+  }
+
+  & + & {
+    border-block-start: var(--flat-rule);
+    padding-block-start: 16px;
+  }
+}
+
+:is(
+    [data-slot='card'],
+    [data-slot='dialog-content'],
+    [data-slot='sheet-content'],
+    [data-slot='drawer-content'],
+    .mr-card-paper,
+    .flat-section
+  )
+  .mr-card:not(.flat-grid > *) {
+  padding: 0;
+}
+
+/* Header and footer belong to the card, they are not bands of their own. */
+[data-slot='card'] > [data-slot='card-header'].border-b {
+  border-block-end: 0;
+  padding-block-end: 0 !important;
+}
+
+[data-slot='card'] > [data-slot='card-footer'] {
+  border-block-start: 0;
+  background: transparent;
+}
+
+.dash-panel,
+.el-console-card,
+.mr-card-paper.flat-section {
+  padding: 20px;
+}
+
+/* A group: a card of its own on the page, a hairline inside another surface. */
+.flat-section {
+  min-width: 0;
+  padding: 16px;
+}
+
+:is(
+    [data-slot='card'],
+    .dash-panel,
+    .dash-surface,
+    .el-console-card,
+    .mr-card,
+    .mr-card-paper,
+    .flat-section,
+    [data-slot='dialog-content'],
+    [data-slot='sheet-content'],
+    [data-slot='drawer-content'],
+    [data-slot='popover-content']
+  )
+  .flat-section {
+  border-block-start: var(--flat-rule);
+  padding: 16px 0 0;
+
+  &:first-child {
+    border-block-start: 0;
+    padding-block-start: 0;
+  }
+}
+
+/* Stacked rows with a hairline between neighbours. */
+.flat-rows > * {
+  padding-block: 10px;
+}
+
+.flat-rows > * + * {
+  border-block-start: var(--flat-rule);
+}
+
+/* Metrics and objects: one card each. */
+.flat-grid {
+  gap: 14px;
+}
+
+.flat-grid > * {
+  min-width: 0;
+}
+
+.flat-grid:not(.is-cells) > :where(*) {
+  padding: 16px 18px;
+}
+
+.flat-grid.is-cells > * {
+  transition: border-color 150ms var(--ease-default);
+}
+
+/* Inside another surface the metrics have no frame, spacing is enough. */
+:is(
+    [data-slot='card'],
+    .dash-panel,
+    .dash-surface,
+    .el-console-card,
+    .mr-card,
+    .mr-card-paper,
+    .flat-section,
+    [data-slot='dialog-content'],
+    [data-slot='sheet-content'],
+    [data-slot='drawer-content']
+  )
+  .flat-grid:not(.is-cells) {
+  gap: 20px 28px;
+
+  > * {
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+    padding: 0;
+  }
+}

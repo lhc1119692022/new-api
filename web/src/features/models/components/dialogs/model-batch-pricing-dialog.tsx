@@ -120,7 +120,7 @@ export function ModelBatchPricingDialog(props: {
       </Field>
 
       {sourceEntry && (
-        <div className='bg-muted/30 space-y-1.5 rounded-lg border p-3'>
+        <div className='flat-section space-y-1.5'>
           <div className='text-muted-foreground text-xs font-medium'>
             {t('Pricing preview')}
           </div>

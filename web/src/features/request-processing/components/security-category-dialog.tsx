@@ -26,11 +26,7 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Field,
-  FieldDescription,
-  FieldLabel,
-} from '@/components/ui/field'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -310,7 +306,7 @@ function CategoryDialogBody(props: {
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-          <div className='max-h-72 overflow-y-auto rounded-lg border p-3'>
+          <div className='flat-table max-h-72 overflow-y-auto p-3'>
             <div className='grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3'>
               {filteredBuiltin.map((word) => {
                 const enabled = !effectiveDisabled.has(word.toLowerCase())
@@ -328,7 +324,9 @@ function CategoryDialogBody(props: {
                     />
                     <span
                       className={
-                        enabled ? 'truncate' : 'text-muted-foreground truncate line-through'
+                        enabled
+                          ? 'truncate'
+                          : 'text-muted-foreground truncate line-through'
                       }
                     >
                       {word}

@@ -32,6 +32,7 @@
 }
 .dashboard-overview .overview-resources > .dash-panel {
   padding: 20px 0;
+  border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
@@ -274,8 +275,8 @@
 .dashboard-overview .dash-kpi-grid {
   grid-template-columns: minmax(0, 1fr);
 }
-.dashboard-overview .dash-period-metrics {
-  border-top: 0;
+.dashboard-overview .dash-account-metrics {
+  border-block-start: var(--flat-rule);
 }
 .dashboard-overview .dash-kpi-card {
   display: grid;

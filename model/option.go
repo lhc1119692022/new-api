@@ -247,6 +247,8 @@ func SyncOptions(frequency int) {
 		common.SysLog(common.LogText("syncing options from database"))
 		if err := LoadOptionsFromDatabase(); err != nil {
 			common.SysError(common.LogText("failed to load options from database: %s", err.Error()))
+		} else if common.IsMasterNode {
+			ReconcileManualBalances()
 		}
 	}
 }

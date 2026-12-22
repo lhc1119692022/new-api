@@ -166,7 +166,7 @@ export function MediaOverrideDialog(props: MediaOverrideDialogProps) {
     >
       <div className='space-y-4'>
         {props.target ? (
-          <div className='rounded-md border px-3 py-2 text-sm'>
+          <div className='flat-section text-sm'>
             <span className='text-muted-foreground'>{t('Target user')}: </span>
             <span className='font-medium'>{selectedLabel}</span>
           </div>
@@ -203,7 +203,7 @@ export function MediaOverrideDialog(props: MediaOverrideDialogProps) {
               </div>
             )}
             {searchResults.length > 0 && (
-              <div className='max-h-36 space-y-1 overflow-y-auto rounded-md border p-1.5'>
+              <div className='flat-table max-h-36 space-y-1 overflow-y-auto p-1.5'>
                 {searchResults.map((user) => (
                   <button
                     key={user.id}

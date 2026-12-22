@@ -483,23 +483,23 @@ func TestGetRandomSatisfiedChannelFailsOverToLowerPriorityWhenTopTierDegraded(t 
 			require.NotNil(t, selected)
 			assert.Equal(t, 701, selected.Id)
 
-			// Two 504 timeouts on highest-priority channel route new traffic to tier 1.
-			for range 2 {
-				channelrouting.RecordAttempt(701, channelrouting.AttemptSample{
-					LatencyMs:           60000,
-					Success:             false,
-					IsTimeout:           true,
-					SkipLatencyDemotion: true,
-				})
-			}
+			// A 504 timeout on the highest-priority channel routes new traffic to tier 1.
+			channelrouting.RecordAttempt(701, channelrouting.AttemptSample{
+				Model:               "seedream-5-5",
+				LatencyMs:           60000,
+				Success:             false,
+				IsTimeout:           true,
+				SkipLatencyDemotion: true,
+			})
 			selected, err = GetRandomSatisfiedChannel("image-pro", "seedream-5-5", 0, nil)
 			require.NoError(t, err)
 			require.NotNil(t, selected)
 			assert.Equal(t, 702, selected.Id)
 
-			// Three non-timeout failures on tier 1 route new traffic to tier 2.
-			for range 3 {
+			// Two quick failures on tier 1 route new traffic to tier 2.
+			for range 2 {
 				channelrouting.RecordAttempt(702, channelrouting.AttemptSample{
+					Model:               "seedream-5-5",
 					LatencyMs:           500,
 					Success:             false,
 					SkipLatencyDemotion: true,

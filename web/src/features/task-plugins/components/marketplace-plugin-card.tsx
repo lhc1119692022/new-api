@@ -82,7 +82,7 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
       : null
 
   return (
-    <div className='mr-card flex h-full flex-col gap-2.5 p-3'>
+    <div className='mr-card flex h-full flex-col gap-2.5 p-4'>
       <div className='flex items-start justify-between gap-2'>
         <div className='flex min-w-0 flex-1 items-center gap-2.5'>
           <span className='mt-0.5 shrink-0'>
@@ -163,7 +163,7 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
         </div>
       )}
 
-      <div className='mt-auto border-t pt-2'>
+      <div className='mt-auto pt-1'>
         <Button
           size='sm'
           variant={

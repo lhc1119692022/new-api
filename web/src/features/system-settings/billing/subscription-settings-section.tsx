@@ -53,7 +53,7 @@ function SubscriptionSettingsContent({
     <>
       <SettingsSection title={t('Subscription Plans')}>
         <div className='space-y-5'>
-          <div className='bg-muted/25 grid gap-4 rounded-xl border p-4'>
+          <div className='mr-card grid gap-4 p-4'>
             <div className='flex flex-wrap items-start justify-between gap-3'>
               <div className='space-y-1'>
                 <div className='flex flex-wrap items-center gap-2'>
@@ -92,8 +92,8 @@ function SubscriptionSettingsContent({
               </div>
             </div>
 
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='bg-background flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5'>
+            <div className='flat-grid grid sm:grid-cols-2'>
+              <div className='flex items-center justify-between gap-2'>
                 <div className='flex items-center gap-2 text-xs font-medium'>
                   {effectiveCompliance ? (
                     <CheckCircle2 className='h-4 w-4 text-emerald-600 dark:text-emerald-400' />
@@ -124,7 +124,7 @@ function SubscriptionSettingsContent({
                 </div>
               </div>
 
-              <div className='bg-background flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
                 <span className='text-xs font-medium'>
                   {t('Available Payment Channels')}
                 </span>

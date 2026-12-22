@@ -431,7 +431,7 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			for idx := range logRows {
 				require.NoError(t, db.Create(&logRows[idx]).Error)
 			}
-			channelrouting.RecordAttempt(primaryChannelID, channelrouting.AttemptSample{TtftMs: 1200, LatencyMs: 2400, Success: false, IsTimeout: true})
+			channelrouting.RecordAttempt(primaryChannelID, channelrouting.AttemptSample{TtftMs: 1200, LatencyMs: 2400, Success: false})
 
 			rootUser := &model.User{
 				Username:    "overview-root-" + dialect.kind,

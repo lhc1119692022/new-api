@@ -86,7 +86,25 @@ const (
 	ContextKeyClientDisconnected   ContextKey = "client_disconnected"
 	ContextKeyClientDisconnectErr  ContextKey = "client_disconnect_error"
 	ContextKeyRecoveredTaskId      ContextKey = "recovered_task_id"
-	ContextKeyAsyncImageTaskId     ContextKey = "async_image_task_id"
+	// ContextKeyUpstreamDetached marks an attempt whose upstream request keeps
+	// running after the client has disconnected.
+	ContextKeyUpstreamDetached ContextKey = "upstream_detached"
+	// ContextKeyRejectedRequest holds the summary of the request body the
+	// upstream answered with a parameter error, for the administrators' log.
+	ContextKeyRejectedRequest  ContextKey = "rejected_request"
+	ContextKeyAsyncImageTaskId ContextKey = "async_image_task_id"
+	// ContextKeyImageRequestTask holds the task log row of a synchronous image
+	// request.
+	ContextKeyImageRequestTask ContextKey = "image_request_task"
+	// ContextKeyUpstreamImageTaskId is the upstream's own ID of the image, set
+	// when the upstream answered the attempt with a task.
+	ContextKeyUpstreamImageTaskId ContextKey = "upstream_image_task_id"
+	// ContextKeyUpstreamAsync marks an attempt where the upstream turned a
+	// synchronous image request into an asynchronous task of its own.
+	ContextKeyUpstreamAsync ContextKey = "upstream_async"
+	// ContextKeyErrorLogRecorded prevents writing duplicate DB error logs for
+	// the same rejected request.
+	ContextKeyErrorLogRecorded ContextKey = "error_log_recorded"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"
@@ -99,6 +117,8 @@ const (
 
 	// ContextKeyTokenAuditParams contains only the API token operation's safe metadata.
 	ContextKeyTokenAuditParams ContextKey = "token_audit_params"
+	// ContextKeyTokenAuditRootInfo carries group transitions outside user-visible parameters.
+	ContextKeyTokenAuditRootInfo ContextKey = "token_audit_root_info"
 	// ContextKeyTokenAuditSucceeded disambiguates token responses that exceed the audit buffer.
 	ContextKeyTokenAuditSucceeded ContextKey = "token_audit_succeeded"
 )

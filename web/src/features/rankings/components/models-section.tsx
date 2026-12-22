@@ -172,9 +172,9 @@ export function ModelsSection(props: ModelsSectionProps) {
   ])
 
   return (
-    <section className='mr-card-paper overflow-hidden border border-transparent'>
+    <section className='mr-card-paper flat-section'>
       {/* Chart block ----------------------------------------------------- */}
-      <header className='flex items-start justify-between gap-4 px-5 py-4'>
+      <header className='flex items-start justify-between gap-4 pb-4'>
         <div className='min-w-0 flex-1'>
           <h2 className='text-foreground inline-flex items-center gap-2 text-base font-semibold'>
             <BarChart3 className='text-primary size-4' />
@@ -194,7 +194,7 @@ export function ModelsSection(props: ModelsSectionProps) {
         </div>
       </header>
 
-      <div className='px-5 pb-5'>
+      <div className='pb-5'>
         <div className='h-60 sm:h-72'>
           {themeReady && spec ? (
             <VChart
@@ -216,7 +216,7 @@ export function ModelsSection(props: ModelsSectionProps) {
 
       {/* Leaderboard block ----------------------------------------------- */}
       <div className='border-t'>
-        <header className='px-5 pt-4 pb-2'>
+        <header className='pt-4 pb-2'>
           <h3 className='text-foreground inline-flex items-center gap-2 text-sm font-semibold'>
             <Trophy className='size-3.5 text-amber-500' />
             {t('LLM Leaderboard')}
@@ -226,11 +226,11 @@ export function ModelsSection(props: ModelsSectionProps) {
           </p>
         </header>
         {props.rows.length === 0 ? (
-          <div className='text-muted-foreground px-5 py-8 text-center text-sm'>
+          <div className='text-muted-foreground py-8 text-center text-sm'>
             {t('No models match the selected filters')}
           </div>
         ) : (
-          <div className='px-5 pt-1 pb-4'>
+          <div className='pt-1 pb-4'>
             <ModelLeaderboard rows={props.rows} />
           </div>
         )}

@@ -332,7 +332,7 @@ export function UserConcurrencyDialog(props: UserConcurrencyDialogProps) {
       }
     >
       <form noValidate onSubmit={handleSubmit} className='space-y-4'>
-        <div className='bg-muted/40 space-y-2 rounded-lg border p-3 text-sm'>
+        <div className='space-y-2 text-sm'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <span className='font-medium'>{user.username}</span>
             <GroupBadge group={user.group} className='font-normal' />

@@ -124,6 +124,11 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 				require.NoError(t, err)
 				sqlDB.SetMaxOpenConns(1)
 			}
+			prevAutoDisable, prevAutoEnable := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled
+			common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = true, true
+			t.Cleanup(func() {
+				common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = prevAutoDisable, prevAutoEnable
+			})
 			origDisplayType := operation_setting.GetGeneralSetting().QuotaDisplayType
 			origRate := operation_setting.USDExchangeRate
 			origProfit := operation_setting.GetProfitAnalyticsSettingSnapshot()
@@ -157,6 +162,24 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&first).Error)
 			require.NoError(t, db.Create(&second).Error)
 			require.NoError(t, db.Create(&pendingCh).Error)
+			require.NoError(t, first.AddAbilities(db))
+			require.NoError(t, second.AddAbilities(db))
+			checkStatus := func(id, status int) {
+				t.Helper()
+				stored, err := model.GetChannelById(id, false)
+				require.NoError(t, err)
+				require.Equal(t, status, stored.Status)
+				var abilities []model.Ability
+				require.NoError(t, db.Where("channel_id = ?", id).Find(&abilities).Error)
+				require.NotEmpty(t, abilities)
+				for _, ability := range abilities {
+					require.Equal(t, status == common.ChannelStatusEnabled, ability.Enabled)
+				}
+				if status == common.ChannelStatusAutoDisabled {
+					require.Contains(t, stored.GetOtherInfo()["status_reason"], "balance")
+					require.NotEmpty(t, stored.GetOtherInfo()["status_time"])
+				}
+			}
 
 			reqPrice, outPrice, secPrice := 0.2, 0.5, 0.25
 			fxUp, fxSell := 6.0, 8.0
@@ -191,6 +214,8 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 			saveSetting(cfg)
 
 			// Zero-balance independent channel is blocked immediately.
+			checkStatus(first.Id, common.ChannelStatusAutoDisabled)
+			checkStatus(second.Id, common.ChannelStatusEnabled)
 			require.ErrorIs(t, model.CheckUpstreamBudget(site, first.Id), model.ErrUpstreamBudget)
 			ok, _ := model.ChannelSatisfiesFilters(&first, "m", nil)
 			require.False(t, ok)
@@ -255,6 +280,7 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 			workers.Wait()
 
 			// 8.10 + 2.50 = 10.60 >= 10.0 -> exhausted & routing paused.
+			checkStatus(second.Id, common.ChannelStatusAutoDisabled)
 			require.ErrorIs(t, model.CheckUpstreamBudget(site, second.Id), model.ErrUpstreamBudget)
 			ok, _ = model.ChannelSatisfiesFilters(&second, "ratio-model", nil)
 			require.False(t, ok)
@@ -269,6 +295,8 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 			recalibrated := 12.0
 			cfg.Sites[site] = operation_setting.UpstreamBalanceSiteConfig{ProviderType: "manual", ManualBalanceCNY: &recalibrated, ResetManualSpent: true}
 			saveSetting(cfg)
+			checkStatus(second.Id, common.ChannelStatusEnabled)
+			checkStatus(first.Id, common.ChannelStatusAutoDisabled)
 			require.NoError(t, model.CheckUpstreamBudget(site, second.Id))
 			ok, _ = model.ChannelSatisfiesFilters(&second, "ratio-model", nil)
 			require.True(t, ok)
@@ -276,6 +304,67 @@ func TestUpstreamBalanceBudgetMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, overview.Sites[0].BudgetStopped)
 			require.InDelta(t, 12.0, *overview.Sites[0].Snapshot.BalanceCNY, 1e-4)
+
+			// A site cap is not a per-key failure. Preserve the disabled key,
+			// manual decisions, unrelated outage reasons and auto-ban opt-outs.
+			multi := model.Channel{Name: "shared multi", Type: second.Type, Status: common.ChannelStatusEnabled, Key: "a\nb", Group: "default", Models: "m",
+				ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeyStatusList: map[int]int{0: common.ChannelStatusManuallyDisabled}}}
+			manual, outage, optOut := multi, multi, multi
+			manual.Name, manual.Status = "manual", common.ChannelStatusManuallyDisabled
+			outage.Name, outage.Status = "outage", common.ChannelStatusAutoDisabled
+			outage.SetOtherInfo(map[string]any{"status_reason": "credential revoked"})
+			optOut.Name, optOut.AutoBan = "opt out", common.GetPointer(0)
+			for _, ch := range []*model.Channel{&multi, &manual, &outage, &optOut} {
+				require.NoError(t, db.Create(ch).Error)
+				require.NoError(t, ch.AddAbilities(db))
+			}
+			require.NoError(t, model.RecordUpstreamManualCost(site, second.Id, 12))
+			checkStatus(multi.Id, common.ChannelStatusAutoDisabled)
+			checkStatus(manual.Id, common.ChannelStatusManuallyDisabled)
+			checkStatus(optOut.Id, common.ChannelStatusEnabled)
+			before, err := model.GetChannelById(multi.Id, false)
+			require.NoError(t, err)
+			model.ReconcileManualBalances()
+			after, err := model.GetChannelById(multi.Id, false)
+			require.NoError(t, err)
+			require.Equal(t, before.OtherInfo, after.OtherInfo)
+			require.Equal(t, multi.ChannelInfo.MultiKeyStatusList, after.ChannelInfo.MultiKeyStatusList)
+			require.NoError(t, model.RecordUpstreamManualCost(site, second.Id, -1))
+			checkStatus(multi.Id, common.ChannelStatusEnabled)
+			checkStatus(manual.Id, common.ChannelStatusManuallyDisabled)
+			storedOutage, err := model.GetChannelById(outage.Id, false)
+			require.NoError(t, err)
+			require.Equal(t, common.ChannelStatusAutoDisabled, storedOutage.Status)
+			require.Equal(t, "credential revoked", storedOutage.GetOtherInfo()["status_reason"])
+			// Only the key that actually received a billing rejection can be
+			// removed. Ignore rotated, missing and already disabled credentials.
+			for _, key := range []string{"", "removed", "a"} {
+				changed, err := model.DisableForUpstreamBalance(multi.Id, key, true)
+				require.NoError(t, err)
+				require.False(t, changed)
+			}
+			changed, err := model.DisableForUpstreamBalance(multi.Id, "b", true)
+			require.NoError(t, err)
+			require.True(t, changed)
+			storedMulti, err := model.GetChannelById(multi.Id, false)
+			require.NoError(t, err)
+			require.Equal(t, common.ChannelStatusAutoDisabled, storedMulti.Status)
+			require.Equal(t, common.ChannelStatusManuallyDisabled, storedMulti.ChannelInfo.MultiKeyStatusList[0])
+			require.Equal(t, model.ChannelStatusReasonUpstreamBalance, storedMulti.ChannelInfo.MultiKeyDisabledReason[1])
+			changed, err = model.DisableForUpstreamBalance(second.Id, "removed", false)
+			require.NoError(t, err)
+			require.False(t, changed)
+			changed, err = model.DisableForUpstreamBalance(second.Id, second.Key, false)
+			require.NoError(t, err)
+			require.True(t, changed)
+			checkStatus(second.Id, common.ChannelStatusAutoDisabled)
+			model.ReconcileManualBalances()
+			checkStatus(second.Id, common.ChannelStatusAutoDisabled)
+			// A probe based on a snapshot captured before an administrator's
+			// change must not replace it when that probe finally returns.
+			require.True(t, model.UpdateChannelStatus(second.Id, "", common.ChannelStatusManuallyDisabled, "manual operation"))
+			require.NoError(t, model.ReconcileChannelBalance(t.Context(), &second, common.GetPointer(false)))
+			checkStatus(second.Id, common.ChannelStatusManuallyDisabled)
 		})
 	}
 }

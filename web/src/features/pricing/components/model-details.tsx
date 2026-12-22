@@ -330,7 +330,7 @@ function UnconfiguredTaskPricingNotice(props: { model: PricingModel }) {
   const enumFields = getTaskEnumFields(props.model.billing_usage_schema)
 
   return (
-    <div className='mr-card flex flex-col gap-2.5 border border-transparent p-3'>
+    <div className='mr-card flex flex-col gap-2.5 p-3'>
       <p className='text-muted-foreground text-xs leading-relaxed sm:text-sm'>
         {t(
           'This model is billed by usage, but the administrator has not configured its pricing yet.'

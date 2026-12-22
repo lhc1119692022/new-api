@@ -73,7 +73,23 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		return
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	if asyncTaskID := common.GetContextKeyString(ctx, constant.ContextKeyAsyncImageTaskId); asyncTaskID != "" {
+		other.SetPublic("is_task", true)
+		other.SetPublic("task_id", asyncTaskID)
+	}
+	if task := currentImageRequestTask(ctx); task != nil && task.update(false, nil) {
+		other.SetPublic("image_task_id", task.row.TaskID)
+	}
+	upstreamTaskID := common.GetContextKeyString(ctx, constant.ContextKeyUpstreamImageTaskId)
+	if common.GetContextKeyBool(ctx, constant.ContextKeyUpstreamAsync) || upstreamTaskID != "" {
+		other.SetPublic("upstream_async", true)
+	}
+	if upstreamTaskID != "" {
+		other.SetAdmin("upstream_task_id", upstreamTaskID)
+	}
 	if relayInfo != nil {
+		// Failed image requests need the same wire-size diagnostics as deliveries.
+		appendImageSizeInfo(relayInfo, other)
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)
 		}
@@ -203,6 +219,36 @@ func AppendResponseModelLogInfo(relayInfo *relaycommon.RelayInfo, other *model.L
 	other.SetPublic("response_model", *observation)
 }
 
+// A known mismatch survives partial delivery. A match needs every observed
+// image to be measurable. Auto, tiers and aspect ratios are never pixel sizes.
+func appendImageSizeInfo(info *relaycommon.RelayInfo, other *model.LogOther) {
+	sizes := info.ImageSizes
+	if sizes.Requested != "" {
+		other.SetPublic("image_requested_size", sizes.Requested)
+	}
+	if sizes.Upstream != "" {
+		other.SetPublic("image_upstream_size", sizes.Upstream)
+	}
+	if sizes.Unknown > 0 {
+		other.SetPublic("image_unknown_size_count", sizes.Unknown)
+	}
+	if len(sizes.Actual) == 0 {
+		return
+	}
+	other.SetPublic("image_actual_sizes", slices.Clone(sizes.Actual))
+	complete := sizes.Unknown == 0 && (!info.IsStream || info.ImageStreamFinished()) && len(sizes.Actual) >= info.ImageRequestCount
+	for key, expected := range map[string]string{"image_size_mismatch": sizes.Requested, "image_upstream_size_mismatch": sizes.Upstream} {
+		_, height, pixels := strings.Cut(strings.ToLower(expected), "x")
+		if !pixels || height == "" {
+			continue
+		}
+		mismatch := slices.ContainsFunc(sizes.Actual, func(size string) bool { return !strings.EqualFold(size, expected) })
+		if complete || mismatch {
+			other.SetPublic(key, mismatch)
+		}
+	}
+}
+
 func appendParamOverrideInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
 	if relayInfo == nil || other == nil || len(relayInfo.ParamOverrideAudit) == 0 {
 		return
@@ -256,10 +302,6 @@ func appendClientDisconnectStatus(ctx *gin.Context, relayInfo *relaycommon.Relay
 	}
 	if recoveredTaskID := common.GetContextKeyString(ctx, constant.ContextKeyRecoveredTaskId); recoveredTaskID != "" {
 		other.SetPublic("recovered_task_id", recoveredTaskID)
-	}
-	if asyncTaskID := common.GetContextKeyString(ctx, constant.ContextKeyAsyncImageTaskId); asyncTaskID != "" {
-		other.SetPublic("is_task", true)
-		other.SetPublic("task_id", asyncTaskID)
 	}
 	if relayInfo.IsStream {
 		return

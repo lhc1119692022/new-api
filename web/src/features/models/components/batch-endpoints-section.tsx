@@ -241,7 +241,7 @@ export function BatchEndpointsSection({
       </Field>
 
       {mode !== 'unchanged' && summary.configuredModelCount > 0 && (
-        <div className='bg-muted/40 flex flex-wrap items-center gap-1.5 rounded-md border px-3 py-2 text-xs'>
+        <div className='flex flex-wrap items-center gap-1.5 text-xs'>
           <span className='text-muted-foreground'>
             {t(
               '{{configured}} of {{total}} selected models currently have custom endpoints:',

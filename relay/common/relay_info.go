@@ -199,6 +199,7 @@ type RelayInfo struct {
 	BillingImageCount     *int
 	// ImageCostTier describes only the final outbound attempt, not the selling tariff.
 	ImageCostTier string
+	ImageSizes    ImageSizes
 	// A layer decomposition delivers one editable composition, not a batch.
 	ImageLayerTask bool
 	// ImageRequestCount is the effective quantity sent on the current attempt;
@@ -299,6 +300,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.ImageSizes = ImageSizes{}
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

@@ -221,6 +221,19 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 		{name: "status outside retry rules", err: upstream(http.StatusBadRequest), retries: 1, want: PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}},
 		{name: "attempt budget exhausted", err: upstream(http.StatusTooManyRequests), retries: 0, want: PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}},
 		{name: "always skipped status", err: upstream(http.StatusGatewayTimeout), retries: 1, want: PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}},
+		{name: "image upstream 504 retries", err: upstream(http.StatusGatewayTimeout), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		}, want: PolicyDecision{Action: "retry", Reason: "image_upstream_timeout", Source: "system"}},
+		{name: "native image upstream 524 retries", err: upstream(524), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "gemini-nano-banana-3")
+		}, want: PolicyDecision{Action: "retry", Reason: "image_upstream_timeout", Source: "system"}},
+		{name: "image upstream 504 respects skip retry", err: types.NewOpenAIError(errors.New("poll timeout"), types.ErrorCodeBadResponseStatusCode, http.StatusGatewayTimeout, types.ErrOptionWithSkipRetry()), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		}, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
+		{name: "image upstream 504 respects time budget", err: upstream(http.StatusGatewayTimeout), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-400*time.Second))
+		}, want: PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}},
 		{name: "success status never retries", err: upstream(http.StatusOK), retries: 1, want: PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}},
 		{name: "skip retry error", err: types.NewErrorWithStatusCode(errors.New("local"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry()), retries: 1, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
 		{name: "channel error retries without budget", err: types.NewError(errors.New("no key"), types.ErrorCodeChannelNoAvailableKey), retries: 0, want: PolicyDecision{Action: "retry", Reason: "channel_error", Source: "system"}},
@@ -232,6 +245,15 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 			RequestPolicy(c).SessionModeSource = "global"
 		}, want: PolicyDecision{Action: "stop", Reason: "strict_session", Source: "global"}},
 		{name: "nil error", retries: 1, want: PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}},
+		{name: "image request refused by one upstream", err: upstream(http.StatusBadRequest), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		}, want: PolicyDecision{Action: "retry", Reason: "image_request_refused", Source: "system"}},
+		{name: "native image request refused by one upstream", err: upstream(http.StatusBadRequest), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "gemini-nano-banana-3")
+		}, want: PolicyDecision{Action: "retry", Reason: "image_request_refused", Source: "system"}},
+		{name: "image content refused", err: types.NewOpenAIError(errors.New("rejected by the safety system"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		}, want: PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -339,6 +361,48 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 	}
 }
 
+func TestUpstreamBalanceDisableRule(t *testing.T) {
+	previous := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previous })
+	for _, tc := range []struct {
+		code, message string
+		status        int
+		want          bool
+	}{
+		{"insufficient_balance", "Account unavailable", 400, true},
+		{"insufficient_quota", "Billing quota exhausted", 429, true},
+		{"billing_hard_limit_reached", "Billing hard limit reached", 400, true},
+		{"", "上游账户余额不足", 402, true},
+		{"rate_limit_exceeded", "Too many requests", 429, false},
+		{"resource_exhausted", "Daily rate exceeded", 429, false},
+		{"invalid_request_error", "invalid prompt: insufficient balance", 400, false},
+	} {
+		err := types.WithOpenAIError(types.OpenAIError{Code: tc.code, Message: tc.message}, tc.status)
+		assert.Equal(t, tc.want, ShouldDisableChannel(err), tc.message)
+	}
+	assert.False(t, ShouldDisableChannel(types.NewErrorWithStatusCode(errors.New("insufficient balance"), types.ErrorCodeInvalidRequest, 402)))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	c.Set("auto_ban", true)
+	for _, status := range []int{402, 429} {
+		err := types.WithOpenAIError(types.OpenAIError{Code: "insufficient_balance"}, status)
+		decision := DecideRelayRetry(c, err, 1)
+		require.Equal(t, PolicyDecision{Action: "retry", Reason: "upstream_budget_exhausted", Source: "upstream"}, decision)
+		RecordPolicyFailure(c, status, err, decision)
+		assert.True(t, RepeatsChannelRejection(c, &model.Channel{Id: status}))
+		assert.False(t, RepeatsChannelRejection(c, &model.Channel{Id: status + 1}))
+		assert.Equal(t, "stop", DecideRelayRetry(c, err, 0).Action)
+	}
+	noRetry := types.WithOpenAIError(types.OpenAIError{Code: "insufficient_balance"}, 402, types.ErrOptionWithSkipRetry())
+	assert.Equal(t, "stop", DecideRelayRetry(c, noRetry, 1).Action)
+	RequestPolicy(c).imageRetryBlocked = true
+	accepted := types.WithOpenAIError(types.OpenAIError{Code: "insufficient_quota"}, 429)
+	assert.Equal(t, "image_retry_blocked", DecideRelayRetry(c, accepted, 1).Reason)
+	typeOnly := types.WithOpenAIError(types.OpenAIError{Type: "insufficient_quota", Message: "Billing quota exhausted"}, 402)
+	assert.True(t, ShouldDisableChannel(typeOnly))
+}
+
 func TestDecideRelayRetryStopsOnClientCancelTimeoutAndTimeBudget(t *testing.T) {
 	previousMaxElapsed := common.RelayRetryMaxElapsed
 	common.RelayRetryMaxElapsed = 180
@@ -366,7 +430,7 @@ func TestDecideRelayRetryStopsOnClientCancelTimeoutAndTimeBudget(t *testing.T) {
 
 	t.Run("elapsed time budget stops cascading slow retries", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-250*time.Second))
 
 		assert.Equal(t, PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}, DecideRelayRetry(c, upstream502, 2))
@@ -374,6 +438,16 @@ func TestDecideRelayRetryStopsOnClientCancelTimeoutAndTimeBudget(t *testing.T) {
 		// Fast failure well within budget still retries.
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-3*time.Second))
 		assert.Equal(t, PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}, DecideRelayRetry(c, upstream502, 2))
+	})
+
+	t.Run("image generation has a longer time budget", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-250*time.Second))
+		assert.Equal(t, PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}, DecideRelayRetry(c, upstream502, 2))
+
+		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-400*time.Second))
+		assert.Equal(t, PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}, DecideRelayRetry(c, upstream502, 2))
 	})
 
 	t.Run("zero time budget disables elapsed cap", func(t *testing.T) {
@@ -384,6 +458,28 @@ func TestDecideRelayRetryStopsOnClientCancelTimeoutAndTimeBudget(t *testing.T) {
 
 		assert.Equal(t, PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}, DecideRelayRetry(c, upstream502, 2))
 	})
+}
+
+func TestRepeatsChannelRejection(t *testing.T) {
+	refusing, broken, timedOut504, timedOut524 := &model.Channel{Id: 7}, &model.Channel{Id: 8}, &model.Channel{Id: 9}, &model.Channel{Id: 10}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	fail := func(channel *model.Channel, status int) {
+		RequestPolicy(c).BeginAttempt(channel, "default")
+		err := types.NewOpenAIError(errors.New("upstream"), types.ErrorCodeBadResponseStatusCode, status)
+		RecordPolicyFailure(c, channel.Id, err, DecideRelayRetry(c, err, 1))
+	}
+	assert.False(t, RepeatsChannelRejection(c, refusing))
+	fail(refusing, http.StatusForbidden)
+	fail(broken, http.StatusBadGateway)
+	fail(timedOut504, http.StatusGatewayTimeout)
+	fail(timedOut524, 524)
+	assert.True(t, RepeatsChannelRejection(c, refusing))
+	assert.False(t, RepeatsChannelRejection(c, broken), "a gateway error may pass on the next try")
+	assert.False(t, RepeatsChannelRejection(c, &model.Channel{Id: 7, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}), "another key may be accepted")
+	assert.True(t, RepeatsChannelRejection(c, timedOut504))
+	assert.True(t, RepeatsChannelRejection(c, &model.Channel{Id: 9, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}), "504 must not retry same multi-key channel")
+	assert.True(t, RepeatsChannelRejection(c, timedOut524))
+	assert.True(t, RepeatsChannelRejection(c, &model.Channel{Id: 10, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}), "524 must not retry same multi-key channel")
 }
 
 func TestClientCanceledErrorNeverTriggersAutoDisable(t *testing.T) {
@@ -415,7 +511,8 @@ func TestClientCanceledErrorNeverTriggersAutoDisable(t *testing.T) {
 	assert.Equal(t, PolicyDecision{Action: "stop", Reason: "client_disconnected", Source: "client"}, events[1].Decision)
 }
 
-func TestRecordRelayErrorLogPrefersResolvedAutoGroup(t *testing.T) {
+func setupRelayErrorLogRequest(t *testing.T) (*gorm.DB, *gin.Context) {
+	t.Helper()
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousRedisEnabled := common.RedisEnabled
 	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
@@ -450,6 +547,12 @@ func TestRecordRelayErrorLogPrefersResolvedAutoGroup(t *testing.T) {
 	c.Set("group", "auto")
 	common.SetContextKey(c, constant.ContextKeyAutoGroup, "测试")
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-time.Second))
+	return database, c
+}
+
+func TestRecordRelayErrorLogPrefersResolvedAutoGroup(t *testing.T) {
+	database, c := setupRelayErrorLogRequest(t)
+	common.SetContextKey(c, constant.ContextKeyRejectedRequest, `{"size":"4096x4096"}`)
 
 	relayInfo := &relaycommon.RelayInfo{UsingGroup: "测试"}
 	apiErr := types.NewOpenAIError(errors.New("Upstream service temporarily unavailable"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
@@ -458,4 +561,52 @@ func TestRecordRelayErrorLogPrefersResolvedAutoGroup(t *testing.T) {
 	var stored model.Log
 	require.NoError(t, database.First(&stored).Error)
 	assert.Equal(t, "测试", stored.Group, "error log must record the resolved group instead of raw 'auto'")
+	var other struct {
+		AdminInfo struct {
+			UpstreamRequest string `json:"upstream_request"`
+		} `json:"admin_info"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(stored.Other, &other))
+	assert.Equal(t, `{"size":"4096x4096"}`, other.AdminInfo.UpstreamRequest)
+}
+
+func TestWatchClientDisconnect(t *testing.T) {
+	previousDelay := clientLeftLogDelay
+	t.Cleanup(func() { clientLeftLogDelay = previousDelay })
+	database, c := setupRelayErrorLogRequest(t)
+	request := c.Request
+	c.Set("channel_id", 102)
+	watch := func(delay time.Duration) (leave context.CancelFunc, stop func()) {
+		clientLeftLogDelay = delay
+		ctx, cancel := context.WithCancel(context.Background())
+		c.Request = request.WithContext(ctx)
+		return cancel, WatchClientDisconnect(c)
+	}
+	logs := func() (stored []model.Log) {
+		require.NoError(t, database.Find(&stored).Error)
+		return stored
+	}
+
+	leave, stop := watch(0)
+	stop()
+	leave()
+	assert.Empty(t, logs(), "a client that leaves after the answer is not logged")
+
+	leave, stop = watch(time.Hour)
+	leave()
+	stop()
+	assert.Empty(t, logs(), "the upstream finished right after the client left")
+
+	leave, stop = watch(0)
+	leave()
+	require.Eventually(t, func() bool { return len(logs()) == 1 }, 5*time.Second, 5*time.Millisecond, "the request shows up while the upstream is still working")
+	stop()
+	stored := logs()
+	require.Len(t, stored, 1)
+	assert.Equal(t, model.LogTypeError, stored[0].Type)
+	assert.Equal(t, ClientLeftLogContent, stored[0].Content)
+	assert.Equal(t, 102, stored[0].ChannelId)
+	assert.Equal(t, "测试", stored[0].Group)
+	assert.Contains(t, stored[0].Other, `"status_code":499`)
+	assert.Contains(t, stored[0].Other, `"content_parts":[{"key":"`+ClientLeftLogContent+`"}]`)
 }

@@ -92,12 +92,12 @@ export function DailyLimitContactDialog(props: DailyLimitContactDialogProps) {
     )
   } else if (contactEmail) {
     contactSection = (
-      <div className='bg-muted/30 space-y-3 rounded-xl border p-4'>
+      <div className='space-y-3'>
         <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
           <Mail className='h-3.5 w-3.5' />
           <span>{t('Contact Email')}</span>
         </div>
-        <div className='bg-background flex items-center justify-between gap-2 rounded-lg border px-3 py-2'>
+        <div className='flat-section flex items-center justify-between gap-2'>
           <span className='font-mono text-sm font-medium break-all select-all'>
             {contactEmail}
           </span>
@@ -144,9 +144,9 @@ export function DailyLimitContactDialog(props: DailyLimitContactDialogProps) {
     >
       <div className='space-y-4'>
         {dailyLimit?.enabled && !dailyLimit.exempt && (
-          <div className='bg-muted/40 space-y-2 rounded-lg border p-3 text-sm'>
-            <div className='grid grid-cols-3 gap-2 text-center'>
-              <div className='bg-background rounded-md border px-2 py-2'>
+          <div className='space-y-2 text-sm'>
+            <div className='flat-grid grid grid-cols-3 text-center'>
+              <div>
                 <div className='text-muted-foreground text-[11px]'>
                   {t('Daily Limit')}
                 </div>
@@ -154,7 +154,7 @@ export function DailyLimitContactDialog(props: DailyLimitContactDialogProps) {
                   {formatCurrency(dailyLimit.limit)}
                 </div>
               </div>
-              <div className='bg-background rounded-md border px-2 py-2'>
+              <div>
                 <div className='text-muted-foreground text-[11px]'>
                   {t('Used Today')}
                 </div>
@@ -162,7 +162,7 @@ export function DailyLimitContactDialog(props: DailyLimitContactDialogProps) {
                   {formatCurrency(dailyLimit.used)}
                 </div>
               </div>
-              <div className='bg-background rounded-md border px-2 py-2'>
+              <div>
                 <div className='text-muted-foreground text-[11px]'>
                   {t('Remaining Today')}
                 </div>

@@ -457,7 +457,7 @@ export function FAQSection({ enabled, data }: FAQSectionProps) {
                     </Button>
                   </div>
                   {previewAnswer ? (
-                    <div className='bg-muted/20 min-h-36 rounded-lg border p-3.5 text-[15px] leading-[1.75]'>
+                    <div className='flat-section min-h-36 text-[15px] leading-[1.75]'>
                       {field.value.trim() ? (
                         <Markdown
                           breaks

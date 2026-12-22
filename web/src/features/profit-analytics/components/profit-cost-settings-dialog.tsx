@@ -197,11 +197,11 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
           </Button>
         </div>
         {fixedRows.length > 0 && (
-          <div className='space-y-2'>
+          <div className='flat-rows'>
             {fixedRows.map((row) => (
               <div
                 key={row.id}
-                className='grid gap-2 rounded-md border p-2.5 sm:grid-cols-12 sm:items-center'
+                className='grid gap-2 sm:grid-cols-12 sm:items-center'
               >
                 <div className='sm:col-span-4'>
                   <Input
@@ -347,11 +347,11 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
           </Button>
         </div>
         {feeRows.length > 0 && (
-          <div className='space-y-2'>
+          <div className='flat-rows'>
             {feeRows.map((row) => (
               <div
                 key={row.id}
-                className='grid gap-2 rounded-md border p-2.5 sm:grid-cols-12 sm:items-center'
+                className='grid gap-2 sm:grid-cols-12 sm:items-center'
               >
                 <div className='sm:col-span-6'>
                   <Input
@@ -407,7 +407,7 @@ export function ProfitCostSettingsDialog(props: ProfitCostSettingsDialogProps) {
           </div>
         )}
       </div>
-      <div className='flex items-start justify-between gap-4 rounded-md border p-3'>
+      <div className='flat-section flex items-start justify-between gap-4'>
         <div className='space-y-0.5'>
           <Label
             htmlFor='profit-exclude-admin-default'

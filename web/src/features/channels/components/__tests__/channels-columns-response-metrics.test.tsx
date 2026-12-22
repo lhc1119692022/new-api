@@ -49,6 +49,18 @@ test('prefers windowed trimmed mean response metrics over stale test response_ti
       window_hours: 6,
       last_active_at: 1795960000,
     },
+    runtime_metrics: {
+      channel_id: 10,
+      ewma_ttft_ms: 0,
+      ewma_latency_ms: 5000,
+      p50_ttft_ms: 0,
+      p95_ttft_ms: 0,
+      in_flight: 0,
+      sample_count: 35,
+      error_rate: 0.4,
+      soft_demoted: true,
+      soft_demoted_models: ['gpt-image-2.5'],
+    },
   })
   const queryClient = new QueryClient()
   const user = userEvent.setup()
@@ -61,10 +73,11 @@ test('prefers windowed trimmed mean response metrics over stale test response_ti
     </QueryClientProvider>
   )
 
-  const badge = screen.getByText('5.34s')
+  const badge = screen.getByText('5.34s · Demoted')
   await user.hover(badge)
 
   expect(await screen.findByText(/Trimmed mean \(6h\)/)).toBeInTheDocument()
   expect(screen.getByText(/2\.99s \/ 26\.76s/)).toBeInTheDocument()
   expect(screen.getByText(/14\.49s/)).toBeInTheDocument()
+  expect(screen.getByText('Affected models: gpt-image-2.5')).toBeInTheDocument()
 })

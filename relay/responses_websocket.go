@@ -328,7 +328,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return types.NewErrorWithStatusCode(appmodel.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
-			recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, started, time.Time{}, false, false, false)
+			recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, started, time.Time{}, false, false, channelrouting.FailureUpstream)
 			writeErr := types.NewError(err, types.ErrorCodeDoRequestFailed)
 			disabled := service.HandleChannelErrorAndReportDisable(c, responsesWSChannelError(c, info), writeErr)
 			if service.ShouldEvictChannelAffinityOnFailure(c, writeErr, disabled) {
@@ -400,14 +400,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return types.NewErrorWithStatusCode(appmodel.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			}
 			dialStart := time.Now()
-			releaseDialInFlight := channelrouting.AcquireInFlight(channel.Id)
+			releaseDialInFlight := channelrouting.AcquireInFlight(channel.Id, info.OriginModelName)
 			target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
 			releaseDialInFlight()
 			if dialErr != nil {
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
-				if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptOutcome(c, apiErr); !ignore {
-					recordResponsesWSAttempt(channel.Id, info.UsingGroup, info.OriginModelName, dialStart, time.Time{}, false, okOutcome, isTimeout)
+				if outcome := service.ClassifyChannelAttemptOutcome(c, apiErr); !outcome.Ignore {
+					recordResponsesWSAttempt(channel.Id, info.UsingGroup, info.OriginModelName, dialStart, time.Time{}, false, outcome.Success, outcome.FailureKind)
 				}
 				info.LastError = apiErr
 				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
@@ -431,8 +431,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				s.clearTarget(target)
 				apiErr = service.NormalizeViolationFeeError(types.NewError(err, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
-				if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptOutcome(c, apiErr); !ignore {
-					recordResponsesWSAttempt(channel.Id, info.UsingGroup, info.OriginModelName, dialStart, time.Time{}, false, okOutcome, isTimeout)
+				if outcome := service.ClassifyChannelAttemptOutcome(c, apiErr); !outcome.Ignore {
+					recordResponsesWSAttempt(channel.Id, info.UsingGroup, info.OriginModelName, dialStart, time.Time{}, false, outcome.Success, outcome.FailureKind)
 				}
 				info.LastError = apiErr
 				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
@@ -522,7 +522,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	idle := time.NewTimer(timeout)
 	defer idle.Stop()
 	attemptStart := time.Now()
-	releaseCallInFlight := channelrouting.AcquireInFlight(s.lockedChannelID)
+	releaseCallInFlight := channelrouting.AcquireInFlight(s.lockedChannelID, info.OriginModelName)
 	defer releaseCallInFlight()
 	accepted := false
 	var pendingControl []byte
@@ -536,8 +536,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if incoming.err != nil {
 				finishSocket()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, incoming.err)
-				if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !ignore {
-					recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), okOutcome, isTimeout)
+				if outcome := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !outcome.Ignore {
+					recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), outcome.Success, outcome.FailureKind)
 				}
 				if streamErr := service.SyntheticStreamFailureError(info.StreamStatus); streamErr != nil {
 					disabled := service.HandleChannelErrorAndReportDisable(c, responsesWSChannelError(c, info), streamErr)
@@ -603,8 +603,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						}
 						accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-						if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !ignore {
-							recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), okOutcome, isTimeout)
+						if outcome := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !outcome.Ignore {
+							recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), outcome.Success, outcome.FailureKind)
 						}
 						if streamErr := service.SyntheticStreamFailureError(info.StreamStatus); streamErr != nil {
 							disabled := service.HandleChannelErrorAndReportDisable(c, responsesWSChannelError(c, info), streamErr)
@@ -629,8 +629,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					if rejected.StatusCode < 400 || rejected.StatusCode > 599 {
 						rejected.StatusCode = http.StatusBadRequest
 					}
-					if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptOutcome(c, rejected); !ignore {
-						recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), okOutcome, isTimeout)
+					if outcome := service.ClassifyChannelAttemptOutcome(c, rejected); !outcome.Ignore {
+						recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), outcome.Success, outcome.FailureKind)
 					}
 					if rejected.StatusCode >= http.StatusInternalServerError || rejected.StatusCode == http.StatusRequestTimeout {
 						evalErr := types.WithOpenAIError(*rejection.Error, rejected.StatusCode)
@@ -659,8 +659,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					s.lastResponseID = event.Response.ID
 				}
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-				if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !ignore {
-					recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), okOutcome, isTimeout)
+				if outcome := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !outcome.Ignore {
+					recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), outcome.Success, outcome.FailureKind)
 				}
 				if streamErr := service.SyntheticStreamFailureError(info.StreamStatus); streamErr != nil {
 					disabled := service.HandleChannelErrorAndReportDisable(c, responsesWSChannelError(c, info), streamErr)
@@ -724,8 +724,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		case <-idle.C:
 			finishSocket()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
-			if ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !ignore {
-				recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), okOutcome, isTimeout)
+			if outcome := service.ClassifyChannelAttemptWithStream(c, nil, info.StreamStatus); !outcome.Ignore {
+				recordResponsesWSAttempt(s.lockedChannelID, info.UsingGroup, info.OriginModelName, attemptStart, info.FirstResponseTime, info.HasSendResponse(), outcome.Success, outcome.FailureKind)
 			}
 			if streamErr := service.SyntheticStreamFailureError(info.StreamStatus); streamErr != nil {
 				disabled := service.HandleChannelErrorAndReportDisable(c, responsesWSChannelError(c, info), streamErr)
@@ -940,6 +940,7 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 					code = err.(*websocket.CloseError).Code
 				} else if s.ctx.Err() == nil && s.lockedChannelID > 0 {
 					channelrouting.RecordAttempt(s.lockedChannelID, channelrouting.AttemptSample{
+						Model:   s.lockedModel,
 						Success: false,
 					})
 				}
@@ -999,7 +1000,7 @@ func (s *responsesWSSession) clearTarget(target *websocket.Conn) {
 	}
 }
 
-func recordResponsesWSAttempt(channelID int, usingGroup, modelName string, attemptStart, firstRespTime time.Time, hasFirstResp, okOutcome, isTimeout bool) {
+func recordResponsesWSAttempt(channelID int, usingGroup, modelName string, attemptStart, firstRespTime time.Time, hasFirstResp, okOutcome bool, failureKind channelrouting.FailureKind) {
 	if channelID <= 0 {
 		return
 	}
@@ -1012,10 +1013,11 @@ func recordResponsesWSAttempt(channelID int, usingGroup, modelName string, attem
 	}
 	peerMedianMs := channelrouting.PeerMedianTtftMs(appmodel.GetChannelPeerIDs(usingGroup, modelName))
 	channelrouting.RecordAttempt(channelID, channelrouting.AttemptSample{
+		Model:        modelName,
 		TtftMs:       ttftMs,
 		LatencyMs:    latencyMs,
 		Success:      okOutcome,
-		IsTimeout:    isTimeout,
+		FailureKind:  failureKind,
 		PeerMedianMs: peerMedianMs,
 	})
 }

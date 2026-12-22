@@ -89,6 +89,10 @@ type UpstreamBalanceSiteSnapshot struct {
 }
 
 type UpstreamBalanceChannelSnapshot struct {
+	// Never serialized: stale snapshots and rounded display values must not
+	// change channel status. Only the queried credential can supply evidence.
+	available *bool
+
 	ChannelID           int                     `json:"channel_id"`
 	SiteKey             string                  `json:"site_key"`
 	ProviderType        string                  `json:"provider_type"`
@@ -804,11 +808,11 @@ func probeNewAPIToken(ctx context.Context, siteKey string, apiKey string, quotaP
 		Data    struct {
 			TotalGranted   float64 `json:"total_granted"`
 			TotalUsed      float64 `json:"total_used"`
-			TotalAvailable float64 `json:"total_available"`
+			TotalAvailable *float64 `json:"total_available"`
 			UnlimitedQuota bool    `json:"unlimited_quota"`
 			ExpiresAt      int64   `json:"expires_at"`
 			UserQuota      *struct {
-				TotalAvailable float64 `json:"total_available"`
+				TotalAvailable *float64 `json:"total_available"`
 				TotalUsed      float64 `json:"total_used"`
 			} `json:"user_quota"`
 		} `json:"data"`
@@ -828,20 +832,23 @@ func probeNewAPIToken(ctx context.Context, siteKey string, apiKey string, quotaP
 		ExpiresAt:      resp.Data.ExpiresAt,
 	}
 	if !resp.Data.UnlimitedQuota {
+		if resp.Data.TotalAvailable == nil {
+			return newAPITokenProbeResult{Err: errors.New("New API usage response is missing total_available")}
+		}
 		out.HasTokenQuota = true
-		out.TokenAvailUSD = resp.Data.TotalAvailable / quotaPerUnit
+		out.TokenAvailUSD = *resp.Data.TotalAvailable / quotaPerUnit
 		out.TokenUsedUSD = resp.Data.TotalUsed / quotaPerUnit
 		totalQuota := resp.Data.TotalGranted
 		if totalQuota <= 0 {
-			totalQuota = resp.Data.TotalAvailable + resp.Data.TotalUsed
+			totalQuota = *resp.Data.TotalAvailable + resp.Data.TotalUsed
 		}
 		out.TokenTotalUSD = totalQuota / quotaPerUnit
 	}
-	if resp.Data.UserQuota != nil {
+	if resp.Data.UserQuota != nil && resp.Data.UserQuota.TotalAvailable != nil {
 		out.HasUserQuota = true
-		out.UserAvailUSD = resp.Data.UserQuota.TotalAvailable / quotaPerUnit
+		out.UserAvailUSD = *resp.Data.UserQuota.TotalAvailable / quotaPerUnit
 		out.UserUsedUSD = resp.Data.UserQuota.TotalUsed / quotaPerUnit
-		out.UserTotalUSD = (resp.Data.UserQuota.TotalAvailable + resp.Data.UserQuota.TotalUsed) / quotaPerUnit
+		out.UserTotalUSD = (*resp.Data.UserQuota.TotalAvailable + resp.Data.UserQuota.TotalUsed) / quotaPerUnit
 	}
 	return out
 }
@@ -1450,9 +1457,14 @@ func probeSiteGroup(
 				newAPIUserUsedUSD = probe.UserUsedUSD
 				newAPIUserTotalUSD = probe.UserTotalUSD
 			}
+			var available *bool
+			if probe.HasTokenQuota || probe.HasUserQuota {
+				available = common.GetPointer((!probe.HasTokenQuota || probe.TokenAvailUSD > 0) && (!probe.HasUserQuota || probe.UserAvailUSD > 0))
+			}
 			if probe.UnlimitedQuota {
 				newAPIUnlimitedCount++
 				channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+					available:          available,
 					ChannelID:          channel.Id,
 					SiteKey:            siteKey,
 					ProviderType:       chProvider,
@@ -1477,6 +1489,7 @@ func probeSiteGroup(
 				UpstreamPercentSourceTokenTotal,
 			)
 			channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+				available:           available,
 				ChannelID:           channel.Id,
 				SiteKey:             siteKey,
 				ProviderType:        chProvider,
@@ -1549,6 +1562,11 @@ func probeSiteGroup(
 
 			hasDistinctRemaining := probe.HasRemaining && probe.HasBalance && math.Abs(probe.RemainingUSD-probe.BalanceUSD) > 1e-6
 			hasSubWindows := len(probe.Windows) > 0
+			// A subscription window can reset; its zero is not a wallet balance.
+			var available *bool
+			if !hasSubWindows && probe.HasBalance && !hasDistinctRemaining {
+				available = common.GetPointer(probe.BalanceUSD > 0)
+			}
 			if hasSubWindows || hasDistinctRemaining {
 				var chBalUSD *float64
 				if probe.HasRemaining {
@@ -1620,6 +1638,7 @@ func probeSiteGroup(
 			}
 
 			channelResults[idKey] = UpstreamBalanceChannelSnapshot{
+				available:          available,
 				ChannelID:          channel.Id,
 				SiteKey:            siteKey,
 				ProviderType:       chProvider,
@@ -2048,6 +2067,21 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 	upstreamBalanceStateMu.Unlock()
 	if saveErr != nil {
 		return summary, saveErr
+	}
+	for _, outcome := range outcomes {
+		for _, snap := range outcome.channels {
+			ch := channelByID[snap.ChannelID]
+			if ch == nil || !ch.GetAutoBan() || ch.ChannelInfo.IsMultiKey || snap.available == nil || (opts.ChannelID > 0 && ch.Id != opts.ChannelID) {
+				continue
+			}
+			if *snap.available && (!common.AutomaticEnableChannelEnabled || !ch.DisabledForBalance()) ||
+				!*snap.available && (!common.AutomaticDisableChannelEnabled || ch.Status != common.ChannelStatusEnabled) {
+				continue
+			}
+			if err := model.ReconcileChannelBalance(ctx, ch, snap.available); err != nil {
+				common.SysError(common.LogText("failed to reconcile upstream balance: channel_id=%d, error=%v", ch.Id, err))
+			}
+		}
 	}
 	return summary, nil
 }

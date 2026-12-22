@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	channelrouting "github.com/QuantumNous/new-api/pkg/channel_routing"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -108,60 +110,126 @@ func isConsecutiveDisableEligibleErrorForContext(c *gin.Context, err *types.NewA
 	}
 }
 
+// isChannelAccessRejection reports whether the upstream refused the channel's
+// account, group, balance or model. The next request for the same model would
+// be refused as well, unlike a refusal of this request's content or of an
+// object it refers to.
+func isChannelAccessRejection(err *types.NewAPIError) bool {
+	if err == nil || types.IsSkipRetryError(err) || RelayErrorSource(err) != "upstream" {
+		return false
+	}
+	switch err.StatusCode {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+		return !IsContentPolicyRejection(err)
+	case http.StatusNotFound:
+		message := strings.ToLower(err.Error())
+		return !strings.Contains(message, "with id") && !strings.Contains(message, "previous_response")
+	}
+	return false
+}
+
+// AttemptClassification describes how one completed upstream attempt affects
+// per-(channel, model) health tracking and demotion.
+type AttemptClassification struct {
+	Ignore      bool
+	Success     bool
+	FailureKind channelrouting.FailureKind
+}
+
 // ClassifyChannelAttemptOutcome classifies one completed upstream attempt for
 // per-channel runtime routing telemetry. Client cancellations and non-channel
 // 4xx client validation rejections are ignored so they never penalize healthy
 // channels.
-func ClassifyChannelAttemptOutcome(c *gin.Context, err *types.NewAPIError) (ignore bool, success bool, isTimeout bool) {
+func ClassifyChannelAttemptOutcome(c *gin.Context, err *types.NewAPIError) AttemptClassification {
 	return ClassifyChannelAttemptWithStream(c, err, nil)
 }
 
 // ClassifyChannelAttemptWithStream extends ClassifyChannelAttemptOutcome with
-// mid-stream outcome inspection when headers succeeded (err == nil) but the
-// upstream SSE/WebSocket stream later dropped, timed out, or emitted a 5xx error.
-func ClassifyChannelAttemptWithStream(c *gin.Context, err *types.NewAPIError, stream *relaycommon.StreamStatus) (ignore bool, success bool, isTimeout bool) {
+// mid-stream outcome inspection and upstream-async detection.
+func ClassifyChannelAttemptWithStream(c *gin.Context, err *types.NewAPIError, stream *relaycommon.StreamStatus) AttemptClassification {
+	upstreamAsync := c != nil && common.GetContextKeyBool(c, constant.ContextKeyUpstreamAsync)
 	if err == nil {
 		if stream == nil {
-			if _, disconnected := GetClientDisconnectInfo(c); disconnected {
-				return true, false, false
+			if upstreamAsync {
+				return AttemptClassification{Success: true, FailureKind: channelrouting.FailureUpstreamAsync}
 			}
-			return false, true, false
+			if _, disconnected := GetClientDisconnectInfo(c); disconnected {
+				return AttemptClassification{Ignore: true}
+			}
+			return AttemptClassification{Success: true}
 		}
 		if stream.EndReason == relaycommon.StreamEndReasonClientGone {
-			return true, false, false
+			return AttemptClassification{Ignore: true}
 		}
-		if failed, streamTimeout, _, _ := stream.UpstreamFailure(); failed {
-			return false, false, streamTimeout
+		if failed, streamTimeout, statusCode, _ := stream.UpstreamFailure(); failed {
+			if streamTimeout {
+				return AttemptClassification{FailureKind: channelrouting.FailureTimeout}
+			}
+			if statusCode == http.StatusTooManyRequests {
+				return AttemptClassification{FailureKind: channelrouting.FailureRateLimit}
+			}
+			return AttemptClassification{FailureKind: channelrouting.FailureUpstream}
 		}
 		if !stream.IsNormalEnd() || stream.HasErrors() || stream.ResponseFailed() {
 			outcome := stream.OutcomeSnapshot()
-			if outcome.ErrorStatus >= http.StatusBadRequest && outcome.ErrorStatus < http.StatusInternalServerError {
-				return true, false, false
+			switch {
+			case outcome.ErrorStatus == http.StatusTooManyRequests:
+				return AttemptClassification{FailureKind: channelrouting.FailureRateLimit}
+			case outcome.ErrorStatus == http.StatusRequestTimeout:
+				return AttemptClassification{FailureKind: channelrouting.FailureTimeout}
+			case outcome.ErrorStatus >= http.StatusBadRequest && outcome.ErrorStatus < http.StatusInternalServerError:
+				return AttemptClassification{Ignore: true}
+			default:
+				return AttemptClassification{FailureKind: channelrouting.FailureUpstream}
 			}
-			return false, false, false
 		}
-		return false, true, false
+		if upstreamAsync {
+			return AttemptClassification{Success: true, FailureKind: channelrouting.FailureUpstreamAsync}
+		}
+		return AttemptClassification{Success: true}
 	}
-	if isClientRequestCanceled(c, err) {
-		return true, false, false
+	// A detached upstream request ends on its own after the client has left,
+	// so its failure still tells how the channel performs. Slow channels fail
+	// this way most of the time.
+	detachedFailure := c != nil && common.GetContextKeyBool(c, constant.ContextKeyUpstreamDetached) &&
+		(RelayErrorSource(err) == "upstream" || !isContextCanceledError(err))
+	if isClientRequestCanceled(c, err) && !detachedFailure {
+		return AttemptClassification{Ignore: true}
+	}
+	source := RelayErrorSource(err)
+	if source == "local" || IsContentPolicyRejection(err) {
+		return AttemptClassification{Ignore: true}
+	}
+	if upstreamAsync {
+		// Task-induced async failures/timeouts count as upstream async (2 consecutive to demote),
+		// never as a 1-hit pure timeout.
+		return AttemptClassification{FailureKind: channelrouting.FailureUpstreamAsync}
 	}
 	if errors.Is(err, context.DeadlineExceeded) ||
 		err.StatusCode == http.StatusRequestTimeout ||
 		err.StatusCode == http.StatusGatewayTimeout ||
 		err.StatusCode == 524 {
-		return false, false, true
+		return AttemptClassification{FailureKind: channelrouting.FailureTimeout}
 	}
-	lowerMsg := strings.ToLower(err.Error())
-	if strings.Contains(lowerMsg, "timeout") || strings.Contains(lowerMsg, "deadline exceeded") {
-		return false, false, true
+	if source == "transport" || err.StatusCode == 0 || err.StatusCode >= http.StatusInternalServerError || err.StatusCode == http.StatusRequestTimeout {
+		lowerMsg := strings.ToLower(err.Error())
+		if strings.Contains(lowerMsg, "timeout") || strings.Contains(lowerMsg, "timed out") || strings.Contains(lowerMsg, "deadline exceeded") {
+			return AttemptClassification{FailureKind: channelrouting.FailureTimeout}
+		}
 	}
-	if isConsecutiveDisableEligibleErrorForContext(c, err) || err.StatusCode == http.StatusTooManyRequests || types.IsChannelError(err) || matchesChannelDisableRule(err) {
-		return false, false, false
+	if types.IsChannelError(err) || matchesChannelDisableRule(err) || isChannelAccessRejection(err) {
+		return AttemptClassification{FailureKind: channelrouting.FailureAccessRejection}
+	}
+	if err.StatusCode == http.StatusTooManyRequests {
+		return AttemptClassification{FailureKind: channelrouting.FailureRateLimit}
 	}
 	if err.StatusCode >= http.StatusBadRequest && err.StatusCode < http.StatusInternalServerError {
-		return true, false, false
+		return AttemptClassification{Ignore: true}
 	}
-	return false, false, false
+	if source == "transport" || source == "upstream" {
+		return AttemptClassification{FailureKind: channelrouting.FailureUpstream}
+	}
+	return AttemptClassification{Ignore: true}
 }
 
 // SyntheticStreamFailureError turns an upstream mid-stream failure into a
@@ -192,7 +260,7 @@ func IsAffinityEvictableError(c *gin.Context, err *types.NewAPIError) bool {
 	if err == nil || isClientRequestCanceled(c, err) {
 		return false
 	}
-	return isConsecutiveDisableEligibleErrorForContext(c, err) || types.IsChannelError(err) || matchesChannelDisableRule(err)
+	return isConsecutiveDisableEligibleErrorForContext(c, err) || types.IsChannelError(err) || matchesChannelDisableRule(err) || isChannelAccessRejection(err)
 }
 
 // MarkChannelPendingDisable records that a channel has just been queued for

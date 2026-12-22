@@ -364,7 +364,7 @@ export function SmartRoutingEditor({
           </CardDescription>
         </CardHeader>
         <CardContent className='space-y-5'>
-          <div className='bg-muted/20 flex items-center justify-between gap-4 rounded-lg border p-4'>
+          <div className='flat-section flex items-center justify-between gap-4'>
             <div className='space-y-0.5'>
               <Label
                 htmlFor='smart-routing-enabled'
@@ -491,7 +491,7 @@ export function SmartRoutingEditor({
               </p>
             </div>
 
-            <div className='bg-muted/20 flex items-center justify-between gap-3 self-end rounded-lg border px-3 py-2.5'>
+            <div className='flex items-center justify-between gap-3 self-end'>
               <div className='space-y-0.5'>
                 <Label
                   htmlFor='smart-outage-fallback'
@@ -702,12 +702,9 @@ export function SmartRoutingEditor({
               )}
             />
           ) : (
-            <div className='max-h-[420px] space-y-2 overflow-y-auto pr-1'>
+            <div className='flat-rows max-h-[420px] overflow-y-auto pr-1'>
               {filteredPreviewModels.slice(0, 40).map((row) => (
-                <div
-                  key={row.model}
-                  className='bg-muted/15 space-y-2 rounded-lg border p-3'
-                >
+                <div key={row.model} className='space-y-2'>
                   <div className='font-mono text-xs font-semibold'>
                     {row.model}
                   </div>

@@ -120,7 +120,7 @@ export function ModelDetailsApps(props: { model: PricingModel }) {
 
   if (apps.length === 0) {
     return (
-      <div className='text-muted-foreground rounded-lg border p-6 text-center text-sm'>
+      <div className='text-muted-foreground p-6 text-center text-sm'>
         {t('No app usage data available for this model.')}
       </div>
     )
@@ -130,8 +130,8 @@ export function ModelDetailsApps(props: { model: PricingModel }) {
   const top = apps[0]
   return (
     <div className='flex flex-col gap-4'>
-      <div className='grid grid-cols-1 gap-2 sm:grid-cols-3'>
-        <div className='bg-muted/20 rounded-lg border p-3'>
+      <div className='flat-grid grid grid-cols-1 sm:grid-cols-3'>
+        <div>
           <div className='text-muted-foreground text-[10px] font-medium tracking-wider uppercase'>
             {t('Tracked apps')}
           </div>
@@ -142,7 +142,7 @@ export function ModelDetailsApps(props: { model: PricingModel }) {
             {t('Top integrations using this model')}
           </p>
         </div>
-        <div className='bg-muted/20 rounded-lg border p-3'>
+        <div>
           <div className='text-muted-foreground text-[10px] font-medium tracking-wider uppercase'>
             {t('Monthly tokens')}
           </div>
@@ -153,7 +153,7 @@ export function ModelDetailsApps(props: { model: PricingModel }) {
             {t('Aggregated across the apps below')}
           </p>
         </div>
-        <div className='bg-muted/20 rounded-lg border p-3'>
+        <div>
           <div className='text-muted-foreground text-[10px] font-medium tracking-wider uppercase'>
             {t('#1 by usage')}
           </div>

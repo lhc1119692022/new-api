@@ -87,7 +87,7 @@ export function CreationPresetForm(props: {
   if (props.pending) submitLabel = t('Saving...')
   return (
     <form
-      className={cn('grid gap-3', !props.capture && 'rounded-md border p-4')}
+      className={cn('grid gap-3', !props.capture && 'flat-section')}
       onSubmit={(event) => {
         event.preventDefault()
         if (preview && !props.pending) {

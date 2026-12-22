@@ -148,13 +148,10 @@ export function BillingHistoryDialog({
           {/* Records List */}
           <div className='max-h-[min(54vh,520px)] overflow-y-auto pr-1'>
             {loading && (
-              <div className='space-y-3'>
+              <div className='flat-rows'>
                 {['first', 'second', 'third', 'fourth', 'fifth'].map(
                   (placeholder) => (
-                    <div
-                      key={placeholder}
-                      className='rounded-lg border p-3 sm:p-4'
-                    >
+                    <div key={placeholder}>
                       <div className='flex items-start justify-between'>
                         <div className='flex-1 space-y-2'>
                           <Skeleton className='h-4 w-48' />
@@ -185,14 +182,11 @@ export function BillingHistoryDialog({
               </div>
             )}
             {!loading && records.length > 0 && (
-              <div className='space-y-3'>
+              <div className='flat-rows'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
                   return (
-                    <div
-                      key={record.id}
-                      className='rounded-lg border p-3 sm:p-4'
-                    >
+                    <div key={record.id}>
                       {/* Header Row */}
                       <div className='flex items-start justify-between gap-2'>
                         <div className='flex-1 space-y-1'>

@@ -101,8 +101,8 @@ export function UpstreamSyncPanel() {
   }
 
   return (
-    <section className='mr-card-paper overflow-hidden'>
-      <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
+    <section className='mr-card-paper flat-section'>
+      <div className='flex flex-col gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between'>
         <div className='flex min-w-0 items-center gap-2'>
           <span className='bg-muted text-muted-foreground inline-flex size-7 items-center justify-center rounded-md'>
             <GitBranch className='size-4' aria-hidden='true' />
@@ -131,9 +131,9 @@ export function UpstreamSyncPanel() {
         </Button>
       </div>
 
-      <div className='space-y-4 p-4 sm:p-5'>
-        <div className='grid gap-3 sm:grid-cols-2'>
-          <div className='rounded-lg border p-3.5'>
+      <div className='space-y-4 pb-2'>
+        <div className='flat-grid grid sm:grid-cols-2'>
+          <div>
             <div className='text-muted-foreground text-xs'>
               {t('Running build')}
             </div>
@@ -161,7 +161,7 @@ export function UpstreamSyncPanel() {
             </div>
           </div>
 
-          <div className='rounded-lg border p-3.5'>
+          <div>
             <div className='text-muted-foreground text-xs'>
               {t('Upstream main')} · {UPSTREAM_REPO}
             </div>
@@ -204,12 +204,9 @@ export function UpstreamSyncPanel() {
         </div>
 
         {behind && head.length > 0 && (
-          <ul className='divide-y rounded-lg border text-sm'>
+          <ul className='divide-y border-y text-sm'>
             {head.map((commit) => (
-              <li
-                key={commit.sha}
-                className='flex items-start gap-3 px-3.5 py-2.5'
-              >
+              <li key={commit.sha} className='flex items-start gap-3 py-2.5'>
                 <code className='text-muted-foreground mt-0.5 shrink-0 font-mono text-xs'>
                   {commit.shortSha}
                 </code>
@@ -222,11 +219,11 @@ export function UpstreamSyncPanel() {
           </ul>
         )}
 
-        <details className='group rounded-lg border' open={Boolean(sync.error)}>
-          <summary className='text-muted-foreground cursor-pointer list-none px-3.5 py-2.5 text-xs select-none'>
+        <details className='flat-section group' open={Boolean(sync.error)}>
+          <summary className='text-muted-foreground cursor-pointer list-none text-xs select-none'>
             {t('How to merge upstream changes')}
           </summary>
-          <div className='border-t px-3.5 py-3'>
+          <div className='pt-3'>
             <pre className='bg-muted/40 overflow-x-auto rounded-md p-3 font-mono text-xs leading-relaxed'>
               {SYNC_COMMANDS}
             </pre>

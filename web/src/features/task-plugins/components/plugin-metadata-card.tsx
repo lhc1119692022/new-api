@@ -74,10 +74,7 @@ export function PluginMetadataCard(props: PluginMetadataCardProps) {
 
   return (
     <div className='min-w-0 space-y-4'>
-      <section
-        className='rounded-lg border p-4'
-        aria-label={t('Plugin metadata')}
-      >
+      <section className='flat-section' aria-label={t('Plugin metadata')}>
         <h3 className='mb-4 text-sm font-semibold'>{t('Plugin metadata')}</h3>
         <dl className='grid gap-x-6 gap-y-4 sm:grid-cols-2'>
           {fields.map((field) => (
@@ -130,7 +127,7 @@ export function PluginMetadataCard(props: PluginMetadataCardProps) {
         />
       )}
       {hasChannel && (
-        <section className='rounded-lg border p-4' aria-label={t('Models')}>
+        <section className='flat-section' aria-label={t('Models')}>
           <div className='mb-3 flex items-center gap-2'>
             <h3 className='text-sm font-semibold'>{t('Models')}</h3>
             <Badge variant='secondary'>{models.length}</Badge>
@@ -151,15 +148,12 @@ export function PluginMetadataCard(props: PluginMetadataCardProps) {
         </section>
       )}
       {relay.length > 0 && (
-        <section
-          className='rounded-lg border p-4'
-          aria-label={t('Forwarded routes')}
-        >
+        <section className='flat-section' aria-label={t('Forwarded routes')}>
           <PluginRelayRoutes routes={relay} />
         </section>
       )}
       {props.parts.task && (
-        <section className='rounded-lg border p-4' aria-label={t('Endpoints')}>
+        <section className='flat-section' aria-label={t('Endpoints')}>
           <PluginEndpoints
             protocols={props.meta.protocols}
             routes={props.meta.routes}

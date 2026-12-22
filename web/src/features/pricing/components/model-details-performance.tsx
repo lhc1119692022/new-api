@@ -54,7 +54,7 @@ function StatCard(props: {
 }) {
   const Icon = props.icon
   return (
-    <div className='mr-card-inset flex flex-col gap-1 border border-transparent p-3'>
+    <div className='mr-card-inset flex flex-col gap-1 p-3'>
       <span className='text-muted-foreground inline-flex items-center gap-1.5 text-[10px] font-medium tracking-wider uppercase'>
         <Icon className='size-3' />
         {props.label}
@@ -114,7 +114,7 @@ export function ModelDetailsPerformance(props: {
     if (metricsQuery.isPending) statusText = t('Loading...')
     if (metricsQuery.isError) statusText = t('Monitoring unavailable')
     return (
-      <div className='mr-card text-muted-foreground border border-transparent p-6 text-center text-sm'>
+      <div className='mr-card text-muted-foreground p-6 text-center text-sm'>
         {statusText}
       </div>
     )

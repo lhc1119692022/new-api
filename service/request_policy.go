@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -24,16 +25,22 @@ type PolicyDecision struct {
 }
 
 type PolicyEvent struct {
-	Attempt     int            `json:"attempt"`
-	ChannelID   int            `json:"channel_id,omitempty"`
-	Group       string         `json:"group,omitempty"`
-	Rule        string         `json:"rule,omitempty"`
-	Status      int            `json:"status,omitempty"`
-	ErrorCode   string         `json:"error_code,omitempty"`
-	ErrorSource string         `json:"error_source,omitempty"`
-	ElapsedMS   int64          `json:"elapsed_ms"`
-	Decision    PolicyDecision `json:"decision"`
-	Health      string         `json:"health,omitempty"`
+	Attempt        int            `json:"attempt"`
+	ChannelID      int            `json:"channel_id,omitempty"`
+	Group          string         `json:"group,omitempty"`
+	Rule           string         `json:"rule,omitempty"`
+	Status         int            `json:"status,omitempty"`
+	ErrorCode      string         `json:"error_code,omitempty"`
+	ErrorSource    string         `json:"error_source,omitempty"`
+	ErrorType      string         `json:"error_type,omitempty"`
+	ErrorDetail    string         `json:"error_detail,omitempty"`
+	UpstreamTaskID string         `json:"upstream_task_id,omitempty"`
+	Poll           int            `json:"poll,omitempty"`
+	Progress       string         `json:"progress,omitempty"`
+	DelayMS        int64          `json:"delay_ms,omitempty"`
+	ElapsedMS      int64          `json:"elapsed_ms"`
+	Decision       PolicyDecision `json:"decision"`
+	Health         string         `json:"health,omitempty"`
 }
 
 // RequestPolicyState records how one request was routed so administrators can
@@ -49,8 +56,11 @@ type RequestPolicyState struct {
 	RuleName          string
 	Successful        bool
 	OutcomeRecorded   bool
+	// A provider hold survives response conversion and delivery validation.
+	imageRetryBlocked bool
 	mu                sync.Mutex
 	events            []PolicyEvent
+	countedFailures   map[string]struct{}
 }
 
 func RequestPolicy(c *gin.Context) *RequestPolicyState {
@@ -85,6 +95,23 @@ func (s *RequestPolicyState) Events() []PolicyEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.events)
+}
+
+// markConsecutiveFailureCounted ensures a single request's retry loop counts at
+// most one consecutive 5xx/transport failure per (channelID, key) toward
+// channel auto-disable.
+func (s *RequestPolicyState) markConsecutiveFailureCounted(channelID int, isMultiKey bool, usingKey string) bool {
+	key := fmt.Sprintf("%d\x00%s", channelID, normalizeChannelFailureUsingKey(isMultiKey, usingKey))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.countedFailures[key]; exists {
+		return false
+	}
+	if s.countedFailures == nil {
+		s.countedFailures = make(map[string]struct{}, 1)
+	}
+	s.countedFailures[key] = struct{}{}
+	return true
 }
 
 func (s *RequestPolicyState) BeginAttempt(channel *model.Channel, group string) {
@@ -135,8 +162,16 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	event := PolicyEvent{ChannelID: channelID, Status: err.StatusCode, ErrorCode: string(err.GetErrorCode()), ErrorSource: source, Decision: PolicyDecision{Action: "failure", Reason: "upstream_failure", Source: source}}
 	if source == "local" {
 		event.Decision.Reason = "local_rejection"
+	} else if IsImageGenerationRequest(c) {
+		event.ErrorType = imageErrorLabel(err.ToOpenAIError().Type)
+		event.ErrorDetail = imageErrorDetail(err.Error(), common.UpstreamAddresses(c)...)
+		event.UpstreamTaskID = common.GetContextKeyString(c, constant.ContextKeyUpstreamImageTaskId)
+	}
+	if upstreamBalanceExhausted(err) {
+		event.Decision.Reason = "upstream_budget_exhausted"
 	}
 	state.AddEvent(event)
+	event.ErrorDetail = ""
 	event.Decision, event.Health = decision, "unchanged"
 	if c.GetBool("auto_ban") && !isClientRequestCanceled(c, err) && ShouldDisableChannel(err) {
 		event.Health = "channel_disable_requested"

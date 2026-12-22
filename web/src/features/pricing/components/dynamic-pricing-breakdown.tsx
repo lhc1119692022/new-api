@@ -511,7 +511,7 @@ export function DynamicPricingBreakdown({
             </div>
           )}
           {!tableOnly && (
-            <div className='space-y-1.5 sm:hidden'>
+            <div className='flat-rows sm:hidden'>
               {tiers.map((tier) => {
                 const condSummary = isExpandedParamSpec
                   ? (tier.conditionText ?? '')
@@ -538,7 +538,7 @@ export function DynamicPricingBreakdown({
                   <div
                     key={`tier-mobile-${rowKey}`}
                     className={cn(
-                      'rounded-md border p-2',
+                      '',
                       isMatched && 'border-emerald-500/40 bg-emerald-500/10'
                     )}
                   >
@@ -792,7 +792,7 @@ export function DynamicPricingBreakdown({
           >
             {t('Conditional multipliers')}
           </div>
-          <ul className='space-y-1.5'>
+          <ul className='flat-rows'>
             {ruleGroups.map((group) => {
               const isMatched = group.matched === true
               const rowKey = nextOccurrenceKey(
@@ -803,7 +803,7 @@ export function DynamicPricingBreakdown({
                 <li
                   key={`group-${rowKey}`}
                   className={cn(
-                    'bg-muted/50 flex items-center justify-between gap-3 rounded-md border border-transparent px-3 py-2',
+                    'flex items-center justify-between gap-3',
                     isMatched && 'border-emerald-500/40 bg-emerald-500/10'
                   )}
                 >

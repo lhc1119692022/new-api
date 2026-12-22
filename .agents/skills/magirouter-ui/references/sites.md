@@ -29,7 +29,7 @@
 | 账户 | `components/layout/components/header-account-menu.tsx`、`mobile-drawer.tsx`、`components/user-avatar.tsx` | 桌面账户层宽 272、圆角 12、内距 4，长名称和邮箱可换行。480 及以下检验抽屉。余额与充值使用原分组 |
 | 头像 | `UserAvatar`、`hooks/use-user-display.ts`、`lib/avatar.ts` | 显示名去空白后回退用户名，最多两个词取首字，空名 `?`。`nav` / `sm` 24，默认 32，`mobile` 36，`profile` 56。`.user-portrait` 用 `assets/magi-portrait.webp` 加深色底托，`masked` 仅显示灰底 `•`，同时遮蔽旁边标识 |
 | 选择与操作 | `components/ui/` 下的 `select`、`combobox`、`dropdown-menu`，`components/multi-select.tsx`，`components/data-table/` 中的 `DataTableRowActionMenu` | 控制台常规字段高 32 起，圆角 10。普通菜单圆角 16，行高 32 起、圆角 8。触发器 `render` 复用 `Button`，危险项走 `variant="destructive"` |
-| 设置与弹窗 | `components/ui/titled-card.tsx`、`card.tsx`，`components/dialog.tsx`、`confirm-dialog.tsx`、`ui/sheet`，`styles/identity-settings.css` | 现有卡片标题 15、说明 12.5，账户卡 16 与 13。卡片正常 / 小号圆角 16 / 12。确认、焦点、滚动由业务封装负责 |
+| 设置与弹窗 | `components/ui/titled-card.tsx`、`card.tsx`，`components/dialog.tsx`、`confirm-dialog.tsx`、`ui/sheet`，`styles/identity-settings.css` | 现有卡片标题 15、说明 12.5，账户卡 16 与 13。卡片圆角 16，底色与页面接近时靠 `--card-paper-edge` 的 1px 描边显出轮廓。最多一层卡片：独立模块、对象原本有卡的保留，原本没有面板的内容不加面板；卡片、弹窗、抽屉里的卡片自动去框，规则在 `styles/flat-surfaces.css`，分组用 `.flat-section`、`.flat-rows`、`.flat-grid`、`.flat-table`。卡片内不做头栏、底栏色带，不在同一内容上下各画一条线。确认、焦点、滚动由业务封装负责 |
 | 数据与反馈 | `DataTablePage`、`DataTableToolbar`、`MobileCardList`、`LoadingState`、`EmptyState`、`ErrorState`、`StatusBadge` | 金额与数字沿用 `lib/currency`、`lib/format`，图表从 `lib/colors.ts` 与 `lib/use-chart-theme.ts` 取色。检查翻译、筛选、行操作和余额精度 |
 
 先查业务封装、实际调用、`data-slot` 和主题覆盖。功能页、路由与布局里的常用无样式 Base UI 导入受 `web/.oxlintrc.json` 检查。动态类使用完整静态类名和 `cn()`。专用样式由实际使用方引入，弹出内容的样式挂到浮层本体。

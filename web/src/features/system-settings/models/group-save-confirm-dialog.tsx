@@ -426,7 +426,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
                 'Edit names directly (for example, add a suffix) or remove redundant rows before saving.'
               )}
             </p>
-            <div className='space-y-2'>
+            <div className='flat-rows'>
               {visibleConflictRows.map((row) => {
                 const trimmed = row.name.trim()
                 const validationKey = analysis.invalidRowMap.get(row._id)
@@ -464,10 +464,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
                 }
 
                 return (
-                  <div
-                    key={row._id}
-                    className='bg-muted/20 space-y-2 rounded-lg border p-3'
-                  >
+                  <div key={row._id} className='space-y-2'>
                     <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
                       <div className='flex flex-wrap items-center gap-1.5'>
                         {row.originalName ? (
@@ -527,15 +524,12 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
                 {formatNumber(validRenames.length, locale)}
               </Badge>
             </div>
-            <div className='space-y-2'>
+            <div className='flat-rows'>
               {validRenames.map((rename) => {
                 const syncEnabled = syncEnabledByOld[rename.oldName] !== false
                 const itemImpact = previewByOldName.get(rename.oldName)
                 return (
-                  <div
-                    key={rename.rowId}
-                    className='bg-muted/20 space-y-1.5 rounded-lg border p-3'
-                  >
+                  <div key={rename.rowId} className='space-y-1.5'>
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <label className='flex cursor-pointer items-center gap-2.5 text-sm'>
                         <Checkbox
@@ -605,7 +599,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
                 'Match removed group names to newly added names if you want their channels, users, tokens, and model prices migrated automatically.'
               )}
             </p>
-            <div className='space-y-2'>
+            <div className='flat-rows'>
               {(props.jsonRemovedGroups ?? []).map((oldName) => {
                 const selected = jsonTargetByOld[oldName] ?? ''
                 const options = [
@@ -628,7 +622,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
                 return (
                   <div
                     key={oldName}
-                    className='bg-muted/20 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3'
+                    className='flex flex-wrap items-center justify-between gap-2'
                   >
                     <div className='flex items-center gap-2 font-mono text-sm'>
                       <span>{oldName}</span>
@@ -657,7 +651,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
         ) : null}
 
         {!hasUnresolvedIssues && activeRenames.length > 0 && isPreviewing ? (
-          <div className='bg-muted/30 text-muted-foreground flex items-center gap-2 rounded-lg border p-3 text-xs'>
+          <div className='flat-section text-muted-foreground flex items-center gap-2 text-xs'>
             <Loader2 className='h-3.5 w-3.5 animate-spin' aria-hidden='true' />
             <span>{t('Checking global impact...')}</span>
           </div>
@@ -686,7 +680,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
         activeRenames.length > 0 &&
         previewMatchesCurrent &&
         previewImpact ? (
-          <div className='bg-muted/30 space-y-2.5 rounded-lg border p-3 text-xs'>
+          <div className='flat-section space-y-2.5 text-xs'>
             <div className='flex items-center justify-between gap-2'>
               <span className='font-medium'>{t('Impact preview')}</span>
               <Badge variant='secondary'>
@@ -747,7 +741,7 @@ export function GroupSaveConfirmDialog(props: GroupSaveConfirmDialogProps) {
         ) : null}
 
         {!hasUnresolvedIssues && activeRenames.length === 0 ? (
-          <div className='bg-muted/30 flex items-center gap-2 rounded-lg border p-3 text-xs'>
+          <div className='flat-section flex items-center gap-2 text-xs'>
             <CheckCircle2
               className='h-4 w-4 shrink-0 text-emerald-600'
               aria-hidden='true'

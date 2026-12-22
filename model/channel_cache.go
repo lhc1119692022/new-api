@@ -154,9 +154,13 @@ func GetRandomSatisfiedChannel(
 	retry int,
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
-	// if memory cache is disabled, get channel directly from database
+	return (*ChannelSelectionTrace)(nil).GetRandomSatisfiedChannel(group, model, retry, filters)
+}
+
+// GetRandomSatisfiedChannel uses the same selector with request-local diagnostics.
+func (trace *ChannelSelectionTrace) GetRandomSatisfiedChannel(group, model string, retry int, filters []dto.ChannelFilter) (*Channel, error) {
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
+		return trace.getChannel(group, model, retry, filters)
 	}
 
 	channelSyncLock.RLock()
@@ -168,12 +172,12 @@ func GetRandomSatisfiedChannel(
 	}()
 
 	// First, try to find channels with the exact model name.
-	channels, _ := filterCandidateIDs(group2model2channels[group][model], model, filters)
+	channels, _ := trace.filterCandidateIDs(group2model2channels[group][model], model, filters)
 
 	// If no channels found, try to find channels with the normalized model name.
 	if len(channels) == 0 {
 		normalizedModel := ratio_setting.RoutingMatchModelName(model)
-		channels, _ = filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters)
+		channels, _ = trace.filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters)
 	}
 
 	if len(channels) == 0 {
@@ -223,7 +227,7 @@ func GetRandomSatisfiedChannel(
 	if !useUntriedHighestTier {
 		startTierIdx = retry
 	}
-	selectedIdx := channelrouting.SelectTieredCandidate(candidates, startTierIdx)
+	selectedIdx := channelrouting.SelectTieredCandidate(candidates, startTierIdx, model)
 	if selectedIdx >= 0 && selectedIdx < len(poolChannels) {
 		return poolChannels[selectedIdx], nil
 	}

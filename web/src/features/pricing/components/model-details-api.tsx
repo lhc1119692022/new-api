@@ -743,7 +743,7 @@ function AuthSection() {
   return (
     <section>
       <SectionTitle icon={KeyRound}>{t('Authentication')}</SectionTitle>
-      <div className='mr-card-inset flex items-start gap-2 border border-transparent p-3'>
+      <div className='mr-card-inset flex items-start gap-2 p-3'>
         <ChevronRight className='text-muted-foreground mt-0.5 size-3.5 shrink-0' />
         <div className='space-y-1.5 text-xs leading-relaxed'>
           <p>

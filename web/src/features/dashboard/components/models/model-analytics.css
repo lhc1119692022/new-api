@@ -39,14 +39,14 @@
 .model-analytics .analytics-stat-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  border-block: 1px solid var(--grid-rule);
-  background: var(--grid-rule);
+  gap: 0;
+  overflow: clip;
   margin: 22px 0 24px;
 }
 
 .model-analytics .analytics-stat-cell {
-  background: var(--background);
+  margin-inline-start: -1px;
+  border-inline-start: var(--flat-rule);
   padding: 18px clamp(12px, 1.5vw, 22px);
   display: flex;
   flex-direction: column;
@@ -111,9 +111,8 @@
 }
 .model-analytics .analytics-model-table .dash-panel-head {
   flex-wrap: wrap;
-  padding: 16px 20px 12px;
+  padding: 18px 20px 8px;
   margin: 0;
-  border-bottom: var(--hairline) solid var(--divider-color);
 }
 .model-analytics .keys-table {
   min-width: 740px;

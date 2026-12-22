@@ -187,6 +187,7 @@ var RelayHTTP2PingTimeout int     // seconds to wait for a PING acknowledgement
 // headers arrive, streaming is unaffected.
 var RelayResponseHeaderTimeout int   // unit is second
 var RelayRetryMaxElapsed = 180       // max total seconds elapsed before stopping further relay retries; 0 disables
+var RelayImageRetryMaxElapsed = 360  // the same limit for image generation, where one failed attempt can take minutes
 var RelayRateLimitRetryMinDelay = 15 // minimum seconds to wait before retrying the same 429 channel; 0 disables
 var RelayRateLimitRetryMaxDelay = 30 // maximum seconds to wait before retrying the same 429 channel
 var RelayMaxIdleConns int

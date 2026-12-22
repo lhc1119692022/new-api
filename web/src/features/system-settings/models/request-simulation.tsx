@@ -216,11 +216,7 @@ export function RequestSimulation(props: RequestSimulationProps) {
   })
 
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className='rounded-md border p-3'
-    >
+    <Collapsible open={open} onOpenChange={setOpen} className='flat-section'>
       <CollapsibleTrigger
         render={<Button type='button' variant='outline' size='sm' />}
       >
@@ -372,10 +368,7 @@ export function RequestSimulation(props: RequestSimulationProps) {
           </p>
         )}
         {success && (
-          <div
-            role='status'
-            className='bg-muted/40 space-y-2 rounded-md border p-3 text-sm'
-          >
+          <div role='status' className='flat-section space-y-2 text-sm'>
             <p className='font-medium'>
               {t('Simulated request cost')}:{' '}
               {formatPricingAmount(

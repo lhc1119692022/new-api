@@ -515,7 +515,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               )}
             </div>
           ) : (
-            <div className='text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-sm'>
+            <div className='text-muted-foreground flex h-24 items-center justify-center text-sm'>
               {t(
                 'No model mappings configured. Click "Add Mapping" to get started.'
               )}

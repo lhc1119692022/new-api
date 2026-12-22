@@ -11,16 +11,13 @@ import (
 )
 
 const (
-	ewmaAlpha                     = 0.30
-	errRateAlpha                  = 0.25
-	staleTelemetryWindow          = 15 * time.Minute
-	recentSampleRingSize          = 32
-	failureConsecutiveThreshold   = 3
-	baseFailureSoftDemoteCooldown = 60 * time.Second
-	maxFailureSoftDemoteCooldown  = 10 * time.Minute
-	explorationProbability        = 0.05
-	defaultColdBaselineMs         = 1000.0
-	minScoreLatencyMs             = 50.0
+	ewmaAlpha              = 0.30
+	errRateAlpha           = 0.25
+	staleTelemetryWindow   = 15 * time.Minute
+	recentSampleRingSize   = 32
+	explorationProbability = 0.05
+	defaultColdBaselineMs  = 1000.0
+	minScoreLatencyMs      = 50.0
 )
 
 type Candidate struct {
@@ -35,33 +32,36 @@ type TieredCandidate struct {
 }
 
 type AttemptSample struct {
+	// Model is the requested model; failures are remembered per model.
+	Model               string
 	TtftMs              int64
 	LatencyMs           int64
 	Success             bool
 	IsTimeout           bool
+	FailureKind         FailureKind
 	PeerMedianMs        int64
 	SkipLatencyDemotion bool
 }
 
 type RuntimeSnapshot struct {
-	ChannelID        int     `json:"channel_id"`
-	EwmaTtftMs       int64   `json:"ewma_ttft_ms"`
-	EwmaLatencyMs    int64   `json:"ewma_latency_ms"`
-	P50TtftMs        int64   `json:"p50_ttft_ms"`
-	P95TtftMs        int64   `json:"p95_ttft_ms"`
-	InFlight         int64   `json:"in_flight"`
-	SampleCount      int64   `json:"sample_count"`
-	ErrorRate        float64 `json:"error_rate"`
-	SoftDemoted      bool    `json:"soft_demoted"`
-	SoftDemotedUntil int64   `json:"soft_demoted_until,omitempty"`
-	LastUpdated      int64   `json:"last_updated,omitempty"`
+	ChannelID         int      `json:"channel_id"`
+	EwmaTtftMs        int64    `json:"ewma_ttft_ms"`
+	EwmaLatencyMs     int64    `json:"ewma_latency_ms"`
+	P50TtftMs         int64    `json:"p50_ttft_ms"`
+	P95TtftMs         int64    `json:"p95_ttft_ms"`
+	InFlight          int64    `json:"in_flight"`
+	SampleCount       int64    `json:"sample_count"`
+	ErrorRate         float64  `json:"error_rate"`
+	SoftDemoted       bool     `json:"soft_demoted"`
+	SoftDemotedModels []string `json:"soft_demoted_models,omitempty"`
+	SoftDemotedUntil  int64    `json:"soft_demoted_until,omitempty"`
+	LastUpdated       int64    `json:"last_updated,omitempty"`
 }
 
 type channelTelemetrySnapshot struct {
 	ewmaTtftMs          float64
 	ewmaErrRate         float64
 	sampleCount         int64
-	softDemotedUntil    time.Time
 	pendingDisableUntil time.Time
 	lastUpdated         time.Time
 }
@@ -78,15 +78,8 @@ type channelState struct {
 	ring                [recentSampleRingSize]int64
 	ringLen             int
 	ringNext            int
-	consecutiveFailures int
-	failureDemoteStreak int
-	failureDemotedUntil time.Time
 	pendingDisableUntil time.Time
 	lastUpdated         time.Time
-}
-
-func (s *channelState) effectiveSoftDemotedUntilLocked() time.Time {
-	return s.failureDemotedUntil
 }
 
 func (s *channelState) storeTelemetryLocked() {
@@ -94,7 +87,6 @@ func (s *channelState) storeTelemetryLocked() {
 		ewmaTtftMs:          s.ewmaTtftMs,
 		ewmaErrRate:         s.ewmaErrRate,
 		sampleCount:         s.sampleCount,
-		softDemotedUntil:    s.effectiveSoftDemotedUntilLocked(),
 		pendingDisableUntil: s.pendingDisableUntil,
 		lastUpdated:         s.lastUpdated,
 	})
@@ -135,17 +127,24 @@ func loadState(channelID int) (*channelState, bool) {
 	return existing.(*channelState), true
 }
 
-// AcquireInFlight tracks an active upstream attempt for channelID and returns
-// an idempotent release function.
-func AcquireInFlight(channelID int) func() {
+// AcquireInFlight tracks an active upstream attempt for model on channelID and
+// returns an idempotent release function.
+func AcquireInFlight(channelID int, model string) func() {
 	if channelID <= 0 {
 		return func() {}
 	}
 	state := getOrCreateState(channelID)
 	state.inFlight.Add(1)
+	health := loadHealth(channelID, model)
+	if health != nil {
+		health.inFlight.Add(1)
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			if health != nil {
+				health.inFlight.Add(-1)
+			}
 			for {
 				current := state.inFlight.Load()
 				if current <= 0 {
@@ -160,7 +159,8 @@ func AcquireInFlight(channelID int) func() {
 }
 
 // RecordAttempt records a completed relay attempt's timing and health outcome
-// into the channel's rolling EWMA, percentile window, and soft-demotion state.
+// into the channel's rolling EWMA and percentile window, and into the failure
+// record of the channel for the requested model.
 func RecordAttempt(channelID int, sample AttemptSample) {
 	if channelID <= 0 {
 		return
@@ -168,16 +168,29 @@ func RecordAttempt(channelID int, sample AttemptSample) {
 	now := nowFunc()
 	state := getOrCreateState(channelID)
 
-	observedMs := sample.TtftMs
-	if observedMs <= 0 {
-		observedMs = sample.LatencyMs
-	}
-	if observedMs < 0 {
-		observedMs = 0
-	}
-	latencyMs := sample.LatencyMs
-	if latencyMs < 0 {
-		latencyMs = 0
+	// A failure has no useful speed: a channel that rejects everything within
+	// milliseconds must not look like the fastest one.
+	kind := effectiveFailureKind(sample)
+	var observedMs, latencyMs int64
+	switch {
+	case sample.Success && kind == FailureNone:
+		healthStates.Delete(healthKey{channelID, sample.Model})
+		latencyMs = max(sample.LatencyMs, 0)
+		observedMs = sample.TtftMs
+		if observedMs <= 0 {
+			observedMs = latencyMs
+		}
+	case kind == FailureUpstreamAsync:
+		recordModelOutcome(channelID, sample, kind, now)
+		if sample.Success {
+			latencyMs = max(sample.LatencyMs, 0)
+			observedMs = sample.TtftMs
+			if observedMs <= 0 {
+				observedMs = latencyMs
+			}
+		}
+	default:
+		recordModelOutcome(channelID, sample, kind, now)
 	}
 
 	state.mu.Lock()
@@ -189,9 +202,6 @@ func RecordAttempt(channelID int, sample AttemptSample) {
 		state.ewmaErrRate = 0
 		state.ringLen = 0
 		state.ringNext = 0
-		state.consecutiveFailures = 0
-		state.failureDemoteStreak = 0
-		state.failureDemotedUntil = time.Time{}
 	}
 
 	if observedMs > 0 {
@@ -226,24 +236,6 @@ func RecordAttempt(channelID int, sample AttemptSample) {
 	state.sampleCount++
 	state.lastUpdated = now
 
-	if !sample.Success {
-		if sample.IsTimeout {
-			state.consecutiveFailures += 2
-		} else {
-			state.consecutiveFailures++
-		}
-		if state.consecutiveFailures >= failureConsecutiveThreshold {
-			state.failureDemoteStreak++
-			shift := min(state.failureDemoteStreak-1, 4)
-			cooldown := min(baseFailureSoftDemoteCooldown<<shift, maxFailureSoftDemoteCooldown)
-			state.failureDemotedUntil = now.Add(cooldown)
-		}
-	} else {
-		state.consecutiveFailures = 0
-		state.failureDemoteStreak = 0
-		state.failureDemotedUntil = time.Time{}
-	}
-
 	state.storeTelemetryLocked()
 }
 
@@ -276,25 +268,6 @@ func ClearPendingDisable(channelID int) {
 	state.mu.Unlock()
 }
 
-// ClearSoftDemotion resets active soft-demotion and pending-disable state for
-// channelID after administrative recovery or a passing health check.
-func ClearSoftDemotion(channelID int) {
-	if channelID <= 0 {
-		return
-	}
-	state, ok := loadState(channelID)
-	if !ok {
-		return
-	}
-	state.mu.Lock()
-	state.consecutiveFailures = 0
-	state.failureDemoteStreak = 0
-	state.failureDemotedUntil = time.Time{}
-	state.pendingDisableUntil = time.Time{}
-	state.storeTelemetryLocked()
-	state.mu.Unlock()
-}
-
 // IsPendingDisable reports whether channelID is currently marked pending disable.
 func IsPendingDisable(channelID int) bool {
 	if channelID <= 0 {
@@ -306,41 +279,6 @@ func IsPendingDisable(channelID int) bool {
 	}
 	snap := state.telemetry.Load()
 	return snap != nil && !snap.pendingDisableUntil.IsZero() && nowFunc().Before(snap.pendingDisableUntil)
-}
-
-// IsSoftDemoted reports whether channelID is currently inside an active
-// soft-demotion cooldown window.
-func IsSoftDemoted(channelID int) bool {
-	if channelID <= 0 {
-		return false
-	}
-	state, ok := loadState(channelID)
-	if !ok {
-		return false
-	}
-	snap := state.telemetry.Load()
-	return snap != nil && !snap.softDemotedUntil.IsZero() && nowFunc().Before(snap.softDemotedUntil)
-}
-
-// IsDegraded reports whether channelID should currently be bypassed whenever
-// healthier peers, lower priority tiers, or fallback groups exist.
-func IsDegraded(channelID int) bool {
-	if channelID <= 0 {
-		return false
-	}
-	state, ok := loadState(channelID)
-	if !ok {
-		return false
-	}
-	snap := state.telemetry.Load()
-	if snap == nil {
-		return false
-	}
-	now := nowFunc()
-	if !snap.pendingDisableUntil.IsZero() && now.Before(snap.pendingDisableUntil) {
-		return true
-	}
-	return !snap.softDemotedUntil.IsZero() && now.Before(snap.softDemotedUntil)
 }
 
 // PeerMedianTtftMs returns the median fresh EWMA TTFT across the given sibling
@@ -364,25 +302,27 @@ func PeerMedianTtftMs(channelIDs []int) int64 {
 	return int64(math.Round(medianFloat64InPlace(values)))
 }
 
-// SelectCandidate picks one candidate index from candidates using static
-// weights when no fresh runtime telemetry exists, or Peak-EWMA + P2C with
-// slow-channel soft demotion once live traffic observations are present.
-func SelectCandidate(candidates []Candidate) int {
-	return selectCandidateWithRNG(candidates, rand.IntN, rand.Float64)
+// SelectCandidate picks one candidate index for model using static weights when
+// no fresh runtime telemetry exists, or Peak-EWMA + P2C once live traffic
+// observations are present. Degraded candidates are left out while a healthy
+// one exists.
+func SelectCandidate(candidates []Candidate, model string) int {
+	return selectCandidateWithRNG(candidates, model, rand.IntN, rand.Float64)
 }
 
-// SelectTieredCandidate selects one candidate index across descending priority
-// tiers starting at startTierIdx (clamped to available tiers). When every
-// channel in the starting tier is degraded (soft-demoted or pending disable),
-// selection fails over to the highest lower-priority tier that still has a
-// healthy channel.
-func SelectTieredCandidate(candidates []TieredCandidate, startTierIdx int) int {
-	return selectTieredCandidateWithRNG(candidates, startTierIdx, rand.IntN, rand.Float64)
+// SelectTieredCandidate selects one candidate index for model across descending
+// priority tiers starting at startTierIdx (clamped to available tiers). When
+// every channel in the starting tier is degraded (soft-demoted or pending
+// disable), selection fails over to the highest lower-priority tier that still
+// has a healthy channel.
+func SelectTieredCandidate(candidates []TieredCandidate, startTierIdx int, model string) int {
+	return selectTieredCandidateWithRNG(candidates, startTierIdx, model, rand.IntN, rand.Float64)
 }
 
 func selectTieredCandidateWithRNG(
 	candidates []TieredCandidate,
 	startTierIdx int,
+	model string,
 	rngIntN func(int) int,
 	rngFloat64 func() float64,
 ) int {
@@ -418,23 +358,35 @@ func selectTieredCandidateWithRNG(
 	chosenTierIdx := -1
 	for tierIdx := startTierIdx; tierIdx < len(tiers); tierIdx++ {
 		if slices.ContainsFunc(tiers[tierIdx], func(idx int) bool {
-			return !IsDegraded(candidates[idx].ChannelID)
+			return !IsDegraded(candidates[idx].ChannelID, model)
 		}) {
 			chosenTierIdx = tierIdx
 			break
 		}
 	}
 	if chosenTierIdx < 0 {
-		for tierIdx := startTierIdx; tierIdx < len(tiers); tierIdx++ {
-			if slices.ContainsFunc(tiers[tierIdx], func(idx int) bool {
-				return !IsPendingDisable(candidates[idx].ChannelID)
-			}) {
-				chosenTierIdx = tierIdx
-				break
+		// Nothing healthy is left. Take the channel whose cooldown ends first,
+		// so that requests move through the demoted channels instead of all
+		// failing on the highest tier.
+		selected, earliest := -1, int64(0)
+		for _, tier := range tiers[startTierIdx:] {
+			for _, idx := range tier {
+				channelID := candidates[idx].ChannelID
+				if IsPendingDisable(channelID) {
+					continue
+				}
+				var until int64
+				if health := loadHealth(channelID, model); health != nil {
+					until = health.demotedUntil.Load()
+				}
+				if selected < 0 || until < earliest {
+					selected, earliest = idx, until
+				}
 			}
 		}
-	}
-	if chosenTierIdx < 0 {
+		if selected >= 0 {
+			return selected
+		}
 		chosenTierIdx = startTierIdx
 	}
 
@@ -449,7 +401,7 @@ func selectTieredCandidateWithRNG(
 			Weight:    candidates[idx].Weight,
 		}
 	}
-	selected := selectCandidateWithRNG(tierCandidates, rngIntN, rngFloat64)
+	selected := selectCandidateWithRNG(tierCandidates, model, rngIntN, rngFloat64)
 	if selected >= 0 && selected < len(chosenIndices) {
 		return chosenIndices[selected]
 	}
@@ -458,6 +410,7 @@ func selectTieredCandidateWithRNG(
 
 func selectCandidateWithRNG(
 	candidates []Candidate,
+	model string,
 	rngIntN func(int) int,
 	rngFloat64 func() float64,
 ) int {
@@ -476,6 +429,10 @@ func selectCandidateWithRNG(
 			channelID: candidate.ChannelID,
 			weight:    weight,
 		}
+		if IsSoftDemoted(candidate.ChannelID, model) {
+			view.softDemoted = true
+			hasAnyTelemetry = true
+		}
 		if state, ok := loadState(candidate.ChannelID); ok {
 			view.inFlight = state.inFlight.Load()
 			if snap := state.telemetry.Load(); snap != nil {
@@ -485,10 +442,9 @@ func selectCandidateWithRNG(
 					view.ewmaMs = snap.ewmaTtftMs
 					view.errRate = snap.ewmaErrRate
 					view.sampleCount = snap.sampleCount
-					view.softDemoted = !snap.softDemotedUntil.IsZero() && now.Before(snap.softDemotedUntil)
 				}
 			}
-			if view.hasFresh || view.inFlight > 0 || view.softDemoted || view.pendingDisable {
+			if view.hasFresh || view.inFlight > 0 || view.pendingDisable {
 				hasAnyTelemetry = true
 			}
 			if view.hasFresh && view.ewmaMs > 0 {
@@ -524,11 +480,7 @@ func selectCandidateWithRNG(
 	pool := views
 	switch {
 	case len(preferred) > 0:
-		if len(demoted) > 0 && rngFloat64() < explorationProbability {
-			pool = demoted
-		} else {
-			pool = preferred
-		}
+		pool = preferred
 	case len(demoted) > 0:
 		pool = demoted
 	}
@@ -617,17 +569,21 @@ func GetSnapshot(channelID int) (RuntimeSnapshot, bool) {
 	}
 	now := nowFunc()
 	inFlight := state.inFlight.Load()
+	demotedModels, demotedUntil := softDemotion(channelID, now)
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
 	if state.lastUpdated.IsZero() || now.Sub(state.lastUpdated) > staleTelemetryWindow {
-		if inFlight == 0 {
+		if inFlight == 0 && len(demotedModels) == 0 {
 			return RuntimeSnapshot{}, false
 		}
 		return RuntimeSnapshot{
-			ChannelID: channelID,
-			InFlight:  inFlight,
+			ChannelID:         channelID,
+			InFlight:          inFlight,
+			SoftDemoted:       len(demotedModels) > 0,
+			SoftDemotedModels: demotedModels,
+			SoftDemotedUntil:  demotedUntil,
 		}, true
 	}
 
@@ -635,24 +591,19 @@ func GetSnapshot(channelID int) (RuntimeSnapshot, bool) {
 	copy(samples, state.ring[:state.ringLen])
 	slices.Sort(samples)
 
-	effectiveDemotedUntil := state.effectiveSoftDemotedUntilLocked()
-	softDemoted := !effectiveDemotedUntil.IsZero() && now.Before(effectiveDemotedUntil)
-	var softDemotedUntil int64
-	if softDemoted {
-		softDemotedUntil = effectiveDemotedUntil.Unix()
-	}
 	return RuntimeSnapshot{
-		ChannelID:        channelID,
-		EwmaTtftMs:       int64(math.Round(state.ewmaTtftMs)),
-		EwmaLatencyMs:    int64(math.Round(state.ewmaLatencyMs)),
-		P50TtftMs:        percentileInt64(samples, 0.50),
-		P95TtftMs:        percentileInt64(samples, 0.95),
-		InFlight:         inFlight,
-		SampleCount:      state.sampleCount,
-		ErrorRate:        math.Round(state.ewmaErrRate*10000) / 10000,
-		SoftDemoted:      softDemoted,
-		SoftDemotedUntil: softDemotedUntil,
-		LastUpdated:      state.lastUpdated.Unix(),
+		ChannelID:         channelID,
+		EwmaTtftMs:        int64(math.Round(state.ewmaTtftMs)),
+		EwmaLatencyMs:     int64(math.Round(state.ewmaLatencyMs)),
+		P50TtftMs:         percentileInt64(samples, 0.50),
+		P95TtftMs:         percentileInt64(samples, 0.95),
+		InFlight:          inFlight,
+		SampleCount:       state.sampleCount,
+		ErrorRate:         math.Round(state.ewmaErrRate*10000) / 10000,
+		SoftDemoted:       len(demotedModels) > 0,
+		SoftDemotedModels: demotedModels,
+		SoftDemotedUntil:  demotedUntil,
+		LastUpdated:       state.lastUpdated.Unix(),
 	}, true
 }
 
@@ -671,6 +622,7 @@ func ResetForTest() {
 		channelStates.Delete(key)
 		return true
 	})
+	healthStates.Clear()
 	nowFunc = time.Now
 }
 

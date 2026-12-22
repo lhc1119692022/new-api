@@ -274,7 +274,7 @@ export function ViolationAudit() {
     )
   } else {
     casesBody = (
-      <div className='rounded-lg border'>
+      <div className='flat-table'>
         <Table>
           <TableHeader>
             <TableRow>
@@ -426,7 +426,7 @@ export function ViolationAudit() {
     )
   } else {
     eventsBody = (
-      <div className='rounded-lg border'>
+      <div className='flat-table'>
         <Table>
           <TableHeader>
             <TableRow>
@@ -550,7 +550,7 @@ export function ViolationAudit() {
     )
   } else {
     allowlistBody = (
-      <div className='rounded-lg border'>
+      <div className='flat-table'>
         <Table>
           <TableHeader>
             <TableRow>
@@ -663,7 +663,7 @@ export function ViolationAudit() {
 
         <SectionPageLayout.Content>
           <div className='space-y-4'>
-            <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+            <div className='flat-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'>
               <Card>
                 <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
                   <CardTitle className='text-muted-foreground text-xs font-medium'>
@@ -766,6 +766,7 @@ export function ViolationAudit() {
             </div>
 
             <Tabs
+              className='pt-4'
               value={activeTab}
               onValueChange={(value) =>
                 setActiveTab(value as 'cases' | 'events' | 'allowlist')

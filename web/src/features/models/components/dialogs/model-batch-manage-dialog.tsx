@@ -392,7 +392,7 @@ export function ModelBatchManageDialog(props: {
           )}
         </div>
 
-        <div className='space-y-3 rounded-lg border p-3'>
+        <div className='flat-section space-y-3'>
           <Field>
             <FieldLabel>{t('Capability labels')}</FieldLabel>
             <Select
@@ -431,7 +431,7 @@ export function ModelBatchManageDialog(props: {
           )}
         </div>
 
-        <div className='space-y-3 rounded-lg border p-3'>
+        <div className='flat-section space-y-3'>
           <BatchEndpointsSection
             models={props.models}
             mode={endpointsMode}

@@ -346,8 +346,8 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
           </div>
         </CardHeader>
         <CardContent className='space-y-4'>
-          <div className='grid grid-cols-2 gap-2.5 sm:grid-cols-4'>
-            <div className='bg-muted/40 rounded-lg border px-3 py-2'>
+          <div className='flat-grid grid grid-cols-2 sm:grid-cols-4'>
+            <div>
               <div className='text-muted-foreground text-xs'>
                 {t('Enabled')}
               </div>
@@ -359,7 +359,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                 </span>
               </div>
             </div>
-            <div className='bg-muted/40 rounded-lg border px-3 py-2'>
+            <div>
               <div className='text-muted-foreground text-xs'>
                 {t('Degraded')}
               </div>
@@ -374,7 +374,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                 {formatNumber(degradedCount, locale)}
               </div>
             </div>
-            <div className='bg-muted/40 rounded-lg border px-3 py-2'>
+            <div>
               <div className='text-muted-foreground text-xs'>
                 {t('Auto disabled')}
               </div>
@@ -389,7 +389,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                 {formatNumber(props.channels.auto_disabled, locale)}
               </div>
             </div>
-            <div className='bg-muted/40 rounded-lg border px-3 py-2'>
+            <div>
               <div className='text-muted-foreground text-xs'>
                 {t('Upstream errors')}
               </div>
@@ -416,13 +416,13 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                   {t('Availability')}: {formatOneDecimal(enabledRatio, locale)}%
                 </span>
               </div>
-              <div className='max-h-[188px] space-y-1.5 overflow-y-auto pr-1'>
+              <div className='flat-rows max-h-[188px] overflow-y-auto pr-1'>
                 {unstableList.map((channel) => {
                   const badge = channelIssueBadge(channel.issue_kind, t)
                   return (
                     <div
                       key={channel.id}
-                      className='bg-muted/30 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs'
+                      className='flex items-center justify-between gap-2 text-xs'
                     >
                       <div className='flex min-w-0 items-center gap-2'>
                         <span className='text-muted-foreground font-mono tabular-nums'>
@@ -462,7 +462,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
               </div>
             </div>
           ) : (
-            <div className='bg-muted/30 text-success flex items-center gap-2 rounded-md border px-3 py-2.5 text-xs'>
+            <div className='text-success flex items-center gap-2 text-xs'>
               <CheckCircle2 className='size-4 shrink-0' />
               <span>
                 {props.channels.total > 0
@@ -547,7 +547,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                   />
                 </>
               ) : (
-                <div className='text-muted-foreground bg-muted/30 rounded-md border px-3 py-2 text-xs'>
+                <div className='text-muted-foreground text-xs'>
                   {props.resourcesUnavailable ||
                   (host && runtime.monitor_enabled)
                     ? t('Monitoring unavailable')
@@ -569,8 +569,8 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                 )}
             </div>
 
-            <div className='grid grid-cols-1 gap-2.5 border-t pt-3 sm:grid-cols-2'>
-              <div className='bg-muted/40 rounded-lg border px-3 py-2.5'>
+            <div className='flat-grid grid grid-cols-1 sm:grid-cols-2'>
+              <div>
                 <div className='flex items-center justify-between gap-2'>
                   <span className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
                     <Database className='size-3.5' />
@@ -608,7 +608,7 @@ export function SiteOverviewHealthRow(props: SiteOverviewHealthRowProps) {
                 )}
               </div>
 
-              <div className='bg-muted/40 rounded-lg border px-3 py-2.5'>
+              <div>
                 <div className='flex items-center justify-between gap-2'>
                   <span className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
                     <FileText className='size-3.5' />

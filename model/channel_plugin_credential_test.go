@@ -420,6 +420,46 @@ func TestScheduledChannelLockedStatus(t *testing.T) {
 	}
 }
 
+func TestScheduledChannelLockedBalanceKey(t *testing.T) {
+	useScheduledChannelDatabase(t)
+	channel := Channel{Type: constant.ChannelTypeTaskPlugin, Name: "balance multi", Key: "one\ntwo\nthree", Status: common.ChannelStatusEnabled,
+		Models: "balance-multi", Group: "default", AutoBan: common.GetPointer(1), ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeySize: 3,
+			MultiKeyStatusList:     map[int]int{0: common.ChannelStatusAutoDisabled, 1: common.ChannelStatusAutoDisabled},
+			MultiKeyDisabledReason: map[int]string{0: ChannelStatusReasonUpstreamBalance, 1: "Insufficient balance"}}}
+	require.NoError(t, channel.Insert())
+	InitChannelCache()
+	for _, allDisabled := range []bool{false, true} {
+		stored, err := UpdateScheduledChannelLocked(t.Context(), channel.Id, func(current *Channel) error {
+			if allDisabled {
+				require.True(t, SetScheduledChannelKeyStatus(current, 2, common.ChannelStatusAutoDisabled, "temporary outage"))
+			}
+			for _, index := range []int{0, 1} {
+				assert.False(t, SetScheduledChannelKeyStatus(current, index, common.ChannelStatusEnabled, ""))
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		if allDisabled {
+			require.Equal(t, ChannelStatusReasonAllKeysDisabled, stored.GetOtherInfo()["status_reason"])
+			require.False(t, UpdateChannelStatus(channel.Id, "", common.ChannelStatusEnabled, ""))
+		}
+		require.False(t, UpdateChannelStatus(channel.Id, "one", common.ChannelStatusEnabled, ""))
+		cached, err := CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		require.Equal(t, common.ChannelStatusAutoDisabled, cached.ChannelInfo.MultiKeyStatusList[0])
+		require.Equal(t, common.ChannelStatusAutoDisabled, cached.ChannelInfo.MultiKeyStatusList[1])
+	}
+	stored, err := UpdateScheduledChannelLocked(t.Context(), channel.Id, func(current *Channel) error {
+		require.True(t, SetScheduledChannelKeyStatus(current, 2, common.ChannelStatusEnabled, ""))
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, common.ChannelStatusEnabled, stored.Status)
+	_, index, keyErr := stored.GetNextEnabledKey()
+	require.Nil(t, keyErr)
+	require.Equal(t, 2, index)
+}
+
 func TestScheduledChannelLockedMultiKey(t *testing.T) {
 	useScheduledChannelDatabase(t)
 	autoBan := 1

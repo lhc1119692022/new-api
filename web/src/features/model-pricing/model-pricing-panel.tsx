@@ -244,7 +244,7 @@ export function ModelPricingPanel(props: {
                         .map((group) => (
                           <div
                             key={group}
-                            className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5'
+                            className='flex flex-wrap items-center justify-between gap-2'
                           >
                             <GroupBadge group={group} size='sm' />
                             <div className='min-w-0'>

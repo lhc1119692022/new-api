@@ -88,6 +88,7 @@ func UpdateUpstreamBalanceSettings(c *gin.Context) {
 		}
 	}
 	model.ClearManualSpentCache()
+	model.ReconcileManualBalances()
 	recordManageAudit(c, "option.upstream_balance_update", map[string]any{
 		"enabled":                merged.Enabled,
 		"check_interval_minutes": merged.CheckIntervalMinutes,

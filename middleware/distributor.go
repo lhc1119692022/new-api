@@ -35,6 +35,9 @@ type ModelRequest struct {
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
+		if common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime).IsZero() {
+			common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+		}
 		defer func() {
 			if c.Writer.Status() >= 400 {
 				service.RecordRequestPolicyTermination(c, types.NewErrorWithStatusCode(errors.New("request rejected"), types.ErrorCodeInvalidRequest, c.Writer.Status(), types.ErrOptionWithSkipRetry()))
@@ -58,6 +61,9 @@ func Distribute() func(c *gin.Context) {
 		if err := relaycommon.ValidateRelayModelName(modelRequest.Model); err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
+		}
+		if modelRequest.Model != "" {
+			c.Set("original_model", modelRequest.Model)
 		}
 		switch c.Request.URL.Path {
 		case "/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/chat/completions":

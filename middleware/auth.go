@@ -533,6 +533,27 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 }
 
 func TokenAuth() func(c *gin.Context) {
+	return tokenAuth(model.ValidateUserToken)
+}
+
+// ImageTaskQueryAuth is only for the existing image task GET handler. It
+// retains the same IP, account, group and token setup as relay requests.
+func ImageTaskQueryAuth() gin.HandlerFunc {
+	auth := tokenAuth(model.ValidateImageTaskQueryToken)
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		// Gin has bound task_id. Never log the unverified path or query, or
+		// let the generic rejection handler create a user log before ownership
+		// is established. The image handler owns the query error record.
+		c.Request.URL.Path, c.Request.URL.RawPath = c.FullPath(), ""
+		common.SetContextKey(c, constant.ContextKeyErrorLogRecorded, true)
+		auth(c)
+		c.Request.URL.RawQuery = ""
+		c.Request.RequestURI = c.Request.URL.RequestURI()
+	}
+}
+
+func tokenAuth(validate func(string) (*model.Token, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
@@ -576,11 +597,17 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
-		token, err := model.ValidateUserToken(key)
+		token, err := validate(key)
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {
 				c.Set("id", token.UserId)
+			}
+			c.Set("token_id", token.Id)
+			c.Set("token_name", token.Name)
+			if token.Group != "" {
+				common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, token.Group)
 			}
 		}
 		if err != nil {

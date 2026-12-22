@@ -8,7 +8,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
-import { cn } from '@/lib/utils'
 
 import { formatEditableNumber, parseOptionalNumber } from '../lib/format'
 import type {
@@ -143,7 +142,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
         onSubmit={handleSubmit}
       >
         {props.onConfigureSiteBalance && props.siteKey ? (
-          <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'>
+          <div className='flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs'>
             <div className='min-w-0'>
               <span className='text-muted-foreground'>
                 {t('Upstream source')}:{' '}
@@ -215,14 +214,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
         </div>
 
         {providerOverride !== 'ignore' ? (
-          <div
-            className={cn(
-              'space-y-1.5 rounded-lg border p-3',
-              providerOverride === 'manual'
-                ? 'border-primary/40 bg-primary/5'
-                : 'bg-muted/30'
-            )}
-          >
+          <div className='flat-section space-y-1.5'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <Label htmlFor='ub-ch-manual-balance'>
                 {t('Manual channel balance (CNY ¥)')}
@@ -261,7 +253,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
           </div>
         ) : null}
 
-        <div className='flex items-center justify-between rounded-lg border p-3'>
+        <div className='flat-section flex items-center justify-between'>
           <div className='space-y-0.5 pe-4'>
             <Label htmlFor='ub-ch-alert-enabled'>
               {t('Enable independent channel alert')}

@@ -67,7 +67,7 @@ export function PluginChannelRoutes(props: PluginChannelRoutesProps) {
           })}
         </Badge>
       </div>
-      <ul className='divide-y rounded-xl border'>
+      <ul className='divide-y border-y'>
         {props.routes.map((route) => {
           const converter = route.converter?.trim() ?? ''
           const native = converter === '' || converter === 'none'

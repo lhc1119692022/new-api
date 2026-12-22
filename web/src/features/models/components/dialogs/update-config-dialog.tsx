@@ -350,7 +350,7 @@ export function UpdateConfigDialog({
                 )}
               />
 
-              <Collapsible className='rounded-md border p-3'>
+              <Collapsible className='flat-section'>
                 <CollapsibleTrigger className='cursor-pointer text-sm'>
                   {t('Registry (optional)')}
                 </CollapsibleTrigger>
@@ -390,7 +390,7 @@ export function UpdateConfigDialog({
                 </CollapsibleContent>
               </Collapsible>
 
-              <Collapsible className='rounded-md border p-3'>
+              <Collapsible className='flat-section'>
                 <CollapsibleTrigger className='cursor-pointer text-sm'>
                   {t('Environment variables')}
                 </CollapsibleTrigger>

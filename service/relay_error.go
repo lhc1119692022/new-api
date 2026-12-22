@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -31,6 +34,9 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 			}
 			return PolicyDecision{Action: "stop", Reason: "request_timeout", Source: "system"}
 		}
+	}
+	if c != nil && RequestPolicy(c).imageRetryBlocked {
+		return PolicyDecision{Action: "stop", Reason: "image_retry_blocked", Source: "upstream"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource
@@ -64,6 +70,28 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		}
 		return PolicyDecision{Action: "retry", Reason: "unrecognized_status", Source: "system"}
 	}
+	if IsImageGenerationRequest(c) && upstreamBalanceExhausted(err) {
+		if IsRetryTimeBudgetExceeded(c) {
+			return PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}
+		}
+		return PolicyDecision{Action: "retry", Reason: "upstream_budget_exhausted", Source: "upstream"}
+	}
+	if code == http.StatusBadRequest && IsImageGenerationRequest(c) && RelayErrorSource(err) == "upstream" && !IsContentPolicyRejection(err) {
+		// Every image upstream checks sizes and reference images by rules of
+		// its own, so one refusal does not mean the others would refuse too.
+		if IsRetryTimeBudgetExceeded(c) {
+			return PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}
+		}
+		return PolicyDecision{Action: "retry", Reason: "image_request_refused", Source: "system"}
+	}
+	if (code == http.StatusGatewayTimeout || code == 524) && IsImageGenerationRequest(c) {
+		if source := RelayErrorSource(err); source == "upstream" || source == "transport" {
+			if IsRetryTimeBudgetExceeded(c) {
+				return PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}
+			}
+			return PolicyDecision{Action: "retry", Reason: "image_upstream_timeout", Source: "system"}
+		}
+	}
 	if operation_setting.IsAlwaysSkipRetryCode(err.GetErrorCode()) || operation_setting.IsAlwaysSkipRetryStatusCode(code) {
 		return PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}
 	}
@@ -74,6 +102,46 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}
 	}
 	return PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}
+}
+
+func IsImageGenerationRequest(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if c.Request != nil {
+		switch relayconstant.Path2RelayMode(c.Request.URL.Path) {
+		case relayconstant.RelayModeImagesGenerations, relayconstant.RelayModeImagesEdits:
+			return true
+		}
+	}
+	return common.IsGeminiNativeImageModel(c.GetString("original_model"))
+}
+
+// RepeatsChannelRejection reports whether a retry came back to a channel that
+// has already refused this request, because no other channel is left. The same
+// request would be refused again; a channel with several keys may still accept
+// it with another key. Gateway timeouts (504/524) are never retried on the same
+// channel even when it has multiple keys.
+func RepeatsChannelRejection(c *gin.Context, channel *model.Channel) bool {
+	if c == nil || channel == nil {
+		return false
+	}
+	for _, event := range slices.Backward(RequestPolicy(c).Events()) {
+		if event.ChannelID != channel.Id || event.Decision.Action != "failure" {
+			continue
+		}
+		if event.Decision.Reason == "upstream_budget_exhausted" {
+			return !channel.ChannelInfo.IsMultiKey
+		}
+		switch event.Status {
+		case http.StatusGatewayTimeout, 524:
+			return true
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound:
+			return !channel.ChannelInfo.IsMultiKey
+		}
+		return false
+	}
+	return false
 }
 
 func relayRequestElapsed(c *gin.Context) time.Duration {
@@ -92,16 +160,21 @@ func relayRequestElapsed(c *gin.Context) time.Duration {
 }
 
 // RemainingRetryTimeBudget reports how much retry time budget remains under
-// common.RelayRetryMaxElapsed. limited is false when the budget is disabled.
+// common.RelayRetryMaxElapsed, or common.RelayImageRetryMaxElapsed for image
+// generation. limited is false when the budget is disabled.
 func RemainingRetryTimeBudget(c *gin.Context) (time.Duration, bool) {
 	if common.RelayRetryMaxElapsed <= 0 {
 		return 0, false
 	}
-	return time.Duration(common.RelayRetryMaxElapsed)*time.Second - relayRequestElapsed(c), true
+	limit := common.RelayRetryMaxElapsed
+	if IsImageGenerationRequest(c) {
+		limit = max(limit, common.RelayImageRetryMaxElapsed)
+	}
+	return time.Duration(limit)*time.Second - relayRequestElapsed(c), true
 }
 
-// IsRetryTimeBudgetExceeded reports whether the request has already spent at
-// least common.RelayRetryMaxElapsed seconds, preventing slow upstream failures
+// IsRetryTimeBudgetExceeded reports whether the request has already spent its
+// retry time budget, preventing slow upstream failures
 // from cascading into multi-minute retry loops.
 func IsRetryTimeBudgetExceeded(c *gin.Context) bool {
 	remaining, limited := RemainingRetryTimeBudget(c)
@@ -142,6 +215,9 @@ func HandleChannelErrorAndReportDisable(c *gin.Context, channelError types.Chann
 			MarkChannelPendingDisable(channelError.ChannelId)
 		}
 		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
+		if upstreamBalanceExhausted(err) {
+			reason = model.ChannelStatusReasonUpstreamBalance
+		}
 		gopool.Go(func() {
 			DisableChannel(channelError, reason)
 		})
@@ -149,6 +225,14 @@ func HandleChannelErrorAndReportDisable(c *gin.Context, channelError types.Chann
 	}
 	threshold := operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold
 	if threshold > 0 && isConsecutiveDisableEligibleErrorForContext(c, err) {
+		if c != nil {
+			if value, ok := c.Get(requestPolicyContextKey); ok {
+				if state, ok := value.(*RequestPolicyState); ok && state != nil && state.Attempts > 0 &&
+					!state.markConsecutiveFailureCounted(channelError.ChannelId, channelError.IsMultiKey, channelError.UsingKey) {
+					return false
+				}
+			}
+		}
 		count := RecordChannelFailure(channelError.ChannelId, channelError.IsMultiKey, channelError.UsingKey)
 		if count >= threshold {
 			resetKey := ""
@@ -182,12 +266,72 @@ func ProcessChannelErrorAndReportDisable(c *gin.Context, channelError types.Chan
 	return disabled
 }
 
+// ClientLeftLogContent is the log text of a request whose client has gone while
+// the upstream is still working on it.
+const ClientLeftLogContent = "The client disconnected while the upstream was still processing. The final result is logged separately when it arrives."
+
+var clientLeftLogDelay = 10 * time.Second
+
+// WatchClientDisconnect logs a non-streaming request whose client has left
+// while its upstream request keeps running. The consume or error log is only
+// written once the upstream answers, which can take many minutes, and until
+// then the request would be nowhere to be seen. The caller ends the watch with
+// the returned function when the request is done.
+func WatchClientDisconnect(c *gin.Context) func() {
+	if !constant.ErrorLogEnabled || c == nil || c.Request == nil {
+		return func() {}
+	}
+	// Relaying may replace c.Request at any time; the copy keeps the client's.
+	record := c.Copy()
+	done, finished := make(chan struct{}), make(chan struct{})
+	unwatch := context.AfterFunc(c.Request.Context(), func() {
+		defer close(finished)
+		timer := time.NewTimer(clientLeftLogDelay)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+		}
+		// The relay goroutine keeps changing its RelayInfo, so everything here
+		// comes from the values of the request context, which are locked.
+		group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+		if group == "" {
+			group = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		}
+		other := model.NewLogOther()
+		other.SetPublic("content_parts", []*common.Message{common.NewMessage(ClientLeftLogContent)})
+		other.SetPublic("request_path", record.Request.URL.Path)
+		other.SetPublic("error_type", string(types.ErrorTypeNewAPIError))
+		other.SetPublic("error_code", string(types.ErrorCodeClientDisconnected))
+		other.SetPublic("status_code", 499)
+		if taskID := showImageRequestTask(c, nil); taskID != "" {
+			other.SetPublic("image_task_id", taskID)
+		}
+		other.SetAdmin("use_channel", c.GetStringSlice("use_channel"))
+		other.SetAdmin("request_policy", RequestPolicy(c).Events())
+		record.Set(common.UpstreamRequestIdKey, c.GetString(common.UpstreamRequestIdKey))
+		model.RecordErrorLog(record, c.GetInt("id"), c.GetInt("channel_id"), c.GetString("original_model"), c.GetString("token_name"),
+			ClientLeftLogContent, c.GetInt("token_id"), int(relayRequestElapsed(c).Seconds()), false, group, other)
+	})
+	return func() {
+		close(done)
+		if !unwatch() {
+			<-finished
+		}
+	}
+}
+
 // RecordRelayErrorLog writes the error log of a failed relay request when
 // error logs are on. channelId is 0 for a request that reached no channel.
 func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
-	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
+	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) || c == nil {
 		return
 	}
+	if common.GetContextKeyBool(c, constant.ContextKeyErrorLogRecorded) {
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyErrorLogRecorded, true)
 	userId := c.GetInt("id")
 	tokenName := c.GetString("token_name")
 	modelName := c.GetString("original_model")
@@ -220,6 +364,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetAdmin("upstream_error_type", string(err.GetErrorType()))
 		other.SetAdmin("upstream_error_code", string(err.GetErrorCode()))
 	}
+	if summary := common.GetContextKeyString(c, constant.ContextKeyRejectedRequest); summary != "" {
+		other.SetAdmin("upstream_request", summary)
+	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
 	AppendResponseModelLogInfo(relayInfo, other)
@@ -230,4 +377,49 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
 	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, sanitizedContent, tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+}
+
+// RecordMiddlewareErrorLog persists authenticated middleware rejections (404
+// model not found, 503 no available channel, 403 group/model/IP forbidden,
+// 400/413/429) so they remain visible in Usage Logs. Unauthenticated requests
+// (userId <= 0) are skipped to avoid polluting the log table with scanner noise.
+func RecordMiddlewareErrorLog(c *gin.Context, statusCode int, code types.ErrorCode, message string) {
+	if !constant.ErrorLogEnabled || model.LOG_DB == nil || c == nil {
+		return
+	}
+	userId := c.GetInt("id")
+	if userId <= 0 || common.GetContextKeyBool(c, constant.ContextKeyErrorLogRecorded) {
+		return
+	}
+	common.SetContextKey(c, constant.ContextKeyErrorLogRecorded, true)
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	if userGroup == "" {
+		userGroup = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	}
+	if userGroup == "" {
+		userGroup = common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+	}
+	if userGroup == "" {
+		userGroup = c.GetString("group")
+	}
+	errorCode := string(code)
+	if errorCode == "" {
+		errorCode = "request_rejected"
+	}
+	other := model.NewLogOther()
+	if c.Request != nil && c.Request.URL != nil {
+		other.SetPublic("request_path", c.Request.URL.Path)
+	}
+	other.SetPublic("error_type", string(types.ErrorTypeNewAPIError))
+	other.SetPublic("error_code", errorCode)
+	other.SetPublic("status_code", statusCode)
+	if events := RequestPolicy(c).Events(); len(events) > 0 {
+		other.SetAdmin("request_policy", events)
+	}
+	useTimeSeconds := 0
+	if startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime); !startTime.IsZero() {
+		useTimeSeconds = int(time.Since(startTime).Seconds())
+	}
+	content := fmt.Sprintf("status_code=%d, %s", statusCode, message)
+	model.RecordErrorLog(c, userId, 0, c.GetString("original_model"), c.GetString("token_name"), content, c.GetInt("token_id"), useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

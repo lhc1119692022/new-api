@@ -16,6 +16,8 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -132,6 +134,46 @@ func TestIndependentImageSettlement(t *testing.T) {
 			require.NotNil(t, info.BillingImageCount)
 			assert.Equal(t, tc.want, *info.BillingImageCount)
 			assert.Equal(t, 4, reserved)
+		})
+	}
+}
+
+func TestOpenAIImageSizeOnlyMeasuresFinalPayloads(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const png = `iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==`
+	const gif = `R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwBADs=`
+	const mixed = `{"data":[{"image_index":1,"url":"https://example.invalid/a"},{"image_index":1,"b64_json":"` + png + `"},{"image_index":1,"b64_json":"` + png + `"},{"image_index":2,"b64_json":"` + gif + `"},{"image_index":3,"url":"https://example.invalid/b"},{"revised_prompt":"no payload"}]}`
+	for _, tc := range []struct {
+		name, body string
+		stream     bool
+		actual     []string
+		unknown    int
+	}{
+		{"indexed batch", mixed, false, []string{"1x1", "2x1"}, 1},
+		{"indexed JSON re-emitted as SSE", mixed, true, []string{"1x1", "2x1"}, 1},
+		{"object unpadded", `{"data":{"b64_json":"` + strings.TrimRight(png, "=") + `"}}`, false, []string{"1x1"}, 0},
+		{"stream summary", `data: {"type":"image_generation.completed","data":[{"b64_json":"` + png + `"}]}` + "\n\ndata: [DONE]\n\n", true, []string{"1x1"}, 0},
+		{"ignore previews and repeated completed events", `data: {"type":"image_generation.partial_image","b64_json":"` + png + `"}` + "\n\n" + strings.Repeat(`data: {"type":"image_generation.completed","image_index":1,"b64_json":"` + gif + `"}`+"\n\n", 2) + "data: [DONE]\n\n", true, []string{"2x1"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contentType := "application/json"
+			if strings.HasPrefix(tc.body, "data:") {
+				contentType = "text/event-stream"
+			}
+			c, _, resp, info := newImageTestContext(t, tc.body, contentType, tc.stream)
+			info.OriginModelName = "gpt-image-2"
+			info.PriceData.UsePrice = true
+			handler := OpenaiImageHandler
+			if tc.stream {
+				handler = OpenaiImageStreamHandler
+			}
+			_, err := handler(c, info, resp)
+			require.Nil(t, err)
+			assert.Equal(t, tc.actual, info.ImageSizes.Actual)
+			assert.Equal(t, tc.unknown, info.ImageSizes.Unknown)
+			assert.Equal(t, float64(len(tc.actual)+tc.unknown), info.PriceData.OtherRatios()["n"])
 		})
 	}
 }
@@ -614,11 +656,21 @@ func TestOpenaiImageHandlersReturnJSONError(t *testing.T) {
 		usage, err := OpenaiImageHandler(c, info, resp)
 		require.Nil(t, usage)
 		require.NotNil(t, err)
-		require.Equal(t, http.StatusOK, err.StatusCode)
+		require.Equal(t, http.StatusBadRequest, err.StatusCode, "refused content is not a success and not worth another channel")
 		oaiError := err.ToOpenAIError()
 		require.Equal(t, "content moderation failed", oaiError.Message)
 		require.Equal(t, "upstream_error", oaiError.Type)
 		require.Equal(t, "content_moderation_failed", oaiError.Code)
+		require.Empty(t, recorder.Body.String())
+	})
+
+	t.Run("upstream failure behind status 200", func(t *testing.T) {
+		c, recorder, resp, info := newImageTestContext(t, `{"error":{"message":"no available account","type":"upstream_error"}}`, "application/json", false)
+
+		usage, err := OpenaiImageHandler(c, info, resp)
+		require.Nil(t, usage)
+		require.NotNil(t, err)
+		require.Equal(t, http.StatusBadGateway, err.StatusCode)
 		require.Empty(t, recorder.Body.String())
 	})
 
@@ -628,7 +680,7 @@ func TestOpenaiImageHandlersReturnJSONError(t *testing.T) {
 		usage, err := OpenaiImageStreamHandler(c, info, resp)
 		require.Nil(t, usage)
 		require.NotNil(t, err)
-		require.Equal(t, http.StatusOK, err.StatusCode)
+		require.Equal(t, http.StatusBadRequest, err.StatusCode)
 		require.Equal(t, "content moderation failed", err.ToOpenAIError().Message)
 		require.Empty(t, recorder.Body.String())
 	})
@@ -707,4 +759,53 @@ func TestOpenaiImageStreamHandlerWrapsJSONAfterKeepAlivePing(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), "data: [DONE]\n")
 	require.NotNil(t, info.StreamStatus)
 	require.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+}
+
+func TestOpenaiImageEmptyOrCorrupt200IsRetryableOnlyBeforeStreamOutput(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "empty data array", body: `{"data":[]}`},
+		{name: "html gateway error behind 200", body: `<html><body>502 Bad Gateway</body></html>`},
+	} {
+		t.Run("non-stream "+tc.name, func(t *testing.T) {
+			c, _, resp, info := newImageTestContext(t, tc.body, "application/json", false)
+			info.OriginModelName = "gpt-image-1"
+			info.PriceData.UsePrice = true
+			_, apiErr := OpenaiImageHandler(c, info, resp)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+			assert.False(t, types.IsSkipRetryError(apiErr))
+			assert.False(t, operation_setting.IsAlwaysSkipRetryCode(apiErr.GetErrorCode()))
+		})
+	}
+
+	t.Run("content policy empty data stays non-retryable", func(t *testing.T) {
+		c, _, resp, info := newImageTestContext(t, `{"data":[{"error":{"message":"rejected by the safety system","code":"content_policy_violation"}}]}`, "application/json", false)
+		info.OriginModelName = "gpt-image-1"
+		info.PriceData.UsePrice = true
+		_, apiErr := OpenaiImageHandler(c, info, resp)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+	})
+
+	t.Run("sse empty stream stays non-retryable", func(t *testing.T) {
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+		body := "data: {\"type\":\"image_generation.completed\"}\n\ndata: [DONE]\n\n"
+		c, _, resp, info := newImageTestContext(t, body, "text/event-stream", true)
+		info.OriginModelName = "gpt-image-1"
+		info.PriceData.UsePrice = true
+		_, apiErr := OpenaiImageStreamHandler(c, info, resp)
+		require.NotNil(t, apiErr)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+	})
 }

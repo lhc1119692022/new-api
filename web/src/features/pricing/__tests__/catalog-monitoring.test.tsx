@@ -51,7 +51,7 @@ function renderCatalog(selectedGroup?: string) {
   )
 }
 
-it('uses the dashboard paper surface for catalog cards even without monitoring samples', async () => {
+it('gives each catalog card one surface from the shared grid', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
@@ -64,9 +64,7 @@ it('uses the dashboard paper surface for catalog cards even without monitoring s
   render(<style>{styles}</style>)
 
   for (const card of screen.getAllByRole('article')) {
-    const surface = getComputedStyle(card)
-    expect(surface.background).toBe('var(--card-paper)')
-    expect(surface.boxShadow).toBe('var(--card-paper-shadow)')
+    expect(card.parentElement).toHaveClass('flat-grid', 'is-cells')
   }
 })
 

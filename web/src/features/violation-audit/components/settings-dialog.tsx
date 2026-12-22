@@ -175,7 +175,7 @@ export function ViolationAuditSettingsDialog(
         ) : (
           <div className='min-h-0 flex-1 overflow-y-auto pr-2'>
             <div className='space-y-5 pb-2'>
-              <div className='space-y-3 rounded-lg border p-4'>
+              <div className='flat-section space-y-3'>
                 <div className='flex items-center justify-between gap-4'>
                   <div>
                     <div className='text-sm font-medium'>
@@ -265,7 +265,7 @@ export function ViolationAuditSettingsDialog(
                 </div>
               </div>
 
-              <div className='space-y-3 rounded-lg border p-4'>
+              <div className='flat-section space-y-3'>
                 <div className='flex items-center justify-between gap-4'>
                   <div>
                     <div className='text-sm font-medium'>

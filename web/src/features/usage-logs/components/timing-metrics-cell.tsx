@@ -163,6 +163,8 @@ interface StreamTpsCellProps {
   isTask?: boolean
   /** The task request returned its result inline, so it is a synchronous call. */
   isSyncTask?: boolean
+  /** The upstream made the result as a task of its own. */
+  isUpstreamAsync?: boolean
   tokensPerSecond?: number | null
   streamStatus?: LogOtherData['stream_status']
   clientDisconnected?: boolean
@@ -183,6 +185,8 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
   let streamLabel = props.isStream ? t('Stream') : t('Non-stream')
   if (props.isTask) {
     streamLabel = props.isSyncTask ? t('Sync') : t('Async')
+  } else if (props.isUpstreamAsync) {
+    streamLabel = t('Upstream async')
   }
 
   return (

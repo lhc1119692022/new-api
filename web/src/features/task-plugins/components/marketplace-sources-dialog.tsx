@@ -117,7 +117,7 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
             </p>
           )}
           {draft.map((row, index) => (
-            <div key={row.rowId} className='space-y-2 rounded-md border p-3'>
+            <div key={row.rowId} className='flat-section space-y-2'>
               <div className='flex items-center justify-between gap-2'>
                 <Label htmlFor={`marketplace-source-name-${row.rowId}`}>
                   {t('Source name')}

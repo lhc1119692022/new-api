@@ -276,6 +276,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
       }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
       if (url === '/api/group/') {
         return {
           data: {
@@ -344,6 +347,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
       }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
       if (url === '/api/channel' || url === '/api/group/') {
         return { data: { success: true } }
       }
@@ -392,13 +398,29 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     })
     await user.click(backupChip)
     expect(backupChip).toHaveAttribute('aria-pressed', 'true')
-    await user.click(
-      within(statusTray as HTMLElement).getByRole('button', {
+    // Duplicate "Clear selection" button is removed from the tray; unified top bar handles clearing.
+    expect(
+      within(statusTray as HTMLElement).queryByRole('button', {
         name: 'Clear selection',
+      })
+    ).not.toBeInTheDocument()
+    const activeBar = document.querySelector(
+      '[data-slot="upstream-flow-active-filters"]'
+    )
+    expect(activeBar).not.toBeNull()
+    expect(
+      within(activeBar as HTMLElement).getByText('backup')
+    ).toBeInTheDocument()
+    await user.click(
+      within(activeBar as HTMLElement).getByRole('button', {
+        name: 'Clear filters',
       })
     )
     expect(
       document.querySelector('[data-slot="upstream-flow-status-groups"]')
+    ).toBeNull()
+    expect(
+      document.querySelector('[data-slot="upstream-flow-active-filters"]')
     ).toBeNull()
 
     // Switch to Balance weight mode without calling /api/data/flow.
@@ -445,13 +467,61 @@ describe('UpstreamBalance Upstream Flow tab', () => {
       document.querySelectorAll('[data-slot="upstream-balance-site-card"]')
     ).toHaveLength(1)
 
-    // Clear selection restores the unfiltered cards and closes drill-down.
-    await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+    // Duplicate "Clear selection" button is removed from bottom drilldown; unified top bar clears everything.
+    const drilldown = document.querySelector(
+      '[data-slot="upstream-flow-drilldown"]'
+    )
+    expect(drilldown).not.toBeNull()
+    expect(
+      within(drilldown as HTMLElement).queryByRole('button', {
+        name: 'Clear selection',
+      })
+    ).not.toBeInTheDocument()
+    const drilldownActiveBar = document.querySelector(
+      '[data-slot="upstream-flow-active-filters"]'
+    )
+    expect(drilldownActiveBar).not.toBeNull()
+    await user.click(
+      within(drilldownActiveBar as HTMLElement).getByRole('button', {
+        name: 'Clear filters',
+      })
+    )
     expect(screen.queryByText('claude-opus-4')).not.toBeInTheDocument()
     expect(
       document.querySelectorAll('[data-slot="upstream-balance-site-card"]')
     ).toHaveLength(2)
   })
+
+  it.each(['Clear filters', 'Remove filter Channel: Relay A Disabled Backup'])(
+    'resets Only linked after %s clears both channel focus and the last filter',
+    async (action) => {
+      const user = userEvent.setup()
+      const fixture = buildOverviewFixture()
+      vi.spyOn(api, 'get').mockImplementation(async (url) => {
+        if (url === '/api/upstream_balance') {
+          return { data: { success: true, data: fixture } }
+        }
+        if (url === '/api/pricing') {
+          return { data: { success: true, data: [], vendors: [] } }
+        }
+        if (url === '/api/channel' || url === '/api/group/') {
+          return { data: { success: true } }
+        }
+        throw new Error(`Unexpected GET ${url}`)
+      })
+      renderWithQuery(<UpstreamBalance />)
+
+      await user.click(await screen.findByTestId('sankey-node-channel:2'))
+      await user.click(screen.getByRole('button', { name: 'Only linked (1)' }))
+      expect(screen.queryByRole('heading', { name: 'Relay B' })).toBeNull()
+
+      await user.click(screen.getByRole('button', { name: action }))
+      expect(screen.getByRole('heading', { name: 'Relay B' })).toBeVisible()
+      await user.click(screen.getByTestId('sankey-node-channel:2'))
+      expect(screen.queryByRole('heading', { name: 'Relay B' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Only linked (1)' })).toBeVisible()
+    }
+  )
 
   it('does not request multiplier metadata when there are no links to display', async () => {
     const fixture = buildOverviewFixture()
@@ -512,6 +582,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
     const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
       }
       if (url === '/api/channel') {
         return { data: { success: false, message: 'Unavailable' } }
@@ -610,6 +683,9 @@ describe('UpstreamBalance Upstream Flow tab', () => {
       if (url === '/api/upstream_balance') {
         return { data: { success: true, message: '', data: fixture } }
       }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
       if (url === '/api/channel' || url === '/api/group/') {
         return { data: { success: true } }
       }
@@ -655,5 +731,538 @@ describe('UpstreamBalance Upstream Flow tab', () => {
         '3'
       )
     })
+  })
+
+  it('renders only inline manufacturer and model triggers, expands to 4 columns with all vendor models, links site cards, and supports Escape', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/pricing') {
+        return {
+          data: {
+            success: true,
+            vendors: [
+              { id: 1, name: 'Anthropic', icon: 'Claude.Color' },
+              { id: 2, name: 'OpenAI', icon: 'OpenAI.Color' },
+            ],
+            data: [
+              {
+                id: 1,
+                model_name: 'claude-sonnet-4',
+                vendor_id: 1,
+                quota_type: 0,
+                model_ratio: 1,
+                completion_ratio: 1,
+                enable_groups: ['vip'],
+              },
+              {
+                id: 2,
+                model_name: 'gpt-4o',
+                vendor_id: 2,
+                quota_type: 0,
+                model_ratio: 1,
+                completion_ratio: 1,
+                enable_groups: ['default', 'vip'],
+              },
+            ],
+          },
+        }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+    const initialChart = await screen.findByTestId('mock-vchart')
+    expect(initialChart.parentElement).toHaveClass('min-w-[800px]')
+
+    // Only Manufacturer and Model triggers exist inline alongside Weight basis; no active filter strip when unfiltered.
+    const modes = screen.getByRole('tablist', { name: 'Weight basis' })
+    const vendorTrigger = screen.getByRole('button', {
+      name: 'Filter by manufacturer',
+    })
+    const modelTrigger = screen.getByRole('button', {
+      name: 'Filter by model',
+    })
+    const row1Left = modes.parentElement?.parentElement
+    expect(row1Left).not.toBeNull()
+    expect(row1Left).toContainElement(vendorTrigger)
+    expect(row1Left).toContainElement(modelTrigger)
+    expect(
+      screen.queryByRole('button', { name: 'Filter by group' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Filter by upstream source' })
+    ).not.toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="upstream-flow-active-filters"]')
+    ).toBeNull()
+
+    // Open Manufacturer popover, select Anthropic, and close with Escape.
+    await user.click(vendorTrigger)
+    const vendorOption = await screen.findByRole('option', {
+      name: /Anthropic/i,
+    })
+    await user.click(vendorOption)
+    expect(vendorOption).toHaveAttribute('data-checked', 'true')
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        screen.queryByPlaceholderText('Search manufacturers...')
+      ).not.toBeInTheDocument()
+    })
+
+    // Expands to 4 columns: Relay B -> channel:3 -> vip -> [claude-sonnet-4, claude-opus-4] (5 nodes).
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '5'
+      )
+    })
+    expect(vendorTrigger).toHaveTextContent('1')
+    expect(vendorTrigger).not.toHaveTextContent('Anthropic')
+    expect(screen.getByTestId('mock-vchart').parentElement).toHaveClass(
+      'min-w-[800px]'
+    )
+    expect(
+      document.querySelector('[data-slot="upstream-flow-active-filters"]')
+    ).not.toBeNull()
+    expect(screen.getByText(/2 model\(s\)/i)).toBeInTheDocument()
+    expect(
+      screen.getByTestId('sankey-node-upstream:https://relay-b.example.org')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByTestId('sankey-node-model:claude-sonnet-4')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByTestId('sankey-node-model:claude-opus-4')
+    ).toBeInTheDocument()
+
+    // Site cards linkage bar activates for the matched upstream site.
+    const linkageBar = document.querySelector(
+      '[data-slot="upstream-flow-linkage-bar"]'
+    )
+    expect(linkageBar).not.toBeNull()
+    await user.click(
+      within(linkageBar as HTMLElement).getByRole('button', {
+        name: /Only linked \(1\)/i,
+      })
+    )
+    expect(
+      document.querySelectorAll('[data-slot="upstream-balance-site-card"]')
+    ).toHaveLength(1)
+
+    // Model dropdown is scoped to Anthropic models only.
+    await user.click(modelTrigger)
+    expect(
+      await screen.findByText('Scoped by selected manufacturers', {
+        exact: false,
+      })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: /claude-sonnet-4/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: /gpt-4o/i })
+    ).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // Clearing filters collapses back to 3 columns (8 nodes), removes active filter strip, and restores cards.
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '8'
+      )
+    })
+    expect(screen.getByTestId('mock-vchart').parentElement).toHaveClass(
+      'min-w-[800px]'
+    )
+    expect(
+      document.querySelector('[data-slot="upstream-flow-active-filters"]')
+    ).toBeNull()
+    expect(
+      document.querySelectorAll('[data-slot="upstream-balance-site-card"]')
+    ).toHaveLength(2)
+  })
+
+  it('tracks a disabled model in 4 columns, supports clicking model node drill-down, recovery, and quick model filtering', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByTestId('mock-vchart')
+
+    // Filter to o3-mini (configured only on disabled channel #2) -> 4 nodes (upstream + channel + group + model).
+    await user.click(screen.getByRole('button', { name: 'Filter by model' }))
+    const modelSearch = await screen.findByPlaceholderText('Search models')
+    await user.type(modelSearch, 'o3-mini')
+    const o3Option = await screen.findByRole('option', { name: /o3-mini/i })
+    await user.keyboard('{Enter}')
+    expect(o3Option).toHaveAttribute('data-checked', 'true')
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '4'
+      )
+    })
+    expect(screen.getByTestId('sankey-node-channel:2')).toHaveTextContent(
+      'Manual disabled'
+    )
+    expect(screen.getByTestId('sankey-node-group:backup')).toHaveTextContent(
+      'Not available'
+    )
+    expect(screen.getByTestId('sankey-node-model:o3-mini')).toHaveTextContent(
+      'Not available'
+    )
+
+    // Clicking the 4th-column model node opens drilldown with Not available badge.
+    await user.click(screen.getByTestId('sankey-node-model:o3-mini'))
+    const modelDrilldown = document.querySelector(
+      '[data-slot="upstream-flow-drilldown"]'
+    )
+    expect(modelDrilldown).not.toBeNull()
+    expect(
+      within(modelDrilldown as HTMLElement).getByText('Not available')
+    ).toBeInTheDocument()
+
+    // Enable "Enabled channels only" -> shows filtered empty state with both recovery buttons.
+    await user.click(
+      screen.getByRole('switch', { name: 'Enabled channels only' })
+    )
+    expect(
+      await screen.findByText('No matching routes for current filters')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Include disabled channels' })
+    ).toBeInTheDocument()
+
+    // Click Include disabled channels to recover the route view.
+    await user.click(
+      screen.getByRole('button', { name: 'Include disabled channels' })
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '4'
+      )
+    })
+
+    // Remove the model chip and test drill-down model click-to-filter -> expands to 4 columns (5 nodes).
+    await user.click(
+      screen.getByRole('button', { name: 'Remove filter Model: o3-mini' })
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '8'
+      )
+    })
+    await user.click(screen.getByTestId('sankey-node-channel:1'))
+    const drilldown = document.querySelector(
+      '[data-slot="upstream-flow-drilldown"]'
+    )
+    expect(drilldown).not.toBeNull()
+    const gpt4oMiniBtn = within(drilldown as HTMLElement).getByRole('button', {
+      name: /gpt-4o-mini/i,
+    })
+    expect(gpt4oMiniBtn).toHaveAttribute('aria-pressed', 'false')
+    await user.click(gpt4oMiniBtn)
+    expect(gpt4oMiniBtn).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '5'
+      )
+    })
+    expect(
+      screen.getByTestId('sankey-node-model:gpt-4o-mini')
+    ).toBeInTheDocument()
+  })
+
+  it('auto-expands Quota mode to 4 columns with all matching vendor models and locks the model column switch', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
+      }
+      if (url === '/api/data/flow') {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                channel_id: 1,
+                use_group: 'default',
+                model_name: 'gpt-4o',
+                count: 100,
+                token_used: 30000,
+                quota: 400000,
+              },
+              {
+                channel_id: 1,
+                use_group: 'vip',
+                model_name: 'gpt-4o-mini',
+                count: 50,
+                token_used: 10000,
+                quota: 100000,
+              },
+              {
+                channel_id: 3,
+                use_group: 'vip',
+                model_name: 'claude-sonnet-4',
+                count: 25,
+                token_used: 8000,
+                quota: 300000,
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByTestId('mock-vchart')
+
+    // Select Manufacturer = OpenAI -> Topology expands to 4 columns (Relay A + ch1 + ch2 + default + vip + backup + gpt-4o + gpt-4o-mini + o3-mini = 9 nodes).
+    await user.click(
+      screen.getByRole('button', { name: 'Filter by manufacturer' })
+    )
+    await user.click(await screen.findByRole('option', { name: /OpenAI/i }))
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '9'
+      )
+    })
+    expect(screen.getByTestId('sankey-node-model:o3-mini')).toBeInTheDocument()
+
+    // Switch to Quota mode -> keeps OpenAI filter, auto-expands 4th column with ALL OpenAI models, and locks switch checked & disabled.
+    await user.click(screen.getByRole('tab', { name: 'Quota' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '6'
+      )
+    })
+    const showModelSwitch = screen.getByRole('switch', {
+      name: 'Show model column',
+    })
+    expect(showModelSwitch).toBeChecked()
+    expect(showModelSwitch).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('sankey-node-model:gpt-4o')).toBeInTheDocument()
+    expect(
+      screen.getByTestId('sankey-node-model:gpt-4o-mini')
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('sankey-node-model:claude-sonnet-4')
+    ).not.toBeInTheDocument()
+  })
+
+  it('focuses group and channel nodes into 4 columns, composes with vendor filter in one top bar, and persists across Quota mode', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
+      }
+      if (url === '/api/data/flow') {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                channel_id: 1,
+                use_group: 'vip',
+                model_name: 'gpt-4o',
+                count: 50,
+                token_used: 10000,
+                quota: 200000,
+              },
+              {
+                channel_id: 3,
+                use_group: 'vip',
+                model_name: 'claude-sonnet-4',
+                count: 80,
+                token_used: 20000,
+                quota: 500000,
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByTestId('mock-vchart')
+
+    // Click group:vip -> isolates & expands to 4 columns (Relay A, Relay B, ch1, ch3, vip, gpt-4o, gpt-4o-mini, claude-sonnet-4, claude-opus-4 = 9 nodes).
+    await user.click(screen.getByTestId('sankey-node-group:vip'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '9'
+      )
+    })
+    const activeBar = document.querySelector(
+      '[data-slot="upstream-flow-active-filters"]'
+    )
+    expect(activeBar).not.toBeNull()
+    expect(
+      within(activeBar as HTMLElement).getAllByText(/Group:/i)
+    ).toHaveLength(1)
+    expect(
+      screen.queryByRole('button', { name: 'Clear selection' })
+    ).not.toBeInTheDocument()
+
+    // Compose with Manufacturer: Anthropic and Channel focus (channel:3).
+    await user.click(
+      screen.getByRole('button', { name: 'Filter by manufacturer' })
+    )
+    await user.click(await screen.findByRole('option', { name: /Anthropic/i }))
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByTestId('sankey-node-channel:3'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '5'
+      )
+    })
+    const updatedBar = document.querySelector(
+      '[data-slot="upstream-flow-active-filters"]'
+    ) as HTMLElement
+    expect(within(updatedBar).getByText('Anthropic')).toBeInTheDocument()
+    expect(within(updatedBar).getByText('Relay B Claude')).toBeInTheDocument()
+    expect(within(updatedBar).getByText('vip')).toBeInTheDocument()
+
+    // Switch to Quota mode -> keeps focus & auto-expands 4th column, locking Show model column switch.
+    await user.click(screen.getByRole('tab', { name: 'Quota' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-vchart')).toHaveAttribute(
+        'data-node-count',
+        '4'
+      )
+    })
+    const showModelSwitch = screen.getByRole('switch', {
+      name: 'Show model column',
+    })
+    expect(showModelSwitch).toBeChecked()
+    expect(showModelSwitch).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByTestId('sankey-node-model:claude-sonnet-4')
+    ).toBeInTheDocument()
+
+    // Clicking the single Clear filters button clears everything at once.
+    await user.click(
+      within(updatedBar).getByRole('button', { name: 'Clear filters' })
+    )
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-slot="upstream-flow-active-filters"]')
+      ).toBeNull()
+    })
+  })
+
+  it('reverse-infers peer channels and upstreams sharing focused channel groups, allows switching to peers, and links all peer site cards', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOverviewFixture()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, message: '', data: fixture } }
+      }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
+      if (url === '/api/channel' || url === '/api/group/') {
+        return { data: { success: true } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByTestId('mock-vchart')
+
+    // Focus channel:1 (serves default & vip) -> reverse-infers channel:3 (vip peer) and excludes channel:2 (backup).
+    await user.click(screen.getByTestId('sankey-node-channel:1'))
+    await waitFor(() => {
+      expect(screen.getByTestId('sankey-node-channel:3')).toBeInTheDocument()
+    })
+    expect(
+      screen.queryByTestId('sankey-node-channel:2')
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId('sankey-node-group:default')).toBeInTheDocument()
+    expect(screen.getByTestId('sankey-node-group:vip')).toBeInTheDocument()
+
+    // Top unified bar reports the peer channel count.
+    const activeBar = document.querySelector(
+      '[data-slot="upstream-flow-active-filters"]'
+    ) as HTMLElement
+    expect(
+      within(activeBar).getByText('+1 peer channel(s) in shared groups')
+    ).toBeInTheDocument()
+
+    // Site-card linkage bar includes BOTH Relay A and peer upstream Relay B.
+    const linkageBar = document.querySelector(
+      '[data-slot="upstream-flow-linkage-bar"]'
+    ) as HTMLElement
+    expect(
+      within(linkageBar).getByRole('button', { name: /Only linked \(2\)/i })
+    ).toBeInTheDocument()
+
+    // Drilldown lists clickable peer channel; clicking Relay B Claude switches focus to channel:3 (vip only -> omits default).
+    const drilldown = document.querySelector(
+      '[data-slot="upstream-flow-drilldown"]'
+    ) as HTMLElement
+    expect(
+      within(drilldown).getByText('Peer channels in shared groups (1)')
+    ).toBeInTheDocument()
+    await user.click(
+      within(drilldown).getByRole('button', { name: /Relay B Claude/i })
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('sankey-node-group:default')
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('sankey-node-group:vip')).toBeInTheDocument()
+    expect(screen.getByTestId('sankey-node-channel:1')).toBeInTheDocument()
+    expect(within(activeBar).getByText('Relay B Claude')).toBeInTheDocument()
   })
 })

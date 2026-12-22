@@ -182,7 +182,19 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 	}
 	ResetChannelFailureCount(channelError.ChannelId, resetKey)
 
-	success := model.UpdateChannelStatus(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason)
+	var success bool
+	if reason == model.ChannelStatusReasonUpstreamBalance {
+		var err error
+		success, err = model.DisableForUpstreamBalance(channelError.ChannelId, channelError.UsingKey, channelError.IsMultiKey)
+		if err != nil {
+			common.SysError(common.LogText("failed to reconcile upstream balance: channel_id=%d, error=%v", channelError.ChannelId, err))
+		}
+		if !channelError.IsMultiKey {
+			ClearChannelPendingDisable(channelError.ChannelId)
+		}
+	} else {
+		success = model.UpdateChannelStatus(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason)
+	}
 	if success {
 		closeWebSockets, channel := shouldCloseActiveWebSocketsAfterDisable(channelError.ChannelId)
 		if closeWebSockets {
@@ -292,6 +304,27 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	return matchesChannelDisableRule(err)
 }
 
+// An HTTP status alone is ambiguous. Only upstream billing codes or a
+// standalone balance rejection count, never text echoed from a bad prompt.
+func upstreamBalanceExhausted(err *types.NewAPIError) bool {
+	if err == nil || RelayErrorSource(err) != "upstream" {
+		return false
+	}
+	// Some OpenAI-compatible providers send only error.type, omitting code.
+	detail, _ := err.RelayError.(types.OpenAIError)
+	for _, label := range []string{string(err.GetErrorCode()), detail.Type} {
+		switch strings.ToLower(strings.TrimSpace(label)) {
+		case "insufficient_balance", "insufficient_quota", "billing_hard_limit_reached", "balance_exhausted", "insufficient_credits":
+			return true
+		}
+	}
+	switch strings.TrimRight(strings.ToLower(strings.TrimSpace(err.Error())), ".。!！") {
+	case "insufficient balance", "insufficient account balance", "account balance exhausted", "your credit balance is too low", "余额不足", "账户余额不足", "账号余额不足", "上游账户余额不足", "上游余额不足":
+		return true
+	}
+	return false
+}
+
 // matchesChannelDisableRule reports whether err matches a channel-level failure
 // status code or disable keyword regardless of whether automatic channel
 // disabling is currently enabled.
@@ -308,6 +341,9 @@ func matchesChannelDisableRule(err *types.NewAPIError) bool {
 		return true
 	case "local":
 		return false
+	}
+	if upstreamBalanceExhausted(err) {
+		return true
 	}
 	if types.IsSkipRetryError(err) {
 		return false

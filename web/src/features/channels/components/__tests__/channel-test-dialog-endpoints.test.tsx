@@ -20,6 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -114,6 +115,51 @@ test('a plugin channel offers only the endpoints its plugin relays', async () =>
     'OpenAI Responses (/v1/responses)',
     'Anthropic (/v1/messages)',
   ])
+})
+
+test('a 524 is unconfirmed, not a failed model eligible for removal', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockRejectedValueOnce({ response: { status: 524 } })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={{ ...channel(1), models: 'gpt-image-2' }} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /gpt-image-2/ })
+  await user.click(within(row).getByRole('button', { name: 'Test Connection' }))
+  expect(await within(row).findByText('Unconfirmed')).toBeInTheDocument()
+  expect(within(row).getByText(/HTTP 524/)).toBeInTheDocument()
+  expect(within(row).queryByText('Failed')).toBeNull()
+  expect(screen.queryByText(/Delete failed models/)).toBeNull()
+  expect(api.get).toHaveBeenCalledTimes(1)
+})
+
+test('an unverified image download warns without marking the model for deletion', async () => {
+  const user = userEvent.setup()
+  const warning = vi.spyOn(toast, 'warning')
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: {
+      success: false,
+      message:
+        'Image delivery could not be verified. Check usage logs before retrying.',
+      error_code: 'channel_test_unconfirmed',
+    },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={{ ...channel(1), models: 'gpt-image-2' }} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /gpt-image-2/ })
+  await user.click(within(row).getByRole('button', { name: 'Test Connection' }))
+  expect(await within(row).findByText('Unconfirmed')).toBeInTheDocument()
+  expect(warning).toHaveBeenCalledOnce()
+  expect(screen.queryByText(/Delete failed models/)).toBeNull()
+  expect(api.get).toHaveBeenCalledTimes(1)
 })
 
 test('a built-in channel offers every endpoint', async () => {

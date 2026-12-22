@@ -533,6 +533,21 @@ function ChannelRatioCell(props: {
   )
 }
 
+function SoftDemotionNote(props: { models?: string[] }) {
+  const { t } = useTranslation()
+  const models = (props.models ?? []).filter(Boolean)
+  return (
+    <div className='text-destructive max-w-72'>
+      <p>{t('Temporarily deprioritized after failures or high latency')}</p>
+      {models.length > 0 && (
+        <p className='wrap-anywhere'>
+          {`${t('Affected models')}: ${models.join(', ')}`}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /**
  * Balance cell component with click to update
  */
@@ -1514,11 +1529,7 @@ export function useChannelsColumns(
                       </div>
                     )}
                     {softDemoted && (
-                      <div className='text-destructive'>
-                        {t(
-                          'Temporarily soft-demoted due to high latency or timeouts'
-                        )}
-                      </div>
+                      <SoftDemotionNote models={runtime.soft_demoted_models} />
                     )}
                   </TooltipContent>
                 </Tooltip>
@@ -1576,11 +1587,7 @@ export function useChannelsColumns(
                       {t('Last test')}: {formatResponseTime(responseTime, t)}
                     </div>
                     {runtime.soft_demoted && (
-                      <div className='text-destructive'>
-                        {t(
-                          'Temporarily soft-demoted due to high latency or timeouts'
-                        )}
-                      </div>
+                      <SoftDemotionNote models={runtime.soft_demoted_models} />
                     )}
                   </TooltipContent>
                 </Tooltip>

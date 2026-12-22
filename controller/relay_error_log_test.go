@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -241,6 +242,7 @@ func newRelayImageEditContext(t *testing.T, reqCtx context.Context, channel *mod
 	c.Set("token_name", "测试")
 	c.Set("token_unlimited_quota", true)
 	c.Set("group", "测试")
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, "测试")
 	c.Set("original_model", "gpt-image-2.5-sunburst")
 	c.Set(common.RequestIdKey, "req-relay-loop-test")
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
@@ -267,8 +269,9 @@ func TestRelayStopsCascadingSlow502RetriesAndRecordsErrorLog(t *testing.T) {
 	general.PingIntervalEnabled = false
 
 	c, recorder := newRelayImageEditContext(t, context.Background(), channel)
-	// Simulate an attempt that already spent 250s before returning 502.
-	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-250*time.Second))
+	c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-image-2.5-sunburst","prompt":"test","size":"1024x1024","stream":true}`))
+	// Simulate an attempt that already spent 400s before returning 502.
+	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-400*time.Second))
 
 	Relay(c, types.RelayFormatOpenAIImage)
 
@@ -281,6 +284,61 @@ func TestRelayStopsCascadingSlow502RetriesAndRecordsErrorLog(t *testing.T) {
 	assert.Equal(t, model.LogTypeError, storedLogs[0].Type)
 	assert.Equal(t, "测试", storedLogs[0].Group)
 	assert.Contains(t, storedLogs[0].Other, "retry_time_budget_exhausted")
+	assert.Contains(t, storedLogs[0].Other, `"image_requested_size":"1024x1024"`)
+	assert.Contains(t, storedLogs[0].Other, `"image_upstream_size":"1024x1024"`)
+	assert.NotContains(t, storedLogs[0].Other, "image_size_mismatch")
+}
+
+func TestRelayMovesRefusedImageToAnotherChannel(t *testing.T) {
+	var refusals, deliveries atomic.Int32
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refusals.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"check the prompt, reference images and parameters","type":"invalid_request_error"}}`))
+	}))
+	defer refusing.Close()
+	accepting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deliveries.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"created":1730000100,"data":[{"url":"https://cdn.example/out.png"}]}`))
+	}))
+	defer accepting.Close()
+
+	database, channel := setupRelayLoopErrorLogTestEnv(t, refusing.URL)
+	common.RetryTimes = 2
+	common.RelayRetryMaxElapsed = 180
+	operation_setting.GetGeneralSetting().PingIntervalEnabled = false
+
+	request := func(group string) *httptest.ResponseRecorder {
+		c, recorder := newRelayImageEditContext(t, context.Background(), channel)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, group)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
+		Relay(c, types.RelayFormatOpenAIImage)
+		return recorder
+	}
+	for idx, group := range []string{"测试", "default"} {
+		recorder := request(group)
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), "check the prompt, reference images and parameters")
+		assert.Equal(t, int32(idx+1), refusals.Load(), "the only channel is not asked twice")
+	}
+	var failures []model.Log
+	require.NoError(t, database.Where("type = ?", model.LogTypeError).Order("id asc").Find(&failures).Error)
+	require.Len(t, failures, 2)
+	assert.Contains(t, failures[0].Other, "image_request_refused")
+	assert.Contains(t, failures[0].Other, "no_other_channel")
+
+	backup := *channel
+	backup.Id, backup.Name, backup.BaseURL, backup.Priority = 103, "image-backup", common.GetPointer(accepting.URL), common.GetPointer(int64(10))
+	require.NoError(t, database.Create(&backup).Error)
+	require.NoError(t, backup.AddAbilities(database))
+	model.InitChannelCache()
+	recorder := request("测试")
+	assert.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, int32(3), refusals.Load())
+	assert.Equal(t, int32(1), deliveries.Load())
+	assert.Contains(t, recorder.Body.String(), "https://cdn.example/out.png")
 }
 
 func TestRelayRecordsErrorLogWhenRetryChannelLookupFails(t *testing.T) {
@@ -372,4 +430,464 @@ func TestRelayCancelsInFlightStreamAndLogs499WithoutRetry(t *testing.T) {
 	assert.Equal(t, model.LogTypeError, storedLogs[0].Type)
 	assert.Contains(t, storedLogs[0].Content, "status_code=499")
 	assert.Contains(t, storedLogs[0].Other, "client_disconnected")
+}
+
+// The upstream answers with a task of its own. The image request has to be in
+// the task log while the upstream works on it, not only once it is over.
+func TestRelayLogsImageAsTaskWhileUpstreamWorks(t *testing.T) {
+	const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	t.Setenv("IMAGE_ARTIFACT_DIR", t.TempDir())
+	previousInterval := service.UpstreamImagePollInterval
+	service.UpstreamImagePollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { service.UpstreamImagePollInterval = previousInterval })
+
+	for _, tc := range []struct {
+		name, result        string
+		native, clientGone  bool
+		wantStatus          model.TaskStatus
+		wantBody            string
+		wantLog, wantStored int
+	}{
+		{name: "delivered", result: `{"status":"completed","data":[{"url":"https://cdn.example/late.png"}]}`, wantStatus: model.TaskStatusSuccess, wantBody: "https://cdn.example/late.png", wantLog: model.LogTypeConsume},
+		{name: "failed", result: `{"status":"failed","error":{"message":"no capacity"}}`, wantStatus: model.TaskStatusFailure, wantBody: "temporarily unavailable", wantLog: model.LogTypeError},
+		{name: "client left", result: `{"status":"completed","data":[{"b64_json":"` + image + `"}]}`, clientGone: true, wantStatus: model.TaskStatusSuccess, wantLog: model.LogTypeConsume, wantStored: 1},
+		{name: "native Gemini request", result: `{"status":"completed","data":[{"b64_json":"` + image + `"}]}`, native: true, wantStatus: model.TaskStatusSuccess, wantBody: `"inlineData":{"mimeType":"image/png","data":"` + image, wantLog: model.LogTypeConsume},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var database *gorm.DB
+			var orders atomic.Int32
+			var running model.Task
+			clientCtx, leave := context.WithCancel(context.Background())
+			defer leave()
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					orders.Add(1)
+					_, _ = io.WriteString(w, `{"task_id":"up-9","status":"queued","poll_url":"/v1/images/tasks/up-9"}`)
+					return
+				}
+				if running.ID == 0 {
+					assert.NoError(t, database.First(&running).Error)
+					if tc.clientGone {
+						leave()
+					}
+					_, _ = io.WriteString(w, `{"status":"processing"}`)
+					return
+				}
+				_, _ = io.WriteString(w, tc.result)
+			}))
+			defer upstream.Close()
+
+			var channel *model.Channel
+			database, channel = setupRelayLoopErrorLogTestEnv(t, upstream.URL)
+			require.NoError(t, database.AutoMigrate(&model.Task{}, &model.MediaRelayObject{}, &model.MediaDailyTraffic{}, &model.MediaTrafficOverride{}))
+			common.RetryTimes = 0
+			previousPrices := ratio_setting.ModelPrice2JSONString()
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2.5-sunburst":0.04,"gemini-nano-banana-3":0.04}`))
+			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+
+			var c *gin.Context
+			var recorder *httptest.ResponseRecorder
+			format := types.RelayFormat(types.RelayFormatOpenAIImage)
+			if tc.native {
+				channel.Type, channel.Models = constant.ChannelTypeNewAPI, "gemini-nano-banana-3"
+				c, recorder = newRelayGeminiVertexContext(t, clientCtx, channel)
+				format = types.RelayFormatGemini
+			} else {
+				c, recorder = newRelayImageEditContext(t, clientCtx, channel)
+				c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-image-2.5-sunburst","prompt":"make car brighter"}`))
+			}
+			Relay(c, format)
+
+			assert.Equal(t, int32(1), orders.Load())
+			assert.Equal(t, model.TaskStatus(model.TaskStatusInProgress), running.Status)
+			assert.Equal(t, channel.Id, running.ChannelId)
+			assert.Equal(t, "up-9", running.PrivateData.UpstreamTaskID)
+			assert.Zero(t, running.Quota, "an interrupted request must not be refunded twice")
+
+			var tasks []model.Task
+			require.NoError(t, database.Find(&tasks).Error)
+			require.Len(t, tasks, 1)
+			task := tasks[0]
+			assert.Equal(t, "img_"+c.GetString(common.RequestIdKey), task.TaskID)
+			assert.Equal(t, tc.wantStatus, task.Status)
+			assert.Equal(t, tc.clientGone, task.Status == model.TaskStatusSuccess && task.ResultRetrievable())
+			assert.Contains(t, recorder.Body.String(), tc.wantBody)
+			if tc.wantStatus == model.TaskStatusSuccess {
+				assert.Positive(t, task.Quota)
+			} else {
+				assert.Zero(t, task.Quota)
+				assert.Contains(t, task.FailReason, "temporarily unavailable")
+			}
+			result, err := service.ParseOpenAIImageTaskResult(&task)
+			require.NoError(t, err)
+			if tc.wantStored > 0 {
+				require.NotNil(t, result)
+				assert.Len(t, result.Images, tc.wantStored)
+			} else {
+				assert.Nil(t, result, "a delivered image is not stored again")
+			}
+
+			var entry model.Log
+			require.NoError(t, database.Where("type = ?", tc.wantLog).Last(&entry).Error)
+			assert.Contains(t, entry.Other, `"image_task_id":"`+task.TaskID+`"`)
+			assert.Contains(t, entry.Other, `"upstream_async":true`)
+			assert.Contains(t, entry.Other, `"upstream_task_id":"up-9"`)
+			assert.Equal(t, tc.wantStatus == model.TaskStatusFailure, strings.Contains(entry.Other, "no capacity"), "administrators see the upstream's own words")
+		})
+	}
+}
+
+func TestImageTaskProgressDatabaseMatrix(t *testing.T) {
+	service.InitHttpClient()
+	oldInterval := service.UpstreamImagePollInterval
+	service.UpstreamImagePollInterval = 0
+	t.Cleanup(func() { service.UpstreamImagePollInterval = oldInterval })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skipf("%s not configured", dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.Task{}))
+			task := &model.Task{TaskID: "img_progress", Platform: constant.TaskPlatformOpenAIImage, Status: model.TaskStatusInProgress, ChannelId: 7, Group: "first", Quota: 120, Progress: "10%"}
+			require.NoError(t, task.InsertWithContext(t.Context()))
+			var polls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if polls.Add(1) == 1 {
+					_, _ = io.WriteString(w, `{"status":"running","progress":0.55}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"status":"failed","error":{"code":"unavailable","message":"no capacity"}}`)
+			}))
+			defer server.Close()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			common.SetContextKey(c, constant.ContextKeyAsyncImageTaskId, task.TaskID)
+			common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, server.URL)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "first")
+			follow := func() {
+				resp := &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{"Location": {"/job"}}, Body: io.NopCloser(strings.NewReader(`{"status":"queued","task_id":"job-12"}`))}
+				_, apiErr := service.FollowUpstreamImageTask(c, nil, resp)
+				require.NotNil(t, apiErr)
+				assert.Equal(t, "unavailable", string(apiErr.GetErrorCode()))
+			}
+			follow()
+			var running model.Task
+			require.NoError(t, db.First(&running, task.ID).Error)
+			assert.Equal(t, "55%", running.Progress)
+			assert.Equal(t, "job-12", running.PrivateData.UpstreamTaskID)
+			assert.Equal(t, 120, running.Quota)
+			task.ChannelId, task.Group = 8, "second"
+			updated, err := task.UpdateWithStatus(model.TaskStatusInProgress)
+			require.NoError(t, err)
+			require.True(t, updated)
+			task.Progress, task.Status, task.Quota = "100%", model.TaskStatusSuccess, 90
+			updated, err = task.UpdateWithStatus(model.TaskStatusInProgress)
+			require.NoError(t, err)
+			require.True(t, updated)
+			follow()
+			var final model.Task
+			require.NoError(t, db.First(&final, task.ID).Error)
+			assert.EqualValues(t, model.TaskStatusSuccess, final.Status)
+			assert.Empty(t, final.PrivateData.UpstreamTaskID)
+			assert.Equal(t, "second", final.Group)
+			assert.Equal(t, 8, final.ChannelId)
+			assert.Equal(t, "100%", final.Progress)
+			assert.Equal(t, 90, final.Quota)
+		})
+	}
+}
+
+func TestImageTaskFailureSwitchesOnceWithoutExposingTheFirstAttempt(t *testing.T) {
+	previousInterval := service.UpstreamImagePollInterval
+	service.UpstreamImagePollInterval = 0
+	t.Cleanup(func() { service.UpstreamImagePollInterval = previousInterval })
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("async=%t", async), func(t *testing.T) {
+			var submissions, queries, deliveries atomic.Int32
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					submissions.Add(1)
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = io.WriteString(w, `{"task_id":"job-9","status":"queued","poll_url":"/job/9?signature=do-not-log"}`)
+					return
+				}
+				if queries.Add(1) == 1 {
+					_, _ = io.WriteString(w, `{"status":"running","progress":60}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"status":"failed","error":{"message":"worker has no capacity","code":"capacity_exhausted","type":"worker_error"}}`)
+			}))
+			defer primary.Close()
+			db, channel := setupRelayLoopErrorLogTestEnv(t, primary.URL)
+			require.NoError(t, db.AutoMigrate(&model.Task{}, &model.MediaRelayObject{}, &model.MediaDailyTraffic{}, &model.MediaTrafficOverride{}, &model.QuotaData{}, &model.Option{}))
+			common.RetryTimes = 2
+			oldPrices := ratio_setting.ModelPrice2JSONString()
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-2.5-sunburst":0.04}`))
+			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices)) })
+			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				deliveries.Add(1)
+				var running model.Task
+				if assert.NoError(t, db.First(&running).Error) {
+					assert.EqualValues(t, model.TaskStatusInProgress, running.Status)
+					assert.Equal(t, 103, running.ChannelId)
+					assert.Empty(t, running.PrivateData.UpstreamTaskID)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"data":[{"url":"https://cdn.example/final.png"}]}`)
+			}))
+			defer backup.Close()
+			peer := *channel
+			peer.Id, peer.Name, peer.BaseURL, peer.Priority = 103, "backup", &backup.URL, common.GetPointer(int64(10))
+			require.NoError(t, db.Create(&peer).Error)
+			require.NoError(t, peer.AddAbilities(db))
+			model.InitChannelCache()
+			c, recorder := newRelayImageEditContext(t, context.Background(), channel)
+			c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-image-2.5-sunburst","prompt":"a dot"}`))
+			defer common.CleanupBodyStorage(c)
+			if async {
+				c.Request.Header.Set("X-Async", "true")
+				RelayAsyncImage(c)
+				assert.Contains(t, recorder.Body.String(), `"status":"queued"`)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				require.NoError(t, ShutdownAsyncImageTasks(ctx))
+			} else {
+				Relay(c, types.RelayFormatOpenAIImage)
+				assert.Contains(t, recorder.Body.String(), "final.png")
+			}
+			assert.Equal(t, http.StatusOK, recorder.Code)
+			assert.NotContains(t, recorder.Body.String(), "worker")
+			assert.EqualValues(t, 1, submissions.Load())
+			assert.EqualValues(t, 2, queries.Load())
+			assert.EqualValues(t, 1, deliveries.Load())
+			var tasks []model.Task
+			require.NoError(t, db.Find(&tasks).Error)
+			require.Len(t, tasks, 1)
+			assert.EqualValues(t, model.TaskStatusSuccess, tasks[0].Status)
+			assert.Equal(t, peer.Id, tasks[0].ChannelId)
+			assert.Empty(t, tasks[0].PrivateData.UpstreamTaskID)
+			var logs []model.Log
+			require.NoError(t, db.Find(&logs).Error)
+			require.Len(t, logs, 1)
+			assert.Equal(t, model.LogTypeConsume, logs[0].Type)
+			assert.Equal(t, peer.Id, logs[0].ChannelId)
+			assert.Positive(t, logs[0].Quota)
+			assert.Equal(t, logs[0].Quota, tasks[0].Quota)
+			assert.Contains(t, logs[0].Other, "capacity_exhausted")
+			assert.Contains(t, logs[0].Other, "worker_error")
+			assert.Contains(t, logs[0].Other, "worker has no capacity")
+			assert.Contains(t, logs[0].Other, "job-9")
+			assert.NotContains(t, logs[0].Other, "do-not-log")
+			public, total, err := model.GetUserLogs(1, model.LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Len(t, public, 1)
+			assert.Contains(t, public[0].Other, tasks[0].TaskID)
+			for _, internal := range []string{"admin_info", "request_policy", "job-9", "capacity_exhausted", "worker has no capacity"} {
+				assert.NotContains(t, public[0].Other, internal)
+			}
+		})
+	}
+}
+
+func TestRelayDoesNotDoubleOrderWhenAcceptedAsyncTaskIsUnqueryable(t *testing.T) {
+	var primaryCalls, backupCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"status":"reconciling","safe_to_retry":false,"status_url":"https://elsewhere.invalid/v1/images/tasks/99"}`)
+	}))
+	defer primary.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"created":1730000100,"data":[{"url":"https://cdn.example/dup.png"}]}`)
+	}))
+	defer backup.Close()
+
+	database, channel := setupRelayLoopErrorLogTestEnv(t, primary.URL)
+	require.NoError(t, database.AutoMigrate(&model.Task{}))
+	backupCh := *channel
+	backupCh.Id, backupCh.Name, backupCh.BaseURL, backupCh.Priority = 103, "backup-image", common.GetPointer(backup.URL), common.GetPointer(int64(10))
+	require.NoError(t, database.Create(&backupCh).Error)
+	require.NoError(t, backupCh.AddAbilities(database))
+	model.InitChannelCache()
+
+	common.RetryTimes = 2
+	c, recorder := newRelayImageEditContext(t, context.Background(), channel)
+	c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-image-2.5-sunburst","prompt":"no double order"}`))
+	Relay(c, types.RelayFormatOpenAIImage)
+
+	assert.Equal(t, int32(1), primaryCalls.Load())
+	assert.Zero(t, backupCalls.Load(), "accepted upstream async task must not retry onto backup channel")
+	assert.Equal(t, http.StatusBadGateway, recorder.Code)
+}
+
+func TestImageBudgetRejectionDiagnostics(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	prevDisable, prevEnable := common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = prevDisable, prevEnable
+	})
+	oldLogging := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = oldLogging })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.Log{}, &model.SystemTask{}))
+			ch := &model.Channel{Id: 224, Type: constant.ChannelTypeOpenAI, Key: "test", Name: "budget-test",
+				BaseURL: common.GetPointer("https://budget.invalid"), Models: "moss-image-sft-1.0", Group: "default", Status: common.ChannelStatusEnabled}
+			require.NoError(t, db.Create(ch).Error)
+			require.NoError(t, ch.AddAbilities(db))
+			cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+			previous, err := cfg.ToOptionMap()
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, model.UpdateOptionsBulk(previous))
+				model.ClearManualSpentCache()
+			})
+			cfg.Sites = map[string]operation_setting.UpstreamBalanceSiteConfig{ch.UpstreamSiteKey(): {ProviderType: "manual", ManualBalanceCNY: common.GetPointer(0.0)}}
+			options, err := cfg.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(options))
+			engine := gin.New()
+			engine.POST("/v1/images/generations", middleware.RequestId(), func(c *gin.Context) {
+				c.Set("id", 1)
+				c.Set("token_id", 11)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+			}, middleware.Distribute(), func(c *gin.Context) {
+				t.Error("a stopped channel must not receive a submission")
+			})
+			for _, state := range []struct{ cached, auto bool }{{false, false}, {true, false}, {true, true}, {false, true}} {
+				common.MemoryCacheEnabled = state.cached
+				common.AutomaticDisableChannelEnabled, common.AutomaticEnableChannelEnabled = state.auto, true
+				model.InitChannelCache()
+				model.ReconcileManualBalances()
+				current, err := model.CacheGetChannel(ch.Id)
+				require.NoError(t, err)
+				require.Equal(t, state.auto, current.DisabledForBalance())
+				if state.auto {
+					require.Equal(t, model.ChannelStatusReasonSiteBudget, current.GetOtherInfo()["status_reason"])
+					summary := testChannelForHealthCheckWithOptions(t.Context(), current, 1, true, false, 0, true, nil)
+					require.Zero(t, summary.Tested)
+					require.False(t, model.UpdateChannelStatus(ch.Id, ch.Key, common.ChannelStatusEnabled, ""))
+					require.False(t, model.UpdateChannelStatus(ch.Id, "", common.ChannelStatusEnabled, ""), "a late successful single-key fallback probe has no key")
+					model.InitChannelCache()
+				}
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"moss-image-sft-1.0","prompt":"test"}`))
+				r.Header.Set("Content-Type", "application/json")
+				engine.ServeHTTP(w, r)
+				require.Equal(t, http.StatusServiceUnavailable, w.Code)
+				assert.NotContains(t, w.Body.String(), "upstream_budget_exhausted")
+				var logs []model.Log
+				require.NoError(t, db.Where("request_id = ?", w.Header().Get(common.RequestIdKey)).Find(&logs).Error)
+				require.Len(t, logs, 1)
+				assert.Equal(t, model.LogTypeError, logs[0].Type)
+				assert.Zero(t, logs[0].Quota)
+				assert.Zero(t, logs[0].ChannelId)
+				assert.Contains(t, logs[0].Other, `"reason":"upstream_budget_exhausted"`)
+				assert.Contains(t, logs[0].Other, `"channel_id":224`)
+				assert.NotContains(t, logs[0].Other, "budget.invalid")
+			}
+			public, total, err := model.GetUserLogs(1, model.LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 4, total)
+			for _, entry := range public {
+				assert.NotContains(t, entry.Other, "upstream_budget_exhausted")
+				assert.NotContains(t, entry.Other, "channel_id")
+			}
+			backup := *ch
+			backup.Id, backup.BaseURL = 225, common.GetPointer("https://backup.invalid")
+			backup.Priority = common.GetPointer(int64(1))
+			require.NoError(t, db.Create(&backup).Error)
+			require.NoError(t, backup.AddAbilities(db))
+			for _, cached := range []bool{false, true} {
+				common.MemoryCacheEnabled = cached
+				model.InitChannelCache()
+				selected, err := model.GetRandomSatisfiedChannel(ch.Group, ch.Models, 0, nil)
+				require.NoError(t, err)
+				require.NotNil(t, selected)
+				require.Equal(t, backup.Id, selected.Id)
+			}
+			cfg.Sites[ch.UpstreamSiteKey()] = operation_setting.UpstreamBalanceSiteConfig{ProviderType: "manual", ManualBalanceCNY: common.GetPointer(1.0)}
+			options, err = cfg.ToOptionMap()
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateOptionsBulk(options))
+			common.AutomaticEnableChannelEnabled = false
+			model.ReconcileManualBalances()
+			current, err := model.CacheGetChannel(ch.Id)
+			require.NoError(t, err)
+			require.True(t, current.DisabledForBalance())
+			common.AutomaticEnableChannelEnabled = true
+			model.ReconcileManualBalances()
+			current, err = model.CacheGetChannel(ch.Id)
+			require.NoError(t, err)
+			require.Equal(t, common.ChannelStatusEnabled, current.Status)
+			require.NoError(t, model.RecordUpstreamManualCost(ch.UpstreamSiteKey(), ch.Id, 1))
+			current, err = model.CacheGetChannel(ch.Id)
+			require.NoError(t, err)
+			require.True(t, current.DisabledForBalance())
+			require.NoError(t, model.RecordUpstreamManualCost(ch.UpstreamSiteKey(), ch.Id, -1))
+			current, err = model.CacheGetChannel(ch.Id)
+			require.NoError(t, err)
+			require.Equal(t, common.ChannelStatusEnabled, current.Status)
+		})
+	}
+}
+
+func TestMiddlewareRejectionsWriteDBErrorLogsForAuthenticatedUsersOnly(t *testing.T) {
+	database, _ := setupRelayLoopErrorLogTestEnv(t, "http://127.0.0.1:1")
+	require.NoError(t, database.Model(&model.User{}).Where("id = ?", 1).Update("group", "default").Error)
+	require.NoError(t, database.Model(&model.Token{}).Where("id = ?", 11).Update("group", "default").Error)
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","测试":"测试"}`))
+
+	router := gin.New()
+	router.POST("/v1/images/edits", func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("token_id", 11)
+		c.Set("token_name", "测试")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		c.Next()
+	}, middleware.Distribute(), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	// 1. Authenticated request for unconfigured model -> 404 logged to DB with group + model + token.
+	w1 := httptest.NewRecorder()
+	r1 := httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(`{"model":"gpt-image-2.5-sunburst"}`))
+	r1.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w1, r1)
+	assert.Equal(t, http.StatusNotFound, w1.Code)
+
+	var logs []model.Log
+	require.NoError(t, database.Order("id asc").Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Equal(t, model.LogTypeError, logs[0].Type)
+	assert.Equal(t, 11, logs[0].TokenId)
+	assert.Equal(t, "测试", logs[0].TokenName)
+	assert.Equal(t, "default", logs[0].Group)
+	assert.Equal(t, "gpt-image-2.5-sunburst", logs[0].ModelName)
+	assert.Contains(t, logs[0].Content, "status_code=404")
+	assert.Contains(t, logs[0].Content, "default")
+	assert.Contains(t, logs[0].Other, `"request_path":"/v1/images/edits"`)
+
+	// 2. Unauthenticated 401 token rejection -> must NOT write DB error log.
+	anonRouter := gin.New()
+	anonRouter.GET("/v1/models", middleware.TokenAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	w2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	r2.Header.Set("Authorization", "Bearer sk-invalid-token-xyz")
+	anonRouter.ServeHTTP(w2, r2)
+	assert.Equal(t, http.StatusUnauthorized, w2.Code)
+	require.NoError(t, database.Find(&logs).Error)
+	assert.Len(t, logs, 1, "unauthenticated 401 scanner traffic must not spam logs table")
 }

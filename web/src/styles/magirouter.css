@@ -61,17 +61,17 @@ body[data-theme-preset='default'] {
   --border: rgb(0 0 0 / 8%);
   --input: rgb(0 0 0 / 12%);
   --ring: var(--foreground);
-  --sidebar: #fafafa;
+  --sidebar: #faf9f8;
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: #000000;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #efefef;
+  --sidebar-accent: #f1f0ef;
   --sidebar-accent-foreground: #000000;
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
   --table-row: var(--card);
-  --table-header: var(--bg-subtle);
-  --table-header-hover: var(--muted);
+  --table-header: var(--card);
+  --table-header-hover: var(--bg-subtle);
   --mr-code-bg: #ffffff;
   --mr-code-head: #f6f6f7;
   --mr-code-divider: #ececef;
@@ -101,10 +101,10 @@ body[data-theme-preset='default'] {
   --accent: #2e2e30;
   --border: rgb(255 255 255 / 9%);
   --input: rgb(255 255 255 / 15%);
-  --sidebar: #191919;
+  --sidebar: #1a1919;
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #282828;
+  --sidebar-accent: #282727;
   --sidebar-accent-foreground: var(--foreground);
   --table-header: var(--card);
   --mr-code-bg: #141416;
@@ -259,7 +259,7 @@ body {
 .mr-tok-keyword,
 .mr-tok-operator {
   color: var(--ink-strong);
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
 }
 
 .mr-tok-string,
@@ -289,7 +289,7 @@ body {
 
 .mr-tok-kw {
   color: var(--ink-strong);
-  font-weight: 600;
+  font-weight: var(--font-title-ui);
 }
 
 .mr-tok-flag {
@@ -406,8 +406,7 @@ body {
   --card-muted: var(--muted-foreground);
   --card-shadow: inset 0 0 0 var(--hairline) var(--card-edge);
   --card-hover-shadow: inset 0 0 0 var(--hairline) var(--ring-strong);
-  --card-paper-shadow:
-    0 0 0 var(--hairline) var(--card-paper-edge), var(--shadow-sm);
+  --card-paper-shadow: 0 0 0 1px var(--card-paper-edge);
   --grid-rule: color-mix(in srgb, var(--ink-strong) 9%, transparent);
 }
 
@@ -417,32 +416,14 @@ body:is([data-theme-preset], [data-theme-radius]) {
 }
 
 @layer components {
-  .mr-card,
-  .mr-card-paper,
-  .mr-card-inset {
-    border-radius: var(--rounded-card);
-    background-color: var(--card-paper);
-    box-shadow: var(--card-shadow);
-  }
-
   .mr-card {
     --ink-muted: var(--card-muted);
-    background-color: var(--card-surface);
-  }
-
-  .mr-card-paper {
-    box-shadow: var(--card-paper-shadow);
-  }
-
-  .mr-card-inset {
-    border-radius: var(--rounded-card-sm);
   }
 
   .mr-ruled-grid {
     position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    border-block: var(--hairline) solid var(--grid-rule);
   }
 
   .mr-ruled-grid > * {
@@ -464,7 +445,7 @@ body:is([data-theme-preset], [data-theme-radius]) {
     }
 
     .mr-ruled-grid > * + *::before {
-      inset-block: -8px;
+      inset-block: 8px;
       inset-inline: 0 auto;
       border-block-start: 0;
       border-inline-start: var(--hairline) solid var(--grid-rule);
@@ -842,13 +823,8 @@ body:is([data-theme-preset], [data-theme-radius]) {
   color: var(--ink-muted);
 }
 
-[data-slot='sidebar-wrapper'] [data-slot='card-footer'] {
-  background: var(--bg-subtle);
-  border-color: var(--magi-console-line);
-}
-
 /* Tables: the design system's .el-table metrics — 13.5px body text,
-   11px uppercase header on a subtle band, 12/16 cells, cream hover row. */
+   12px uppercase header on the card itself, 12/16 cells, cream hover row. */
 [data-slot='sidebar-wrapper'] [data-slot='table'] {
   font-size: 13.5px;
 }
@@ -856,12 +832,12 @@ body:is([data-theme-preset], [data-theme-radius]) {
 [data-slot='sidebar-wrapper'] [data-slot='table-head'] {
   height: 38px;
   padding: 12px 16px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: var(--font-title-ui);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink-muted);
-  background: var(--bg-subtle);
+  background: var(--table-header);
 }
 
 [data-slot='sidebar-wrapper'] [data-slot='table-cell'] {
@@ -909,8 +885,8 @@ body:is([data-theme-preset], [data-theme-radius]) {
   border: 0;
   border-radius: var(--radius);
   padding: 0 11px;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: var(--font-medium-ui);
   color: var(--muted-foreground);
   box-shadow: var(--control-shadow);
 }

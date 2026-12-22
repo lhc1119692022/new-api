@@ -643,12 +643,9 @@ export function ProfitBreakdownTables(props: ProfitBreakdownTablesProps) {
 
           <TabsContent value='orders' className='mt-0 space-y-5'>
             {props.paymentMethods.length > 0 && (
-              <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+              <div className='flat-grid grid sm:grid-cols-2 lg:grid-cols-4'>
                 {props.paymentMethods.map((method) => (
-                  <div
-                    key={method.payment_method}
-                    className='rounded-lg border p-3 text-sm'
-                  >
+                  <div key={method.payment_method} className='text-sm'>
                     <div className='flex items-center justify-between gap-2'>
                       <span className='font-medium uppercase'>
                         {method.payment_method}

@@ -479,7 +479,7 @@ function StatCardDetails(props: {
         'grid grid-cols-1',
         paper
           ? 'border-border border-t pt-2'
-          : 'gap-1.5 @min-[20rem]/stat:grid-cols-2'
+          : 'gap-x-6 @min-[20rem]/stat:grid-cols-2'
       )}
     >
       {props.details.map((detail) => (
@@ -487,7 +487,7 @@ function StatCardDetails(props: {
           key={detail.label}
           className={cn(
             'flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5',
-            paper ? 'py-1' : 'mr-card-inset px-2.5 py-1.5'
+            'py-1'
           )}
         >
           <div className='text-muted-foreground text-[11px] leading-snug font-medium wrap-anywhere'>
@@ -587,7 +587,7 @@ export function StatCard(props: StatCardProps) {
   return (
     <div
       className={cn(
-        'group flex min-w-0 flex-col justify-between p-3 sm:min-h-32 sm:gap-3 sm:p-4',
+        'group flex min-w-0 flex-col justify-between sm:min-h-32 sm:gap-3',
         props.surface === 'paper'
           ? 'mr-card-paper [--spark-dot-bg:var(--card-paper)]'
           : 'mr-card [--spark-dot-bg:var(--card-surface)]',

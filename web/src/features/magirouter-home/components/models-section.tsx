@@ -154,7 +154,7 @@ export function ModelsSection(props: ModelsSectionProps) {
           </Link>
         </div>
 
-        <div className='model-grid-4' id='hot-models-grid'>
+        <div className='model-grid-4 flat-grid is-cells' id='hot-models-grid'>
           {props.isLoading
             ? Array.from({ length: 4 }, (_, idx) => (
                 <div key={idx} className='hot-model-card'>

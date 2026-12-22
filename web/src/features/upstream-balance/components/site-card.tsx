@@ -154,8 +154,10 @@ function SiteChannelItem(props: SiteChannelItemProps) {
   return (
     <div
       className={cn(
-        'space-y-1.5 rounded-lg border p-2.5',
-        chSnap.status === 'low' && 'border-destructive/50 bg-destructive/5'
+        'space-y-1.5',
+        chSnap.status === 'low'
+          ? 'border-destructive/50 bg-destructive/5 rounded-lg border p-2.5'
+          : 'pt-1'
       )}
     >
       <div className='flex items-start justify-between gap-1.5'>
@@ -397,7 +399,7 @@ export function SiteCard(props: SiteCardProps) {
               {t('Unconfigured')}
             </p>
           </div>
-          <div className='border-border/60 flex h-[52px] flex-wrap items-center gap-1.5 border-t pt-2'>
+          <div className='flex h-[52px] flex-wrap items-center gap-1.5 pt-2'>
             {props.isRoot ? (
               <>
                 {!isOfficial ? (
@@ -469,7 +471,7 @@ export function SiteCard(props: SiteCardProps) {
               {t('Ignored')}
             </p>
           </div>
-          <div className='border-border/60 flex h-[52px] items-center justify-between gap-2 border-t pt-2'>
+          <div className='flex h-[52px] items-center justify-between gap-2 pt-2'>
             <span className='text-muted-foreground text-xs'>
               {t('Remaining Ratio')}
             </span>
@@ -542,7 +544,7 @@ export function SiteCard(props: SiteCardProps) {
           </p>
         </div>
 
-        <div className='border-border/60 flex h-[52px] flex-col justify-between border-t pt-2'>
+        <div className='flex h-[52px] flex-col justify-between pt-2'>
           {snap.error ? (
             <div className='flex h-full items-center justify-between gap-2'>
               <span
@@ -762,7 +764,7 @@ export function SiteCard(props: SiteCardProps) {
           </div>
         </div>
 
-        <div className='bg-muted/35 flex h-[144px] shrink-0 flex-col justify-between rounded-lg border p-3'>
+        <div className='flex h-[132px] shrink-0 flex-col justify-between'>
           {renderBalancePanel()}
         </div>
 
@@ -827,7 +829,7 @@ export function SiteCard(props: SiteCardProps) {
         </div>
       </div>
 
-      <div className='border-t px-4 py-2'>
+      <div className='px-4 pb-3'>
         <Collapsible open={expanded} onOpenChange={setExpanded}>
           <CollapsibleTrigger
             render={
@@ -860,7 +862,7 @@ export function SiteCard(props: SiteCardProps) {
 
           <CollapsibleContent className='mt-2 space-y-2'>
             {isMergedOrigin && props.isRoot ? (
-              <div className='bg-muted/30 flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs'>
+              <div className='flex flex-wrap items-center gap-1.5 py-1 text-xs'>
                 <span className='text-muted-foreground font-medium'>
                   {t('Merged endpoints')}:
                 </span>

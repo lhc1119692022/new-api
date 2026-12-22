@@ -261,6 +261,9 @@ func TokenOperationAudit() gin.HandlerFunc {
 			// supplies the result without retaining an unbounded response body.
 			entry.Success = entry.Status < 400 && common.GetContextKeyBool(c, constant.ContextKeyTokenAuditSucceeded)
 		}
+		if entry.Success && action == "token.update" {
+			entry.Other.RootInfo, _ = common.GetContextKeyType[model.AuditFields](c, constant.ContextKeyTokenAuditRootInfo)
+		}
 		model.RecordAuditLog(c, entry)
 	}
 }

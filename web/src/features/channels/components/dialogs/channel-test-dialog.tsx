@@ -85,6 +85,7 @@ import { updateChannel } from '../../api'
 import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
+  CHANNEL_TEST_UNCONFIRMED,
   channelsQueryKeys,
   formatResponseTime,
   handleTestChannel,
@@ -110,7 +111,7 @@ type ModelRow = {
   model: string
 }
 
-type TestStatus = 'idle' | 'testing' | 'success' | 'error'
+type TestStatus = 'idle' | 'testing' | 'success' | 'error' | 'unconfirmed'
 
 type TestResult = {
   status: TestStatus
@@ -599,8 +600,10 @@ function ChannelTestDialogContent({
           },
           (success, responseTime, error, errorCode) => {
             const completedAt = Date.now()
+            let status: TestStatus = success ? 'success' : 'error'
+            if (errorCode === CHANNEL_TEST_UNCONFIRMED) status = 'unconfirmed'
             finalResult = {
-              status: success ? 'success' : 'error',
+              status,
               responseTime,
               completedAt,
               error,
@@ -683,7 +686,9 @@ function ChannelTestDialogContent({
           if (result.status === 'success') {
             successCount += 1
           }
-          failedCount = completedCount - successCount
+          if (result.status === 'error') {
+            failedCount += 1
+          }
 
           setBatchProgress({
             total: uniqueModels.length,
@@ -740,7 +745,21 @@ function ChannelTestDialogContent({
           batchStopRequestedRef.current && completedCount < uniqueModels.length
 
         dismissBatchProgressToast()
-        if (stopped) {
+        const unconfirmed = completedCount - successCount - failedCount
+        if (unconfirmed > 0) {
+          toast.warning(
+            t(
+              '{{completed}}/{{total}} completed: {{success}} succeeded, {{failed}} failed, {{unconfirmed}} unconfirmed',
+              {
+                completed: completedCount,
+                total: uniqueModels.length,
+                success: successCount,
+                failed: failedCount,
+                unconfirmed,
+              }
+            )
+          )
+        } else if (stopped) {
           toast.info(
             t(
               'Batch test stopped: {{completed}}/{{total}} completed, {{success}} succeeded, {{failed}} failed',
@@ -1216,6 +1235,12 @@ function TestStatusCell({ result }: { result?: TestResult }) {
   if (result.status === 'success') {
     return (
       <StatusBadge label={t('Success')} variant='success' copyable={false} />
+    )
+  }
+
+  if (result.status === 'unconfirmed') {
+    return (
+      <StatusBadge label={t('Unconfirmed')} variant='warning' copyable={false} />
     )
   }
 

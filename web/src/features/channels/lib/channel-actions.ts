@@ -275,6 +275,8 @@ export async function handleUpdateTagField(
   }
 }
 
+export const CHANNEL_TEST_UNCONFIRMED = 'channel_test_unconfirmed'
+
 /**
  * Test channel connectivity
  */
@@ -327,7 +329,9 @@ export async function handleTestChannel(
     } else {
       const errorMsg =
         getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)
-      if (!options?.silent) {
+      if (response.error_code === CHANNEL_TEST_UNCONFIRMED) {
+        if (!options?.silent) toast.warning(target, { description: errorMsg })
+      } else if (!options?.silent) {
         handleServerError(response, undefined, {
           title: i18next.t('{{target}} test failed', { target }),
           description: response.error_code
@@ -338,7 +342,21 @@ export async function handleTestChannel(
       onTestComplete?.(false, responseTime, errorMsg, response.error_code)
     }
   } catch (_error: unknown) {
-    const err = _error as { response?: { data?: unknown } }
+    const err = _error as { response?: { status?: number; data?: unknown } }
+    // A proxy timeout can arrive while the upstream is still generating.
+    // An explicit failure in a normal test response is handled above.
+    const status = err?.response?.status
+    if (status === 524 || status === 504) {
+      const message = i18next.t(
+        'HTTP {{status}}: Test timed out. Check usage logs before retrying.',
+        { status }
+      )
+      if (!options?.silent) {
+        toast.warning(getChannelTestLabel(options), { description: message })
+      }
+      onTestComplete?.(false, undefined, message, CHANNEL_TEST_UNCONFIRMED)
+      return
+    }
     const errorMsg =
       getServerMessage(err?.response?.data) ||
       i18next.t(ERROR_MESSAGES.TEST_FAILED)

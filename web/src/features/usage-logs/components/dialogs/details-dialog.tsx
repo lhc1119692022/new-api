@@ -966,6 +966,34 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
+        {/* Upstream failure (admin only) */}
+        {props.isAdmin && adminInfo?.upstream_error && (
+          <DetailSection
+            icon={<AlertTriangle className='size-3.5' aria-hidden='true' />}
+            label={t('Original upstream error')}
+            variant='danger'
+          >
+            <p className='text-xs wrap-anywhere whitespace-pre-wrap'>
+              {adminInfo.upstream_error}
+            </p>
+          </DetailSection>
+        )}
+        {props.isAdmin && adminInfo?.upstream_request && (
+          <DetailSection
+            icon={<Cloud className='size-3.5' aria-hidden='true' />}
+            label={t('Request sent to the upstream')}
+          >
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Every setting is kept. Text is reduced to its length, media to type, dimensions and size.'
+              )}
+            </p>
+            <pre className='bg-background/60 mt-1 max-h-48 overflow-y-auto rounded border p-2 font-mono text-[11px] leading-relaxed wrap-anywhere whitespace-pre-wrap'>
+              {adminInfo.upstream_request}
+            </pre>
+          </DetailSection>
+        )}
+
         {/* Violation fee info */}
         {isViolation && other && (
           <DetailSection
@@ -1346,6 +1374,100 @@ export function DetailsDialog(props: DetailsDialogProps) {
               }
             />
           )}
+
+        {other &&
+          (other.image_requested_size ||
+            (props.isAdmin && other.image_upstream_size) ||
+            !!other.image_actual_sizes?.length ||
+            !!other.image_unknown_size_count) && (
+            <DetailSection label={t('Image size')}>
+              {other.image_requested_size && (
+                <DetailRow
+                  label={t('Requested size')}
+                  value={other.image_requested_size}
+                  mono
+                />
+              )}
+              {props.isAdmin && other.image_upstream_size && (
+                <DetailRow
+                  label={t('Size sent upstream')}
+                  value={other.image_upstream_size}
+                  mono
+                />
+              )}
+              {!!other.image_actual_sizes?.length && (
+                <DetailRow
+                  label={t('Returned pixels')}
+                  value={other.image_actual_sizes.join(' · ')}
+                  mono
+                />
+              )}
+              {!!other.image_unknown_size_count && (
+                <DetailRow
+                  label={t('Unmeasured images')}
+                  value={String(other.image_unknown_size_count)}
+                />
+              )}
+              {other.image_size_mismatch && (
+                <DetailRow
+                  label={t('Requested pixels')}
+                  value={t('Pixel mismatch')}
+                />
+              )}
+              {props.isAdmin && other.image_upstream_size_mismatch && (
+                <DetailRow
+                  label={t('Submitted pixels')}
+                  value={t('Returned pixels differ from the submitted size')}
+                />
+              )}
+            </DetailSection>
+          )}
+
+        {(other?.image_task_id ||
+          other?.upstream_async ||
+          (!isRefund && other?.task_id?.startsWith('img_') &&
+            (other.is_task || other.task_status))) && (
+          <DetailSection label={t('Image generation task')}>
+            {(other.image_task_id || other.task_id) && (
+              <DetailRow
+                label={t('Task ID')}
+                value={other.image_task_id || other.task_id}
+                mono
+              />
+            )}
+            {other.submit_request_id && (
+              <DetailRow
+                label={t('Submit request ID')}
+                value={other.submit_request_id}
+                mono
+              />
+            )}
+            {other.task_status && (
+              <DetailRow label={t('Task status')} value={other.task_status} />
+            )}
+            {props.isAdmin && !!adminInfo?.task_channel_id && (
+              <DetailRow
+                label={t('Original task channel')}
+                value={`#${adminInfo.task_channel_id}`}
+                mono
+              />
+            )}
+            {props.isAdmin && adminInfo?.upstream_task_id && (
+              <DetailRow
+                label={t('Upstream Task ID')}
+                value={adminInfo.upstream_task_id}
+                mono
+              />
+            )}
+            <p className='text-muted-foreground text-xs'>
+              {other.upstream_async
+                ? t(
+                    'The upstream made this image as a task of its own, and the gateway followed that task to its result.'
+                  )
+                : t('Progress and outcome are also in the task log.')}
+            </p>
+          </DetailSection>
+        )}
 
         {/* Delivery status details for non-streaming client disconnect */}
         {other?.client_disconnected && (

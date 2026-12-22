@@ -277,7 +277,7 @@ export function ProfitDeletedUserCleanupDialog(
             {t('Record categories to remove')}
           </div>
 
-          <div className='space-y-2 rounded-md border p-3'>
+          <div className='flat-section space-y-2'>
             <label className='flex cursor-pointer items-start gap-3'>
               <Checkbox
                 checked={includeTopUps}

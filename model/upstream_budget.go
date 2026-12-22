@@ -102,37 +102,45 @@ func readManualSpent(row Option) (int64, error) {
 // CheckUpstreamBudget checks whether the shared site or independent channel manual
 // balance still has remaining funds before dispatching an upstream attempt.
 func CheckUpstreamBudget(siteKey string, channelID int) error {
-	budgets := manualBudgets(siteKey, channelID)
-	if budgets[0].key == "" && budgets[1].key == "" {
-		return nil
-	}
-	for _, b := range budgets {
+	_, err := manualBudgetStatus(DB, manualBudgets(siteKey, channelID), false)
+	return err
+}
+
+// A malformed counter blocks dispatch, but is not evidence of exhaustion.
+// Status transitions recheck the counters under the channel's transaction.
+func manualBudgetStatus(db *gorm.DB, budgets [2]manualBudget, locked bool) (string, error) {
+	for i, b := range budgets {
 		if b.key == "" {
 			continue
 		}
-		if b.limit <= 0 {
-			manualSpentCache.Store(b.key, int64(0))
-			return ErrUpstreamBudget
-		}
-		var row Option
-		err := DB.Where(&Option{Key: b.key}).Take(&row).Error
 		var spent int64
-		if err != nil {
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
+		if b.limit > 0 {
+			var row Option
+			query := db.Where(&Option{Key: b.key})
+			if locked {
+				query = lockForUpdate(query)
 			}
-		} else {
-			spent, err = readManualSpent(row)
-			if err != nil {
-				return err
+			result := query.Limit(1).Find(&row)
+			if result.Error != nil {
+				return "", result.Error
+			}
+			if result.RowsAffected > 0 {
+				var err error
+				spent, err = readManualSpent(row)
+				if err != nil {
+					return "", err
+				}
 			}
 		}
 		manualSpentCache.Store(b.key, spent)
 		if b.blocked(spent) {
-			return ErrUpstreamBudget
+			if i == 0 {
+				return ChannelStatusReasonSiteBudget, ErrUpstreamBudget
+			}
+			return ChannelStatusReasonChannelBudget, ErrUpstreamBudget
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // RecordUpstreamManualCost adds (or subtracts on refund) the actual procurement cost
@@ -150,7 +158,7 @@ func RecordUpstreamManualCost(siteKey string, channelID int, deltaCNY float64) e
 		return nil
 	}
 	var after [2]int64
-	var updated [2]bool
+	var updated, crossed [2]bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// Always lock site before channel for consistent lock ordering.
 		for i, b := range budgets {
@@ -174,6 +182,7 @@ func RecordUpstreamManualCost(siteKey string, channelID int, deltaCNY float64) e
 			}
 			after[i] = next
 			updated[i] = true
+			crossed[i] = b.blocked(spent) != b.blocked(next)
 		}
 		return nil
 	})
@@ -182,6 +191,13 @@ func RecordUpstreamManualCost(siteKey string, channelID int, deltaCNY float64) e
 			if updated[i] {
 				manualSpentCache.Store(b.key, after[i])
 			}
+		}
+		// Do not take channel locks while holding procurement counter locks.
+		// A failed status sync must never cause a settled cost to be replayed.
+		if crossed[0] {
+			reconcileManualBalances(siteKey, 0)
+		} else if crossed[1] {
+			reconcileManualBalances(siteKey, channelID)
 		}
 	}
 	return err

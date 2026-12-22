@@ -654,6 +654,11 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 		params["changed_fields"] = changedFields
+		if previous.Group != cleanToken.Group {
+			common.SetContextKey(c, constant.ContextKeyTokenAuditRootInfo, model.AuditFields{
+				"group_from": previous.Group, "group_to": cleanToken.Group,
+			})
+		}
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	c.JSON(http.StatusOK, gin.H{

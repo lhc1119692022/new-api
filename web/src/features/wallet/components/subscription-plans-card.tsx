@@ -267,7 +267,7 @@ export function SubscriptionPlansCard({
           <Skeleton className='h-6 w-32' />
         </div>
         <Skeleton className='h-14 w-full rounded-xl' />
-        <div className='sub-plan-grid'>
+        <div className='sub-plan-grid flat-grid'>
           {['first', 'second'].map((key) => (
             <Skeleton key={key} className='h-44 w-full rounded-[14px]' />
           ))}
@@ -296,7 +296,7 @@ export function SubscriptionPlansCard({
           ) : null}
         </div>
 
-        <div className='sub-plan-card'>
+        <div className='flex flex-col gap-2.5'>
           <div className='flex flex-wrap items-center gap-2'>
             <span className='el-pill'>{t('Coming Soon')}</span>
             <span className='console-head-meta'>
@@ -311,7 +311,7 @@ export function SubscriptionPlansCard({
               'Not listed yet during initial launch. Use pay-as-you-go top-up on the left for instant access.'
             )}
           </p>
-          <ul className='m-0 space-y-1.5 border-t border-[var(--divider-color)] pt-3 text-xs text-[var(--ink-body)]'>
+          <ul className='m-0 space-y-1.5 text-xs text-[var(--ink-body)]'>
             <li className='flex items-center gap-2'>
               <Check className='size-3.5 shrink-0 text-[var(--ink-muted)]' />
               <span>{t('Periodic Quota Reset')}</span>
@@ -569,7 +569,7 @@ export function SubscriptionPlansCard({
                   return (
                     <div
                       key={subscription?.id}
-                      className='bg-background rounded-md border p-3 text-xs'
+                      className='flat-section text-xs'
                     >
                       <div className='flex items-center justify-between'>
                         <div className='flex items-center gap-2'>
@@ -638,7 +638,7 @@ export function SubscriptionPlansCard({
 
         {/* Available plans grid */}
         {plans.length > 0 ? (
-          <div className='sub-plan-grid'>
+          <div className='sub-plan-grid flat-grid'>
             {plans.map((p, index) => {
               const plan = p?.plan
               if (!plan) return null

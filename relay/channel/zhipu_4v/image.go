@@ -110,6 +110,7 @@ func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			continue
 		}
 
+		service.ObserveImageSize(&info.ImageSizes, b64)
 		imageData := openAIImageData{
 			B64Json: b64,
 		}

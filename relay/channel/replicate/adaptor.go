@@ -201,7 +201,12 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 	_ = resp.Body.Close()
 
-	var prediction PredictionResponse
+	// FollowUpstreamImageTask may already have converted a completed
+	// prediction (including a binary poll result) to OpenAI image data.
+	var prediction struct {
+		PredictionResponse
+		Data []dto.ImageData `json:"data"`
+	}
 	if err := common.Unmarshal(responseBody, &prediction); err != nil {
 		return nil, types.NewError(fmt.Errorf("replicate adaptor: failed to decode response: %w", err), types.ErrorCodeBadResponseBody)
 	}
@@ -224,14 +229,11 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		return nil, types.NewError(fmt.Errorf("replicate adaptor: prediction status %q", prediction.Status), types.ErrorCodeBadResponse)
 	}
 
-	var urls []string
-
+	var images []dto.ImageData
 	appendOutput := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
+		if url := strings.TrimSpace(value); url != "" {
+			images = append(images, dto.ImageData{Url: url})
 		}
-		urls = append(urls, value)
 	}
 
 	switch output := prediction.Output.(type) {
@@ -244,55 +246,46 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			}
 		}
 	case nil:
-		// no output
+		// Native output and normalized data are alternative representations.
+		images = prediction.Data
 	default:
 		if str, ok := output.(fmt.Stringer); ok {
 			appendOutput(str.String())
 		}
 	}
 
-	if len(urls) == 0 {
-		return nil, types.NewError(errors.New("replicate adaptor: empty prediction output"), types.ErrorCodeBadResponseBody)
-	}
-
-	var imageReq *dto.ImageRequest
-	if info != nil {
-		if req, ok := info.Request.(*dto.ImageRequest); ok {
-			imageReq = req
-		}
-	}
-
+	imageReq, _ := info.Request.(*dto.ImageRequest)
 	wantsBase64 := imageReq != nil && strings.EqualFold(imageReq.ResponseFormat, "b64_json")
-
-	imageResponse := dto.ImageResponse{
-		Created: common.GetTimestamp(),
-		Data:    make([]dto.ImageData, 0),
-	}
-
-	if wantsBase64 {
-		converted, convErr := downloadImagesToBase64(urls)
-		if convErr != nil {
-			return nil, types.NewError(convErr, types.ErrorCodeBadResponse)
+	imageResponse := dto.ImageResponse{Created: common.GetTimestamp()}
+	for _, image := range images {
+		url := strings.TrimSpace(image.Url)
+		if url != "" && !wantsBase64 {
+			imageResponse.Data = append(imageResponse.Data, dto.ImageData{Url: url})
+			continue
 		}
-		for _, content := range converted {
-			if content == "" {
-				continue
-			}
-			imageResponse.Data = append(imageResponse.Data, dto.ImageData{B64Json: content})
-		}
-	} else {
-		for _, url := range urls {
+		encoded := strings.TrimSpace(image.B64Json)
+		if !service.ValidImageBase64(encoded) {
 			if url == "" {
 				continue
 			}
-			imageResponse.Data = append(imageResponse.Data, dto.ImageData{Url: url})
+			// The prediction is complete. A failed download must not place a
+			// second paid order or expose the signed URL in the error log.
+			_, data, err := service.GetImageFromUrl(url)
+			if err != nil || data == "" {
+				return nil, types.NewErrorWithStatusCode(errors.New("replicate adaptor: failed to download completed image"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
+			encoded = data
 		}
+		imageResponse.Data = append(imageResponse.Data, dto.ImageData{B64Json: encoded})
 	}
 
 	if len(imageResponse.Data) == 0 {
-		return nil, types.NewError(errors.New("replicate adaptor: no usable image data"), types.ErrorCodeBadResponse)
+		return nil, types.NewErrorWithStatusCode(errors.New("replicate adaptor: no usable image data"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 
+	for _, output := range imageResponse.Data {
+		service.ObserveImageSize(&info.ImageSizes, output.B64Json)
+	}
 	responseBytes, err := common.Marshal(imageResponse)
 	if err != nil {
 		return nil, types.NewError(fmt.Errorf("replicate adaptor: encode response failed: %w", err), types.ErrorCodeBadResponseBody)
@@ -312,21 +305,6 @@ func (a *Adaptor) GetModelList() []string {
 
 func (a *Adaptor) GetChannelName() string {
 	return ChannelName
-}
-
-func downloadImagesToBase64(urls []string) ([]string, error) {
-	results := make([]string, 0, len(urls))
-	for _, url := range urls {
-		if strings.TrimSpace(url) == "" {
-			continue
-		}
-		_, data, err := service.GetImageFromUrl(url)
-		if err != nil {
-			return nil, fmt.Errorf("replicate adaptor: failed to download image from %s: %w", url, err)
-		}
-		results = append(results, data)
-	}
-	return results, nil
 }
 
 func mapOpenAISizeToFlux(size string) (aspect string, width int, height int, ok bool) {

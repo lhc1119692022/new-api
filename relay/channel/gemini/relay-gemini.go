@@ -160,10 +160,11 @@ func countGeminiBillableFunctionCalls(info *relaycommon.RelayInfo, response *dto
 
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	metadata := response.GetUsageMetadata()
-	var inlineOutput geminiInlineOutput
+	inlineOutput := geminiInlineOutput{sizes: &info.ImageSizes}
 	if dto.HasGeminiUsageMetadataTokens(metadata) {
 		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-		if usage.CompletionTokens == 0 || info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil {
+		if usage.CompletionTokens == 0 || info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil ||
+			common.IsGeminiNativeImageModel(info.OriginModelName) || info.ImageSizes.Requested != "" || info.ImageSizes.Upstream != "" {
 			inlineOutput.observe(response)
 			inlineOutput.recordDelivery(info)
 		}
@@ -199,6 +200,7 @@ const (
 // its length taken from the 16-bit sample count. Other audio has no measurable
 // length here and other media is not image output, so both add nothing.
 type geminiInlineOutput struct {
+	sizes     *relaycommon.ImageSizes
 	images    int
 	delivered int
 	svg       int
@@ -221,15 +223,28 @@ func (o geminiInlineOutput) recordDelivery(info *relaycommon.RelayInfo) {
 	}
 }
 
-func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
+// ProbeImagePayload selects the same non-thought outputs as settlement, even
+// when a probe has no image-priced billing snapshot.
+func ProbeImagePayload(response *dto.GeminiChatResponse) (encoded, location string) {
+	var media geminiInlineOutput
+	return media.observe(response)
+}
+
+func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) (encoded, location string) {
 	if response == nil {
-		return
+		return "", ""
 	}
 	for _, candidate := range response.Candidates {
 		for _, part := range candidate.Content.Parts {
 			if part.InlineData == nil {
 				if file := part.FileData; !part.Thought && file != nil && strings.HasPrefix(strings.ToLower(file.MimeType), "image/") && strings.TrimSpace(file.FileUri) != "" {
 					o.delivered++
+					if location == "" {
+						location = strings.TrimSpace(file.FileUri)
+					}
+					if o.sizes != nil {
+						o.sizes.Unknown++
+					}
 				}
 				continue
 			}
@@ -242,6 +257,12 @@ func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 					o.images++
 					if !part.Thought && service.ValidImageBase64(part.InlineData.Data) {
 						o.delivered++
+						if encoded == "" {
+							encoded = part.InlineData.Data
+						}
+						if o.sizes != nil {
+							service.ObserveImageSize(o.sizes, part.InlineData.Data)
+						}
 						if mediaType == "image/svg+xml" {
 							o.svg++
 						}
@@ -252,6 +273,7 @@ func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 			o.audio += geminiPCMDuration(mediaType, params, part.InlineData.Data)
 		}
 	}
+	return encoded, location
 }
 
 func (o geminiInlineOutput) audioTokens() int {
@@ -346,7 +368,7 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
-	var inlineOutput geminiInlineOutput
+	inlineOutput := geminiInlineOutput{sizes: &info.ImageSizes}
 	var hasBillableUsageMetadata bool
 	var streamErr error
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
@@ -687,17 +709,17 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	responseBody, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
-		return nil, types.NewOpenAIError(readErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(readErr, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway)
 	}
 	_ = resp.Body.Close()
 
 	var geminiResponse dto.GeminiImageResponse
 	if jsonErr := common.Unmarshal(responseBody, &geminiResponse); jsonErr != nil {
-		return nil, types.NewOpenAIError(jsonErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(jsonErr, types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}
 
 	if len(geminiResponse.Predictions) == 0 {
-		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}
 
 	// convert to openai format response
@@ -706,17 +728,26 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		Data:    make([]dto.ImageData, 0, len(geminiResponse.Predictions)),
 	}
 
+	raiFilteredCount := 0
 	for _, prediction := range geminiResponse.Predictions {
-		if prediction.RaiFilteredReason != "" || !service.ValidImageBase64(prediction.BytesBase64Encoded) {
+		if prediction.RaiFilteredReason != "" {
+			raiFilteredCount++
 			continue // skip filtered image
 		}
+		if !service.ValidImageBase64(prediction.BytesBase64Encoded) {
+			continue
+		}
+		service.ObserveImageSize(&info.ImageSizes, prediction.BytesBase64Encoded)
 		openAIResponse.Data = append(openAIResponse.Data, dto.ImageData{
 			B64Json: prediction.BytesBase64Encoded,
 		})
 	}
 
 	if len(openAIResponse.Data) == 0 {
-		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		if raiFilteredCount > 0 && raiFilteredCount == len(geminiResponse.Predictions) {
+			return nil, types.NewErrorWithStatusCode(errors.New("no images generated"), types.ErrorCodeBadResponseBody, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}
 	info.UpdateImageCount(int64(len(openAIResponse.Data)))
 	jsonResponse, jsonErr := common.Marshal(openAIResponse)

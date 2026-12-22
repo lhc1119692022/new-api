@@ -64,7 +64,7 @@ export function WeChatQRCodeField(props: WeChatQRCodeFieldProps) {
     <div className='space-y-3'>
       <div className='flex flex-col gap-2 sm:flex-row'>
         {isUploadedDataUrl ? (
-          <div className='bg-muted/40 flex flex-1 items-center gap-2 rounded-md border px-3 py-2 text-sm'>
+          <div className='flex flex-1 items-center gap-2 text-sm'>
             <ImageIcon className='text-muted-foreground h-4 w-4 shrink-0' />
             <span className='truncate'>
               {t('Local WeChat QR code image uploaded')}

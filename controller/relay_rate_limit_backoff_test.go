@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -164,6 +165,15 @@ func TestRelaySingleVertexChannel429AppliesBackoffAndSucceeds(t *testing.T) {
 	assert.LessOrEqual(t, recordedDelays[0], 20*time.Second)
 	assert.GreaterOrEqual(t, recordedDelays[1], 20*time.Second)
 	assert.LessOrEqual(t, recordedDelays[1], 25*time.Second)
+	var planned []int64
+	for _, event := range service.RequestPolicy(ctx).Events() {
+		if event.Decision.Action == "backoff" {
+			assert.Equal(t, 201, event.ChannelID)
+			assert.Equal(t, http.StatusTooManyRequests, event.Status)
+			planned = append(planned, event.DelayMS)
+		}
+	}
+	assert.Equal(t, []int64{recordedDelays[0].Milliseconds(), recordedDelays[1].Milliseconds()}, planned)
 }
 
 func TestRelayMultiChannel429SkipsBackoffWhenSwitchingToFreshChannel(t *testing.T) {
@@ -250,6 +260,9 @@ func TestRelayMultiChannel429SkipsBackoffWhenSwitchingToFreshChannel(t *testing.
 	assert.Equal(t, int32(1), primaryCalls.Load())
 	assert.Equal(t, int32(1), backupCalls.Load())
 	assert.Zero(t, waitCalls.Load(), "switching to an untried backup channel must not wait")
+	for _, event := range service.RequestPolicy(ctx).Events() {
+		assert.NotEqual(t, "backoff", event.Decision.Action)
+	}
 	assert.Equal(t, http.StatusOK, recorder.Code)
 }
 
@@ -308,7 +321,7 @@ func TestRelaySingleChannel429StopsWhenBackoffExceedsTimeBudget(t *testing.T) {
 
 	ctx, recorder := newRelayGeminiVertexContext(t, context.Background(), vertexChannel)
 	// Only 10s of retry budget remains, which is less than the 15-30s backoff.
-	common.SetContextKey(ctx, constant.ContextKeyRequestStartTime, time.Now().Add(-170*time.Second))
+	common.SetContextKey(ctx, constant.ContextKeyRequestStartTime, time.Now().Add(-350*time.Second))
 	Relay(ctx, types.RelayFormatGemini)
 
 	assert.Equal(t, int32(1), upstreamCalls.Load())
@@ -403,4 +416,153 @@ func TestRelaySingleChannel429CancelsPromptlyDuringBackoffWait(t *testing.T) {
 	require.Len(t, storedLogs, 1)
 	assert.Contains(t, storedLogs[0].Content, "status_code=499")
 	assert.Contains(t, storedLogs[0].Other, "client_disconnected")
+}
+
+func TestComputeTransientRetryDelayBandsAndBounds(t *testing.T) {
+	assert.Zero(t, computeTransientRetryDelay(0))
+	for range 32 {
+		first := computeTransientRetryDelay(1)
+		assert.GreaterOrEqual(t, first, 1500*time.Millisecond)
+		assert.LessOrEqual(t, first, 4000*time.Millisecond)
+
+		second := computeTransientRetryDelay(2)
+		assert.GreaterOrEqual(t, second, 4000*time.Millisecond)
+		assert.LessOrEqual(t, second, 6500*time.Millisecond)
+
+		third := computeTransientRetryDelay(3)
+		assert.GreaterOrEqual(t, third, 6500*time.Millisecond)
+		assert.LessOrEqual(t, third, 9000*time.Millisecond)
+	}
+}
+
+func TestRelaySingleChannel502AppliesBackoffAndAvoidsAutoDisable(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callNum := upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if callNum <= 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"message":"Upstream temporarily unavailable","type":"upstream_error"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"created":1730000100,"data":[{"url":"https://cdn.example/recovered.png"}]}`))
+	}))
+	defer server.Close()
+
+	database, channel := setupRelayLoopErrorLogTestEnv(t, server.URL)
+	autoBan := 1
+	require.NoError(t, database.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("auto_ban", autoBan).Error)
+	model.InitChannelCache()
+
+	previousAutoDisable := common.AutomaticDisableChannelEnabled
+	previousThreshold := operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold
+	previousWait := waitForRateLimitBackoff
+	common.AutomaticDisableChannelEnabled = true
+	operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold = 3
+	common.RetryTimes = 2
+	common.RelayRetryMaxElapsed = 180
+	operation_setting.GetGeneralSetting().PingIntervalEnabled = false
+
+	var waitMu sync.Mutex
+	var recordedDelays []time.Duration
+	waitForRateLimitBackoff = func(ctx context.Context, delay time.Duration) error {
+		waitMu.Lock()
+		recordedDelays = append(recordedDelays, delay)
+		waitMu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled = previousAutoDisable
+		operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold = previousThreshold
+		waitForRateLimitBackoff = previousWait
+	})
+
+	c, recorder := newRelayImageEditContext(t, context.Background(), channel)
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, "测试")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "测试")
+	Relay(c, types.RelayFormatOpenAIImage)
+
+	assert.Equal(t, int32(3), upstreamCalls.Load())
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	require.Len(t, recordedDelays, 2)
+	assert.GreaterOrEqual(t, recordedDelays[0], 1500*time.Millisecond)
+	assert.LessOrEqual(t, recordedDelays[0], 4000*time.Millisecond)
+	assert.GreaterOrEqual(t, recordedDelays[1], 4000*time.Millisecond)
+	assert.LessOrEqual(t, recordedDelays[1], 6500*time.Millisecond)
+	assert.Equal(t, 0, service.GetChannelFailureCount(channel.Id, false, ""))
+
+	// A single request failing all 3 times must only count 1 failure and must not auto-disable.
+	var alwaysFailCalls atomic.Int32
+	failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		alwaysFailCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":{"message":"Upstream temporarily unavailable","type":"upstream_error"}}`))
+	}))
+	defer failServer.Close()
+	require.NoError(t, database.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("base_url", failServer.URL).Error)
+	model.InitChannelCache()
+	channel.BaseURL = common.GetPointer(failServer.URL)
+
+	c2, rec2 := newRelayImageEditContext(t, context.Background(), channel)
+	common.SetContextKey(c2, constant.ContextKeyTokenGroup, "测试")
+	common.SetContextKey(c2, constant.ContextKeyUsingGroup, "测试")
+	Relay(c2, types.RelayFormatOpenAIImage)
+	assert.Equal(t, int32(3), alwaysFailCalls.Load())
+	assert.Equal(t, http.StatusBadGateway, rec2.Code)
+	assert.Equal(t, 1, service.GetChannelFailureCount(channel.Id, false, ""))
+}
+
+func TestRelayImage504FailsOverAndNeverRepeatsTimedOutChannel(t *testing.T) {
+	var primaryCalls, backupCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_, _ = w.Write([]byte(`{"error":{"message":"gateway timeout","type":"upstream_error"}}`))
+	}))
+	defer primary.Close()
+
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"created":1730000100,"data":[{"url":"https://cdn.example/from-backup.png"}]}`))
+	}))
+	defer backup.Close()
+
+	database, channel := setupRelayLoopErrorLogTestEnv(t, primary.URL)
+	common.RetryTimes = 2
+	common.RelayRetryMaxElapsed = 180
+	operation_setting.GetGeneralSetting().PingIntervalEnabled = false
+
+	// Single channel: stops after 1 attempt with no_other_channel and preserves 504.
+	c1, rec1 := newRelayImageEditContext(t, context.Background(), channel)
+	common.SetContextKey(c1, constant.ContextKeyTokenGroup, "测试")
+	common.SetContextKey(c1, constant.ContextKeyUsingGroup, "测试")
+	Relay(c1, types.RelayFormatOpenAIImage)
+	assert.Equal(t, int32(1), primaryCalls.Load())
+	assert.Equal(t, http.StatusGatewayTimeout, rec1.Code)
+	var logs []model.Log
+	require.NoError(t, database.Order("id asc").Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Contains(t, logs[0].Other, "image_upstream_timeout")
+	assert.Contains(t, logs[0].Other, "no_other_channel")
+
+	// With backup channel: fails over immediately and succeeds.
+	backupCh := *channel
+	backupCh.Id, backupCh.Name, backupCh.BaseURL, backupCh.Priority = 103, "image-backup-504", common.GetPointer(backup.URL), common.GetPointer(int64(10))
+	require.NoError(t, database.Create(&backupCh).Error)
+	require.NoError(t, backupCh.AddAbilities(database))
+	model.InitChannelCache()
+
+	c2, rec2 := newRelayImageEditContext(t, context.Background(), channel)
+	common.SetContextKey(c2, constant.ContextKeyTokenGroup, "测试")
+	common.SetContextKey(c2, constant.ContextKeyUsingGroup, "测试")
+	Relay(c2, types.RelayFormatOpenAIImage)
+	assert.Equal(t, int32(2), primaryCalls.Load())
+	assert.Equal(t, int32(1), backupCalls.Load())
+	assert.Equal(t, http.StatusOK, rec2.Code)
+	assert.Contains(t, rec2.Body.String(), "https://cdn.example/from-backup.png")
 }

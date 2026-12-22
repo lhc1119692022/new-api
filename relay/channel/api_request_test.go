@@ -340,6 +340,24 @@ func TestDoApiRequestKeepsNonStreamingDetachedAndRespectsAsyncDeadline(t *testin
 		require.NotNil(t, res.resp)
 		_ = res.resp.Body.Close()
 		assert.Equal(t, http.StatusOK, res.resp.StatusCode)
+		assert.True(t, common.GetContextKeyBool(c, appconstant.ContextKeyUpstreamDetached))
+	})
+
+	t.Run("a refused request is described for administrators", func(t *testing.T) {
+		status := http.StatusBadRequest
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+		defer server.Close()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		c.Request.Header.Set("Content-Type", "application/json")
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+		for _, want := range []string{`{"size":"4096x4096"}`, ""} {
+			resp, err := DoApiRequest(stubDoRequestAdaptor{url: server.URL}, c, info, strings.NewReader(`{"size":"4096x4096"}`))
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, want, common.GetContextKeyString(c, appconstant.ContextKeyRejectedRequest))
+			status = http.StatusBadGateway
+		}
 	})
 
 	t.Run("async image worker enforces deadline context", func(t *testing.T) {
@@ -359,6 +377,7 @@ func TestDoApiRequestKeepsNonStreamingDetachedAndRespectsAsyncDeadline(t *testin
 		_, err := DoApiRequest(stubDoRequestAdaptor{url: server.URL}, c, info, strings.NewReader(`{}`))
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, context.DeadlineExceeded))
+		assert.False(t, common.GetContextKeyBool(c, appconstant.ContextKeyUpstreamDetached))
 	})
 }
 

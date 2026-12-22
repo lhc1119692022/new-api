@@ -484,7 +484,7 @@ export const ZmModelCardGrid = memo(function ZmModelCardGrid(
 
   return (
     <div className='flex flex-col gap-5'>
-      <div className='sr-model-grid'>
+      <div className='sr-model-grid flat-grid is-cells'>
         {pagedModels.map((model) => (
           <ZmModelCardItem
             key={model.id ?? model.model_name}
@@ -506,7 +506,7 @@ export const ZmModelCardGrid = memo(function ZmModelCardGrid(
       </div>
 
       {totalPages > 1 && (
-        <div className='mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ring-color)] pt-4 text-sm'>
+        <div className='mt-2 flex flex-wrap items-center justify-between gap-3 pt-2 text-sm'>
           <span className='el-body-sm tabular-nums'>
             {t('Page {{current}} of {{total}}', {
               current: currentPage,

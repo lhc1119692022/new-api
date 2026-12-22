@@ -1241,6 +1241,18 @@ func hasEnabledMultiKey(keyCount int, statusList map[int]int) bool {
 }
 
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) (changed bool) {
+	// Health probes can return an empty key for a single-key fallback. Only
+	// an explicit manual operation may override a balance-owned outage.
+	blockedRecovery := func(ch *Channel) bool {
+		if status != common.ChannelStatusEnabled || (usingKey == "" && reason != "") {
+			return false
+		}
+		index := -1
+		if ch.ChannelInfo.IsMultiKey && usingKey != "" {
+			index = slices.Index(ch.GetKeys(), usingKey)
+		}
+		return ch.balanceBlocksRecovery(index)
+	}
 	// A status set by hand names no key and is never an automatic disable; it
 	// reaches every node within seconds. An automatic change, a disable after a
 	// failure or the re-enable after a test of the key it used, is left to the
@@ -1273,6 +1285,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		// A request failure must not replace an admin's manual disable;
 		// otherwise automatic recovery could re-enable the channel later.
 		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
+			return false
+		}
+		if blockedRecovery(channelCache) {
 			return false
 		}
 		if channelCache.ChannelInfo.IsMultiKey {
@@ -1308,6 +1323,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		shouldUpdateAbilities = false
 		// Check the stored row too, since this node's cache may be stale.
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
+			return nil, nil
+		}
+		if blockedRecovery(channel) {
 			return nil, nil
 		}
 		// The master runs a plugin's scheduled hook when a key is disabled

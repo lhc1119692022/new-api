@@ -62,7 +62,7 @@ export function PerformanceHealthPanel() {
 
   return (
     <section className='dash-surface h-full overflow-hidden'>
-      <div className='flex items-center gap-2 border-b px-4 py-3 sm:px-5'>
+      <div className='flex items-center gap-2 pt-5 pb-3'>
         <IconBadge tone='success' size='sm'>
           <HeartPulse />
         </IconBadge>
@@ -72,7 +72,7 @@ export function PerformanceHealthPanel() {
         </span>
       </div>
 
-      <div className='space-y-3 p-4 sm:p-5'>
+      <div className='space-y-3 pb-2'>
         <div className='grid grid-cols-3 gap-2'>
           <MetricCell
             icon={HeartPulse}

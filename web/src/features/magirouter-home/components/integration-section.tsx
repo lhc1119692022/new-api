@@ -73,8 +73,8 @@ export function IntegrationSection(props: IntegrationSectionProps) {
           </Link>
         </div>
 
-        <div className='grid grid-cols-1 gap-4 lg:grid-cols-3'>
-          <article className='mr-card-paper onboarding-card'>
+        <div className='flat-grid grid grid-cols-1 lg:grid-cols-3'>
+          <article className='onboarding-card'>
             <header>
               <h3 className='onboarding-card-title'>
                 <span className='onboarding-step-num tabular-nums'>1</span>{' '}
@@ -109,7 +109,7 @@ export function IntegrationSection(props: IntegrationSectionProps) {
             </div>
           </article>
 
-          <article className='mr-card-paper onboarding-card'>
+          <article className='onboarding-card'>
             <header>
               <h3 className='onboarding-card-title'>
                 <span className='onboarding-step-num tabular-nums'>2</span>{' '}
@@ -144,7 +144,7 @@ export function IntegrationSection(props: IntegrationSectionProps) {
             </Link>
           </article>
 
-          <article className='mr-card-paper onboarding-card'>
+          <article className='onboarding-card'>
             <header>
               <h3 className='onboarding-card-title'>
                 <span className='onboarding-step-num tabular-nums'>3</span>{' '}

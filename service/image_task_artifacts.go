@@ -20,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
@@ -396,13 +395,12 @@ func SaveRecoveredImageTask(c *gin.Context, info *relaycommon.RelayInfo, respons
 		return asyncID
 	}
 
-	taskID := model.GenerateTaskID()
-	if reqID := strings.TrimSpace(c.GetString(common.RequestIdKey)); reqID != "" {
-		candidate := "img_" + sanitizeImageArtifactFileStem(reqID)
-		if len(candidate) <= 191 {
-			taskID = candidate
-		}
+	task := currentImageRequestTask(c)
+	tracked := task != nil
+	if !tracked {
+		task = newImageRequestTask(c, info)
 	}
+	taskID := task.row.TaskID
 
 	result, err := ExtractOpenAIImageArtifacts(taskID, responseBody)
 	if err != nil {
@@ -417,46 +415,21 @@ func SaveRecoveredImageTask(c *gin.Context, info *relaycommon.RelayInfo, respons
 		return ""
 	}
 
-	action := constant.TaskActionImageGeneration
-	if info.RelayMode == relayconstant.RelayModeImagesEdits {
-		action = constant.TaskActionImageEdit
-	}
-	nowUnix := time.Now().Unix()
-	startUnix := nowUnix
-	if !info.StartTime.IsZero() {
-		startUnix = info.StartTime.Unix()
-	}
-
-	task := &model.Task{
-		TaskID:     taskID,
-		Platform:   constant.TaskPlatformOpenAIImage,
-		UserId:     info.UserId,
-		Group:      info.UsingGroup,
-		ChannelId:  info.ChannelId,
-		Action:     action,
-		Status:     model.TaskStatusSuccess,
-		Progress:   "100%",
-		SubmitTime: startUnix,
-		StartTime:  startUnix,
-		FinishTime: nowUnix,
-		Properties: model.Properties{
-			OriginModelName:   info.OriginModelName,
-			UpstreamModelName: info.UpstreamModelName,
-		},
-		PrivateData: model.TaskPrivateData{
-			Execution: TaskExecutionSnapshotFromContext(c),
-			TokenId:   info.TokenId,
-			NodeName:  common.NodeName,
-		},
-	}
-	task.SetData(result)
-	if insertErr := task.Insert(); insertErr != nil {
-		logger.LogWarn(c, common.LogText("failed to persist recovered image task %s: %s", taskID, insertErr.Error()))
+	if !task.update(true, func(row *model.Task) {
+		row.SetData(result)
+		if !tracked {
+			row.Status = model.TaskStatusSuccess
+			row.Progress = "100%"
+			row.FinishTime = time.Now().Unix()
+		}
+	}) {
 		return ""
 	}
 
 	common.SetContextKey(c, constant.ContextKeyRecoveredTaskId, taskID)
 	logger.LogInfo(c, common.LogText("saved recovered image task %s after client disconnect (%d image(s))", taskID, len(result.Images)))
-	ScheduleTaskArtifactPersistence(task)
+	if !tracked {
+		ScheduleTaskArtifactPersistence(task.row)
+	}
 	return taskID
 }

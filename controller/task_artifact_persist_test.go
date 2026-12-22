@@ -211,6 +211,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	defer upstream.Close()
 
 	task.Platform = constant.TaskPlatformOpenAIImage
+	task.PrivateData.TokenId = 17
 	b64Payload := base64.StdEncoding.EncodeToString([]byte("b64-png-bytes"))
 	responseJSON, err := common.Marshal(map[string]any{
 		"created": 1796000000,
@@ -245,6 +246,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	urlRec := httptest.NewRecorder()
 	urlCtx, _ := gin.CreateTestContext(urlRec)
 	urlCtx.Set("id", task.UserId)
+	urlCtx.Set("token_id", task.PrivateData.TokenId)
 	urlCtx.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
 	urlCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+task.TaskID, nil)
 	GetOpenAIImageTask(urlCtx)
@@ -262,6 +264,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	b64Rec := httptest.NewRecorder()
 	b64Ctx, _ := gin.CreateTestContext(b64Rec)
 	b64Ctx.Set("id", task.UserId)
+	b64Ctx.Set("token_id", task.PrivateData.TokenId)
 	b64Ctx.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
 	b64Ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+task.TaskID+"?response_format=b64_json", nil)
 	GetOpenAIImageTask(b64Ctx)
@@ -287,6 +290,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	unavailable := httptest.NewRecorder()
 	unavailableCtx, _ := gin.CreateTestContext(unavailable)
 	unavailableCtx.Set("id", task.UserId)
+	unavailableCtx.Set("token_id", task.PrivateData.TokenId)
 	unavailableCtx.Params = b64Ctx.Params
 	unavailableCtx.Request = b64Ctx.Request.Clone(t.Context())
 	GetOpenAIImageTask(unavailableCtx)
@@ -301,6 +305,7 @@ func TestPersistAsyncOpenAIImageTaskArtifactsToOSSAndRetrieve(t *testing.T) {
 	blocked := httptest.NewRecorder()
 	blockedCtx, _ := gin.CreateTestContext(blocked)
 	blockedCtx.Set("id", task.UserId)
+	blockedCtx.Set("token_id", task.PrivateData.TokenId)
 	blockedCtx.Params = b64Ctx.Params
 	blockedCtx.Request = b64Ctx.Request.Clone(t.Context())
 	GetOpenAIImageTask(blockedCtx)

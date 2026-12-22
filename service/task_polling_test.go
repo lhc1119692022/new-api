@@ -1353,7 +1353,7 @@ func TestSweepTimedOutTasksExpiresStaleOpenAIImageEarlierThanDefaultDeadline(t *
 	staleImage.TaskID = "img_stale_20m"
 	staleImage.Platform = constant.TaskPlatformOpenAIImage
 	staleImage.Status = model.TaskStatusInProgress
-	staleImage.SubmitTime = time.Now().Add(-20 * time.Minute).Unix()
+	staleImage.SubmitTime = time.Now().Add(-21 * time.Minute).Unix()
 	staleImage.PrivateData.NodeName = "ephemeral-node-old"
 	require.NoError(t, model.DB.Create(staleImage).Error)
 

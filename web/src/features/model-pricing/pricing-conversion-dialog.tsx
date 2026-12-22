@@ -118,10 +118,10 @@ export function PricingConversionDialog(props: {
       className='max-h-[min(90dvh,var(--dialog-available-height))] overflow-y-auto data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-5xl'
     >
       <p className='font-mono text-sm break-all'>{props.preview.modelName}</p>
-      <div className='grid min-w-0 gap-4 md:grid-cols-2'>
+      <div className='flat-grid grid min-w-0 md:grid-cols-2'>
         <section
           aria-label={t('Before conversion')}
-          className='min-w-0 space-y-4 rounded-lg border p-4'
+          className='min-w-0 space-y-4'
         >
           <h3 className='font-semibold'>{t('Before conversion')}</h3>
           <dl className='space-y-3'>
@@ -148,7 +148,7 @@ export function PricingConversionDialog(props: {
         </section>
         <section
           aria-label={t('After conversion')}
-          className='border-primary/30 bg-primary/5 min-w-0 space-y-4 rounded-lg border p-4'
+          className='bg-primary/5 min-w-0 space-y-4'
         >
           <h3 className='font-semibold'>{t('After conversion')}</h3>
           <dl className='space-y-3'>

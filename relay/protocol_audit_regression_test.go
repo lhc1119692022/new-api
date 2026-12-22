@@ -127,6 +127,8 @@ func TestGeminiNanoBanana3HardMaskAndImageCostTierThroughGeminiHelper(t *testing
 		initialTier    string
 		wantPath       string
 		wantTier       string
+		requestSize    string
+		overrideSize   string
 		checkCanonical bool
 	}{
 		{
@@ -147,6 +149,7 @@ func TestGeminiNanoBanana3HardMaskAndImageCostTierThroughGeminiHelper(t *testing
 			initialTier:    "4k",
 			wantPath:       "/v1beta/models/gemini-nano-banana-3:generateContent",
 			wantTier:       "8k",
+			requestSize:    "8K",
 			checkCanonical: true,
 		},
 		{
@@ -166,6 +169,7 @@ func TestGeminiNanoBanana3HardMaskAndImageCostTierThroughGeminiHelper(t *testing
 			}`,
 			wantPath:       "/v1/projects/test-project/locations/global/publishers/google/models/gemini-nano-banana-3:generateContent",
 			wantTier:       "4k",
+			requestSize:    "4K",
 			checkCanonical: true,
 		},
 		{
@@ -204,6 +208,16 @@ func TestGeminiNanoBanana3HardMaskAndImageCostTierThroughGeminiHelper(t *testing
 			initialTier: "1k",
 			wantPath:    "/v1beta/models/gemini-nano-banana-3:generateContent",
 			wantTier:    "8k",
+			requestSize: "8K",
+		},
+		{
+			name:         "wire imageSize differs after channel override",
+			channelType:  constant.ChannelTypeGemini,
+			reqJSON:      `{"contents":[{"role":"user","parts":[{"text":"cat"}]}],"generationConfig":{"imageConfig":{"imageSize":"1K"}}}`,
+			wantPath:     "/v1beta/models/gemini-nano-banana-3:generateContent",
+			wantTier:     "2k",
+			requestSize:  "1K",
+			overrideSize: "2K",
 		},
 	}
 
@@ -241,6 +255,9 @@ func TestGeminiNanoBanana3HardMaskAndImageCostTierThroughGeminiHelper(t *testing
 				require.NoError(t, marshalErr)
 				common.SetContextKey(c, constant.ContextKeyChannelModelMapping, string(rawMap))
 			}
+			if tc.overrideSize != "" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"mode": "set", "path": "generationConfig.imageConfig.imageSize", "value": tc.overrideSize}}})
+			}
 			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, tc.otherSettings)
 			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough})
 
@@ -252,6 +269,14 @@ func TestGeminiNanoBanana3HardMaskAndImageCostTierThroughGeminiHelper(t *testing
 			require.Nil(t, apiErr)
 			assert.Equal(t, tc.wantPath, capturedPath)
 			assert.Equal(t, tc.wantTier, info.ImageCostTier)
+			assert.Equal(t, tc.requestSize, info.ImageSizes.Requested)
+			sentSize := tc.requestSize
+			if tc.overrideSize != "" {
+				sentSize = tc.overrideSize
+			}
+			assert.Equal(t, sentSize, info.ImageSizes.Upstream)
+			assert.Equal(t, 1, info.ImageSizes.Unknown)
+			assert.Empty(t, info.ImageSizes.Actual)
 			if tc.checkCanonical {
 				var sent map[string]json.RawMessage
 				require.NoError(t, common.Unmarshal(capturedBody, &sent))

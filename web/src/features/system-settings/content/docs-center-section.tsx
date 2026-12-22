@@ -532,7 +532,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
         ))}
       </datalist>
 
-      <div className='bg-muted/30 grid gap-3 rounded-xl border p-4 text-sm'>
+      <div className='mr-card grid gap-3 p-4 text-sm'>
         <p className='text-muted-foreground leading-relaxed'>
           {t(
             'Manage the built-in Docs Center (/docs). Entry domains automatically sync with API Addresses, and the API Overview catalog stays live with your online models.'
@@ -664,14 +664,14 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
                 return null
               }
               return (
-                <div key={group} className='grid gap-2 rounded-xl border p-3'>
+                <div key={group} className='flat-section grid gap-2'>
                   <div className='text-xs font-semibold tracking-wide'>
                     {DOCS_GROUP_DISPLAY_TITLES[group]}
                     <span className='text-muted-foreground ml-1.5 font-normal'>
                       ({group})
                     </span>
                   </div>
-                  <div className='grid gap-2'>
+                  <div className='flat-rows grid'>
                     {groupBuiltIns.map((article) => {
                       const override = articleOverrideMap.get(article.id)
                       const isHidden = Boolean(override?.hidden)
@@ -687,7 +687,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
                       return (
                         <div
                           key={article.id}
-                          className='bg-background flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2'
+                          className='flex flex-wrap items-center justify-between gap-2'
                         >
                           <div className='min-w-0'>
                             <div className='flex flex-wrap items-center gap-2'>
@@ -746,7 +746,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
                     {groupCustoms.map((article) => (
                       <div
                         key={article.id}
-                        className='bg-background flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2'
+                        className='flex flex-wrap items-center justify-between gap-2'
                       >
                         <div className='min-w-0'>
                           <div className='flex flex-wrap items-center gap-2'>
@@ -828,11 +828,11 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
               )}
             </div>
           ) : (
-            <div className='grid gap-2'>
+            <div className='flat-rows grid'>
               {(config.model_overrides ?? []).map((override) => (
                 <div
                   key={override.model_id}
-                  className='bg-background flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2'
+                  className='flex flex-wrap items-center justify-between gap-2'
                 >
                   <div className='flex flex-wrap items-center gap-2'>
                     <code className='text-sm font-medium'>
@@ -1069,7 +1069,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
               />
             </Field>
 
-            <details className='rounded-lg border p-3'>
+            <details className='flat-section'>
               <summary className='cursor-pointer text-xs font-semibold'>
                 {t('Endpoints & Code Snippets (Optional)')}
               </summary>
@@ -1374,7 +1374,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
               </Field>
             </div>
 
-            <div className='flex items-center justify-between rounded-lg border px-3 py-2'>
+            <div className='flat-section flex items-center justify-between'>
               <div>
                 <div className='text-sm font-medium'>
                   {t('Hide this model in Docs')}
@@ -1458,7 +1458,7 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
               />
             </Field>
 
-            <details className='rounded-lg border p-3'>
+            <details className='flat-section'>
               <summary className='cursor-pointer text-xs font-semibold'>
                 {t('Endpoints & Code Snippets (Optional)')}
               </summary>

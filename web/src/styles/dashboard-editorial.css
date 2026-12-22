@@ -1,8 +1,6 @@
 .dash-panel.dash-editorial {
   --ink-muted: var(--card-muted);
   --ink-subtle: var(--card-muted);
-  background: var(--card-surface);
-  box-shadow: var(--card-shadow);
 }
 .dash-editorial .dash-panel-head {
   flex-wrap: wrap;
@@ -136,23 +134,19 @@ html[data-theme='dark']
   text-align: center;
 }
 .dash-editorial .dash-faq-list {
-  gap: 12px;
+  gap: 0;
 }
 .dash-editorial .dash-faq-item {
-  overflow: hidden;
-  border-radius: var(--rounded-card-sm);
   border: 0;
-  background: var(--card-paper);
-  box-shadow: var(--card-shadow);
 }
-.dash-editorial .dash-faq-item:is(:hover, :focus-within) {
-  box-shadow: var(--card-hover-shadow);
+.dash-editorial .dash-faq-item + .dash-faq-item {
+  border-block-start: var(--flat-rule);
 }
 .dash-editorial .dash-faq-trigger {
   width: 100%;
   align-items: center;
   text-align: start;
-  padding: 16px 20px;
+  padding: 14px 0;
   gap: 12px;
   border: 0;
   font-size: 15px;
@@ -183,7 +177,7 @@ html[data-theme='dark']
   content: '−';
 }
 .dash-editorial .dash-faq-body {
-  padding: 0 20px 18px;
+  padding: 0 0 18px;
 }
 .dash-editorial .dash-faq-answer {
   font-size: 15px;
@@ -238,11 +232,11 @@ html[data-theme='dark']
 }
 @media (max-width: 640px) {
   .dash-editorial .dash-faq-trigger {
-    padding: 14px 16px;
+    padding: 14px 0;
     font-size: 15px;
   }
   .dash-editorial .dash-faq-body {
-    padding: 0 16px 14px;
+    padding: 0 0 14px;
   }
   .dash-editorial .dash-faq-answer {
     font-size: 14.5px;

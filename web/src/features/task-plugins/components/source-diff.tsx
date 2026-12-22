@@ -74,7 +74,7 @@ export function SourceDiff(props: SourceDiffProps) {
     return (
       <p
         role='status'
-        className='text-muted-foreground rounded-md border px-3 py-6 text-center text-sm'
+        className='text-muted-foreground px-3 py-6 text-center text-sm'
       >
         {props.emptyText ?? t('No source changes')}
       </p>
@@ -84,7 +84,7 @@ export function SourceDiff(props: SourceDiffProps) {
   return (
     <div
       className={cn(
-        'max-h-96 overflow-auto rounded-md border font-mono text-xs',
+        'flat-table max-h-96 overflow-auto font-mono text-xs',
         props.className
       )}
       aria-label={props.label ?? t('Source diff')}

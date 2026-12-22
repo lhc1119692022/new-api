@@ -166,7 +166,7 @@ func TestFilterCandidateIDs(t *testing.T) {
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			kept, emptiedBy := filterCandidateIDs(testCase.ids, testCase.modelName, testCase.filters)
+			kept, emptiedBy := new(ChannelSelectionTrace).filterCandidateIDs(testCase.ids, testCase.modelName, testCase.filters)
 			if testCase.wantKept == nil {
 				assert.Nil(t, kept)
 			} else {

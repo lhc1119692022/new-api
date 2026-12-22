@@ -160,7 +160,7 @@ export function NoticeSection({
                   </Button>
                 </div>
                 {previewMode ? (
-                  <div className='bg-muted/20 min-h-32 space-y-3 rounded-lg border p-3 text-sm'>
+                  <div className='flat-section min-h-32 space-y-3 text-sm'>
                     {field.value?.trim() ? (
                       <RichContent breaks content={field.value} />
                     ) : (

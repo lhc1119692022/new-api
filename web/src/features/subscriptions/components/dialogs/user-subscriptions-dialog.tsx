@@ -449,7 +449,7 @@ export function UserSubscriptionsDialog(props: Props) {
           handleConfirm={handleResetConfirm}
           isLoading={resetting}
         >
-          <label className='flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm'>
+          <label className='flat-section flex items-center justify-between gap-3 text-sm'>
             <span>{t('Advance next reset time')}</span>
             <Switch
               checked={advanceResetTime}

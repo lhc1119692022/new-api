@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	channelrouting "github.com/QuantumNous/new-api/pkg/channel_routing"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -202,30 +203,92 @@ func TestClassifyChannelAttemptOutcome(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
-	ignore, success, isTimeout := ClassifyChannelAttemptOutcome(c, nil)
-	assert.False(t, ignore)
-	assert.True(t, success)
-	assert.False(t, isTimeout)
+	res := ClassifyChannelAttemptOutcome(c, nil)
+	assert.False(t, res.Ignore)
+	assert.True(t, res.Success)
+	assert.Equal(t, channelrouting.FailureNone, res.FailureKind)
 
 	badReq := types.NewOpenAIError(errors.New("invalid prompt"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
-	ignore, success, isTimeout = ClassifyChannelAttemptOutcome(c, badReq)
-	assert.True(t, ignore)
-	assert.False(t, success)
-	assert.False(t, isTimeout)
+	res = ClassifyChannelAttemptOutcome(c, badReq)
+	assert.True(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureNone, res.FailureKind)
+
+	timeoutParamBadReq := types.NewOpenAIError(errors.New("timeout parameter must be <= 60"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
+	res = ClassifyChannelAttemptOutcome(c, timeoutParamBadReq)
+	assert.True(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureNone, res.FailureKind)
 
 	timeoutErr := types.NewOpenAIError(context.DeadlineExceeded, types.ErrorCodeDoRequestFailed, http.StatusGatewayTimeout)
-	ignore, success, isTimeout = ClassifyChannelAttemptOutcome(c, timeoutErr)
-	assert.False(t, ignore)
-	assert.False(t, success)
-	assert.True(t, isTimeout)
+	res = ClassifyChannelAttemptOutcome(c, timeoutErr)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureTimeout, res.FailureKind)
 
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	canceledGin, _ := gin.CreateTestContext(httptest.NewRecorder())
 	canceledGin.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(canceledCtx)
 	err502 := types.NewOpenAIError(errors.New("bad gateway"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
-	ignore, _, _ = ClassifyChannelAttemptOutcome(canceledGin, err502)
-	assert.True(t, ignore)
+	res = ClassifyChannelAttemptOutcome(canceledGin, err502)
+	assert.True(t, res.Ignore)
+
+	// The upstream request outlives a non-streaming client, so what the
+	// upstream answers afterwards still counts.
+	common.SetContextKey(canceledGin, constant.ContextKeyUpstreamDetached, true)
+	res = ClassifyChannelAttemptOutcome(canceledGin, err502)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureUpstream, res.FailureKind)
+	canceled := types.NewOpenAIError(context.Canceled, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	res = ClassifyChannelAttemptOutcome(canceledGin, canceled)
+	assert.True(t, res.Ignore, "a request canceled on this side says nothing about the channel")
+
+	// Upstream async success & poll timeout are both classified as FailureUpstreamAsync.
+	asyncGin, _ := gin.CreateTestContext(httptest.NewRecorder())
+	asyncGin.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	common.SetContextKey(asyncGin, constant.ContextKeyUpstreamAsync, true)
+	res = ClassifyChannelAttemptOutcome(asyncGin, nil)
+	assert.False(t, res.Ignore)
+	assert.True(t, res.Success)
+	assert.Equal(t, channelrouting.FailureUpstreamAsync, res.FailureKind)
+	res = ClassifyChannelAttemptOutcome(asyncGin, timeoutErr)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureUpstreamAsync, res.FailureKind)
+
+	// Rate limit 429 & local error classification.
+	err429 := types.NewOpenAIError(errors.New("rate limit"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
+	res = ClassifyChannelAttemptOutcome(c, err429)
+	assert.False(t, res.Ignore)
+	assert.Equal(t, channelrouting.FailureRateLimit, res.FailureKind)
+
+	localErr := types.NewErrorWithStatusCode(errors.New("bad input"), types.ErrorCodeConvertRequestFailed, http.StatusInternalServerError)
+	res = ClassifyChannelAttemptOutcome(c, localErr)
+	assert.True(t, res.Ignore)
+
+	for _, tc := range []struct {
+		status  int
+		message string
+		counts  bool
+	}{
+		{http.StatusForbidden, "This group has no access to the model", true},
+		{http.StatusPaymentRequired, "Insufficient account balance", true},
+		{http.StatusNotFound, "The model gpt-image-2.5 does not exist", true},
+		{http.StatusForbidden, "Your request was rejected by our content policy", false},
+		{http.StatusNotFound, "Item with id 'rs_1' not found", false},
+		{http.StatusNotFound, "previous_response_id not found", false},
+	} {
+		refused := types.NewOpenAIError(errors.New(tc.message), types.ErrorCodeBadResponseStatusCode, tc.status)
+		res = ClassifyChannelAttemptOutcome(c, refused)
+		assert.Equal(t, !tc.counts, res.Ignore, tc.message)
+		assert.False(t, res.Success, tc.message)
+		if tc.counts {
+			assert.Equal(t, channelrouting.FailureAccessRejection, res.FailureKind, tc.message)
+		}
+		assert.Equal(t, tc.counts, IsAffinityEvictableError(c, refused), tc.message)
+	}
 }
 
 func TestChannelCircuitConcurrentHighThroughputSafety(t *testing.T) {
@@ -284,10 +347,10 @@ func TestChannelCircuitUpstreamContextCanceledAndStreamFailures(t *testing.T) {
 
 	scannerStream := relaycommon.NewStreamStatus()
 	scannerStream.SetEndReason(relaycommon.StreamEndReasonScannerErr, errors.New("unexpected EOF"))
-	ignore, success, isTimeout := ClassifyChannelAttemptWithStream(liveGin, nil, scannerStream)
-	assert.False(t, ignore)
-	assert.False(t, success)
-	assert.False(t, isTimeout)
+	res := ClassifyChannelAttemptWithStream(liveGin, nil, scannerStream)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureUpstream, res.FailureKind)
 	synthetic := SyntheticStreamFailureError(scannerStream)
 	require.NotNil(t, synthetic)
 	assert.Equal(t, http.StatusBadGateway, synthetic.StatusCode)
@@ -295,20 +358,20 @@ func TestChannelCircuitUpstreamContextCanceledAndStreamFailures(t *testing.T) {
 
 	timeoutStream := relaycommon.NewStreamStatus()
 	timeoutStream.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
-	ignore, success, isTimeout = ClassifyChannelAttemptWithStream(liveGin, nil, timeoutStream)
-	assert.False(t, ignore)
-	assert.False(t, success)
-	assert.True(t, isTimeout)
+	res = ClassifyChannelAttemptWithStream(liveGin, nil, timeoutStream)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureTimeout, res.FailureKind)
 	timeoutSynthetic := SyntheticStreamFailureError(timeoutStream)
 	require.NotNil(t, timeoutSynthetic)
 	assert.Equal(t, http.StatusGatewayTimeout, timeoutSynthetic.StatusCode)
 
 	clientGoneStream := relaycommon.NewStreamStatus()
 	clientGoneStream.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
-	ignore, success, isTimeout = ClassifyChannelAttemptWithStream(liveGin, nil, clientGoneStream)
-	assert.True(t, ignore)
-	assert.False(t, success)
-	assert.False(t, isTimeout)
+	res = ClassifyChannelAttemptWithStream(liveGin, nil, clientGoneStream)
+	assert.True(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureNone, res.FailureKind)
 	assert.Nil(t, SyntheticStreamFailureError(clientGoneStream))
 
 	normalStream := relaycommon.NewStreamStatus()
@@ -329,23 +392,23 @@ func TestChannelCircuitUpstreamContextCanceledAndStreamFailures(t *testing.T) {
 	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = prevAutoDisable })
 
 	err524 := types.NewOpenAIError(errors.New("origin error"), types.ErrorCodeBadResponseStatusCode, 524)
-	ignore, success, isTimeout = ClassifyChannelAttemptWithStream(liveGin, err524, nil)
-	assert.False(t, ignore)
-	assert.False(t, success)
-	assert.True(t, isTimeout)
+	res = ClassifyChannelAttemptWithStream(liveGin, err524, nil)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureTimeout, res.FailureKind)
 
 	err401 := types.NewOpenAIError(errors.New("invalid api key"), types.ErrorCodeBadResponseStatusCode, http.StatusUnauthorized)
-	ignore, success, isTimeout = ClassifyChannelAttemptWithStream(liveGin, err401, nil)
-	assert.False(t, ignore)
-	assert.False(t, success)
-	assert.False(t, isTimeout)
+	res = ClassifyChannelAttemptWithStream(liveGin, err401, nil)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureAccessRejection, res.FailureKind)
 	assert.True(t, IsAffinityEvictableError(liveGin, err401))
 
 	errQuotaKeyword := types.NewOpenAIError(errors.New("Your credit balance is too low"), types.ErrorCodeBadResponseStatusCode, http.StatusForbidden)
-	ignore, success, isTimeout = ClassifyChannelAttemptWithStream(liveGin, errQuotaKeyword, nil)
-	assert.False(t, ignore)
-	assert.False(t, success)
-	assert.False(t, isTimeout)
+	res = ClassifyChannelAttemptWithStream(liveGin, errQuotaKeyword, nil)
+	assert.False(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, channelrouting.FailureAccessRejection, res.FailureKind)
 	assert.True(t, IsAffinityEvictableError(liveGin, errQuotaKeyword))
 
 	assert.False(t, HasChannelFailureCount(9902))
@@ -353,4 +416,69 @@ func TestChannelCircuitUpstreamContextCanceledAndStreamFailures(t *testing.T) {
 	assert.True(t, HasChannelFailureCount(9902))
 	ResetChannelFailureCount(9902, "")
 	assert.False(t, HasChannelFailureCount(9902))
+}
+
+func TestSingleRequestRetriesCountAtMostOneConsecutiveFailurePerChannel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ResetAllChannelFailureCountsForTest()
+
+	prevDB := model.DB
+	prevCache := common.MemoryCacheEnabled
+	prevAutoDisable := common.AutomaticDisableChannelEnabled
+	prevThreshold := operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold
+	db, err := gorm.Open(sqlite.Open("file:single_req_circuit_test?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.User{}))
+
+	model.DB = db
+	common.MemoryCacheEnabled = false
+	common.AutomaticDisableChannelEnabled = true
+	operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold = 3
+	t.Cleanup(func() {
+		model.DB = prevDB
+		common.MemoryCacheEnabled = prevCache
+		common.AutomaticDisableChannelEnabled = prevAutoDisable
+		operation_setting.GetMonitorSetting().ConsecutiveFailureDisableThreshold = prevThreshold
+		ResetAllChannelFailureCountsForTest()
+	})
+
+	ch1 := &model.Channel{Name: "solo-ch", Status: common.ChannelStatusEnabled, Models: "gpt-image-1", Group: "default", Key: "sk-1", AutoBan: common.GetPointer(1)}
+	ch2 := &model.Channel{Name: "peer-ch", Status: common.ChannelStatusEnabled, Models: "gpt-image-1", Group: "default", Key: "sk-2", AutoBan: common.GetPointer(1)}
+	require.NoError(t, db.Create(ch1).Error)
+	require.NoError(t, db.Create(ch2).Error)
+
+	err502 := types.NewOpenAIError(errors.New("Upstream service unavailable"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+	ch1Err := types.ChannelError{ChannelId: ch1.Id, ChannelName: ch1.Name, AutoBan: true}
+	ch2Err := types.ChannelError{ChannelId: ch2.Id, ChannelName: ch2.Name, AutoBan: true}
+
+	// One request retrying ch1 three times counts ch1 once, while failing over to ch2 counts ch2 once.
+	req1, _ := gin.CreateTestContext(httptest.NewRecorder())
+	req1.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	RequestPolicy(req1).BeginAttempt(ch1, "default")
+	assert.False(t, HandleChannelErrorAndReportDisable(req1, ch1Err, err502))
+	RequestPolicy(req1).BeginAttempt(ch1, "default")
+	assert.False(t, HandleChannelErrorAndReportDisable(req1, ch1Err, err502))
+	RequestPolicy(req1).BeginAttempt(ch1, "default")
+	assert.False(t, HandleChannelErrorAndReportDisable(req1, ch1Err, err502))
+	assert.Equal(t, 1, GetChannelFailureCount(ch1.Id, false, ""))
+
+	RequestPolicy(req1).BeginAttempt(ch2, "default")
+	assert.False(t, HandleChannelErrorAndReportDisable(req1, ch2Err, err502))
+	assert.Equal(t, 1, GetChannelFailureCount(ch2.Id, false, ""))
+
+	// Two additional distinct requests hitting ch1 reach 3/3 and auto-disable it.
+	req2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	req2.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	RequestPolicy(req2).BeginAttempt(ch1, "default")
+	assert.False(t, HandleChannelErrorAndReportDisable(req2, ch1Err, err502))
+	assert.Equal(t, 2, GetChannelFailureCount(ch1.Id, false, ""))
+
+	req3, _ := gin.CreateTestContext(httptest.NewRecorder())
+	req3.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	RequestPolicy(req3).BeginAttempt(ch1, "default")
+	assert.True(t, HandleChannelErrorAndReportDisable(req3, ch1Err, err502))
+	require.Eventually(t, func() bool {
+		var stored model.Channel
+		return db.First(&stored, ch1.Id).Error == nil && stored.Status == common.ChannelStatusAutoDisabled
+	}, 2*time.Second, 20*time.Millisecond)
 }

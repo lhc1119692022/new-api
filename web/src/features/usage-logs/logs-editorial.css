@@ -13,12 +13,8 @@
   --ink-muted: var(--card-muted);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--hairline, 1px);
-  border-radius: var(--rounded-card);
-  overflow: hidden;
-  background: var(--divider-color);
-  outline: var(--hairline) solid var(--card-edge);
-  outline-offset: calc(-1 * var(--hairline));
+  gap: 0;
+  overflow: clip;
   margin: 0;
 }
 
@@ -29,12 +25,13 @@
 }
 
 .logs-stat-cell {
-  background: var(--card-surface);
-  padding: 14px 15px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+  margin-inline-start: -1px;
+  border-inline-start: var(--flat-rule);
 }
 
 .logs-stat-label {
@@ -88,10 +85,7 @@
 
 /* ── Unified Card Shell (.keys-table-card) ── */
 .logs-editorial-card {
-  border-radius: var(--rounded-card);
-  background: var(--card-paper);
-  box-shadow: var(--card-paper-shadow);
-  overflow: hidden;
+  overflow: clip;
   min-width: 0;
 }
 
@@ -108,8 +102,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 16px;
-  border-bottom: var(--hairline, 1px) solid var(--divider-color);
+  padding: 16px 16px 10px;
 }
 
 .logs-editorial-toolbar-main {
@@ -143,8 +136,6 @@
   justify-content: space-between;
   gap: 8px 10px;
   flex-wrap: wrap;
-  padding-top: 10px;
-  border-top: var(--hairline, 1px) dashed var(--divider-color);
 }
 
 .logs-editorial-toolbar-filters {
@@ -160,8 +151,6 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
   gap: 8px;
-  padding-top: 10px;
-  border-top: var(--hairline, 1px) dashed var(--divider-color);
 }
 
 .logs-editorial-search-input {
@@ -203,9 +192,7 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 8px 16px;
-  border-bottom: var(--hairline, 1px) solid var(--divider-color);
-  background: var(--bg-subtle);
+  padding: 4px 16px 10px;
   font-size: 11px;
   line-height: 16px;
   color: var(--ink-muted);
@@ -292,7 +279,7 @@
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink-muted);
-  background: var(--bg-subtle);
+  background: var(--table-header);
   border-bottom: var(--hairline, 1px) solid var(--divider-color);
   white-space: nowrap;
 }
@@ -367,8 +354,7 @@
 
 /* ── Card Pagination Footer (.keys-pagination) ── */
 .logs-editorial-pagination {
-  padding: 12px 16px;
-  border-top: var(--hairline, 1px) solid var(--divider-color);
+  padding: 10px 16px 14px;
 }
 
 /* ── Mobile Inside Editorial Card ── */
@@ -376,13 +362,12 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  border-bottom: var(--hairline, 1px) solid var(--divider-color);
-  padding: 12px;
+  padding: 14px 14px 4px;
 }
 
 @media (max-width: 640px) {
   .logs-editorial-mobile-body {
-    padding: 12px;
+    padding: 0 14px 6px;
   }
 }
 

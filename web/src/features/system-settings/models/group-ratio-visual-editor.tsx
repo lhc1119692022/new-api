@@ -152,8 +152,8 @@ type RegistryEntry = {
   userManagementOnly: boolean
 }
 
-const sectionCardClassName = 'min-w-0 shadow-none'
-const sectionHeaderClassName = 'gap-2 border-b'
+const sectionCardClassName = 'min-w-0'
+const sectionHeaderClassName = 'gap-2'
 
 function UnknownGroupBadge() {
   const { t } = useTranslation()
@@ -427,7 +427,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor(
                 </Reorder.Group>
               )}
             </div>
-            <div className='bg-muted/20 flex min-w-0 flex-col gap-4 self-start rounded-lg border p-4'>
+            <div className='flex min-w-0 flex-col gap-4 self-start'>
               {props.defaultUseAutoGroupField}
               <Separator />
               {props.maxTokenAutoGroupsField}
@@ -1330,8 +1330,8 @@ function GroupOverrideRules(props: GroupOverrideRulesProps) {
             <div className='space-y-3'>
               {groupGroupRatioList.map((userGroupData) => (
                 <Collapsible key={userGroupData.userGroup}>
-                  <div className='rounded-lg border'>
-                    <div className='flex items-center justify-between gap-2 p-3'>
+                  <div className='flat-section pt-2'>
+                    <div className='flex items-center justify-between gap-2 pb-2'>
                       <CollapsibleTrigger
                         render={
                           <Button
@@ -1823,7 +1823,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
             <section className='space-y-2'>
               <h3 className='text-sm font-semibold'>{t('Overview')}</h3>
               {detail.userManagementOnly && (
-                <p className='bg-muted/40 text-muted-foreground rounded-md border px-3 py-2 text-sm leading-6'>
+                <p className='text-muted-foreground text-sm leading-6'>
                   {t(
                     'This group is used for user management only and is excluded from channel assignment, API key billing, auto groups, and Model Square pricing.'
                   )}
@@ -1901,11 +1901,11 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                 {detail.effectiveBillingGroups.length === 0 ? (
                   <p className='text-muted-foreground text-sm'>{t('None')}</p>
                 ) : (
-                  <ul className='space-y-1 text-sm'>
+                  <ul className='flat-rows text-sm'>
                     {detail.effectiveBillingGroups.map((item) => (
                       <li
                         key={item.group}
-                        className='flex items-center justify-between gap-4 rounded-md border px-3 py-1.5'
+                        className='flex items-center justify-between gap-4'
                       >
                         <span className='font-medium'>{item.group}</span>
                         {item.description && (
@@ -1929,12 +1929,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                 {detail.incomingOverrides.length === 0 ? (
                   <p className='text-muted-foreground text-sm'>{t('None')}</p>
                 ) : (
-                  <ul className='space-y-1 text-sm'>
+                  <ul className='flat-rows text-sm'>
                     {detail.incomingOverrides.map((item) => (
-                      <li
-                        key={item.userGroup}
-                        className='flex justify-between rounded-md border px-3 py-1.5'
-                      >
+                      <li key={item.userGroup} className='flex justify-between'>
                         <span>
                           {t('Users in {{group}}', { group: item.userGroup })}
                         </span>
@@ -1953,12 +1950,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
               {detail.outgoingOverrides.length === 0 ? (
                 <p className='text-muted-foreground text-sm'>{t('None')}</p>
               ) : (
-                <ul className='space-y-1 text-sm'>
+                <ul className='flat-rows text-sm'>
                   {detail.outgoingOverrides.map((item) => (
-                    <li
-                      key={item.targetGroup}
-                      className='flex justify-between rounded-md border px-3 py-1.5'
-                    >
+                    <li key={item.targetGroup} className='flex justify-between'>
                       <span>
                         {t('When billed as {{group}}', {
                           group: item.targetGroup,
@@ -1980,11 +1974,11 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                 {detail.visibilityRules.length === 0 ? (
                   <p className='text-muted-foreground text-sm'>{t('None')}</p>
                 ) : (
-                  <ul className='space-y-1 text-sm'>
+                  <ul className='flat-rows text-sm'>
                     {detail.visibilityRules.map((rule) => (
                       <li
                         key={`${rule.userGroup}-${rule.visible}`}
-                        className='flex items-center justify-between rounded-md border px-3 py-1.5'
+                        className='flex items-center justify-between'
                       >
                         <span>
                           {rule.visible

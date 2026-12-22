@@ -188,7 +188,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
   } else if (isMobile) {
     content = (
       <>
-        <div className='shrink-0 space-y-2 rounded-md border px-3 py-2'>
+        <div className='shrink-0 space-y-2'>
           {sourceNames.map((source) => (
             <SyncSourceHeader key={source} source={source} />
           ))}

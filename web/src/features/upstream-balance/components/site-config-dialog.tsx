@@ -165,7 +165,7 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
         onSubmit={handleSubmit}
       >
         {hasMergedEndpoints ? (
-          <div className='bg-muted/30 space-y-2 rounded-lg border p-3'>
+          <div className='space-y-2 border-b pb-4'>
             <p className='text-muted-foreground text-xs font-medium'>
               {t('Select merged endpoint to configure')}
             </p>
@@ -255,14 +255,7 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
         </div>
 
         {showManualBalanceInput ? (
-          <div
-            className={cn(
-              'space-y-1.5 rounded-lg border p-3',
-              providerType === 'manual'
-                ? 'border-primary/40 bg-primary/5'
-                : 'bg-muted/30'
-            )}
-          >
+          <div className='flat-section space-y-1.5'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <Label htmlFor='ub-site-manual-balance'>
                 {t('Manual upstream balance (CNY ¥)')}
@@ -352,7 +345,7 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
           </div>
         </div>
 
-        <div className='flex items-center justify-between rounded-lg border p-3'>
+        <div className='flat-section flex items-center justify-between'>
           <div className='space-y-0.5 pe-4'>
             <Label htmlFor='ub-site-alert-enabled'>
               {t('Enable low-balance alert for this site')}
@@ -404,7 +397,7 @@ export function SiteConfigDialog(props: SiteConfigDialogProps) {
         </div>
 
         {effectiveNewAPI ? (
-          <div className='space-y-3 rounded-lg border border-dashed p-3'>
+          <div className='flat-section space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div>
                 <p className='text-sm font-medium'>

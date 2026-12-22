@@ -446,7 +446,9 @@ func upstreamRequestContext(c *gin.Context, info *common.RelayInfo) context.Cont
 	// so binding it enforces the task timeout. Synchronous non-streaming requests
 	// stay detached so completed upstream work can still be accounted for and
 	// recovered (e.g. disconnected image recovery).
-	if (info != nil && info.IsStream) || common2.GetContextKeyString(c, appconstant.ContextKeyAsyncImageTaskId) != "" {
+	detached := (info == nil || !info.IsStream) && common2.GetContextKeyString(c, appconstant.ContextKeyAsyncImageTaskId) == ""
+	common2.SetContextKey(c, appconstant.ContextKeyUpstreamDetached, detached)
+	if !detached {
 		return c.Request.Context()
 	}
 	return context.Background()
@@ -645,6 +647,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	common2.SetContextKey(c, appconstant.ContextKeyRejectedRequest, "")
+	common2.SetContextKey(c, appconstant.ContextKeyUpstreamImageTaskId, "")
+	common2.SetContextKey(c, appconstant.ContextKeyUpstreamAsync, false)
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		if c != nil && c.Request != nil && errors.Is(c.Request.Context().Err(), context.Canceled) && errors.Is(err, context.Canceled) {
@@ -684,6 +689,17 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			policy.Shards,
 			policy.String(),
 			resp.Proto)
+	}
+
+	switch resp.StatusCode {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		if req.GetBody == nil {
+			break
+		}
+		if sent, bodyErr := req.GetBody(); bodyErr == nil {
+			common2.SetContextKey(c, appconstant.ContextKeyRejectedRequest, service.SummarizeRequestBody(req.Header.Get("Content-Type"), sent))
+			_ = sent.Close()
+		}
 	}
 
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {

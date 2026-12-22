@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +37,26 @@ func HasCSAMViolationMarker(err *types.NewAPIError) bool {
 	}
 	msg := err.ToOpenAIError().Message
 	return strings.Contains(msg, CSAMViolationMarker) || strings.Contains(err.Error(), ContentViolatesUsageMarker)
+}
+
+var contentPolicyMarkers = []string{
+	"content_policy", "content policy", "policy_violation", "content_filter", "content filter", "moderation",
+	"safety", "prohibited_content", "usage policies", "usage guidelines", "inappropriate", "sensitive", "nsfw",
+	"违规", "违反", "敏感", "审核", "不当内容", "安全策略", "风控",
+}
+
+// IsContentPolicyRejection reports whether the upstream refused what the
+// request asks for, rather than the channel or the shape of the request.
+func IsContentPolicyRejection(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	if HasCSAMViolationMarker(err) || IsViolationFeeCode(err.GetErrorCode()) {
+		return true
+	}
+	// Some providers put the policy marker only in error.type.
+	text := strings.ToLower(string(err.GetErrorCode()) + " " + err.ToOpenAIError().Type + " " + err.Error())
+	return slices.ContainsFunc(contentPolicyMarkers, func(marker string) bool { return strings.Contains(text, marker) })
 }
 
 func WrapAsViolationFeeGrokCSAM(err *types.NewAPIError) *types.NewAPIError {

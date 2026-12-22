@@ -161,13 +161,14 @@ export function SecurityPrefilterSection(props: SecurityPrefilterSectionProps) {
   const guardRunning = guardInstances.some((item) => item.enabled)
 
   const orderedCategories = [...props.categories].sort(
-    (a, b) => (CATEGORY_ORDER.get(a.id) ?? 99) - (CATEGORY_ORDER.get(b.id) ?? 99)
+    (a, b) =>
+      (CATEGORY_ORDER.get(a.id) ?? 99) - (CATEGORY_ORDER.get(b.id) ?? 99)
   )
 
   return (
     <div className='space-y-4'>
-      <Card className='gap-0 overflow-hidden py-0'>
-        <div className='flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3.5 sm:px-5'>
+      <Card className='gap-5 px-5'>
+        <div className='flex flex-wrap items-center justify-between gap-3'>
           <p className='text-sm font-semibold'>
             {t('Pipeline-linked lexicon status')}
           </p>
@@ -191,8 +192,8 @@ export function SecurityPrefilterSection(props: SecurityPrefilterSectionProps) {
           </div>
         </div>
 
-        <div className='grid grid-cols-1 divide-y sm:grid-cols-3 sm:divide-x sm:divide-y-0'>
-          <div className='px-4 py-3.5 sm:px-5'>
+        <div className='flat-grid grid grid-cols-1 sm:grid-cols-3'>
+          <div>
             <p className='text-muted-foreground text-xs'>
               {t('Direct-block terms (→ Request filter)')}
             </p>
@@ -203,7 +204,7 @@ export function SecurityPrefilterSection(props: SecurityPrefilterSectionProps) {
               </span>
             </p>
           </div>
-          <div className='px-4 py-3.5 sm:px-5'>
+          <div>
             <p className='text-muted-foreground text-xs'>
               {t('AI trigger terms (→ LLM guard)')}
             </p>
@@ -219,7 +220,7 @@ export function SecurityPrefilterSection(props: SecurityPrefilterSectionProps) {
               })}
             </p>
           </div>
-          <div className='px-4 py-3.5 sm:px-5'>
+          <div>
             <p className='text-muted-foreground text-xs'>
               {t('Cumulative lexicon direct blocks')}
             </p>
@@ -231,8 +232,8 @@ export function SecurityPrefilterSection(props: SecurityPrefilterSectionProps) {
       </Card>
 
       {orderedCategories.length > 0 && (
-        <Card className='gap-0 overflow-hidden py-0'>
-          <div className='border-b px-4 py-3 sm:px-5'>
+        <Card className='gap-3 pb-1'>
+          <div className='px-5'>
             <h2 className='text-sm font-semibold'>{t('Lexicon categories')}</h2>
           </div>
           <Table>

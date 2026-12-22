@@ -5,6 +5,26 @@ import type { TFunction } from 'i18next'
 // sources reported by the channel operations summary.
 export function policyLabel(t: TFunction, value: string): string {
   switch (value) {
+    case 'accepted':
+      return t('Upstream image task accepted')
+    case 'progress':
+      return t('Image task progress')
+    case 'completed':
+      return t('Image task completed')
+    case 'failed':
+      return t('Image task or result retrieval failed')
+    case 'query_recovered':
+      return t('Image task query recovered')
+    case 'query_unavailable':
+      return t('Image task query unavailable; retrying the same task')
+    case 'task_id_mismatch':
+      return t('Ignored a result for a different image task')
+    case 'transport_error':
+      return t('Image task query connection failed')
+    case 'read_error':
+      return t('Failed to read image task response')
+    case 'unrecognized_response':
+      return t('Unrecognized image task response')
     case 'upstream_failure':
       return t('Upstream request failed')
     case 'request_failed':
@@ -15,8 +35,24 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Session behavior prevents switching channels')
     case 'attempt_budget_exhausted':
       return t('Total attempt budget exhausted')
+    case 'upstream_budget_exhausted':
+      return t('Budget exhausted · routing paused')
+    case 'channel_test_unconfirmed':
+      return t(
+        'Image delivery could not be verified. Check usage logs before retrying.'
+      )
+    case 'image_delivery_invalid':
+      return t('The returned image is missing, inaccessible or invalid.')
+    case 'same_target_backoff':
+      return t('Waiting before retrying the same channel and key')
     case 'retry_time_budget_exhausted':
       return t('Retry time budget exhausted')
+    case 'image_request_refused':
+      return t(
+        'This upstream refused the image request; trying another channel'
+      )
+    case 'no_other_channel':
+      return t('No other channel can take the request')
     case 'request_timeout':
       return t('Request timed out')
     case 'channel_error':

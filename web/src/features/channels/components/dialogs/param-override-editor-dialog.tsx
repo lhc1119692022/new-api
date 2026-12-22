@@ -2338,7 +2338,7 @@ function RuleEditor(ruleEditorProps: RuleEditorProps) {
 
         {/* keep_origin */}
         {meta.keepOrigin && (
-          <div className='flex items-center justify-between rounded-lg border px-3 py-2'>
+          <div className='flat-section flex items-center justify-between'>
             <p className='text-sm font-medium'>
               {t('Keep original value (skip if target exists)')}
             </p>
@@ -2402,7 +2402,7 @@ function RuleEditor(ruleEditorProps: RuleEditorProps) {
         )}
 
         {/* Conditions */}
-        <div className='rounded-lg border p-3'>
+        <div className='flat-section'>
           <div className='mb-2 flex items-center justify-between'>
             <div className='flex items-center gap-2'>
               <span className='text-sm font-medium'>{t('Conditions')}</span>
@@ -2528,7 +2528,7 @@ function ConditionEditor(conditionEditorProps: ConditionEditorProps) {
       open={conditionEditorProps.expanded}
       onOpenChange={conditionEditorProps.onExpandedChange}
     >
-      <div className='rounded-md border'>
+      <div className='flat-table'>
         <CollapsibleTrigger className='hover:bg-muted/50 flex w-full items-center justify-between px-3 py-2'>
           <div className='flex items-center gap-2'>
             <Badge variant='outline' className='text-[10px]'>
@@ -2678,7 +2678,7 @@ function ReturnErrorEditor(returnErrorEditorProps: ReturnErrorEditorProps) {
   const draft = returnErrorEditorProps.draft
 
   return (
-    <div className='rounded-lg border p-3'>
+    <div className='flat-section'>
       <div className='mb-2 flex items-center justify-between'>
         <span className='text-sm font-medium'>
           {t('Custom Error Response')}
@@ -2898,7 +2898,7 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
   const draft = pruneObjectsEditorProps.draft
 
   return (
-    <div className='rounded-lg border p-3'>
+    <div className='flat-section'>
       <div className='mb-2 flex items-center justify-between'>
         <span className='text-sm font-medium'>{t('Object Prune Rules')}</span>
         <div className='flex items-center gap-1'>
@@ -3021,7 +3021,7 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
             </div>
           </div>
 
-          <div className='bg-muted/30 mt-3 rounded-md border p-2'>
+          <div className='flat-section mt-3'>
             <div className='mb-2 flex items-center justify-between'>
               <span className='text-xs font-medium'>
                 {t('Additional Conditions')}
@@ -3048,12 +3048,9 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
                 )}
               </p>
             ) : (
-              <div className='space-y-2'>
+              <div className='flat-rows'>
                 {draft.rules.map((rule, ruleIndex) => (
-                  <div
-                    key={rule.id}
-                    className='bg-background rounded-md border p-2'
-                  >
+                  <div key={rule.id}>
                     <div className='mb-1 flex items-center justify-between'>
                       <Badge variant='outline' className='text-[10px]'>
                         R{ruleIndex + 1}

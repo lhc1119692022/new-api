@@ -83,12 +83,9 @@ export function ModelHealthBadge(props: {
             {t('Review incomplete or potentially inaccurate model settings.')}
           </PopoverDescription>
         </div>
-        <ul className='space-y-2 text-xs'>
+        <ul className='flat-rows text-xs'>
           {report.issues.map((issue) => (
-            <li
-              key={issue.code}
-              className='bg-muted/40 flex items-start gap-2 rounded-md border p-2'
-            >
+            <li key={issue.code} className='flex items-start gap-2'>
               {issue.severity === 'warning' ? (
                 <AlertTriangle
                   className='text-warning mt-0.5 size-3.5 shrink-0'

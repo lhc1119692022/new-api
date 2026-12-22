@@ -447,9 +447,9 @@ export function InferenceStatusDialog(props: InferenceStatusDialogProps) {
               {new Date(snapshot.sampled_at).toLocaleString(locale)}
             </span>
           </div>
-          <dl className='grid grid-cols-2 gap-2 text-sm sm:grid-cols-4'>
+          <dl className='flat-grid grid grid-cols-2 text-sm sm:grid-cols-4'>
             {Object.entries(snapshot.endpoints).map(([path, endpoint]) => (
-              <div key={path} className='rounded-md border p-2'>
+              <div key={path}>
                 <dt className='font-mono text-xs'>{path}</dt>
                 <dd
                   className={
@@ -476,10 +476,7 @@ export function InferenceStatusDialog(props: InferenceStatusDialogProps) {
               </p>
             )}
             {snapshot.models.map((model) => (
-              <div
-                key={model.id}
-                className='space-y-1 rounded-md border p-3 text-sm'
-              >
+              <div key={model.id} className='space-y-1 text-sm'>
                 <p className='font-medium break-all'>{model.id}</p>
                 <p className='text-muted-foreground break-all'>
                   {t('Model source')}: {model.root || t('Unavailable')}
@@ -503,7 +500,7 @@ export function InferenceStatusDialog(props: InferenceStatusDialogProps) {
               {group.hint && (
                 <p className='text-muted-foreground text-xs'>{group.hint}</p>
               )}
-              <dl className='grid gap-2 sm:grid-cols-2'>
+              <dl className='flat-grid grid sm:grid-cols-2'>
                 {group.rows.map((row) => {
                   let value = t('Unavailable')
                   if (row.value !== undefined) {
@@ -523,7 +520,7 @@ export function InferenceStatusDialog(props: InferenceStatusDialogProps) {
                   return (
                     <div
                       key={`${row.label}:${row.details ?? ''}`}
-                      className='grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 rounded-md border p-3 text-sm'
+                      className='grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 text-sm'
                     >
                       <dt className='text-muted-foreground break-words'>
                         {row.label}

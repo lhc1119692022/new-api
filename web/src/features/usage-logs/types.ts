@@ -203,6 +203,8 @@ export type RequestPluginAdminStep = {
 export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
+    task_channel_id?: number
+    task_quota?: number
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
     multi_key_index?: number
@@ -233,6 +235,12 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    // What the upstream answered, when the user sees a different text
+    upstream_error?: string
+    // Structure and settings of the request the upstream refused
+    upstream_request?: string
+    // The upstream's own ID of an image it made as a task
+    upstream_task_id?: string
     task_plugin?: TaskPluginInfo
   }
   root_info?: {
@@ -355,6 +363,18 @@ export interface LogOtherData {
   client_disconnected?: boolean
   client_disconnect_error?: string
   recovered_task_id?: string
+  // Task log entry of a slow or asynchronously made image
+  image_task_id?: string
+  task_status?: string
+  submit_request_id?: string
+  image_requested_size?: string
+  image_upstream_size?: string
+  image_actual_sizes?: string[]
+  image_unknown_size_count?: number
+  image_size_mismatch?: boolean
+  image_upstream_size_mismatch?: boolean
+  // The upstream answered with a task, which the gateway followed to its result
+  upstream_async?: boolean
   // Violation fee fields
   violation_fee?: boolean
   violation_fee_code?: string

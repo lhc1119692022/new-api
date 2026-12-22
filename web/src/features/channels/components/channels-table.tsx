@@ -552,7 +552,7 @@ export function ChannelsTable() {
               reorderEnabled={reorderActive}
             />
           )}
-          cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(min(100%,23rem),1fr))] gap-3 p-1 sm:gap-4'
+          cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(min(100%,23rem),1fr))]'
           applyHeaderSize
           afterTable={<ChannelPriorityStatus order={priorityOrder} />}
           toolbarProps={{
@@ -641,8 +641,7 @@ export function ChannelsTable() {
           }}
           getRowClassName={(row, { isMobile }) => {
             return cn(
-              viewMode === 'card' &&
-                'min-w-0 rounded-(--rounded-card) px-4 py-3 shadow-(--card-paper-shadow)',
+              viewMode === 'card' && 'min-w-0 px-4 py-3',
               isDisabledChannelRow(row.original) &&
                 (isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP)
             )

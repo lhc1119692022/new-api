@@ -503,8 +503,11 @@ func GetTimedOutUnfinishedTasksByPlatform(platform constant.TaskPlatform, cutoff
 func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
-	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = DB.Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	// Local image jobs still need timeout sweeps, but must not consume the
+	// polling limit. Progress can reach 100% before a terminal status.
+	err = DB.Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
+		Where("platform IS NULL OR platform <> ?", constant.TaskPlatformOpenAIImage).
+		Order("id").Limit(limit).Find(&tasks).Error
 	if err != nil {
 		return nil
 	}

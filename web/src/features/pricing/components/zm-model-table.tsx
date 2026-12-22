@@ -440,7 +440,7 @@ export const ZmModelTable = memo(function ZmModelTable(
       </div>
 
       {totalPages > 1 && (
-        <div className='mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ring-color)] pt-4 text-sm'>
+        <div className='mt-2 flex flex-wrap items-center justify-between gap-3 pt-2 text-sm'>
           <span className='el-body-sm tabular-nums'>
             {t('Page {{current}} of {{total}}', {
               current: currentPage,

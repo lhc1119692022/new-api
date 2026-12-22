@@ -256,7 +256,7 @@ export function ViewLogsDialog({
             <Download className='mr-2 h-4 w-4' />
             {t('Download')}
           </Button>
-          <div className='col-span-2 flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 sm:col-span-1'>
+          <div className='col-span-2 flex items-center justify-between gap-2 sm:col-span-1'>
             <span className='text-xs'>{t('Auto refresh')}</span>
             <Switch checked={autoRefresh} onCheckedChange={setAutoRefresh} />
           </div>

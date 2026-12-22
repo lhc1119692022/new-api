@@ -941,6 +941,8 @@ export function useCommonLogsColumns(
           let streamLabel = log.is_stream ? t('Stream') : t('Non-stream')
           if (other?.is_task) {
             streamLabel = other.task_sync ? t('Sync') : t('Async')
+          } else if (other?.upstream_async) {
+            streamLabel = t('Upstream async')
           }
           const showStreamError =
             log.is_stream &&

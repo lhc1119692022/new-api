@@ -45,8 +45,7 @@ test('keeps each numbered step and its action on an independent card, stacked on
   const cards = within(workflow).getAllByRole('article')
   expect(cards).toHaveLength(3)
   const grid = cards[0].parentElement
-  expect(grid).toHaveClass('grid-cols-1', 'gap-4', 'lg:grid-cols-3')
-  expect(grid).not.toHaveClass('mr-ruled-grid')
+  expect(grid).toHaveClass('flat-grid', 'grid-cols-1', 'lg:grid-cols-3')
   const steps = [
     ['Create an account and top up', 'Online top-up'],
     ['Choose models & create key', 'Create API Key'],
@@ -54,7 +53,6 @@ test('keeps each numbered step and its action on an independent card, stacked on
   ]
   for (const [index, card] of cards.entries()) {
     const [title, action] = steps[index]
-    expect(card).toHaveClass('mr-card-paper')
     const heading = within(card).getByRole('heading', {
       name: `${index + 1} ${title}`,
     })

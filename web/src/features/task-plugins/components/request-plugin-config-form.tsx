@@ -134,7 +134,9 @@ function PluginModelConfigField(props: {
           type='button'
           variant='outline'
           size='sm'
-          disabled={props.disabled || fetchMutation.isPending || !endpoint.trim()}
+          disabled={
+            props.disabled || fetchMutation.isPending || !endpoint.trim()
+          }
           onClick={() => fetchMutation.mutate()}
         >
           {fetchMutation.isPending ? (
@@ -153,7 +155,9 @@ function PluginModelConfigField(props: {
         value={text}
         disabled={props.disabled}
         placeholder={exampleText || t('Enter or select a model name')}
-        emptyText={t('No models fetched yet — type manually or click Fetch models')}
+        emptyText={t(
+          'No models fetched yet — type manually or click Fetch models'
+        )}
         aria-invalid={invalid}
         onValueChange={(next) => props.onChange(next ?? '')}
       />
@@ -206,7 +210,7 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
   }
 
   return (
-    <div className='divide-y rounded-xl border'>
+    <div className='divide-y border-y'>
       {entries.map(([name, field]) => {
         // A hidden field keeps its value for when it shows again.
         if (!requestPluginFieldVisible(field, properties, props.draft)) {

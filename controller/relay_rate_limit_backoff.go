@@ -19,10 +19,16 @@ type rateLimitRetryTarget struct {
 }
 
 type rateLimitRetryBackoff struct {
-	hits map[rateLimitRetryTarget]int
+	hits          map[rateLimitRetryTarget]int
+	transientHits map[rateLimitRetryTarget]int
+	lastStatus    map[rateLimitRetryTarget]int
 }
 
-var waitForRateLimitBackoff = defaultWaitForRateLimitBackoff
+var (
+	waitForRateLimitBackoff = defaultWaitForRateLimitBackoff
+	transientRetryMinDelay  = 1500 * time.Millisecond
+	transientRetryMaxDelay  = 9000 * time.Millisecond
+)
 
 func (backoff *rateLimitRetryBackoff) record(channelID int, key string, statusCode int) {
 	target := rateLimitRetryTarget{channelID: channelID, key: key}
@@ -30,20 +36,62 @@ func (backoff *rateLimitRetryBackoff) record(channelID int, key string, statusCo
 		if backoff.hits == nil {
 			backoff.hits = make(map[rateLimitRetryTarget]int, 1)
 		}
+		if backoff.lastStatus == nil {
+			backoff.lastStatus = make(map[rateLimitRetryTarget]int, 1)
+		}
 		backoff.hits[target]++
+		delete(backoff.transientHits, target)
+		backoff.lastStatus[target] = statusCode
 		return
 	}
-	if backoff.hits != nil {
+	if statusCode == 0 || (statusCode >= http.StatusInternalServerError && statusCode <= 599) {
+		if backoff.transientHits == nil {
+			backoff.transientHits = make(map[rateLimitRetryTarget]int, 1)
+		}
+		if backoff.lastStatus == nil {
+			backoff.lastStatus = make(map[rateLimitRetryTarget]int, 1)
+		}
+		backoff.transientHits[target]++
 		delete(backoff.hits, target)
+		backoff.lastStatus[target] = statusCode
+		return
 	}
+	delete(backoff.hits, target)
+	delete(backoff.transientHits, target)
+	delete(backoff.lastStatus, target)
 }
 
 func (backoff *rateLimitRetryBackoff) delayFor(channelID int, key string) time.Duration {
-	if backoff == nil || len(backoff.hits) == 0 {
+	if backoff == nil {
 		return 0
 	}
-	hitCount := backoff.hits[rateLimitRetryTarget{channelID: channelID, key: key}]
-	return computeRateLimitRetryDelay(hitCount, common.RelayRateLimitRetryMinDelay, common.RelayRateLimitRetryMaxDelay)
+	target := rateLimitRetryTarget{channelID: channelID, key: key}
+	if hitCount := backoff.hits[target]; hitCount > 0 {
+		return computeRateLimitRetryDelay(hitCount, common.RelayRateLimitRetryMinDelay, common.RelayRateLimitRetryMaxDelay)
+	}
+	if hitCount := backoff.transientHits[target]; hitCount > 0 {
+		return computeTransientRetryDelay(hitCount)
+	}
+	return 0
+}
+
+func computeTransientRetryDelay(hitCount int) time.Duration {
+	if hitCount <= 0 || transientRetryMinDelay <= 0 {
+		return 0
+	}
+	minDelay := transientRetryMinDelay
+	maxDelay := max(transientRetryMaxDelay, minDelay)
+	if minDelay == maxDelay {
+		return minDelay
+	}
+	band := min(hitCount-1, 2)
+	span := maxDelay - minDelay
+	low := minDelay + span*time.Duration(band)/3
+	high := minDelay + span*time.Duration(band+1)/3
+	if high <= low {
+		return low
+	}
+	return low + time.Duration(rand.Int64N(int64(high-low)+1))
 }
 
 func computeRateLimitRetryDelay(hitCount, minSeconds, maxSeconds int) time.Duration {
@@ -76,7 +124,17 @@ func (backoff *rateLimitRetryBackoff) wait(c *gin.Context, channelID int, key st
 	if remaining, limited := service.RemainingRetryTimeBudget(c); limited && remaining <= delay {
 		return false, true, nil
 	}
-	logger.LogInfo(c, common.LogText("channel #%d returned 429, waiting %s before retry %d", channelID, delay.Round(time.Millisecond), retryIndex))
+	status := backoff.lastStatus[rateLimitRetryTarget{channelID: channelID, key: key}]
+	// A canceled wait can be shorter; report the planned delay, not upstream latency.
+	service.RequestPolicy(c).AddEvent(service.PolicyEvent{
+		ChannelID: channelID, Status: status, DelayMS: delay.Milliseconds(),
+		Decision: service.PolicyDecision{Action: "backoff", Reason: "same_target_backoff", Source: "system"},
+	})
+	if status == http.StatusTooManyRequests {
+		logger.LogInfo(c, common.LogText("channel #%d returned 429, waiting %s before retry %d", channelID, delay.Round(time.Millisecond), retryIndex))
+	} else {
+		logger.LogInfo(c, common.LogText("channel #%d returned %d, waiting %s before retry %d", channelID, status, delay.Round(time.Millisecond), retryIndex))
+	}
 	reqCtx := context.Background()
 	if c != nil && c.Request != nil {
 		reqCtx = c.Request.Context()
@@ -105,12 +163,16 @@ func defaultWaitForRateLimitBackoff(ctx context.Context, delay time.Duration) er
 }
 
 func recordRetryTimeBudgetExhaustedPolicy(c *gin.Context, channelID int, apiErr *types.NewAPIError) {
+	recordRetryStopPolicy(c, channelID, apiErr, service.PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"})
+}
+
+func recordRetryStopPolicy(c *gin.Context, channelID int, apiErr *types.NewAPIError, decision service.PolicyDecision) {
 	if c == nil {
 		return
 	}
 	event := service.PolicyEvent{
 		ChannelID: channelID,
-		Decision:  service.PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"},
+		Decision:  decision,
 		Health:    "unchanged",
 	}
 	if apiErr != nil {

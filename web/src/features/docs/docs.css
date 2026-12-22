@@ -843,8 +843,6 @@
   text-align: center;
   font-size: 13.5px;
   color: var(--ink-muted);
-  border-radius: 10px;
-  border: 1px dashed var(--docs-border-strong);
 }
 
 .docs-models-table {

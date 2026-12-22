@@ -402,7 +402,7 @@ func TestStickyChannelBypassWhenUnhealthyAndCrossGroupRetryNoReaffinity(t *testi
 			setup: func() {
 				channelrouting.ResetForTest()
 				for range 3 {
-					channelrouting.RecordAttempt(301, channelrouting.AttemptSample{TtftMs: 0, LatencyMs: 30000, Success: false, IsTimeout: true})
+					channelrouting.RecordAttempt(301, channelrouting.AttemptSample{Model: "sticky-model", TtftMs: 0, LatencyMs: 30000, Success: false, IsTimeout: true})
 				}
 			},
 			clean: func() { channelrouting.ResetForTest() },
@@ -530,15 +530,14 @@ func TestStickyChannelAutoGroupEvictsUnhealthySoleChannelToHealthyFallbackGroup(
 	service.RecordChannelAffinity(seed, 311)
 	t.Cleanup(func() { service.ClearCurrentChannelAffinityCache(seed) })
 
-	// Soft-demote vip's sole channel with 2 consecutive 504 timeouts.
-	for range 2 {
-		channelrouting.RecordAttempt(311, channelrouting.AttemptSample{
-			LatencyMs:           60000,
-			Success:             false,
-			IsTimeout:           true,
-			SkipLatencyDemotion: true,
-		})
-	}
+	// Soft-demote vip's sole channel with a 504 timeout.
+	channelrouting.RecordAttempt(311, channelrouting.AttemptSample{
+		Model:               "auto-sticky-img",
+		LatencyMs:           60000,
+		Success:             false,
+		IsTimeout:           true,
+		SkipLatencyDemotion: true,
+	})
 
 	reqCtx := newPinRetryContext()
 	reqCtx.Request.Header.Set("X-Session", "session-auto-sticky")

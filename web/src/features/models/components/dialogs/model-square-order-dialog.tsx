@@ -374,7 +374,7 @@ export function ModelSquareOrderDialog(props: ModelSquareOrderDialogProps) {
         )}
 
         {pendingBatchModels.length > 0 && (
-          <div className='bg-muted/40 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'>
+          <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
             <span>
               {t('{{count}} selected models ready to order', {
                 count: pendingBatchModels.length,
@@ -462,7 +462,7 @@ export function ModelSquareOrderDialog(props: ModelSquareOrderDialogProps) {
                 axis='y'
                 values={listed}
                 onReorder={(next: string[]) => update({ [MODELS_KEY]: next })}
-                className='flex flex-col gap-2'
+                className='flat-rows flex flex-col'
               >
                 {listed.map((name, index) => {
                   const model = modelByName.get(name)
@@ -536,12 +536,12 @@ export function ModelSquareOrderDialog(props: ModelSquareOrderDialogProps) {
                 aria-label={
                   mode === 'mixed' ? t('Other models') : t('Current order')
                 }
-                className='flex flex-col gap-2'
+                className='flat-rows flex flex-col'
               >
                 {previewRows.map((row, index) => (
                   <li
                     key={row.model.model_name}
-                    className='flex min-w-0 items-center gap-2 rounded-lg border p-2'
+                    className='flex min-w-0 items-center gap-2'
                   >
                     <span className='text-muted-foreground w-7 shrink-0 text-center text-sm tabular-nums'>
                       {rankOffset + index + 1}

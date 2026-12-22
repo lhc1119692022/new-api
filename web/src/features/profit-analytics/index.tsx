@@ -376,8 +376,8 @@ export function ProfitAnalytics({
                 <CollapsibleTrigger
                   render={
                     <Button
-                      variant='outline'
-                      className='group w-full justify-between'
+                      variant='ghost'
+                      className='group w-full justify-between px-0 hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent'
                     />
                   }
                 >

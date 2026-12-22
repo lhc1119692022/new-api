@@ -220,7 +220,7 @@ export function DeviceStep(props: {
       <p className='text-sm'>
         {t('Open the verification page and enter this code.')}
       </p>
-      <div className='bg-muted/40 flex items-center justify-between gap-3 rounded-lg border px-4 py-3'>
+      <div className='flat-section flex items-center justify-between gap-3'>
         <span className='font-mono text-2xl font-semibold tracking-widest break-all'>
           {props.userCode}
         </span>

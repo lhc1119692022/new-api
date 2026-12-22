@@ -270,7 +270,7 @@ export function RechargeFormCard({
       {hasAnyTopup ? (
         <div className='space-y-4 sm:space-y-6'>
           {showDailyLimit && dailyLimit && (
-            <div className='bg-muted/30 rounded-lg border px-3.5 py-2.5'>
+            <div>
               {dailyLimit.exempt ? (
                 <div className='flex items-center gap-2 text-xs font-medium text-green-600 dark:text-green-400'>
                   <ShieldCheck className='h-4 w-4 shrink-0' />

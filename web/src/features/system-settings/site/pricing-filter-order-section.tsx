@@ -83,7 +83,7 @@ function OrderDimensionCard(props: {
   return (
     <fieldset
       disabled={props.disabled}
-      className='mr-card-paper grid min-w-0 gap-3 p-4'
+      className='mr-card-paper flat-section grid min-w-0 gap-3'
     >
       <div className='flex flex-wrap items-start justify-between gap-2'>
         <div className='grid gap-1'>
@@ -108,13 +108,13 @@ function OrderDimensionCard(props: {
       </div>
 
       {props.items.length === 0 ? (
-        <div className='text-muted-foreground rounded-lg border border-dashed px-4 py-3 text-xs'>
+        <div className='text-muted-foreground px-4 py-3 text-xs'>
           {t('No items available in the current model catalog.')}
         </div>
       ) : (
         <>
           <div
-            className='bg-muted/35 flex flex-wrap items-center gap-1.5 rounded-lg border px-3 py-2'
+            className='flex flex-wrap items-center gap-1.5'
             aria-label={t('Preview order for {{title}}', {
               title: props.title,
             })}
@@ -139,7 +139,7 @@ function OrderDimensionCard(props: {
           </div>
 
           <ul
-            className='grid gap-1.5'
+            className='grid divide-y'
             aria-label={t('{{title}} order list', { title: props.title })}
           >
             {props.items.map((item, index) => {
@@ -168,8 +168,8 @@ function OrderDimensionCard(props: {
                   }}
                   className={
                     isDropTarget
-                      ? 'border-primary bg-primary/5 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm transition-colors'
-                      : 'bg-background flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm transition-colors'
+                      ? 'bg-primary/5 flex items-center justify-between gap-2 py-1.5 text-sm transition-colors'
+                      : 'flex items-center justify-between gap-2 py-1.5 text-sm transition-colors'
                   }
                 >
                   <div className='flex min-w-0 items-center gap-2.5'>

@@ -262,6 +262,22 @@ func TestFormatUserLogsRedactsChannelAndUpstreamRequestId(t *testing.T) {
 	assert.NotContains(t, logs[0].Other, "admin_info")
 }
 
+func TestImageSizeLogVisibility(t *testing.T) {
+	other := common.MapToJsonStr(map[string]any{
+		"image_requested_size": "1024x1024", "image_upstream_size": "1254x1254",
+		"image_actual_sizes": []string{"1254x1254"}, "image_size_mismatch": true,
+		"image_upstream_size_mismatch": false,
+	})
+	logs := []*Log{{Other: other}}
+	FormatAdminLogs(logs)
+	assert.Contains(t, logs[0].Other, "image_upstream_size_mismatch")
+	formatUserLogs(logs, 0)
+	assert.NotContains(t, logs[0].Other, "image_upstream_size")
+	assert.Contains(t, logs[0].Other, "image_size_mismatch")
+	assert.Contains(t, logs[0].Other, "1024x1024")
+	assert.Contains(t, logs[0].Other, "1254x1254")
+}
+
 func TestFormatUserLogsSanitizesResponseModelAndMapping(t *testing.T) {
 	t.Run("user mismatch strips upstream and mapping metadata", func(t *testing.T) {
 		other := common.MapToJsonStr(map[string]any{

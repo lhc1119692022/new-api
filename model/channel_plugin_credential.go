@@ -240,6 +240,14 @@ func channelRelayConfig(ch *Channel) *dto.AdvancedCustomConfig {
 // it must not run JavaScript or perform network I/O. The polling/key locks and
 // database transaction therefore cover only the short persistence step.
 func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update func(channel *Channel) error) (*Channel, error) {
+	return updateChannelStateLocked(ctx, channelID, func(_ *gorm.DB, channel *Channel) error {
+		return update(channel)
+	})
+}
+
+// Keep the routing rows in the same transaction as the status. Only publish
+// committed changes to the local candidate list and the other nodes.
+func updateChannelStateLocked(ctx context.Context, channelID int, update func(*gorm.DB, *Channel) error) (*Channel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -264,7 +272,7 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		if err != nil {
 			return err
 		}
-		if err := update(&channel); err != nil {
+		if err := update(tx, &channel); err != nil {
 			return err
 		}
 		channel.Keys = nil
@@ -286,8 +294,14 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		if len(updates) == 0 {
 			return nil
 		}
+		if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
+			return err
+		}
 		written = true
-		return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
+		if statusChanged {
+			return updateAbilityStatus(tx, channelID, channel.Status == common.ChannelStatusEnabled)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -340,16 +354,11 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 			channelSyncLock.Unlock()
 		}
 	}
-	if statusChanged {
-		if err := UpdateAbilityStatus(channelID, channel.Status == common.ChannelStatusEnabled); err != nil {
-			return nil, err
-		}
-	}
 	return &channel, nil
 }
 
 // SetScheduledChannelKeyStatus applies an automatic status transition to the
-// stored key. Call it only inside UpdateScheduledChannelLocked, after locating
+// stored key. Call it only inside a locked channel state update, after locating
 // the key again; a manual disable can never be undone by a plugin.
 func SetScheduledChannelKeyStatus(channel *Channel, keyIndex, status int, reason string) bool {
 	if channel.Status != common.ChannelStatusEnabled && channel.Status != common.ChannelStatusAutoDisabled {
@@ -374,7 +383,7 @@ func SetScheduledChannelKeyStatus(channel *Channel, keyIndex, status int, reason
 	}
 	switch status {
 	case common.ChannelStatusEnabled:
-		if current != common.ChannelStatusAutoDisabled {
+		if current != common.ChannelStatusAutoDisabled || channel.balanceBlocksRecovery(keyIndex) {
 			return false
 		}
 	case common.ChannelStatusAutoDisabled:

@@ -149,6 +149,19 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 			assert.False(t, HasUnfinishedSyncTasks())
 
 			const cutoff int64 = 1_800_000_000
+			t.Run("image does not consume polling slot", func(t *testing.T) {
+				image := &Task{TaskID: "local_image", Platform: constant.TaskPlatformOpenAIImage, Status: TaskStatusInProgress, SubmitTime: cutoff - 1}
+				insertTask(t, image)
+				t.Cleanup(func() { assert.NoError(t, db.Delete(image).Error) })
+				require.True(t, HasUnfinishedSyncTasks(), "image timeout sweeps must still be scheduled")
+				require.Len(t, GetTimedOutUnfinishedTasksByPlatform(image.Platform, cutoff, 1), 1)
+				video := &Task{TaskID: "poll_video", Platform: "video", Status: TaskStatusSubmitted, SubmitTime: cutoff}
+				insertTask(t, video)
+				t.Cleanup(func() { assert.NoError(t, db.Delete(video).Error) })
+				batch := GetAllUnFinishSyncTasks(1)
+				require.Len(t, batch, 1)
+				require.Equal(t, video.ID, batch[0].ID)
+			})
 			for _, status := range []TaskStatus{TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusSuccess, TaskStatusFailure} {
 				for _, progress := range []string{"99%", "100%"} {
 					t.Run(string(status)+"/"+progress, func(t *testing.T) {

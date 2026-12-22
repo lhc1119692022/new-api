@@ -44,7 +44,7 @@ it('keeps a paused item visually distinct when its grid card is selected by keyb
   render(<Fixture />)
   const paused = screen.getByRole('checkbox', { name: 'Paused' })
   const card = paused.closest('[data-slot="data-table-card"]')
-  expect(card).toHaveClass('mr-card-inset')
+  expect(card?.parentElement).toHaveClass('flat-grid', 'is-cells')
   await user.tab()
   await user.tab()
   expect(paused).toHaveFocus()

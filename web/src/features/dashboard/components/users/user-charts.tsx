@@ -223,20 +223,20 @@ export function UserCharts(props: UserChartsProps) {
         )}
       </div>
 
-      <div className='grid gap-3'>
+      <div className='grid gap-6'>
         {USER_CHARTS.map((chart) => {
           const spec = chartData[chart.specKey]
 
           return (
-            <div key={chart.value} className='mr-card-paper overflow-hidden'>
-              <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
+            <div key={chart.value} className='mr-card-paper flat-section'>
+              <div className='flex w-full items-center gap-2 pb-3'>
                 <IconBadge tone='info' size='sm'>
                   <Users />
                 </IconBadge>
                 <div className='text-sm font-semibold'>{t(chart.labelKey)}</div>
               </div>
 
-              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
+              <div className='h-[300px] sm:h-96'>
                 {isLoading ? (
                   <Skeleton className='h-full w-full' />
                 ) : (

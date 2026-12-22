@@ -269,7 +269,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
               </div>
             ) : (
               <>
-                <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
+                <div className='flex min-h-[60px] flex-wrap gap-2'>
                   {selectedModels.length > 0 ? (
                     selectedModels.map((model) => (
                       <StatusBadge
@@ -393,7 +393,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
                 {t("(Override all channels' groups)")}
               </span>
             </Label>
-            <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
+            <div className='flex min-h-[60px] flex-wrap gap-2'>
               {groupOptions.map(({ value, label }) => (
                 <GroupBadge
                   key={value}

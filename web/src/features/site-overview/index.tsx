@@ -355,7 +355,7 @@ export function SiteOverview() {
               </Alert>
             )}
 
-            <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4 xl:max-[86rem]:[&_.font-mono]:text-xl'>
+            <div className='flat-grid grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 xl:max-[86rem]:[&_.font-mono]:text-xl'>
               <StatCard
                 title={t('Cash Revenue')}
                 value={

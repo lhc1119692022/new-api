@@ -159,10 +159,10 @@ func TestIOCopyBytesGracefullyMarksPreCanceledClientWithoutDroppingUpstreamID(t 
 	require.True(t, disconnected)
 	assert.Equal(t, context.Canceled.Error(), reason)
 
-	ignore, okOutcome, isTimeout := ClassifyChannelAttemptWithStream(ctx, nil, nil)
-	assert.True(t, ignore)
-	assert.False(t, okOutcome)
-	assert.False(t, isTimeout)
+	res := ClassifyChannelAttemptWithStream(ctx, nil, nil)
+	assert.True(t, res.Ignore)
+	assert.False(t, res.Success)
+	assert.Equal(t, 0, int(res.FailureKind))
 
 	relayInfo := &relaycommon.RelayInfo{IsStream: false, ChannelMeta: &relaycommon.ChannelMeta{}}
 	other := GenerateTextOtherInfo(ctx, relayInfo, 0, 1, 0, 0, 0, 0, -1)

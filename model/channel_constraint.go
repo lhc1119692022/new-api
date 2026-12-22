@@ -17,11 +17,33 @@ var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterResponsesWebSocket,
 }
 
+// ChannelSelectionTrace records exclusions at the actual decision, without a
+// second lookup. A skipped channel is not an upstream attempt or a charge.
+type ChannelSelectionTrace struct {
+	BudgetSkipped []int
+}
+
+func (trace *ChannelSelectionTrace) budgetBlocked(ch *Channel) bool {
+	if !manualBudgetBlocked(ch) {
+		return false
+	}
+	// Exact and normalized names can reach the same channel. Bound the sample
+	// so a large exhausted group cannot fill the request's decision history.
+	if trace != nil && len(trace.BudgetSkipped) < 8 && !slices.Contains(trace.BudgetSkipped, ch.Id) {
+		trace.BudgetSkipped = append(trace.BudgetSkipped, ch.Id)
+	}
+	return true
+}
+
 // ChannelSatisfiesFilters reports whether ch passes every filter.
 // On false, it returns the first violated filter in filterEvalOrder for error
 // attribution.
 func ChannelSatisfiesFilters(ch *Channel, modelName string, filters []dto.ChannelFilter) (bool, dto.ChannelFilterKind) {
-	if ch == nil || manualBudgetBlocked(ch) {
+	return (*ChannelSelectionTrace)(nil).satisfiesFilters(ch, modelName, filters)
+}
+
+func (trace *ChannelSelectionTrace) satisfiesFilters(ch *Channel, modelName string, filters []dto.ChannelFilter) (bool, dto.ChannelFilterKind) {
+	if ch == nil || trace.budgetBlocked(ch) {
 		return false, ""
 	}
 	for _, kind := range filterEvalOrder {
@@ -41,16 +63,16 @@ func ChannelSatisfiesFilters(ch *Channel, modelName string, filters []dto.Channe
 // Caller must hold channelSyncLock (read lock). The input slice is never mutated.
 // A missing id in channelsIDM is kept for request_path (downstream consistency
 // error) and dropped for the other filters.
-func filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter) (kept []int, emptiedBy dto.ChannelFilterKind) {
+func (trace *ChannelSelectionTrace) filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter) (kept []int, emptiedBy dto.ChannelFilterKind) {
 	if len(ids) == 0 {
 		return ids, ""
 	}
 	kept = ids
 	for i, id := range ids {
-		if ch := channelsIDM[id]; ch != nil && manualBudgetBlocked(ch) {
+		if ch := channelsIDM[id]; ch != nil && trace.budgetBlocked(ch) {
 			kept = slices.Clone(ids[:i])
 			for _, candidate := range ids[i+1:] {
-				if other := channelsIDM[candidate]; other == nil || !manualBudgetBlocked(other) {
+				if other := channelsIDM[candidate]; other == nil || !trace.budgetBlocked(other) {
 					kept = append(kept, candidate)
 				}
 			}

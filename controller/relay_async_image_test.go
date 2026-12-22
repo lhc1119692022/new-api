@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,10 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -273,18 +277,18 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.UserSubscription{}, &model.Channel{}, &model.Ability{}, &model.Token{}, &model.Option{}, &model.Log{}, &model.QuotaData{}))
 
 	oldLogDB := model.LOG_DB
-	oldLogConsume := common.LogConsumeEnabled
+	oldLogConsume, oldLogError := common.LogConsumeEnabled, constant.ErrorLogEnabled
 	oldMemoryCache := common.MemoryCacheEnabled
 	oldRedisEnabled := common.RedisEnabled
 	oldModelPrices := ratio_setting.ModelPrice2JSONString()
 	model.LOG_DB = model.DB
-	common.LogConsumeEnabled = false
+	common.LogConsumeEnabled, constant.ErrorLogEnabled = true, true
 	common.MemoryCacheEnabled = true
 	common.RedisEnabled = false
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-image-1":0.04}`))
 	t.Cleanup(func() {
 		model.LOG_DB = oldLogDB
-		common.LogConsumeEnabled = oldLogConsume
+		common.LogConsumeEnabled, constant.ErrorLogEnabled = oldLogConsume, oldLogError
 		common.MemoryCacheEnabled = oldMemoryCache
 		common.RedisEnabled = oldRedisEnabled
 		_ = ratio_setting.UpdateModelPriceByJSONString(oldModelPrices)
@@ -418,6 +422,17 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 			require.NoError(t, err)
 			assert.Equal(t, want, stored.Quota)
 			assert.Equal(t, want, before-balance, "only deliverable images are payable")
+			var logs []model.Log
+			require.NoError(t, model.LOG_DB.Where("user_id = ? AND other LIKE ?", 6, "%"+submitResp.TaskID+"%").Find(&logs).Error)
+			require.Len(t, logs, 1, "one final record per public task")
+			assert.Equal(t, submitResp.TaskID, ojson.Get(logs[0].Other, "task_id").Str)
+			assert.True(t, ojson.Get(logs[0].Other, "is_task").Bool(), "errors and deliveries must both retain async mode")
+			assert.Equal(t, want, logs[0].Quota)
+			if prompt == "failed" {
+				assert.Equal(t, model.LogTypeError, logs[0].Type)
+			} else {
+				assert.Equal(t, model.LogTypeConsume, logs[0].Type)
+			}
 		})
 	}
 }
@@ -450,6 +465,90 @@ func TestImageGroupHeaderReflectsFinalAttempt(t *testing.T) {
 	}
 }
 
+func TestImageTaskQueryDatabaseMatrix(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	oldSecret, oldErrorLog := common.CryptoSecret, constant.ErrorLogEnabled
+	common.CryptoSecret, constant.ErrorLogEnabled = "image-task-query-matrix", true
+	t.Cleanup(func() { common.CryptoSecret, constant.ErrorLogEnabled = oldSecret, oldErrorLog })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skipf("%s not configured", dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Task{}, &model.Log{}))
+			user := model.User{Username: "query-owner", Status: common.UserStatusEnabled, Group: "default", Quota: 450, UsedQuota: 50}
+			require.NoError(t, db.Create(&user).Error)
+			owner := model.Token{UserId: user.Id, Key: "imageowner", Status: common.TokenStatusEnabled, RemainQuota: 50, ExpiredTime: -1}
+			peer := model.Token{UserId: user.Id, Key: "otherkey", Status: common.TokenStatusEnabled, RemainQuota: 50, ExpiredTime: -1}
+			require.NoError(t, owner.Insert())
+			require.NoError(t, peer.Insert())
+			reserved, err := model.TryReserveTokenQuota(owner.Id, owner.Key, 50, false)
+			require.NoError(t, err)
+			require.True(t, reserved)
+			task := model.Task{
+				TaskID: "img_paid", Platform: constant.TaskPlatformOpenAIImage, UserId: user.Id, Group: user.Group,
+				Status: model.TaskStatusSuccess, ChannelId: 155, Quota: 50,
+				Properties:  model.Properties{OriginModelName: "gpt-image-2"},
+				PrivateData: model.TaskPrivateData{TokenId: owner.Id, Execution: &model.TaskExecutionSnapshot{RequestID: "req-paid"}},
+			}
+			require.NoError(t, task.Insert())
+			require.NoError(t, db.Create(&model.Log{Type: model.LogTypeConsume, UserId: user.Id, TokenId: owner.Id,
+				CreatedAt: common.GetTimestamp(), Quota: task.Quota, RequestId: "req-paid"}).Error)
+			engine := gin.New()
+			engine.GET("/v1/images/tasks/:task_id", middleware.RequestId(), middleware.ImageTaskQueryAuth(), GetOpenAIImageTask)
+			query := func(key string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+task.TaskID, nil)
+				req.Header.Set("Authorization", "Bearer sk-"+key)
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				return rec
+			}
+			assert.Equal(t, http.StatusNotFound, query(peer.Key).Code)
+			// The result is temporarily unavailable. Each real GET has its own
+			// error event, but no additional billable request or channel attempt.
+			var ids []string
+			for range 2 {
+				rec := query(owner.Key)
+				require.Equal(t, http.StatusInternalServerError, rec.Code)
+				ids = append(ids, rec.Header().Get(common.RequestIdKey))
+			}
+			assert.NotEqual(t, ids[0], ids[1])
+			task.SetData(service.OpenAIImageTaskResult{Created: 123, Images: []service.OpenAIImageArtifact{{Key: "image-1"}}})
+			require.NoError(t, db.Save(&task).Error)
+			result := query(owner.Key)
+			require.Equal(t, http.StatusOK, result.Code)
+			assert.Contains(t, result.Body.String(), "/v1/tasks/img_paid/artifacts/image-1/content?access=")
+			var logs []model.Log
+			require.NoError(t, db.Order("id").Find(&logs).Error)
+			require.Len(t, logs, 3)
+			assert.Equal(t, model.LogTypeConsume, logs[0].Type)
+			for i, entry := range logs[1:] {
+				assert.Equal(t, model.LogTypeError, entry.Type)
+				assert.Equal(t, ids[i], entry.RequestId)
+				assert.Equal(t, owner.Id, entry.TokenId)
+				assert.Zero(t, entry.Quota)
+				assert.Zero(t, entry.ChannelId)
+				assert.Contains(t, entry.Other, `"submit_request_id":"req-paid"`)
+				assert.Contains(t, entry.Other, `"task_id":"img_paid"`)
+			}
+			stats, err := model.SumUsedQuota(model.LogTypeConsume, 0, 0, "", "", "", 0, "", false)
+			require.NoError(t, err)
+			assert.Equal(t, task.Quota, stats.Quota)
+			assert.Equal(t, 1, stats.Rpm)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, 450, user.Quota)
+			assert.Equal(t, 50, user.UsedQuota)
+			current, err := model.GetTokenById(owner.Id)
+			require.NoError(t, err)
+			assert.Zero(t, current.RemainQuota)
+			assert.Equal(t, task.Quota, current.UsedQuota)
+		})
+	}
+}
+
 func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 	setupImageBillingGroups(t)
 	gin.SetMode(gin.TestMode)
@@ -476,6 +575,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		ctx.Set(common.RequestIdKey, "req-b64-499")
 
 		info := &relaycommon.RelayInfo{
+			TokenId:         17,
 			RelayMode:       relayconstant.RelayModeImagesEdits,
 			UserId:          6,
 			UsingGroup:      "image-line",
@@ -534,6 +634,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		urlCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+taskID+"?response_format=url", nil)
 		urlCtx.Params = gin.Params{{Key: "task_id", Value: taskID}}
 		urlCtx.Set("id", 6)
+		urlCtx.Set("token_id", info.TokenId)
 		GetOpenAIImageTask(urlCtx)
 		require.Equal(t, http.StatusOK, urlRec.Code)
 		assert.Equal(t, "image-line", urlRec.Header().Get("X-MagiRouter-Group"))
@@ -562,6 +663,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		b64Ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+taskID+"?response_format=b64_json", nil)
 		b64Ctx.Params = gin.Params{{Key: "task_id", Value: taskID}}
 		b64Ctx.Set("id", 6)
+		b64Ctx.Set("token_id", info.TokenId)
 		GetOpenAIImageTask(b64Ctx)
 		require.Equal(t, http.StatusOK, b64Rec.Code)
 		taskResp.Data = nil
@@ -579,6 +681,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 			denied := httptest.NewRecorder()
 			requestCtx, _ := gin.CreateTestContext(denied)
 			requestCtx.Set("id", 6)
+			requestCtx.Set("token_id", info.TokenId)
 			requestCtx.Request = retrieve.original.Request.Clone(t.Context())
 			requestCtx.Params = retrieve.original.Params
 			retrieve.handler(requestCtx)
@@ -592,8 +695,37 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		otherCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+taskID, nil)
 		otherCtx.Params = gin.Params{{Key: "task_id", Value: taskID}}
 		otherCtx.Set("id", 99)
+		otherCtx.Set("token_id", info.TokenId)
 		GetOpenAIImageTask(otherCtx)
 		assert.Equal(t, http.StatusNotFound, otherRec.Code)
+	})
+
+	t.Run("keeps the final image of a native Gemini answer whose client has left", func(t *testing.T) {
+		clientCtx, leave := context.WithCancel(context.Background())
+		leave()
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil).WithContext(clientCtx)
+		ctx.Set(common.RequestIdKey, "req-gemini-499")
+		info := &relaycommon.RelayInfo{UserId: 6, TokenId: 17, UsingGroup: "image-line", OriginModelName: "gemini-nano-banana-3", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 103}}
+		answer := `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + b64 + `"}},{"text":"done"},{"inlineData":{"mimeType":"image/png","data":"` + b64 + `"}}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":100,"totalTokenCount":101}}`
+		usage, apiErr := gemini.GeminiTextGenerationHandler(ctx, info, &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer))})
+		require.Nil(t, apiErr)
+		assert.Equal(t, 100, usage.CompletionTokens)
+
+		var task model.Task
+		require.NoError(t, model.DB.Where("task_id = ?", "img_req-gemini-499").First(&task).Error)
+		assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), task.Status)
+		assert.Equal(t, task.TaskID, common.GetContextKeyString(ctx, constant.ContextKeyRecoveredTaskId))
+		getRec := httptest.NewRecorder()
+		getCtx, _ := gin.CreateTestContext(getRec)
+		getCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+task.TaskID, nil)
+		getCtx.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+		getCtx.Set("id", 6)
+		getCtx.Set("token_id", info.TokenId)
+		GetOpenAIImageTask(getCtx)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		assert.Contains(t, getRec.Body.String(), "/artifacts/image-1/content?access=")
+		assert.NotContains(t, getRec.Body.String(), "/artifacts/image-2/", "thought images are drafts")
 	})
 
 	t.Run("recovers object-shaped URL response and exposes queued/failed statuses", func(t *testing.T) {
@@ -603,6 +735,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		ctx.Set(common.RequestIdKey, "req-url-499")
 
 		info := &relaycommon.RelayInfo{
+			TokenId:         17,
 			RelayMode:       relayconstant.RelayModeImagesEdits,
 			UserId:          6,
 			UsingGroup:      "image-line",
@@ -618,6 +751,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		getCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+taskID, nil)
 		getCtx.Params = gin.Params{{Key: "task_id", Value: taskID}}
 		getCtx.Set("id", 6)
+		getCtx.Set("token_id", info.TokenId)
 		GetOpenAIImageTask(getCtx)
 		require.Equal(t, http.StatusOK, getRec.Code)
 		assert.Contains(t, getRec.Body.String(), `"status":"completed"`)
@@ -625,11 +759,12 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 
 		// Verify queued & failed statuses
 		queuedTask := &model.Task{
-			TaskID:   "img_queued_1",
-			Platform: constant.TaskPlatformOpenAIImage,
-			UserId:   6,
-			Status:   model.TaskStatusQueued,
-			Progress: "0%",
+			PrivateData: model.TaskPrivateData{TokenId: info.TokenId},
+			TaskID:      "img_queued_1",
+			Platform:    constant.TaskPlatformOpenAIImage,
+			UserId:      6,
+			Status:      model.TaskStatusQueued,
+			Progress:    "0%",
 		}
 		require.NoError(t, queuedTask.Insert())
 		qRec := httptest.NewRecorder()
@@ -637,17 +772,19 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		qCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/img_queued_1", nil)
 		qCtx.Params = gin.Params{{Key: "task_id", Value: "img_queued_1"}}
 		qCtx.Set("id", 6)
+		qCtx.Set("token_id", info.TokenId)
 		GetOpenAIImageTask(qCtx)
 		require.Equal(t, http.StatusOK, qRec.Code)
 		assert.Contains(t, qRec.Body.String(), `"status":"queued"`)
 
 		failedTask := &model.Task{
-			TaskID:     "img_failed_1",
-			Platform:   constant.TaskPlatformOpenAIImage,
-			UserId:     6,
-			Status:     model.TaskStatusFailure,
-			Progress:   "100%",
-			FailReason: "upstream rate limit exceeded",
+			PrivateData: model.TaskPrivateData{TokenId: info.TokenId},
+			TaskID:      "img_failed_1",
+			Platform:    constant.TaskPlatformOpenAIImage,
+			UserId:      6,
+			Status:      model.TaskStatusFailure,
+			Progress:    "100%",
+			FailReason:  "upstream rate limit exceeded",
 		}
 		require.NoError(t, failedTask.Insert())
 		fRec := httptest.NewRecorder()
@@ -655,6 +792,7 @@ func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {
 		fCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/img_failed_1", nil)
 		fCtx.Params = gin.Params{{Key: "task_id", Value: "img_failed_1"}}
 		fCtx.Set("id", 6)
+		fCtx.Set("token_id", info.TokenId)
 		GetOpenAIImageTask(fCtx)
 		require.Equal(t, http.StatusOK, fRec.Code)
 		assert.Contains(t, fRec.Body.String(), `"status":"failed"`)

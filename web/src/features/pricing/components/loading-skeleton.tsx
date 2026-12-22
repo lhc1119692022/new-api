@@ -47,7 +47,7 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
           ))}
         </div>
       ) : (
-        <div className='sr-model-grid'>
+        <div className='sr-model-grid flat-grid is-cells'>
           {Array.from({ length: 6 }, (_, index) => (
             <div
               className='mr-card-paper flex min-h-[244px] flex-col gap-4 p-5'

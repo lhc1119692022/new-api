@@ -108,7 +108,7 @@ export function SecurityRecordsSection(props: SecurityRecordsSectionProps) {
 
   const body = (
     <>
-      <div className='flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5'>
+      <div className='flex flex-wrap items-center justify-between gap-2 pb-3'>
         <div className='flex flex-wrap items-center gap-2'>
           <span className='text-sm font-semibold'>
             {t('AI review records')}

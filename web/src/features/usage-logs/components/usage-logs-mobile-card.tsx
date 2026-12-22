@@ -61,8 +61,8 @@ function UsageLogsMobileSkeleton(props: { separate: boolean }) {
       aria-busy='true'
       className={
         props.separate
-          ? 'min-w-0 space-y-3'
-          : 'mr-card-inset overflow-hidden border border-transparent'
+          ? '-mx-3.5 min-w-0 divide-y'
+          : 'mr-card-inset flat-table overflow-hidden'
       }
     >
       {[1, 2, 3].map((i) => (
@@ -70,7 +70,7 @@ function UsageLogsMobileSkeleton(props: { separate: boolean }) {
           key={i}
           className={
             props.separate
-              ? 'mr-card-inset space-y-3 border border-transparent p-3.5'
+              ? 'space-y-3 px-3.5 py-4'
               : 'border-border/40 space-y-2.5 border-b p-3 last:border-b-0'
           }
         >
@@ -260,7 +260,7 @@ export function UsageLogsMobileList<TData>({
 
   if (!rows || rows.length === 0) {
     return (
-      <div className='mr-card-inset border border-transparent p-6'>
+      <div className='mr-card-inset p-6'>
         <Empty className='border-none p-0'>
           <EmptyHeader>
             <EmptyMedia variant='icon'>
@@ -278,8 +278,8 @@ export function UsageLogsMobileList<TData>({
     <div
       className={cn(
         logCategory === 'common'
-          ? 'min-w-0 space-y-3'
-          : 'mr-card-inset overflow-hidden border border-transparent'
+          ? '-mx-3.5 min-w-0 divide-y'
+          : 'mr-card-inset flat-table overflow-hidden'
       )}
     >
       {rows.map((row) => {
@@ -295,9 +295,10 @@ export function UsageLogsMobileList<TData>({
         return (
           <div
             key={row.id}
+            data-slot='log-entry'
             className={cn(
               logCategory === 'common'
-                ? 'mr-card-inset min-w-0 border border-transparent p-3.5'
+                ? 'min-w-0 px-3.5 py-4'
                 : 'border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0',
               tintClass
             )}

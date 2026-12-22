@@ -347,7 +347,7 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
           </FieldGroup>
           <section
             aria-labelledby={`${id}-preview`}
-            className='mt-2 flex min-w-0 flex-col gap-3 rounded-lg border p-3'
+            className='flat-section mt-2 flex min-w-0 flex-col gap-3'
           >
             <h3 id={`${id}-preview`} className='text-sm font-semibold'>
               {t('3. Review mappings')}

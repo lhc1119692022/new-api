@@ -209,7 +209,7 @@ func updateBalanceInRun(channel *model.Channel) {
 			if channel.ChannelInfo.IsMultiKey {
 				usingKey = balance.key
 			}
-			service.DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), "Insufficient balance")
+			service.DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), model.ChannelStatusReasonEmptyBalance)
 		}
 		return
 	}
@@ -220,7 +220,7 @@ func updateBalanceInRun(channel *model.Channel) {
 		return updateChannelBalance(channel)
 	})
 	if err == nil && result.RawResponse == "" && emptyBalance(jsplugin.BalanceResult{Amount: &result.Balance}) {
-		service.DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), "Insufficient balance")
+		service.DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), model.ChannelStatusReasonEmptyBalance)
 	}
 }
 

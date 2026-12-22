@@ -83,7 +83,7 @@ export function SavedImageTasks(props: {
   if (!receipts.length) return null
   return (
     <section
-      className='bg-muted/30 grid min-w-0 gap-2 rounded-lg border p-3'
+      className='flat-section grid min-w-0 gap-2'
       aria-label={t('Saved image tasks')}
     >
       <h2 className='text-sm font-medium'>{t('Saved image tasks')}</h2>

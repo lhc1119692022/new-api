@@ -102,6 +102,8 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 
 	var requestBody io.Reader
+	imageModel := common.IsGeminiNativeImageModel(info.OriginModelName) || common.IsGeminiNativeImageModel(info.UpstreamModelName) ||
+		common.IsImageGenerationModel(info.OriginModelName) || common.IsImageGenerationModel(info.UpstreamModelName)
 
 	if passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
@@ -124,6 +126,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			if debugBytes, bErr := storage.Bytes(); bErr == nil {
 				logger.LogDebug(c, "requestBody: %s", debugBytes)
 			}
+		}
+		if imageModel || len(textReq.ImageConfig) > 0 {
+			info.ObserveImageRequest(c, relaycommon.ImageSizeFromRequest(textReq))
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
@@ -162,6 +167,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			return newAPIError
 		}
 		info.ImageCostTier = geminiImagePurchaseTierFromJSON(info.UpstreamModelName, jsonData)
+		if imageModel || len(textReq.ImageConfig) > 0 {
+			info.ObserveImageRequest(c, relaycommon.ImageSizeFromJSON(jsonData))
+		}
 
 		logger.LogDebug(c, "text request body: %s", jsonData)
 
@@ -185,6 +193,11 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+		if imageModel {
+			if httpResp, newAPIError = service.FollowUpstreamImageTask(c, info, httpResp); newAPIError != nil {
+				return newAPIError
+			}
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			// reset status code 重置状态码

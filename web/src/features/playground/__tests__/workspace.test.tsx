@@ -6,6 +6,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -274,6 +275,7 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
   localStorage.clear()
   sessionStorage.clear()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -305,6 +307,153 @@ async function openGenerationWorkspace(
   return user
 }
 
+const pendingImageModel = 'gpt-image-2.5-flare'
+const pendingImageStorageKey = `playground.imageTask:37:["image",42,"${pendingImageModel}"]`
+
+it('isolates a second image when polling returns 401 and records its original server duration on resume', async () => {
+  const gateway = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ data: [{ url: 'https://cdn.example.test/first.png' }] })
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        task_id: 'img_second',
+        status: 'queued',
+        poll_interval_ms: 10,
+        poll_url: '/v1/images/tasks/img_first',
+      })
+    )
+    .mockResolvedValueOnce(
+      Response.json({ error: { message: 'Access denied' } }, { status: 401 })
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        task_id: 'img_second',
+        status: 'completed',
+        created_at: 1_800_000_000,
+        finished_at: 1_800_000_050,
+        data: [{ url: 'https://cdn.example.test/second.png' }],
+      })
+    )
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace(pendingImageModel, 'image')
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'ocean')
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  expect(await screen.findByRole('img')).toHaveAttribute(
+    'src',
+    'https://cdn.example.test/first.png'
+  )
+  await user.click(screen.getByRole('button', { name: 'Async task' }))
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  const resume = await screen.findByRole('button', { name: 'Resume polling' })
+  expect(screen.queryByRole('img')).toBeNull()
+  expect(screen.queryByRole('link', { name: /下载原图/ })).toBeNull()
+  expect(screen.getByText('Polling paused')).toBeVisible()
+  expect(screen.getByText('Access denied')).toBeVisible()
+  expect(screen.queryByText('调用失败')).toBeNull()
+  expect(screen.getByTestId('pg-session-runs')).not.toHaveTextContent(
+    'Access denied'
+  )
+  expect(gateway).toHaveBeenCalledTimes(3)
+  await user.click(resume)
+  expect(await screen.findByRole('img')).toHaveAttribute(
+    'src',
+    'https://cdn.example.test/second.png'
+  )
+  const runs = screen.getAllByTestId('pg-session-run-item')
+  expect(runs).toHaveLength(2)
+  expect(runs[0]).toHaveTextContent('50.0s')
+  expect(within(runs[0]).getByRole('link')).toHaveAttribute(
+    'href',
+    '/usage-logs/task?filter=img_second'
+  )
+  expect(gateway.mock.calls.map(([path, init]) => [path, init.method])).toEqual(
+    [
+      ['/v1/images/generations', 'POST'],
+      ['/v1/images/generations', 'POST'],
+      ['/v1/images/tasks/img_second', 'GET'],
+      ['/v1/images/tasks/img_second', 'GET'],
+    ]
+  )
+})
+
+it('recovers rate limits and network interruptions by retrying only the accepted image query', async () => {
+  storePendingImage('img_busy')
+  const gateway = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({}, { status: 429, headers: { 'Retry-After': '5' } })
+    )
+    .mockRejectedValueOnce(new TypeError('Offline'))
+    .mockResolvedValueOnce(
+      Response.json({
+        status: 'completed',
+        data: [{ url: 'https://cdn.example.test/recovered.png' }],
+      })
+    )
+  vi.stubGlobal('fetch', gateway)
+  await openGenerationWorkspace(pendingImageModel, 'image')
+  const resume = await screen.findByRole('button', { name: 'Resume polling' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  fireEvent.click(resume)
+  await act(() => vi.advanceTimersByTimeAsync(4_999))
+  expect(gateway).toHaveBeenCalledTimes(1)
+  expect(screen.getByTestId('pg-stage-running-overlay')).toBeVisible()
+  await act(() => vi.advanceTimersByTimeAsync(10_000))
+  expect(screen.getByRole('img')).toHaveAttribute(
+    'src',
+    'https://cdn.example.test/recovered.png'
+  )
+  expect(gateway.mock.calls.map(([path, init]) => [path, init.method])).toEqual(
+    [
+      ['/v1/images/tasks/img_busy', 'GET'],
+      ['/v1/images/tasks/img_busy', 'GET'],
+      ['/v1/images/tasks/img_busy', 'GET'],
+    ]
+  )
+  expect(screen.getByTestId('pg-session-run-item')).not.toHaveTextContent(
+    /\d+\.\d+s/
+  )
+})
+
+it('stops a scheduled image retry without losing the receipt or reporting task failure', async () => {
+  storePendingImage('img_paused')
+  const gateway = vi.fn().mockRejectedValue(new TypeError('Offline'))
+  vi.stubGlobal('fetch', gateway)
+  await openGenerationWorkspace(pendingImageModel, 'image')
+  const resume = await screen.findByRole('button', { name: 'Resume polling' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  fireEvent.click(resume)
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByText(/Retrying…/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await act(() => vi.advanceTimersByTimeAsync(10_000))
+  expect(gateway).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('button', { name: 'Resume polling' })).toBeEnabled()
+  expect(screen.getByText(/img_paused/)).toBeVisible()
+  expect(screen.queryByText('Offline')).toBeNull()
+  expect(screen.queryByTestId('pg-session-run-item')).toBeNull()
+})
+
+it('does not accept a completion from another image task', async () => {
+  storePendingImage('img_pending')
+  const gateway = vi.fn().mockResolvedValueOnce(
+    Response.json({
+      task_id: 'img_other',
+      status: 'completed',
+      data: [{ url: 'https://cdn.example.test/other.png' }],
+    })
+  )
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace(pendingImageModel, 'image')
+  await user.click(screen.getByRole('button', { name: 'Resume polling' }))
+  expect(await screen.findByText('Invalid response')).toBeVisible()
+  expect(screen.getByText(/img_pending/)).toBeVisible()
+  expect(screen.queryByRole('img')).toBeNull()
+  expect(screen.queryByTestId('pg-session-run-item')).toBeNull()
+})
+
 it('restores interrupted image polling after reopening without another generation', async () => {
   const gateway = vi
     .fn()
@@ -316,7 +465,9 @@ it('restores interrupted image polling after reopening without another generatio
         poll_interval_ms: 10,
       })
     )
-    .mockRejectedValueOnce(new Error('Connection interrupted'))
+    .mockRejectedValueOnce(new TypeError('Connection interrupted'))
+    .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockRejectedValueOnce(new TypeError('Connection interrupted'))
     .mockResolvedValueOnce(
       Response.json({
         status: 'completed',
@@ -327,8 +478,13 @@ it('restores interrupted image polling after reopening without another generatio
   const user = await openGenerationWorkspace('gpt-image-2.5-flare', 'image')
   await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'mountain')
   await user.click(screen.getByRole('button', { name: 'Async task' }))
-  await user.click(screen.getByRole('button', { name: /^Generate/ }))
-  await screen.findAllByText('Connection interrupted')
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  fireEvent.click(screen.getByRole('button', { name: /^Generate/ }))
+  await act(() => vi.advanceTimersByTimeAsync(10_000))
+  vi.useRealTimers()
+  expect(screen.getByText('Connection interrupted')).toBeVisible()
+  expect(screen.getByText('Polling paused')).toBeVisible()
   expect(screen.getByText(/img_fixture_42/)).toBeVisible()
   expect(screen.getByRole('link', { name: 'Task logs' })).toHaveAttribute(
     'href',
@@ -337,11 +493,12 @@ it('restores interrupted image polling after reopening without another generatio
   await user.click(screen.getByRole('button', { name: /^Generate/ }))
   const confirm = await screen.findByRole('alertdialog')
   await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
-  expect(gateway).toHaveBeenCalledTimes(2)
+  expect(gateway).toHaveBeenCalledTimes(4)
   expect(JSON.stringify(sessionStorage)).not.toMatch(
     /view=initial|mountain|workspace-test/
   )
   cleanup()
+  now.mockReturnValue(1_800_000_050_000)
   const reopened = await openGenerationWorkspace('gpt-image-2.5-flare', 'image')
   await reopened.click(
     await screen.findByRole('button', { name: 'Resume polling' })
@@ -356,14 +513,14 @@ it('restores interrupted image polling after reopening without another generatio
     [
       ['/v1/images/generations', 'POST'],
       ['/v1/images/tasks/img_fixture_42?view=initial', 'GET'],
+      ['/v1/images/tasks/img_fixture_42?view=initial', 'GET'],
+      ['/v1/images/tasks/img_fixture_42?view=initial', 'GET'],
       ['/v1/images/tasks/img_fixture_42', 'GET'],
     ]
   )
   expect(screen.queryByRole('button', { name: 'Resume polling' })).toBeNull()
+  expect(screen.getByTestId('pg-session-run-item')).toHaveTextContent('50.0s')
 })
-
-const pendingImageModel = 'gpt-image-2.5-flare'
-const pendingImageStorageKey = `playground.imageTask:37:["image",42,"${pendingImageModel}"]`
 
 function storePendingImage(taskId: string, key = pendingImageStorageKey) {
   sessionStorage.setItem(

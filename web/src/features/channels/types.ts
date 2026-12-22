@@ -118,6 +118,7 @@ export const channelRuntimeMetricsSchema = z.object({
   sample_count: z.number(),
   error_rate: z.number(),
   soft_demoted: z.boolean(),
+  soft_demoted_models: z.array(z.string()).optional(),
   soft_demoted_until: z.number().optional(),
   last_updated: z.number().optional(),
 })

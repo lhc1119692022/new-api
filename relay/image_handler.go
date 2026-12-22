@@ -38,6 +38,8 @@ type outboundImageFields struct {
 	helper.ImageBatch
 	Resolution common.RawMessage `json:"resolution"`
 	Size       common.RawMessage `json:"size"`
+	ImageSize  common.RawMessage `json:"image_size"`
+	Aspect     common.RawMessage `json:"aspect_ratio"`
 	Enhance    common.RawMessage `json:"prompt_enhance"`
 }
 
@@ -264,6 +266,17 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 	var outbound outboundImageFields
 	validateQuantity := false
 
+	// Preserve the original multipart boundary across retries: a non-passthrough
+	// attempt or a stream-stripping rebuild overwrites Content-Type with a new
+	// boundary, which would corrupt a subsequent passthrough attempt.
+	if strings.Contains(strings.ToLower(c.Request.Header.Get("Content-Type")), "multipart/form-data") {
+		if saved, ok := c.Get("_original_multipart_ct"); !ok {
+			c.Set("_original_multipart_ct", c.Request.Header.Get("Content-Type"))
+		} else if savedCT, ok := saved.(string); ok && savedCT != "" {
+			c.Request.Header.Set("Content-Type", savedCT)
+		}
+	}
+
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -288,8 +301,6 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 					c.Request.MultipartForm = form
 					c.Request.PostForm = url.Values(form.Value)
 					mf = form
-				} else if _, saved := c.Get("_original_multipart_ct"); !saved {
-					c.Set("_original_multipart_ct", c.Request.Header.Get("Content-Type"))
 				}
 				rebuiltBody, contentType, rebuildErr := relaycommon.RebuildMultipartBodyExcludingFields(mf, omitFields...)
 				if rebuildErr != nil {
@@ -442,6 +453,23 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		validateQuantity = true
 	}
 	if validateQuantity {
+		// Use the last decoded JSON value, not the pre-override DTO. Only
+		// provider-specific bodies need an additional nested member lookup.
+		size := relaycommon.ImageSizeScalar(outbound.Size, outbound.ImageSize, outbound.Resolution, outbound.Aspect)
+		if size == "" && len(jsonData) > 0 {
+			size = relaycommon.ImageSizeFromJSON(jsonData, "parameters.imageSize", "parameters.size", "parameters.aspectRatio", "input.aspect_ratio")
+			if size == "" && (info.ApiType == constant.APITypeReplicate || info.ApiType == constant.APITypeJimeng) {
+				prefix := ""
+				if info.ApiType == constant.APITypeReplicate {
+					prefix = "input."
+				}
+				width, height := ojson.GetBytesNoCopy(jsonData, prefix+"width"), ojson.GetBytesNoCopy(jsonData, prefix+"height")
+				if width.Type == ojson.Number && height.Type == ojson.Number && len(width.Raw) <= 6 && len(height.Raw) <= 6 {
+					size = relaycommon.SafeImageSize(width.Raw + "x" + height.Raw)
+				}
+			}
+		}
+		info.ObserveImageRequest(c, size)
 		info.ImageCostTier = outbound.purchaseTier(info.UpstreamModelName)
 		// Validate the count in the body sent upstream, including channel overrides.
 		if outbound.N == nil {
@@ -455,6 +483,14 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+	}
+	if !validateQuantity && strings.Contains(strings.ToLower(c.Request.Header.Get("Content-Type")), "multipart/form-data") {
+		// The multipart paths copy size unchanged and do not run JSON overrides.
+		size := relaycommon.ImageSizeFromRequest(imageReq)
+		if form := c.Request.MultipartForm; form != nil && len(form.Value["size"]) > 1 {
+			size = ""
+		}
+		info.ObserveImageRequest(c, size)
 	}
 	if jsonData != nil {
 		logger.LogDebug(c, "image request body: %s", jsonData)
@@ -481,6 +517,9 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+		if httpResp, newAPIError = service.FollowUpstreamImageTask(c, info, httpResp); newAPIError != nil {
+			return newAPIError
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			if httpResp.StatusCode == http.StatusCreated && info.ApiType == constant.APITypeReplicate {
 				// replicate channel returns 201 Created when using Prefer: wait, treat it as success.
@@ -538,8 +577,8 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 
 	var logContent []*common.Message
 
-	if len(request.Size) > 0 {
-		logContent = append(logContent, common.NewMessage("Size {{size}}", map[string]any{"size": request.Size}))
+	if size := info.ImageSizes.Requested; size != "" {
+		logContent = append(logContent, common.NewMessage("Size {{size}}", map[string]any{"size": size}))
 	}
 	if len(quality) > 0 {
 		logContent = append(logContent, common.NewMessage("Quality {{quality}}", map[string]any{"quality": quality}))

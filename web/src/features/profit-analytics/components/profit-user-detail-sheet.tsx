@@ -352,7 +352,7 @@ export function ProfitUserDetailSheet(props: ProfitUserDetailSheetProps) {
                   <div className='text-muted-foreground text-xs font-medium'>
                     {t('Paid orders in period')} ({userOrders.length})
                   </div>
-                  <div className='divide-y rounded-lg border'>
+                  <div className='divide-y border-y'>
                     {userOrders.map((order) => (
                       <div
                         key={`${order.order_type}-${order.trade_no}`}

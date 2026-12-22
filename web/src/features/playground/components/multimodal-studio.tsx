@@ -38,6 +38,7 @@ import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { getRetryAfterSeconds } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -161,6 +162,7 @@ interface SessionRunRecord {
   status: 'done' | 'queued' | 'error'
   summary: string
   timeLabel: string
+  taskId?: string
   pixelMismatch?: SessionRunPixelMismatch
 }
 
@@ -170,6 +172,7 @@ const AUDIO_WAVE_HEIGHTS = [
 ]
 
 const VIDEO_POLL_INTERVAL_MS = 3000
+const IMAGE_QUERY_RETRY_MS = [1000, 2000]
 
 function imagePollInterval(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -178,20 +181,39 @@ function imagePollInterval(value: unknown): number {
 }
 
 function imageTaskPollPath(taskId: string, suppliedUrl?: unknown): string {
+  const path = `/v1/images/tasks/${encodeURIComponent(taskId)}`
   if (typeof suppliedUrl === 'string' && suppliedUrl.trim()) {
     try {
       const url = new URL(suppliedUrl, window.location.origin)
-      if (
-        url.origin === window.location.origin &&
-        !url.pathname.startsWith('//')
-      ) {
-        return url.pathname + url.search
+      if (url.origin === window.location.origin && url.pathname === path) {
+        return path + url.search
       }
     } catch {
       // The canonical task route also works after a reload.
     }
   }
-  return `/v1/images/tasks/${encodeURIComponent(taskId)}`
+  return path
+}
+
+// The task can finish while polling is paused. Prefer the gateway's task
+// timestamps; a legacy receipt without either clock has no known duration.
+function imageTaskDurationMs(
+  task: PendingImageTask,
+  result: Record<string, unknown>
+): number | undefined {
+  const created = result.created_at
+  const finished = result.finished_at
+  if (
+    typeof created === 'number' &&
+    typeof finished === 'number' &&
+    Number.isSafeInteger(created) &&
+    Number.isSafeInteger(finished) &&
+    created > 0 &&
+    finished >= created
+  ) {
+    return (finished - created) * 1000
+  }
+  if (task.startedAt !== undefined) return Date.now() - task.startedAt
 }
 
 function imageProgress(value: unknown): number | undefined {
@@ -214,6 +236,51 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
     }, ms)
     signal.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+// Retry only the idempotent query. Submitting another generation can charge
+// the account again, and a rejected query says nothing about its outcome.
+async function fetchImageTaskStatus(
+  url: string,
+  authorization: string,
+  signal: AbortSignal,
+  onRetry: () => void
+): Promise<Response | undefined> {
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    const backoff = IMAGE_QUERY_RETRY_MS[attempt]
+    let delay = backoff
+    let response: Response | undefined
+    try {
+      response = await fetch(url, {
+        signal,
+        redirect: 'error',
+        credentials: 'omit',
+        method: 'GET',
+        headers: { Authorization: authorization },
+      })
+    } catch (error) {
+      if (signal.aborted || backoff === undefined) throw error
+    }
+    if (signal.aborted) return
+    if (response) {
+      if (
+        backoff === undefined ||
+        ![408, 429, 500, 502, 503, 504].includes(response.status)
+      ) {
+        return response
+      }
+      const retryAfter = getRetryAfterSeconds({
+        status: response.status,
+        headers: { 'retry-after': response.headers.get('Retry-After') },
+      })
+      if (retryAfter && retryAfter > 60) return response
+      delay = Math.max(backoff, (retryAfter ?? 0) * 1000)
+      await response.body?.cancel()
+    }
+    if (signal.aborted) return
+    onRetry()
+    await sleepAbortable(delay, signal)
+  }
 }
 
 function getModeTitleKey(mode: MultimodalMode): string {
@@ -1170,6 +1237,7 @@ function MediaSession(
     'idle' | 'running' | 'done' | 'error' | 'paused' | 'stopped'
   >(pendingImageTask ? 'paused' : 'idle')
   const [runElapsedMs, setRunElapsedMs] = useState(0)
+  const imageRunStartedAt = useRef<number | undefined>(undefined)
   const [partialPreviewImage, setPartialPreviewImage] =
     useState<GeneratedImageItem | null>(null)
   const [partialPreviewCount, setPartialPreviewCount] = useState(0)
@@ -1177,6 +1245,7 @@ function MediaSession(
     taskId: string
     status: string
     progress?: number
+    retrying?: boolean
   } | null>(null)
   const { onRunningChange } = props
   const pendingRun = useRef<AbortController | null>(null)
@@ -1187,8 +1256,8 @@ function MediaSession(
   }, [onRunningChange, runStatus])
   useEffect(() => {
     if (runStatus !== 'running') return
-    const startedAt = Date.now()
-    setRunElapsedMs(0)
+    const startedAt = imageRunStartedAt.current ?? Date.now()
+    setRunElapsedMs(Date.now() - startedAt)
     const timer = window.setInterval(() => {
       setRunElapsedMs(Date.now() - startedAt)
     }, 100)
@@ -1728,6 +1797,7 @@ function MediaSession(
     summary: string,
     options?: {
       id?: string
+      taskId?: string
       pixelMismatch?: SessionRunPixelMismatch
     }
   ) => {
@@ -1744,6 +1814,7 @@ function MediaSession(
         status: statusType,
         summary,
         timeLabel,
+        taskId: options?.taskId,
         pixelMismatch: options?.pixelMismatch,
       },
       ...prev.slice(0, 5),
@@ -2026,11 +2097,20 @@ function MediaSession(
     savePendingImageTask(props.imageTaskKey, null)
   }
 
+  const pauseImagePolling = (error: unknown) => {
+    setImageAsyncStatus(null)
+    setRunStatus('paused')
+    setErrorMessage(
+      error instanceof Error ? error.message : t('Polling paused')
+    )
+  }
+
   const finishImageRun = (
     items: GeneratedImageItem[],
     requestedSizeInfo: RequestedImageSizeInfo,
     outputFormat: string,
-    runStartedAt: number
+    durationMs: number | undefined,
+    taskId?: string
   ) => {
     clearImageTask()
     setGeneratedImages(items)
@@ -2038,10 +2118,8 @@ function MediaSession(
     setPartialPreviewImage(null)
     setPartialPreviewCount(0)
     setRunStatus('done')
-    const durationLabel = formatElapsedDuration(
-      Date.now() - runStartedAt,
-      'image'
-    )
+    const durationLabel =
+      durationMs === undefined ? '' : formatElapsedDuration(durationMs, 'image')
     const batchIsLayerOutput = isLayerDecompositionOutput(items)
     const batchEvaluation = evaluateImageBatchPixelMismatch({
       items,
@@ -2068,6 +2146,7 @@ function MediaSession(
     })
     appendRunRecord('done', runRecordFields.summary, {
       id: runId,
+      taskId,
       pixelMismatch: runRecordFields.pixelMismatch,
     })
   }
@@ -2076,7 +2155,6 @@ function MediaSession(
     task: PendingImageTask,
     authorization: string,
     request: AbortController,
-    runStartedAt: number,
     interval = 0,
     suppliedUrl?: unknown
   ) => {
@@ -2085,22 +2163,22 @@ function MediaSession(
     while (!request.signal.aborted) {
       if (delay > 0) await sleepAbortable(delay, request.signal)
       if (request.signal.aborted) return
-      const pollResponse = await fetch(pollUrl, {
-        signal: request.signal,
-        redirect: 'error',
-        credentials: 'omit',
-        method: 'GET',
-        headers: {
-          Authorization: authorization,
-        },
-      })
+      const pollResponse = await fetchImageTaskStatus(
+        pollUrl,
+        authorization,
+        request.signal,
+        () => setImageAsyncStatus((prev) => prev && { ...prev, retrying: true })
+      )
+      if (!pollResponse || request.signal.aborted) return
       const pollJson = await pollResponse.json().catch(() => null)
       if (request.signal.aborted) return
       if (!pollResponse.ok) {
         throw new Error(
           extractErrorMessage(
             pollJson,
-            `任务状态查询失败（HTTP ${pollResponse.status}）`
+            t('Image task query interrupted (HTTP {{status}}).', {
+              status: pollResponse.status,
+            })
           )
         )
       }
@@ -2108,24 +2186,27 @@ function MediaSession(
         pollJson && typeof pollJson === 'object'
           ? (pollJson as Record<string, unknown>)
           : null
-      const pollStatus =
-        typeof pollRecord?.status === 'string'
-          ? pollRecord.status.trim().toLowerCase()
-          : ''
-      const pollProgress = imageProgress(pollRecord?.progress)
-      delay = imagePollInterval(pollRecord?.poll_interval_ms ?? delay)
-      setImageAsyncStatus({
-        taskId: task.taskId,
-        status: pollStatus || 'in_progress',
-        progress: pollProgress,
-      })
+      const returnedId = pollRecord?.task_id ?? pollRecord?.id
+      if (
+        typeof pollRecord?.status !== 'string' ||
+        (returnedId !== undefined && returnedId !== task.taskId)
+      ) {
+        throw new Error(t('Invalid response'))
+      }
+      const pollStatus = pollRecord.status.trim().toLowerCase()
       if (pollStatus === 'completed' || pollStatus === 'succeeded') {
         const items = extractGeneratedImagesFromPayload(
           pollJson,
           task.outputFormat
         )
         if (items.length === 0) throw new Error(t('No image returned.'))
-        finishImageRun(items, task, task.outputFormat, runStartedAt)
+        finishImageRun(
+          items,
+          task,
+          task.outputFormat,
+          imageTaskDurationMs(task, pollRecord),
+          task.taskId
+        )
         return
       }
       if (['failed', 'error', 'cancelled', 'canceled'].includes(pollStatus)) {
@@ -2138,14 +2219,28 @@ function MediaSession(
           (typeof pollErrorObj?.message === 'string' &&
             pollErrorObj.message.trim()) ||
           extractErrorMessage(pollJson, t('Async image task failed.'))
-        throw new Error(failMessage)
+        setRunStatus('error')
+        setErrorMessage(failMessage)
+        appendRunRecord('error', failMessage, { taskId: task.taskId })
+        return
       }
-      if (!pollStatus) throw new Error(t('Invalid response'))
+      if (
+        !['queued', 'submitted', 'in_progress', 'running'].includes(pollStatus)
+      ) {
+        throw new Error(t('Invalid response'))
+      }
+      delay = imagePollInterval(pollRecord.poll_interval_ms ?? delay)
+      setImageAsyncStatus({
+        taskId: task.taskId,
+        status: pollStatus,
+        progress: imageProgress(pollRecord.progress),
+      })
     }
   }
 
   const resumeImageTask = async () => {
     if (!pendingImageTask || !selectedKey || pendingRun.current) return
+    imageRunStartedAt.current = pendingImageTask.startedAt
     const request = new AbortController()
     pendingRun.current = request
     setRunStatus('running')
@@ -2158,14 +2253,9 @@ function MediaSession(
       const apiKeyValue = await resolveApiKeyValue(selectedKey)
       const authHeader = `Bearer ${apiKeyValue}`
       if (request.signal.aborted) return
-      await pollImageTask(pendingImageTask, authHeader, request, Date.now())
+      await pollImageTask(pendingImageTask, authHeader, request)
     } catch (error) {
-      if (request.signal.aborted) return
-      const message =
-        error instanceof Error ? error.message : t('Async image task failed.')
-      setErrorMessage(message)
-      setRunStatus('error')
-      appendRunRecord('error', message)
+      if (!request.signal.aborted) pauseImagePolling(error)
     } finally {
       if (pendingRun.current === request) pendingRun.current = null
     }
@@ -2195,6 +2285,12 @@ function MediaSession(
     if (mode === 'video') setVideoTaskInfo(null)
     setErrorMessage(null)
     const runStartedAt = Date.now()
+    if (mode === 'image') {
+      imageRunStartedAt.current = runStartedAt
+      setGeneratedImages([])
+      setGeneratedImageBatch(null)
+      setSelectedImageIndex(0)
+    }
 
     try {
       const apiKeyValue = await resolveApiKeyValue(selectedKey)
@@ -2313,6 +2409,7 @@ function MediaSession(
           if (isAsyncTaskAccepted) {
             const task = {
               taskId: rawTaskId,
+              startedAt: runStartedAt,
               outputFormat:
                 typeof activePayloadForSend.output_format === 'string'
                   ? activePayloadForSend.output_format
@@ -2335,10 +2432,11 @@ function MediaSession(
               task,
               authHeader,
               request,
-              runStartedAt,
               imagePollInterval(record?.poll_interval_ms),
               record?.poll_url
-            )
+            ).catch((error: unknown) => {
+              if (!request.signal.aborted) pauseImagePolling(error)
+            })
             return
           } else {
             items = extractGeneratedImagesFromPayload(
@@ -2364,7 +2462,7 @@ function MediaSession(
           typeof activePayloadForSend.output_format === 'string'
             ? activePayloadForSend.output_format
             : imageParams.outputFormat,
-          runStartedAt
+          Date.now() - runStartedAt
         )
         return
       }
@@ -2547,6 +2645,8 @@ function MediaSession(
   let stageRunningDescription = t('Generating image…')
   if (mode === 'video') {
     stageRunningDescription = t('Generating video…')
+  } else if (imageAsyncStatus?.retrying) {
+    stageRunningDescription = t('Image task query interrupted. Retrying…')
   } else if (layerDecompositionEnabled) {
     stageRunningDescription = t('Decomposing layers…')
   } else if (mode === 'image' && imageAsyncStatus) {
@@ -2746,6 +2846,10 @@ function MediaSession(
         ? `（进度 ${videoTaskInfo.progress}%）`
         : ''
     stageIdleDescription = `当前状态：${videoTaskInfo.rawStatus}${progressText}。无需重新提交，点击下方按钮可继续查询进度并在完成后自动下载播放。`
+  } else if (pendingImageTask && runStatus === 'paused') {
+    stageIdleDescription = t(
+      'Image task accepted. Resume polling to check the result without submitting again.'
+    )
   } else if (mode === 'image' && layerDecompositionEnabled) {
     stageIdleDescription = t(
       'Layer decomposition splits 1 reference image into a base canvas plus transparent RGBA layers with coordinates and optional OCR text.'
@@ -3258,7 +3362,15 @@ function MediaSession(
               )}
             </p>
           )}
-          {errorMessage && (
+          {errorMessage && runStatus === 'paused' && (
+            <p
+              role='status'
+              className='text-muted-foreground text-sm break-words'
+            >
+              {errorMessage}
+            </p>
+          )}
+          {errorMessage && runStatus !== 'paused' && (
             <div
               style={{
                 display: 'flex',
@@ -3874,6 +3986,17 @@ function MediaSession(
                           </span>
                         )}
                       </span>
+                      {run.taskId && (
+                        <Link
+                          to='/usage-logs/$section'
+                          params={{ section: 'task' }}
+                          search={{ filter: run.taskId }}
+                          className='dash-panel-link shrink-0'
+                          title={run.taskId}
+                        >
+                          {t('Task logs')}
+                        </Link>
+                      )}
                       <span className='pg-char-count shrink-0'>
                         {run.timeLabel}
                       </span>

@@ -912,6 +912,13 @@ func verifyAPITokenAudit(t *testing.T) {
 				}
 			}
 			require.NotNil(t, operation)
+			if tc.name == "normalized update" {
+				rootInfo, err := common.Marshal(operation.Other.RootInfo)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"group_from":"auto","group_to":"default"}`, string(rootInfo))
+			} else {
+				assert.Empty(t, operation.Other.RootInfo)
+			}
 			assert.Equal(t, tc.action, operation.Action)
 			assert.Equal(t, tc.success, operation.Success)
 			assert.Equal(t, response.Code, operation.Status)

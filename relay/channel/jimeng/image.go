@@ -74,6 +74,11 @@ func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.R
 
 	// Convert Jimeng response to OpenAI format
 	fullTextResponse := responseJimeng2OpenAIImage(c, &jimengResponse, info)
+	for _, output := range fullTextResponse.Data {
+		if output.B64Json != "" || output.Url != "" {
+			service.ObserveImageSize(&info.ImageSizes, output.B64Json)
+		}
+	}
 	jsonResponse, err := json.Marshal(fullTextResponse)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

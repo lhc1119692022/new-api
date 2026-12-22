@@ -163,7 +163,7 @@ export function CaseVerdictDialog(props: CaseVerdictDialogProps) {
     dialogBody = (
       <div className='min-h-0 flex-1 overflow-y-auto pr-2'>
         <div className='space-y-4 pb-2'>
-          <div className='bg-muted/40 grid grid-cols-2 gap-3 rounded-lg border p-3 text-sm sm:grid-cols-4'>
+          <div className='grid grid-cols-2 gap-3 text-sm sm:grid-cols-4'>
             <div>
               <div className='text-muted-foreground text-xs'>
                 {t('Hits in window')}
@@ -205,7 +205,7 @@ export function CaseVerdictDialog(props: CaseVerdictDialogProps) {
             </div>
           </div>
 
-          <div className='space-y-3 rounded-lg border p-4'>
+          <div className='flat-section space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex items-center gap-2 font-medium'>
                 <Sparkles className='text-primary size-4' aria-hidden='true' />
@@ -325,7 +325,7 @@ export function CaseVerdictDialog(props: CaseVerdictDialogProps) {
                   return (
                     <div
                       key={event.id}
-                      className='space-y-2 rounded-lg border p-3 text-xs'
+                      className='flat-section space-y-2 text-xs'
                     >
                       <div className='flex flex-wrap items-center gap-1.5'>
                         <Badge variant='outline' className='font-mono'>
@@ -368,7 +368,7 @@ export function CaseVerdictDialog(props: CaseVerdictDialogProps) {
           </div>
 
           {isOpenCase ? (
-            <div className='space-y-3 rounded-lg border p-4'>
+            <div className='flat-section space-y-3'>
               <div className='space-y-1.5'>
                 <Label htmlFor='violation-verdict-note'>
                   {t('Human Verdict Note')}
@@ -415,7 +415,7 @@ export function CaseVerdictDialog(props: CaseVerdictDialogProps) {
               </div>
             </div>
           ) : (
-            <div className='bg-muted/30 space-y-1 rounded-lg border p-3 text-sm'>
+            <div className='flat-section space-y-1 text-sm'>
               <div className='font-medium'>
                 {t('Verdict Recorded')}:{' '}
                 {t(`violation_case_status.${accountCase.status}`)}

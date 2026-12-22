@@ -654,7 +654,7 @@ export function SyncWizardDialog(props: {
           )}
           {preview && (
             <>
-              <div className='bg-muted/40 text-muted-foreground space-y-1.5 rounded-lg border px-3 py-2.5 text-xs leading-5'>
+              <div className='flat-section text-muted-foreground space-y-1.5 text-xs leading-5'>
                 {preview.source.active_sources &&
                   preview.source.active_sources.length > 0 && (
                     <div className='flex flex-wrap items-center gap-1.5'>

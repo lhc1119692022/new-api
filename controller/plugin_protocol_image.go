@@ -16,6 +16,7 @@ import (
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -37,6 +38,10 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 		return
 	}
 	clientRequest := c.Request
+	if c.GetHeader("CF-Ray") != "" {
+		stopKeepAlive := helper.StartJSONKeepAlive(c, effectiveImageKeepAliveDelay(c), imageKeepAliveInterval)
+		defer stopKeepAlive()
+	}
 	var relayInfo *relaycommon.RelayInfo
 	var relayInfoErr error
 	var outcome *taskSubmissionOutcome

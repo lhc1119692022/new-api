@@ -104,7 +104,7 @@ const (
 	// AsyncImageInterruptedReason is a localized English fail_reason written
 	// when an in-process async OpenAI image task is interrupted by shutdown or crash.
 	AsyncImageInterruptedReason = "Generation was interrupted"
-	asyncImageStaleTimeout      = 15 * time.Minute
+	asyncImageStaleTimeout      = 20 * time.Minute
 )
 
 // RecoverInterruptedOpenAIImageTasks fails and refunds unfinished async OpenAI

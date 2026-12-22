@@ -86,6 +86,27 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	return err
 }
 
+const (
+	imageKeepAliveDelay    = 50 * time.Second
+	minImageKeepAliveDelay = 5 * time.Second
+	imageKeepAliveInterval = 20 * time.Second
+)
+
+func effectiveImageKeepAliveDelay(c *gin.Context) time.Duration {
+	if c != nil {
+		if startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime); !startTime.IsZero() {
+			remaining := imageKeepAliveDelay - time.Since(startTime)
+			if remaining < minImageKeepAliveDelay {
+				return minImageKeepAliveDelay
+			}
+			if remaining < imageKeepAliveDelay {
+				return remaining
+			}
+		}
+	}
+	return imageKeepAliveDelay
+}
+
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
@@ -178,6 +199,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 
+	var finishImageTask func(*types.NewAPIError)
 	defer func() {
 		recovered := recover()
 		resultErr := newAPIError
@@ -186,6 +208,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)
+		}
+		if finishImageTask != nil {
+			finishImageTask(resultErr)
 		}
 		if recovered != nil {
 			panic(recovered)
@@ -204,6 +229,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 	}()
+	imageRequest := relayFormat == types.RelayFormatOpenAIImage || (relayFormat == types.RelayFormatGemini && common.IsGeminiNativeImageModel(relayInfo.OriginModelName))
+	if imageRequest {
+		finishImageTask = service.TrackImageRequest(c, relayInfo)
+	}
+	if !relayInfo.IsStream && relayFormat != types.RelayFormatOpenAIRealtime {
+		stopWatch := service.WatchClientDisconnect(c)
+		defer stopWatch()
+		// Cloudflare drops a request that has not received a byte for about two
+		// minutes, which slow images exceed. The status is 200 from the first
+		// byte on, so other clients keep getting the real status code.
+		if imageRequest && c.GetHeader("CF-Ray") != "" {
+			stopKeepAlive := helper.StartJSONKeepAlive(c, effectiveImageKeepAliveDelay(c), imageKeepAliveInterval)
+			defer stopKeepAlive()
+		}
+	}
 
 	retryParam := &service.RetryParam{
 		Ctx:         c,
@@ -231,7 +271,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.PerformancePromptTokens = 0
 		relayInfo.PerformanceCachedTokens = 0
-		if retryParam.GetRetry() > 0 {
+		isRetryAttempt := retryParam.GetRetry() > 0 || len(c.GetStringSlice("use_channel")) > 0
+		if isRetryAttempt {
 			relayInfo.ResetAttemptTiming()
 		} else {
 			relayInfo.ResetStreamOutputTiming()
@@ -240,12 +281,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
-			newAPIError = channelErr
+			// Why the last upstream refused or timed out tells the user more
+			// than that no other channel is left.
+			if newAPIError == nil || (newAPIError.StatusCode != http.StatusBadRequest && newAPIError.StatusCode != http.StatusGatewayTimeout && newAPIError.StatusCode != 524) {
+				newAPIError = channelErr
+			}
 			break
 		}
 		channelKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
-		if retryParam.GetRetry() > 0 {
-			waited, budgetExceeded, waitErr := rateLimitBackoff.wait(c, channel.Id, channelKey, retryParam.GetRetry())
+		if isRetryAttempt {
+			if service.RepeatsChannelRejection(c, channel) {
+				recordRetryStopPolicy(c, channel.Id, newAPIError, service.PolicyDecision{Action: "stop", Reason: "no_other_channel", Source: "routing"})
+				break
+			}
+			retryIndex := max(retryParam.GetRetry(), len(c.GetStringSlice("use_channel")))
+			waited, budgetExceeded, waitErr := rateLimitBackoff.wait(c, channel.Id, channelKey, retryIndex)
 			if waitErr != nil {
 				newAPIError = requestContextDoneAPIError(waitErr)
 				recordRequestContextStopPolicy(c, channel.Id, waitErr, newAPIError)
@@ -283,7 +333,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		// Re-evaluate on every attempt: automatic selection may cross groups.
-		if relayFormat == types.RelayFormatOpenAIImage || (relayFormat == types.RelayFormatGemini && common.IsGeminiNativeImageModel(relayInfo.OriginModelName)) {
+		if imageRequest {
 			setImageGroupHeader(c, relayInfo.UsingGroup)
 		}
 		// The request plugins' reply checks read the answer this attempt
@@ -291,7 +341,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
 		attemptStart := relayInfo.EffectiveAttemptStartTime()
 		func() {
-			releaseInFlight := channelrouting.AcquireInFlight(channel.Id)
+			releaseInFlight := channelrouting.AcquireInFlight(channel.Id, relayInfo.OriginModelName)
 			defer releaseInFlight()
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
@@ -307,8 +357,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		finishReply()
 
 		if relayFormat != types.RelayFormatOpenAIRealtime {
-			ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(c, newAPIError, relayInfo.StreamStatus)
-			if !ignore {
+			outcome := service.ClassifyChannelAttemptWithStream(c, newAPIError, relayInfo.StreamStatus)
+			if !outcome.Ignore {
 				var ttftMs, latencyMs int64
 				if !attemptStart.IsZero() {
 					if relayInfo.IsStream && relayInfo.HasSendResponse() {
@@ -318,12 +368,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				}
 				peerMedianMs := channelrouting.PeerMedianTtftMs(model.GetChannelPeerIDs(relayInfo.UsingGroup, relayInfo.OriginModelName))
 				channelrouting.RecordAttempt(channel.Id, channelrouting.AttemptSample{
+					Model:               relayInfo.OriginModelName,
 					TtftMs:              ttftMs,
 					LatencyMs:           latencyMs,
-					Success:             okOutcome,
-					IsTimeout:           isTimeout,
+					Success:             outcome.Success,
+					FailureKind:         outcome.FailureKind,
 					PeerMedianMs:        peerMedianMs,
-					SkipLatencyDemotion: relayFormat == types.RelayFormatOpenAIImage,
+					SkipLatencyDemotion: imageRequest || common.IsImageGenerationModel(relayInfo.OriginModelName) || common.IsGeminiNativeImageModel(relayInfo.OriginModelName),
 				})
 			}
 		}
@@ -985,8 +1036,14 @@ func executeTaskSubmissionWith(
 			}
 		}
 		channelKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
-		if retryParam.GetRetry() > 0 {
-			_, budgetExceeded, waitErr := rateLimitBackoff.wait(c, channel.Id, channelKey, retryParam.GetRetry())
+		isRetryAttempt := retryParam.GetRetry() > 0 || len(c.GetStringSlice("use_channel")) > 0
+		if isRetryAttempt {
+			if service.RepeatsChannelRejection(c, channel) {
+				recordRetryStopPolicy(c, channel.Id, taskSubmissionAPIError(taskErr), service.PolicyDecision{Action: "stop", Reason: "no_other_channel", Source: "routing"})
+				break
+			}
+			retryIndex := max(retryParam.GetRetry(), len(c.GetStringSlice("use_channel")))
+			_, budgetExceeded, waitErr := rateLimitBackoff.wait(c, channel.Id, channelKey, retryIndex)
 			if waitErr != nil {
 				diagnostics.cancelled("backoff", retryParam.GetRetry()+1)
 				taskErr = service.TaskErrorWrapperLocal(waitErr, "request_cancelled", http.StatusRequestTimeout)
@@ -1020,16 +1077,17 @@ func executeTaskSubmissionWith(
 		}
 		attemptStart := time.Now()
 		func() {
-			releaseInFlight := channelrouting.AcquireInFlight(channel.Id)
+			releaseInFlight := channelrouting.AcquireInFlight(channel.Id, relayInfo.OriginModelName)
 			defer releaseInFlight()
 			result, taskErr = submit(c, relayInfo)
 		}()
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
 			if errors.Is(requestErr, context.DeadlineExceeded) {
 				channelrouting.RecordAttempt(channel.Id, channelrouting.AttemptSample{
+					Model:               relayInfo.OriginModelName,
 					LatencyMs:           max(int64(0), time.Since(attemptStart).Milliseconds()),
 					Success:             false,
-					IsTimeout:           true,
+					FailureKind:         channelrouting.FailureTimeout,
 					SkipLatencyDemotion: true,
 				})
 			}
@@ -1039,6 +1097,7 @@ func executeTaskSubmissionWith(
 		}
 		if taskErr == nil {
 			channelrouting.RecordAttempt(channel.Id, channelrouting.AttemptSample{
+				Model:               relayInfo.OriginModelName,
 				LatencyMs:           max(int64(0), time.Since(attemptStart).Milliseconds()),
 				Success:             true,
 				SkipLatencyDemotion: true,
@@ -1049,12 +1108,13 @@ func executeTaskSubmissionWith(
 
 		taskAPIError := taskSubmissionAPIError(taskErr)
 		if !taskErr.LocalError {
-			ignore, okOutcome, isTimeout := service.ClassifyChannelAttemptWithStream(c, taskAPIError, nil)
-			if !ignore {
+			outcome := service.ClassifyChannelAttemptWithStream(c, taskAPIError, nil)
+			if !outcome.Ignore {
 				channelrouting.RecordAttempt(channel.Id, channelrouting.AttemptSample{
+					Model:               relayInfo.OriginModelName,
 					LatencyMs:           max(int64(0), time.Since(attemptStart).Milliseconds()),
-					Success:             okOutcome,
-					IsTimeout:           isTimeout,
+					Success:             outcome.Success,
+					FailureKind:         outcome.FailureKind,
 					SkipLatencyDemotion: true,
 				})
 			}
@@ -1371,8 +1431,14 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int)
 	case taskErr.StatusCode == http.StatusTooManyRequests, taskErr.StatusCode == 307:
 		return retryOrTimeBudgetStop()
 	case taskErr.StatusCode/100 == 5:
-		// 超时不重试
+		// 超时不重试，但图片生成允许在预算内切换到其他健康渠道
 		if operation_setting.IsAlwaysSkipRetryStatusCode(taskErr.StatusCode) {
+			if service.IsImageGenerationRequest(c) && (taskErr.StatusCode == http.StatusGatewayTimeout || taskErr.StatusCode == 524) {
+				if service.IsRetryTimeBudgetExceeded(c) {
+					return service.PolicyDecision{Action: "stop", Reason: "retry_time_budget_exhausted", Source: "global"}
+				}
+				return service.PolicyDecision{Action: "retry", Reason: "image_upstream_timeout", Source: "system"}
+			}
 			stop.Reason = "system_retry_exclusion"
 			break
 		}

@@ -199,7 +199,7 @@ function OfficialPriceEditor({ initialRows }: { initialRows: PriceDraft[] }) {
           return (
             <fieldset
               key={field.id}
-              className='grid min-w-0 gap-3 rounded-md border p-3 sm:grid-cols-2'
+              className='flat-section grid min-w-0 gap-3 sm:grid-cols-2'
             >
               <Field>
                 <FieldLabel htmlFor={`${field.id}-model`}>

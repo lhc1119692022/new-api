@@ -160,10 +160,7 @@ export function SettingsControlGroup({
   return (
     <div
       data-settings-form-span='full'
-      className={cn(
-        'min-w-0 space-y-3 rounded-(--rounded-card-sm) border border-(--card-edge) bg-(--card-surface) px-3 py-2.5',
-        className
-      )}
+      className={cn('mr-card min-w-0 space-y-3 px-4 py-3', className)}
       {...props}
     />
   )

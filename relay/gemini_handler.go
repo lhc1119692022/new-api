@@ -117,6 +117,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 				info.ImageCostTier = geminiImagePurchaseTierFromGeminiRequest(info.UpstreamModelName, request)
 			}
 		}
+		info.ObserveImageRequest(c, relaycommon.ImageSizeFromRequest(geminiReq))
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		// 使用 ConvertGeminiRequest 转换请求格式
@@ -144,6 +145,9 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return newAPIError
 		}
 		info.ImageCostTier = geminiImagePurchaseTierFromJSON(info.UpstreamModelName, jsonData)
+		if common.IsGeminiNativeImageModel(info.OriginModelName) || common.IsGeminiNativeImageModel(info.UpstreamModelName) || len(geminiReq.GenerationConfig.ImageConfig) > 0 {
+			info.ObserveImageRequest(c, relaycommon.ImageSizeFromJSON(jsonData))
+		}
 
 		logger.LogDebug(c, "Gemini request body: %s", jsonData)
 
@@ -168,6 +172,11 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+		if common.IsGeminiNativeImageModel(info.OriginModelName) || common.IsGeminiNativeImageModel(info.UpstreamModelName) {
+			if httpResp, newAPIError = service.FollowUpstreamImageTask(c, info, httpResp); newAPIError != nil {
+				return newAPIError
+			}
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			// reset status code 重置状态码
@@ -176,7 +185,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	usage, openaiErr := adaptor.DoResponse(c, resp.(*http.Response), info)
+	usage, openaiErr := adaptor.DoResponse(c, httpResp, info)
 	if openaiErr != nil {
 		service.ResetStatusCode(openaiErr, statusCodeMappingStr)
 		return openaiErr

@@ -377,6 +377,22 @@ func TestEmptyConfigurationChangesNothing(t *testing.T) {
 	assert.Nil(t, info.RequestPluginHeaders)
 }
 
+func TestImageSizePreservesPreIngressValue(t *testing.T) {
+	setupPlugins(t, `[
+		{"id":"resize","name":"Resize","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"ingress":[{"type":"json.patch","ops":[{"op":"replace","path":"/size","value":"1536x1536"}]}]}}}
+	]`)
+	c := newContext(`{"model":"gpt-image-2","size":"1024x1024"}`, "default")
+	_, _, apiErr := Ingress(c, types.RelayFormatOpenAIImage)
+	require.Nil(t, apiErr)
+	var request dto.ImageRequest
+	require.NoError(t, common.Unmarshal(storedBody(t, c), &request))
+	require.Equal(t, "1536x1536", request.Size)
+	info := &relaycommon.RelayInfo{Request: &request}
+	info.ObserveImageRequest(c, request.Size)
+	assert.Equal(t, "1024x1024", info.ImageSizes.Requested)
+	assert.Equal(t, "1536x1536", info.ImageSizes.Upstream)
+}
+
 func TestIngressWritesBackTheBody(t *testing.T) {
 	setupPlugins(t, `[
 		{"id":"redact","name":"Redact","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"ingress":[{"type":"json.patch","ops":[{"op":"replace","path":"/messages/0/content","value":"[redacted]"}]}]}}},

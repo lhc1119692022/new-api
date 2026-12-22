@@ -482,7 +482,8 @@ describe('channel status real-request metrics', () => {
     const card = within(groups).getByRole('button', {
       name: 'View model details for default',
     })
-    expect(getComputedStyle(card).background).toBe('var(--card-paper)')
+    expect(groups).toHaveClass('flat-grid', 'is-cells')
+    expect(getComputedStyle(card).boxShadow || 'none').toBe('none')
     const lines = card.querySelectorAll('.gm-metric-line')
     expect(lines).toHaveLength(2)
     for (const line of lines) {

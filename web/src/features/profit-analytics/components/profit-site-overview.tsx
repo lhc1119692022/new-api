@@ -83,7 +83,7 @@ export function ProfitSiteOverview(props: ProfitSiteOverviewProps) {
           </span>
         )}
       </div>
-      <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
+      <div className='flat-grid grid grid-cols-2 xl:grid-cols-4'>
         <StatCard
           surface='paper'
           title={t('Site consumption')}

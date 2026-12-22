@@ -301,6 +301,46 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 	}
 }
 
+func TestJSONKeepAlive(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		delay, answer time.Duration
+		status        int
+		wantStatus    int
+		wantBeats     bool
+	}{
+		{name: "slow answer", delay: 5 * time.Millisecond, answer: 100 * time.Millisecond, status: http.StatusOK, wantStatus: http.StatusOK, wantBeats: true},
+		{name: "slow failure", delay: 5 * time.Millisecond, answer: 100 * time.Millisecond, status: http.StatusBadGateway, wantStatus: http.StatusOK, wantBeats: true},
+		{name: "fast failure keeps its status", delay: time.Hour, status: http.StatusBadGateway, wantStatus: http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := gin.New()
+			engine.POST("/v1/images/edits", func(c *gin.Context) {
+				stop := helper.StartJSONKeepAlive(c, tc.delay, 5*time.Millisecond)
+				defer stop()
+				deadline := time.Now().Add(tc.answer)
+				for time.Now().Before(deadline) {
+					c.Header("X-MagiRouter-Group", "image-line")
+					time.Sleep(time.Millisecond)
+				}
+				c.JSON(tc.status, gin.H{"answer": "done"})
+			})
+			gateway := httptest.NewServer(engine)
+			defer gateway.Close()
+			client := &http.Client{Timeout: 4 * time.Second}
+			response, err := client.Post(gateway.URL+"/v1/images/edits", "application/json", strings.NewReader("{}"))
+			require.NoError(t, err)
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStatus, response.StatusCode)
+			assert.Contains(t, response.Header.Get("Content-Type"), "application/json")
+			assert.JSONEq(t, `{"answer":"done"}`, string(body))
+			assert.Equal(t, tc.wantBeats, strings.HasPrefix(string(body), "\n"))
+		})
+	}
+}
+
 func TestStreamKeepAliveCancellation(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -322,4 +362,17 @@ func TestStreamKeepAliveCancellation(t *testing.T) {
 	_, err := c.Writer.WriteString("data: done\n\n")
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(recorder.Body.String(), "data: done\n\n"))
+}
+
+func TestEffectiveImageKeepAliveDelay(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	assert.Equal(t, imageKeepAliveDelay, effectiveImageKeepAliveDelay(c))
+
+	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-20*time.Second))
+	delay := effectiveImageKeepAliveDelay(c)
+	assert.GreaterOrEqual(t, delay, 28*time.Second)
+	assert.LessOrEqual(t, delay, 31*time.Second)
+
+	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-80*time.Second))
+	assert.Equal(t, minImageKeepAliveDelay, effectiveImageKeepAliveDelay(c))
 }

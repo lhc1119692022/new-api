@@ -198,6 +198,11 @@ func miniMaxImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	for _, output := range openAIResponse.Data {
+		if output.B64Json != "" || output.Url != "" {
+			service.ObserveImageSize(&info.ImageSizes, output.B64Json)
+		}
+	}
 	jsonResponse, err := common.Marshal(openAIResponse)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

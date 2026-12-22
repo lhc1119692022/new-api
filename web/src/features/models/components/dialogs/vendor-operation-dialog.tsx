@@ -226,7 +226,7 @@ export function VendorOperationDialog(props: {
         )}
         {preview.data && (
           <>
-            <div className='space-y-2 rounded-lg border p-3 text-sm'>
+            <div className='space-y-2 text-sm'>
               <p>
                 {t('Source vendors')}:{' '}
                 {preview.data.sources.map((vendor) => vendor.name).join(', ') ||

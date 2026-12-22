@@ -929,7 +929,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
               )}
             </p>
 
-            <div className='overflow-hidden rounded-lg border'>
+            <div className='flat-table overflow-hidden'>
               <div className='bg-muted/40 border-b px-3 py-1.5 text-xs font-medium'>
                 {t('Pricing groups')}
               </div>
@@ -961,7 +961,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
               </table>
             </div>
 
-            <div className='overflow-hidden rounded-lg border'>
+            <div className='flat-table overflow-hidden'>
               <div className='bg-muted/40 border-b px-3 py-1.5 text-xs font-medium'>
                 {t('Special ratio rules')}
               </div>
@@ -983,7 +983,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
             </p>
 
             <div className='space-y-3'>
-              <div className='overflow-hidden rounded-lg border'>
+              <div className='flat-table overflow-hidden'>
                 <div className='bg-muted/40 border-b px-3 py-2 text-sm font-medium'>
                   {t('Call 1: the token group is premium')}
                 </div>
@@ -1006,7 +1006,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                 </div>
               </div>
 
-              <div className='overflow-hidden rounded-lg border'>
+              <div className='flat-table overflow-hidden'>
                 <div className='bg-muted/40 border-b px-3 py-2 text-sm font-medium'>
                   {t('Call 2: the token group is default')}
                 </div>
@@ -1029,7 +1029,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                 </div>
               </div>
 
-              <div className='overflow-hidden rounded-lg border'>
+              <div className='flat-table overflow-hidden'>
                 <div className='bg-muted/40 border-b px-3 py-2 text-sm font-medium'>
                   {t('Call 3: the token has no group')}
                 </div>
@@ -1054,7 +1054,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
             </div>
           </section>
 
-          <Accordion className='rounded-lg border px-3'>
+          <Accordion className='border-y px-3'>
             <AccordionItem value='groups'>
               <AccordionTrigger>{t('Pricing group example')}</AccordionTrigger>
               <AccordionContent className='space-y-3'>

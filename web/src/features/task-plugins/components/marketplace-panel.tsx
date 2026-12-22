@@ -384,7 +384,7 @@ function PluginCodeResult(props: PluginCodeResultProps) {
           {t('Clear')}
         </Button>
       </div>
-      <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3'>
+      <div className='flat-grid is-cells grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'>
         <MarketplacePluginCard
           kind={props.kind}
           plugin={plugin}
@@ -467,7 +467,7 @@ function MarketplaceSourceSection(props: MarketplaceSourceSectionProps) {
   return (
     <>
       {props.isLoading && (
-        <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'>
+        <div className='flat-grid is-cells grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'>
           <Skeleton className='h-40 w-full' />
           <Skeleton className='h-40 w-full' />
           <Skeleton className='h-40 w-full' />
@@ -506,7 +506,7 @@ function MarketplaceSourceSection(props: MarketplaceSourceSectionProps) {
             {item.title && (
               <h4 className='text-sm font-medium'>{item.title}</h4>
             )}
-            <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3'>
+            <div className='flat-grid is-cells grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'>
               {item.plugins.map(renderCard)}
             </div>
           </div>

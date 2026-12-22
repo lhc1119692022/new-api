@@ -1157,7 +1157,7 @@ export const ModelPricingEditorPanel = forwardRef<
                           <Field
                             className={cn(
                               'min-w-0',
-                              embedded && 'rounded-lg border p-3'
+                              embedded && 'border-t pt-3'
                             )}
                           >
                             <FieldLabel htmlFor={promptPriceId}>
@@ -1269,7 +1269,7 @@ export const ModelPricingEditorPanel = forwardRef<
 
               <aside
                 aria-label={t('Preview')}
-                className='bg-muted/20 min-w-0 rounded-lg border @min-[960px]/pricing-editor:sticky @min-[960px]/pricing-editor:top-0'
+                className='min-w-0 border-t @min-[960px]/pricing-editor:sticky @min-[960px]/pricing-editor:top-0'
               >
                 <div className='border-b px-3 py-2'>
                   <div className='text-sm font-medium'>

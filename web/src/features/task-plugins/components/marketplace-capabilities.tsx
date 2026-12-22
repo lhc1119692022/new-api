@@ -190,7 +190,7 @@ export function MarketplaceCapabilities(props: MarketplaceCapabilitiesProps) {
         </PreviewFact>
       </section>
       <section
-        className='min-w-0 rounded-lg border p-4'
+        className='flat-section min-w-0'
         aria-label={t('Supported interfaces')}
       >
         <PluginEndpoints
@@ -222,7 +222,7 @@ export function MarketplaceCapabilities(props: MarketplaceCapabilitiesProps) {
       </section>
       <section className='space-y-3' aria-label={t('Connection settings')}>
         <h3 className='text-sm font-medium'>{t('Connection settings')}</h3>
-        <dl className='bg-muted/20 grid gap-x-6 gap-y-4 rounded-lg border p-4 sm:grid-cols-2'>
+        <dl className='grid gap-x-6 gap-y-4 sm:grid-cols-2'>
           {connections.map((connection, index) => (
             <div
               key={connection.title}

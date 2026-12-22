@@ -103,6 +103,47 @@ describe('non-streaming client disconnect markers', () => {
     expect(screen.getByText('Source: Client')).toBeInTheDocument()
   })
 
+  test('links a log to its image task and keeps the upstream ID to administrators', () => {
+    const log = makeNonStreamLog({
+      image_task_id: 'img_req-499',
+      upstream_async: true,
+      admin_info: { upstream_task_id: 'up-9' },
+    })
+    const dialog = (isAdmin: boolean) => {
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(
+        ['status'],
+        {},
+        { updatedAt: Date.now() + 60_000 }
+      )
+      queryClients.push(queryClient)
+      return render(
+        <QueryClientProvider client={queryClient}>
+          <DetailsDialog
+            log={log}
+            isAdmin={isAdmin}
+            isRoot={false}
+            open
+            onOpenChange={() => undefined}
+          />
+        </QueryClientProvider>
+      )
+    }
+
+    const view = dialog(true)
+    expect(screen.getByText('Image generation task')).toBeInTheDocument()
+    expect(screen.getByText('img_req-499')).toBeInTheDocument()
+    expect(screen.getByText('up-9')).toBeInTheDocument()
+    view.unmount()
+
+    dialog(false)
+    expect(screen.getByText('img_req-499')).toBeInTheDocument()
+    expect(screen.queryByText('up-9')).not.toBeInTheDocument()
+
+    render(<StreamTpsCell isStream={false} isUpstreamAsync />)
+    expect(screen.getByText('Upstream async')).toBeInTheDocument()
+  })
+
   test('renders alert indicator on non-stream StreamTpsCell when client disconnected', () => {
     const { container } = render(
       <StreamTpsCell

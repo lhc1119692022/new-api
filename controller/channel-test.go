@@ -95,11 +95,26 @@ func isLegacyNonTextAutoDetectModel(channel *model.Channel, modelName string) bo
 	return false
 }
 
+// Keep probe-only names local. Task plugins must still select an enabled relay route.
+func isChannelTestImageModel(modelName string) bool {
+	switch baseModelNameForProtocol(modelName) {
+	case "midjourney-v9", "moss-image-sft-1.0":
+		return true
+	}
+	return common.IsImageGenerationModel(modelName)
+}
+
 func resolvePreferredChannelTestEndpoint(channel *model.Channel, testModel string) string {
-	if channel == nil || isLegacyNonTextAutoDetectModel(channel, testModel) {
+	if channel == nil {
 		return ""
 	}
 	lower := strings.ToLower(strings.TrimSpace(testModel))
+	if channel.Type != constant.ChannelTypeTaskPlugin && isChannelTestImageModel(lower) {
+		return string(constant.EndpointTypeImageGeneration)
+	}
+	if isLegacyNonTextAutoDetectModel(channel, testModel) {
+		return ""
+	}
 	if channel.Type == constant.ChannelTypeCodex || common.IsOpenAIResponseOnlyModel(lower) || strings.Contains(lower, "codex") {
 		return string(constant.EndpointTypeOpenAIResponse)
 	}
@@ -112,12 +127,15 @@ func resolvePreferredChannelTestEndpoint(channel *model.Channel, testModel strin
 		switch {
 		case isClaudeFamilyModel(lower):
 			return string(constant.EndpointTypeAnthropic)
-		case isGeminiFamilyModel(lower):
+		case isGeminiFamilyModel(lower), common.IsGeminiNativeImageModel(lower):
 			return string(constant.EndpointTypeGemini)
 		case isOpenAIResponsesPreferredModel(lower):
 			return string(constant.EndpointTypeOpenAIResponse)
 		}
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure, constant.ChannelTypeXai:
+		if channel.Type != constant.ChannelTypeXai && common.IsGeminiNativeImageModel(lower) {
+			return string(constant.EndpointTypeImageGeneration)
+		}
 		if isOpenAIResponsesPreferredModel(lower) {
 			return string(constant.EndpointTypeOpenAIResponse)
 		}
@@ -343,6 +361,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	applyChannelTestClientHeaders(c, relayFormat)
 
 	request := buildTestRequest(testModel, endpointType, channel, isStream)
+	if relayFormat == types.RelayFormatOpenAIImage || relayFormat == types.RelayFormatGemini {
+		relaycommon.RememberImageSize(c, relaycommon.ImageSizeFromRequest(request))
+	}
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
@@ -553,6 +574,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
+	imageProbe := relayFormat == types.RelayFormatOpenAIImage || relayFormat == types.RelayFormatGemini && (common.IsGeminiNativeImageModel(info.OriginModelName) || common.IsGeminiNativeImageModel(testModel))
+	if imageProbe {
+		info.ObserveImageRequest(c, relaycommon.ImageSizeFromJSON(jsonData))
+	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	if err := model.CheckUpstreamBudget(channel.UpstreamSiteKey(), channel.Id); err != nil {
@@ -570,8 +595,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
+		if imageProbe {
+			httpResp, newAPIError = service.FollowUpstreamImageTask(c, info, httpResp)
+			if newAPIError != nil {
+				return testResult{context: c, localErr: newAPIError, newAPIError: newAPIError, upstreamAttempted: true}
+			}
+		}
 		if httpResp.StatusCode != http.StatusOK {
-			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
+			err := service.RelayErrorHandler(c.Request.Context(), httpResp, !imageProbe)
 			common.SysError(common.LogText(
 				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
 				channel.Id,
@@ -609,13 +640,20 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 	result := w.Result()
-	respBody, err := readTestResponseBody(result.Body, isStream)
-	if err != nil {
-		return testResult{
-			context:           c,
-			localErr:          err,
-			newAPIError:       types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
-			upstreamAttempted: true,
+	// A final image can follow many preview events and exceed the text log prefix.
+	// Inspect the recorder in place rather than copying or logging image bytes.
+	respBody := w.Body.Bytes()
+	if imageProbe {
+		_ = result.Body.Close()
+	} else {
+		respBody, err = readTestResponseBody(result.Body, isStream)
+		if err != nil {
+			return testResult{
+				context:           c,
+				localErr:          err,
+				newAPIError:       types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+				upstreamAttempted: true,
+			}
 		}
 	}
 	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
@@ -624,6 +662,41 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			localErr:          bodyErr,
 			newAPIError:       types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
 			upstreamAttempted: true,
+		}
+	}
+	content := []*common.Message{common.NewMessage("Model test")}
+	outcome := testResult{context: c, upstreamAttempted: true}
+	if imageProbe {
+		delivery := verifyProbeImage(c, respBody, relayFormat)
+		if delivery.reason != "" {
+			common.SysError(common.LogText("image probe delivery: channel=%d model=%s reason=%s fetch_status=%d", channel.Id, testModel, delivery.reason, delivery.fetchStatus))
+			message := common.NewMessage("The returned image is missing, inaccessible or invalid.")
+			code := types.ErrorCodeBadResponse
+			reason := "image_delivery_invalid"
+			if delivery.unconfirmed {
+				message = common.NewMessage("Image delivery could not be verified. Check usage logs before retrying.")
+				code = channelTestUnconfirmed
+				reason = string(code)
+			}
+			outcome.localErr = message
+			outcome.newAPIError = types.NewOpenAIError(message, code, http.StatusBadGateway)
+			if delivery.reason == "missing_image" {
+				return outcome
+			}
+			// The provider already returned an output. Keep the original probe
+			// cost, but do not let log generation mark delivery as successful.
+			content = append(content, message)
+			policy := service.RequestPolicy(c)
+			policy.OutcomeRecorded = true
+			policy.Successful = false
+			policy.AddEvent(service.PolicyEvent{
+				ChannelID: channel.Id, Status: delivery.fetchStatus, ErrorCode: delivery.reason,
+				Decision: service.PolicyDecision{Action: "stop", Reason: reason, Source: "system"},
+			})
+		} else if len(info.ImageSizes.Actual) == 0 {
+			// Only replace the unknown measurement of this single-image probe.
+			info.ImageSizes.Actual = []string{delivery.size}
+			info.ImageSizes.Unknown = max(0, info.ImageSizes.Unknown-1)
 		}
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
@@ -640,19 +713,21 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		ModelName:        info.OriginModelName,
 		TokenName:        model.ChannelTestTokenName,
 		Quota:            quota,
-		Content:          []*common.Message{common.NewMessage("Model test")},
+		Content:          content,
 		UseTimeSeconds:   int(consumedTime),
 		IsStream:         info.IsStream,
 		Group:            info.UsingGroup,
 		Other:            other,
 	})
-	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
-	return testResult{
-		context:           c,
-		localErr:          nil,
-		newAPIError:       nil,
-		upstreamAttempted: true,
+	if outcome.localErr != nil {
+		return outcome
 	}
+	if imageProbe {
+		common.SysLog(common.LogText("image probe: channel=%d model=%s status=%d async=%t", channel.Id, testModel, result.StatusCode, common.GetContextKeyBool(c, constant.ContextKeyUpstreamAsync)))
+	} else {
+		common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	}
+	return outcome
 }
 
 func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Request) error {
@@ -894,13 +969,34 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 				Input: []any{"hello world"},
 			}
 		case constant.EndpointTypeImageGeneration:
-			// 返回 ImageRequest
-			return &dto.ImageRequest{
-				Model:  model,
-				Prompt: "a cute cat",
-				N:      lo.ToPtr(uint(1)),
-				Size:   "1024x1024",
+			request := &dto.ImageRequest{Model: model, Prompt: "A blue circle on white.", N: lo.ToPtr(uint(1))}
+			base := baseModelNameForProtocol(model)
+			switch {
+			case helper.IsFlux3ImageModel(base), base == "grok-imagine-image-2.0":
+				request.Extra = map[string]json.RawMessage{"resolution": []byte(`"1k"`), "aspect_ratio": []byte(`"1:1"`)}
+				if base == "grok-imagine-image-2.0" {
+					request.Quality = "low"
+				}
+			case base == "flux-2-pro":
+				request.Size = "1:1"
+			case base == "midjourney-v9":
+				request.Extra = map[string]json.RawMessage{"aspect_ratio": []byte(`"1:1"`)}
+			case base == "moss-image-sft-1.0":
+				request.Size = "256x256"
+				request.Extra = map[string]json.RawMessage{"prompt_enhance": []byte(`false`)}
+			case base == "gemini-nano-banana-2.1", base == "nano-banana-2.1":
+				request.Size = "512x512"
+			case base == "seedream-5-5", base == "seedream-5.5":
+				// Seedream generates one image without the OpenAI count field.
+				request.N = nil
+				request.Size = "1024x1024"
+			default:
+				request.Size = "1024x1024"
+				if strings.HasPrefix(base, "gpt-image-") {
+					request.Quality = "low"
+				}
 			}
+			return request
 		case constant.EndpointTypeJinaRerank:
 			// 返回 RerankRequest
 			return &dto.RerankRequest{
@@ -935,6 +1031,18 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 				},
 			}
 		case constant.EndpointTypeGemini:
+			if common.IsGeminiNativeImageModel(model) {
+				// Nano Banana 3 starts at 1K and does not share 2.1's minimal thinking setting.
+				imageConfig := json.RawMessage(`{"imageSize":"1K","aspectRatio":"1:1"}`)
+				switch baseModelNameForProtocol(model) {
+				case "gemini-nano-banana-2.1", "nano-banana-2.1":
+					imageConfig = json.RawMessage(`{"imageSize":"512px","aspectRatio":"1:1"}`)
+				}
+				return &dto.GeminiChatRequest{
+					Contents:         []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "Draw a blue circle on white."}}}},
+					GenerationConfig: dto.GeminiChatGenerationConfig{ResponseModalities: []string{"IMAGE"}, ImageConfig: imageConfig},
+				}
+			}
 			return &dto.GeminiChatRequest{
 				Contents: []dto.GeminiChatContent{
 					{
@@ -1216,13 +1324,25 @@ func TestChannel(c *gin.Context) {
 	}
 	result := testChannel(requestCtx, channel, testUserID, resolvedModel, endpointType, isStream)
 	if result.localErr != nil {
+		elapsed := 0.0
+		if result.upstreamAttempted && (isChannelTestImageModel(resolvedModel) || common.IsGeminiNativeImageModel(resolvedModel) || endpointType == string(constant.EndpointTypeImageGeneration)) {
+			now := time.Now()
+			elapsed = now.Sub(tik).Seconds()
+			channel.UpdateTestTimeOnly()
+			if channel.Status == common.ChannelStatusEnabled && result.newAPIError.GetErrorCode() != channelTestUnconfirmed {
+				perfmetrics.RecordChannelProbe(channel.GetGroups(), perfmetrics.ProbeSample{Timestamp: now.Unix(), Model: resolvedModel, Success: false, LatencyMs: now.Sub(tik).Milliseconds()})
+			}
+		}
 		resp := gin.H{
 			"success": false,
 			"message": result.localErr.Error(),
-			"time":    0.0,
+			"time":    elapsed,
 		}
 		if result.newAPIError != nil {
 			resp["error_code"] = result.newAPIError.GetErrorCode()
+		}
+		if msg, ok := result.localErr.(*common.Message); ok {
+			maps.Copy(resp, msg.Fields())
 		}
 		c.JSON(http.StatusOK, resp)
 		return
@@ -1261,7 +1381,7 @@ func TestChannel(c *gin.Context) {
 		resetKey = common.GetContextKeyString(result.context, constant.ContextKeyChannelKey)
 	}
 	service.ResetChannelFailureCount(channel.Id, resetKey)
-	channelrouting.ClearSoftDemotion(channel.Id)
+	channelrouting.ClearModelSoftDemotion(channel.Id, resolvedModel)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -1379,6 +1499,10 @@ func recordPartialModelProbeFailureLogs(channel *model.Channel, testUserID int, 
 
 func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, recordRecoveryBackoff bool, disableThreshold int64, automaticOnly bool, capabilityHints map[string]model.ModelCapabilityHint) channelTestSummary {
 	summary := channelTestSummary{}
+	// A connectivity check neither proves a top-up nor justifies a paid probe.
+	if channel.DisabledForBalance() {
+		return summary
+	}
 	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
 	monitorSetting := operation_setting.GetMonitorSetting()
 	var chosenModel string
@@ -1420,7 +1544,7 @@ func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Ch
 			resetKey = common.GetContextKeyString(first.result.context, constant.ContextKeyChannelKey)
 		}
 		service.ResetChannelFailureCount(channel.Id, resetKey)
-		channelrouting.ClearSoftDemotion(channel.Id)
+		channelrouting.ClearModelSoftDemotion(channel.Id, first.model)
 		if first.result.localErr == nil && first.result.upstreamAttempted {
 			groups := channel.GetGroups()
 			perfmetrics.RecordChannelProbe(groups, perfmetrics.ProbeSample{
@@ -1497,7 +1621,7 @@ func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Ch
 			resetKey = common.GetContextKeyString(primarySuccess.result.context, constant.ContextKeyChannelKey)
 		}
 		service.ResetChannelFailureCount(channel.Id, resetKey)
-		channelrouting.ClearSoftDemotion(channel.Id)
+		channelrouting.ClearModelSoftDemotion(channel.Id, primarySuccess.model)
 
 		groups := channel.GetGroups()
 		nowUnix := time.Now().Unix()

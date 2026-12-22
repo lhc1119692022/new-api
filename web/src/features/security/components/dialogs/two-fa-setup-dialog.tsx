@@ -165,7 +165,7 @@ export function TwoFASetupDialog(props: TwoFASetupDialogProps) {
                     )}
                   </AlertDescription>
                 </Alert>
-                <div className='rounded-lg border p-4'>
+                <div className='flat-section'>
                   <div className='grid grid-cols-2 gap-2'>
                     {props.setupData.backup_codes.map((code) => (
                       <div

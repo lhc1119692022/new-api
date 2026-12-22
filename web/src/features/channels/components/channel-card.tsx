@@ -116,7 +116,7 @@ function ChannelCardComponent({
         </div>
 
         <StatusBadgeTypeContext.Provider value='text'>
-          <dl className='mt-3 grid grid-cols-2 gap-3 border-y border-(--grid-rule) py-3 text-sm tabular-nums @xs:grid-cols-[minmax(0,1fr)_auto_auto] [&_[data-slot=status-badge]]:ml-0 [&_dd]:mt-1 [&>div]:min-w-0'>
+          <dl className='mt-3 grid grid-cols-2 gap-3 text-sm tabular-nums @xs:grid-cols-[minmax(0,1fr)_auto_auto] [&_[data-slot=status-badge]]:ml-0 [&_dd]:mt-1 [&>div]:min-w-0'>
             <div className='col-span-2 @xs:col-span-1'>
               <dt className={labelClass}>{t('Used / Remaining')}</dt>
               <dd className='[&>div]:ml-0 [&>div]:flex-wrap [&>div]:gap-x-3'>

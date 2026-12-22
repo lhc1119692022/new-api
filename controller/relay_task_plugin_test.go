@@ -317,17 +317,12 @@ func TestExecuteTaskSubmission504SoftDemotesAndRoutesNextRequestToBackupTier(t *
 	assert.Equal(t, 851, firstID)
 	require.NotNil(t, firstErr)
 	assert.Equal(t, http.StatusGatewayTimeout, firstErr.StatusCode)
-	assert.False(t, channelrouting.IsSoftDemoted(851))
-
-	secondID, secondErr := runAttempt()
-	assert.Equal(t, 851, secondID)
-	require.NotNil(t, secondErr)
-	assert.True(t, channelrouting.IsSoftDemoted(851))
+	assert.True(t, channelrouting.IsSoftDemoted(851, "seedream-5-5"))
 
 	// Even with auto-disable off and 504 excluded from retry, the next request routes to backup tier #852.
-	thirdID, thirdErr := runAttempt()
-	assert.Equal(t, 852, thirdID)
-	assert.Nil(t, thirdErr)
+	secondID, secondErr := runAttempt()
+	assert.Equal(t, 852, secondID)
+	assert.Nil(t, secondErr)
 }
 
 func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *testing.T) {

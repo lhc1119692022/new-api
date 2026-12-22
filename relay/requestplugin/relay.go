@@ -101,6 +101,9 @@ func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (
 	if read.body == nil || bytes.Equal(outcome.Body, read.body) {
 		return false, steps, outcome.Record, nil
 	}
+	if format == types.RelayFormatOpenAIImage || common.IsGeminiNativeImageModel(model) || common.IsImageGenerationModel(model) {
+		relaycommon.RememberImageSize(c, relaycommon.ImageSizeFromJSON(read.body))
+	}
 	if err := read.replace(c, outcome.Body); err != nil {
 		return false, steps, outcome.Record, storeBodyError(err)
 	}

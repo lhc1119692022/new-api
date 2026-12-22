@@ -35,10 +35,7 @@
 
 /* ── Unified Keys Card Shell (.keys-card) ── */
 .keys-editorial-card {
-  border-radius: var(--rounded-card);
-  background: var(--card-paper);
-  box-shadow: var(--card-paper-shadow);
-  overflow: hidden;
+  overflow: clip;
   min-width: 0;
 }
 
@@ -57,8 +54,7 @@
   justify-content: space-between;
   gap: 10px 12px;
   flex-wrap: wrap;
-  padding: 14px 16px;
-  border-bottom: var(--hairline, 1px) solid var(--divider-color);
+  padding: 16px 16px 10px;
 }
 
 .keys-editorial-toolbar-left {
@@ -209,9 +205,7 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 16px;
-  background: var(--bg-cream);
-  border-bottom: var(--hairline, 1px) solid var(--divider-color);
+  padding: 4px 16px 10px;
   font-size: 12.5px;
   color: var(--ink-strong);
 }
@@ -250,7 +244,7 @@
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink-muted);
-  background: var(--bg-subtle);
+  background: var(--table-header);
   border-bottom: var(--hairline, 1px) solid var(--divider-color);
   white-space: nowrap;
 }
@@ -766,19 +760,23 @@
 }
 
 .keys-editorial-mobile-body {
-  padding: 12px;
+  padding: 0 14px 6px;
 }
 
+/* Entries run to the card edge, one hairline between neighbours. */
 .keys-mobile-card {
-  border-radius: var(--rounded-card-sm);
-  background: var(--data-table-card-bg, var(--card-paper));
-  box-shadow: var(--card-shadow);
+  background: var(--data-table-card-bg, transparent);
+  margin-inline: -14px;
   padding: 14px;
+}
+
+.keys-mobile-card + .keys-mobile-card {
+  border-block-start: var(--flat-rule);
 }
 
 @media (max-width: 640px) {
   .keys-editorial-toolbar {
-    padding: 12px;
+    padding: 14px 14px 6px;
   }
 
   .keys-editorial-search-wrap {
@@ -995,11 +993,11 @@ body:has(.kdrawer-panel) [data-slot='sheet-overlay'] {
   align-items: center !important;
   justify-content: space-between !important;
   gap: 14px !important;
-  padding: 11px 13px !important;
-  border-radius: 12px !important;
+  padding: 11px 0 !important;
+  border-radius: 0 !important;
   border: 0 !important;
-  background: var(--bg-subtle) !important;
-  box-shadow: inset 0 0 0 var(--hairline, 1px) var(--ring-color) !important;
+  background: transparent !important;
+  border-block-end: var(--flat-rule) !important;
 }
 
 :is(.dark, html[data-theme='dark']) .kform-switch-row {
@@ -1212,12 +1210,10 @@ body:has(.kdrawer-panel) [data-slot='sheet-overlay'] {
 
 /* Group Priority Editor & Add Select (.kf-group-*) */
 .kf-group-priority-card {
-  border-radius: var(--rounded-card-sm);
-  background: var(--card-paper);
-  box-shadow: var(--card-shadow);
-  padding: 4px 12px;
+  padding: 0;
   display: flex;
   flex-direction: column;
+  border-block: var(--flat-rule);
 }
 
 .kf-group-priority-card > li {
@@ -1262,10 +1258,8 @@ body:has(.kdrawer-panel) [data-slot='sheet-overlay'] {
 }
 
 .kf-global-order-card {
-  border-radius: var(--rounded-card-sm);
-  background: var(--card-surface);
-  box-shadow: var(--card-shadow);
-  padding: 10px 12px;
+  padding: 10px 0;
+  border-block: var(--flat-rule);
 }
 
 .kf-restore-btn {
@@ -1397,10 +1391,8 @@ body:has(.kdrawer-panel) [data-slot='sheet-overlay'] {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 var(--hairline, 1px) var(--ring-color);
+  padding: 10px 0 0;
+  border-block-start: var(--flat-rule);
 }
 
 :is(.dark, html[data-theme='dark']) .kform-smart-preview {

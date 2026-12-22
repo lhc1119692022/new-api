@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { VChart } from '@visactor/react-vchart'
 import {
   Activity,
@@ -12,7 +12,6 @@ import {
   Info,
   Search,
   Wallet,
-  X,
   XCircle,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -24,6 +23,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -35,8 +35,15 @@ import {
 import { getGroups } from '@/features/channels/api'
 import { channelsQueryKeys } from '@/features/channels/lib/channel-actions'
 import { getFlowQuotaDates } from '@/features/dashboard/api'
+import { getPricing } from '@/features/pricing/api'
+import { parsePricingFilterOrderConfig } from '@/features/pricing/lib/filter-order-config'
 import { formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  readCachedStatus,
+  STATUS_QUERY_KEY,
+  type StatusData,
+} from '@/lib/status-query'
 import { useThemeColor } from '@/lib/theme-color'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
@@ -54,6 +61,8 @@ import {
   extractUpstreamFlowChartDatum,
   getChannelAvailability,
   isSameUpstreamFlowSelection,
+  parseChannelNodeId,
+  parseGroupNodeId,
   upstreamFlowSelectionFromDatum,
   type UpstreamFlowSelection,
   type UpstreamFlowSelectionDetail,
@@ -62,11 +71,24 @@ import {
   type UpstreamFlowTimeRange,
   type UpstreamFlowWeightMode,
 } from '../lib/upstream-flow'
+import {
+  EMPTY_UPSTREAM_FLOW_FILTERS,
+  buildUpstreamFlowFilterFacets,
+  buildUpstreamFlowVendorCatalog,
+  hasActiveUpstreamFlowFilters,
+  pruneIncompatibleModelFilters,
+  type UpstreamFlowFilters,
+} from '../lib/upstream-flow-filters'
 import type {
   UpstreamBalanceOverview,
   UpstreamBalanceSiteView,
   UpstreamBalanceStatus,
 } from '../types'
+import {
+  UpstreamFlowActiveFiltersBar,
+  UpstreamFlowFilterTriggers,
+  type UpstreamFlowSelectionChip,
+} from './upstream-flow-filter-bar'
 
 interface UpstreamFlowPanelProps {
   overview: UpstreamBalanceOverview
@@ -75,6 +97,9 @@ interface UpstreamFlowPanelProps {
   selection?: UpstreamFlowSelection
   onSelectionChange?: (selection: UpstreamFlowSelection | undefined) => void
   onSelectionDetailChange?: (detail: UpstreamFlowSelectionDetail | null) => void
+  filters?: UpstreamFlowFilters
+  onFiltersChange?: (filters: UpstreamFlowFilters) => void
+  onMatchedSiteKeysChange?: (siteKeys: string[]) => void
   embedded?: boolean
 }
 
@@ -203,9 +228,12 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
   const [activeGroupTray, setActiveGroupTray] = useState<
     'partial' | 'unavailable' | null
   >(null)
+  const queryClient = useQueryClient()
   const [uncontrolledSelection, setUncontrolledSelection] = useState<
     UpstreamFlowSelection | undefined
   >(undefined)
+  const [uncontrolledFilters, setUncontrolledFilters] =
+    useState<UpstreamFlowFilters>(EMPTY_UPSTREAM_FLOW_FILTERS)
   const [modelKeyword, setModelKeyword] = useState('')
   const [showAllModels, setShowAllModels] = useState(false)
   const [anchorMs, setAnchorMs] = useState(() => Date.now())
@@ -214,6 +242,12 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
   const activeSelection = isControlledSelection
     ? props.selection
     : uncontrolledSelection
+
+  const isControlledFilters = props.onFiltersChange !== undefined
+  const activeFilters = isControlledFilters
+    ? (props.filters ?? EMPTY_UPSTREAM_FLOW_FILTERS)
+    : uncontrolledFilters
+  const hasActiveFilters = hasActiveUpstreamFlowFilters(activeFilters)
 
   const updateSelection = (next: UpstreamFlowSelection | undefined) => {
     setModelKeyword('')
@@ -260,6 +294,240 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
 
   const activeSites = props.sites ?? props.overview.sites
 
+  const channelLabelMap = useMemo(() => {
+    const nameCounts = new Map<string, number>()
+    for (const site of activeSites) {
+      for (const channel of site.channels) {
+        const baseName = channel.channel_name.trim() || `#${channel.channel_id}`
+        nameCounts.set(baseName, (nameCounts.get(baseName) ?? 0) + 1)
+      }
+    }
+    const labels = new Map<number, string>()
+    for (const site of activeSites) {
+      for (const channel of site.channels) {
+        const baseName = channel.channel_name.trim() || `#${channel.channel_id}`
+        const isDuplicate = (nameCounts.get(baseName) ?? 0) > 1
+        labels.set(
+          channel.channel_id,
+          isDuplicate ? `${baseName} (#${channel.channel_id})` : baseName
+        )
+      }
+    }
+    return labels
+  }, [activeSites])
+
+  const hasFlowDataSource =
+    !collapsed &&
+    (activeSites.some((site) => site.channels.length > 0) ||
+      (usageMode && (flowQuery.data?.length ?? 0) > 0))
+
+  const pricingCatalogQuery = useQuery({
+    queryKey: ['pricing'],
+    queryFn: async () => requireServerSuccess(await getPricing()),
+    enabled: hasFlowDataSource,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+
+  const cachedStatusRef = queryClient.getQueryData<StatusData>(STATUS_QUERY_KEY)
+  const statusSnapshot = useMemo(
+    () => cachedStatusRef ?? readCachedStatus(),
+    [cachedStatusRef]
+  )
+  const filterOrder = useMemo(
+    () =>
+      parsePricingFilterOrderConfig(
+        statusSnapshot?.pricing_filter_order ??
+          (statusSnapshot?.data as StatusData | undefined)?.pricing_filter_order
+      ),
+    [statusSnapshot]
+  )
+
+  const vendorCatalog = useMemo(
+    () => buildUpstreamFlowVendorCatalog(pricingCatalogQuery.data, filterOrder),
+    [pricingCatalogQuery.data, filterOrder]
+  )
+
+  const updateFilters = (next: UpstreamFlowFilters) => {
+    const vendorsChanged =
+      next.vendors.length !== activeFilters.vendors.length ||
+      next.vendors.some(
+        (vendor, index) => vendor !== activeFilters.vendors[index]
+      )
+    const normalized: UpstreamFlowFilters = vendorsChanged
+      ? {
+          ...next,
+          models: pruneIncompatibleModelFilters(
+            next.vendors,
+            next.models,
+            vendorCatalog
+          ),
+        }
+      : next
+    if (
+      activeSelection?.type === 'node' &&
+      activeSelection.kind === 'model' &&
+      !hasActiveUpstreamFlowFilters(normalized) &&
+      !(usageMode && showModelColumn)
+    ) {
+      updateSelection(undefined)
+    }
+    if (isControlledFilters) {
+      props.onFiltersChange?.(normalized)
+    } else {
+      setUncontrolledFilters(normalized)
+    }
+  }
+
+  const clearAllFiltersAndSelection = () => {
+    setActiveGroupTray(null)
+    updateSelection(undefined)
+    if (isControlledFilters) {
+      props.onFiltersChange?.(EMPTY_UPSTREAM_FLOW_FILTERS)
+    } else {
+      setUncontrolledFilters(EMPTY_UPSTREAM_FLOW_FILTERS)
+    }
+  }
+
+  const handleRemoveChannelFilter = (channelId: number) => {
+    const nextChannelIds = activeFilters.channelIds.filter(
+      (id) => id !== channelId
+    )
+    const nextFilters: UpstreamFlowFilters = {
+      ...activeFilters,
+      channelIds: nextChannelIds,
+    }
+    updateFilters(nextFilters)
+    if (
+      activeSelection?.type === 'node' &&
+      activeSelection.kind === 'channel' &&
+      parseChannelNodeId(activeSelection.id) === channelId
+    ) {
+      if (activeFilters.groups.length === 1 && activeFilters.groups[0]) {
+        updateSelection({
+          type: 'node',
+          kind: 'group',
+          id: `group:${activeFilters.groups[0]}`,
+        })
+      } else {
+        updateSelection(undefined)
+      }
+    }
+  }
+
+  const handleRemoveGroupFilter = (groupName: string) => {
+    const nextGroups = activeFilters.groups.filter((item) => item !== groupName)
+    const nextFilters: UpstreamFlowFilters = {
+      ...activeFilters,
+      groups: nextGroups,
+    }
+    updateFilters(nextFilters)
+    if (
+      activeSelection?.type === 'node' &&
+      activeSelection.kind === 'group' &&
+      parseGroupNodeId(activeSelection.id) === groupName
+    ) {
+      if (
+        activeFilters.channelIds.length === 1 &&
+        activeFilters.channelIds[0] !== undefined
+      ) {
+        updateSelection({
+          type: 'node',
+          kind: 'channel',
+          id: `channel:${activeFilters.channelIds[0]}`,
+        })
+      } else {
+        updateSelection(undefined)
+      }
+    }
+  }
+
+  const handleFocusChannel = (channelId: number) => {
+    if (activeFilters.channelIds.includes(channelId)) {
+      handleRemoveChannelFilter(channelId)
+      return
+    }
+    setActiveGroupTray(null)
+    updateFilters({
+      ...activeFilters,
+      channelIds: [channelId],
+    })
+    updateSelection({
+      type: 'node',
+      kind: 'channel',
+      id: `channel:${channelId}`,
+    })
+  }
+
+  const handleFocusGroup = (
+    groupName: string,
+    options?: { keepTray?: boolean }
+  ) => {
+    if (activeFilters.groups.includes(groupName)) {
+      if (options?.keepTray && activeGroupTray) {
+        updateFilters({
+          ...activeFilters,
+          groups: activeFilters.groups.filter((item) => item !== groupName),
+        })
+        updateSelection({
+          type: 'group_status',
+          status: activeGroupTray,
+        })
+        return
+      }
+      handleRemoveGroupFilter(groupName)
+      return
+    }
+    if (!options?.keepTray && activeGroupTray) {
+      setActiveGroupTray(null)
+    }
+    updateFilters({
+      ...activeFilters,
+      groups: [groupName],
+    })
+    updateSelection({
+      type: 'node',
+      kind: 'group',
+      id: `group:${groupName}`,
+    })
+  }
+
+  const toggleModelFilter = (modelName: string) => {
+    const exists = activeFilters.models.includes(modelName)
+    const nextModels = exists
+      ? activeFilters.models.filter((item) => item !== modelName)
+      : [...activeFilters.models, modelName]
+    updateFilters({
+      ...activeFilters,
+      models: nextModels,
+    })
+  }
+
+  const filterFacets = useMemo(
+    () =>
+      buildUpstreamFlowFilterFacets({
+        sites: activeSites,
+        mode,
+        flowRows: usageMode ? (flowQuery.data ?? []) : [],
+        enabledOnly,
+        filters: activeFilters,
+        catalog: vendorCatalog,
+        unassignedVendorLabel: t('Unassigned'),
+      }),
+    [
+      activeSites,
+      mode,
+      usageMode,
+      flowQuery.data,
+      enabledOnly,
+      activeFilters,
+      vendorCatalog,
+      t,
+    ]
+  )
+
   const flowData = useMemo(
     () =>
       buildUpstreamFlowData({
@@ -271,6 +539,8 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
         showModelColumn: usageMode && showModelColumn,
         otherModelLabel: t('Other models'),
         selection: activeSelection,
+        filters: activeFilters,
+        vendorCatalog,
         theme: themeMode,
         locale: props.locale,
         nodeLabels: {
@@ -297,6 +567,8 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
       enabledOnly,
       showModelColumn,
       activeSelection,
+      activeFilters,
+      vendorCatalog,
       themeMode,
       props.locale,
       t,
@@ -307,6 +579,11 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
   useEffect(() => {
     onSelectionDetailChange?.(flowData.selectionDetail)
   }, [flowData.selectionDetail, onSelectionDetailChange])
+
+  const onMatchedSiteKeysChange = props.onMatchedSiteKeysChange
+  useEffect(() => {
+    onMatchedSiteKeysChange?.(flowData.matchedSiteKeys)
+  }, [flowData.matchedSiteKeys, onMatchedSiteKeysChange])
 
   const modeTitle = getModeTitle(mode, t)
 
@@ -364,6 +641,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           manualDisabled: t('Manual disabled'),
           autoDisabled: t('Auto-disabled'),
           availability: t('Group availability'),
+          modelAvailability: t('Model availability'),
           groupAvailable: t('Available'),
           groupPartial: t('Partially available'),
           groupUnavailable: t('Not available'),
@@ -420,49 +698,113 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
     ]
   )
 
+  const isFourColumn = flowData.stages.length >= 4
+  const modelColumnForced = hasActiveFilters
+
   const chartHeight = useMemo(() => {
     const stageCounts = new Map<UpstreamFlowStage, number>()
     for (const node of flowData.nodes) {
       stageCounts.set(node.kind, (stageCounts.get(node.kind) ?? 0) + 1)
     }
     const maxStageNodes = Math.max(1, ...stageCounts.values())
+    if (isFourColumn) {
+      return Math.max(420, Math.min(1200, maxStageNodes * 24 + 88))
+    }
     return Math.max(400, Math.min(860, maxStageNodes * 26 + 88))
-  }, [flowData.nodes])
+  }, [flowData.nodes, isFourColumn])
 
   const handleModeChange = (nextMode: UpstreamFlowWeightMode) => {
     setMode(nextMode)
     if (isUsageWeightMode(nextMode) && !usageMode) {
       setAnchorMs(Date.now())
     }
-    updateSelection(undefined)
+    if (
+      activeFilters.channelIds.length === 1 &&
+      activeFilters.channelIds[0] !== undefined
+    ) {
+      updateSelection({
+        type: 'node',
+        kind: 'channel',
+        id: `channel:${activeFilters.channelIds[0]}`,
+      })
+    } else {
+      updateSelection(undefined)
+    }
   }
 
   const handleTimeRangeChange = (nextRange: UpstreamFlowTimeRange) => {
     setTimeRange(nextRange)
     setAnchorMs(Date.now())
-    updateSelection(undefined)
+    if (
+      activeFilters.channelIds.length === 1 &&
+      activeFilters.channelIds[0] !== undefined
+    ) {
+      updateSelection({
+        type: 'node',
+        kind: 'channel',
+        id: `channel:${activeFilters.channelIds[0]}`,
+      })
+    } else {
+      updateSelection(undefined)
+    }
   }
+
+  const trayBaseFlowData = useMemo(() => {
+    if (!activeGroupTray) return null
+    return buildUpstreamFlowData({
+      overview: props.overview,
+      sites: activeSites,
+      mode,
+      flowRows: usageMode ? (flowQuery.data ?? []) : [],
+      enabledOnly,
+      showModelColumn: false,
+      filters: {
+        ...activeFilters,
+        channelIds: [],
+        groups: [],
+      },
+      vendorCatalog,
+      theme: themeMode,
+      locale: props.locale,
+    })
+  }, [
+    activeGroupTray,
+    props.overview,
+    activeSites,
+    mode,
+    usageMode,
+    flowQuery.data,
+    enabledOnly,
+    activeFilters,
+    vendorCatalog,
+    themeMode,
+    props.locale,
+  ])
 
   const handleChartPointerDown = (event: unknown) => {
     const datum = extractUpstreamFlowChartDatum(event)
     const clicked = upstreamFlowSelectionFromDatum(datum)
     if (!clicked) return
+    if (clicked.type === 'node' && clicked.kind === 'channel') {
+      const channelId = parseChannelNodeId(clicked.id)
+      if (channelId !== null) {
+        handleFocusChannel(channelId)
+        return
+      }
+    }
+    if (clicked.type === 'node' && clicked.kind === 'group') {
+      const groupName = parseGroupNodeId(clicked.id)
+      if (groupName !== null) {
+        handleFocusGroup(groupName)
+        return
+      }
+    }
     if (isSameUpstreamFlowSelection(activeSelection, clicked)) {
       updateSelection(undefined)
       return
     }
     if (activeGroupTray) {
-      const trayList =
-        activeGroupTray === 'partial'
-          ? flowData.partialGroups
-          : flowData.unavailableGroups
-      const inTray =
-        clicked.type === 'node' &&
-        clicked.kind === 'group' &&
-        trayList.some((item) => item.id === clicked.id)
-      if (!inTray) {
-        setActiveGroupTray(null)
-      }
+      setActiveGroupTray(null)
     }
     updateSelection(clicked)
   }
@@ -481,12 +823,19 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
     }
     setCollapsed(false)
     setActiveGroupTray(status)
+    if (activeFilters.groups.length > 0) {
+      updateFilters({
+        ...activeFilters,
+        groups: [],
+      })
+    }
     updateSelection(candidate)
   }
 
-  let activeTrayGroups = flowData.partialGroups
+  const traySource = trayBaseFlowData ?? flowData
+  let activeTrayGroups = traySource.partialGroups
   if (activeGroupTray === 'unavailable') {
-    activeTrayGroups = flowData.unavailableGroups
+    activeTrayGroups = traySource.unavailableGroups
   } else if (activeGroupTray === null) {
     activeTrayGroups = []
   }
@@ -510,7 +859,73 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
     (activeSelection?.type === 'group_status' &&
       activeSelection.status === 'unavailable')
 
+  const peerChannels = useMemo(() => {
+    if (activeFilters.channelIds.length === 0) return []
+    const focusedIds = new Set(activeFilters.channelIds)
+    const items: Array<{
+      channelId: number
+      channelName: string
+      siteName: string
+      status: number
+    }> = []
+    for (const node of flowData.nodes) {
+      if (
+        node.kind !== 'channel' ||
+        node.channelId === undefined ||
+        focusedIds.has(node.channelId)
+      ) {
+        continue
+      }
+      items.push({
+        channelId: node.channelId,
+        channelName: node.label,
+        siteName: node.siteName ?? node.siteKey ?? '',
+        status: node.channelStatus ?? 0,
+      })
+    }
+    return items.sort(
+      (a, b) =>
+        Number(getChannelAvailability(b.status) === 'available') -
+          Number(getChannelAvailability(a.status) === 'available') ||
+        a.channelName.localeCompare(b.channelName)
+    )
+  }, [activeFilters.channelIds, flowData.nodes])
+
   const detail = flowData.selectionDetail
+  const detailAvailability =
+    detail?.groupAvailability ?? detail?.modelAvailability
+
+  let selectionChip: UpstreamFlowSelectionChip | null = null
+  if (activeSelection && detail) {
+    const channelId =
+      activeSelection.type === 'node' && activeSelection.kind === 'channel'
+        ? parseChannelNodeId(activeSelection.id)
+        : null
+    const groupName =
+      activeSelection.type === 'node' && activeSelection.kind === 'group'
+        ? parseGroupNodeId(activeSelection.id)
+        : null
+    const coveredByChannelFilter =
+      channelId !== null && activeFilters.channelIds.includes(channelId)
+    const coveredByGroupFilter =
+      groupName !== null && activeFilters.groups.includes(groupName)
+    const coveredByModelFilter =
+      activeSelection.type === 'node' &&
+      activeSelection.kind === 'model' &&
+      activeFilters.models.includes(detail.title)
+    if (
+      !coveredByChannelFilter &&
+      !coveredByGroupFilter &&
+      !coveredByModelFilter
+    ) {
+      selectionChip = {
+        prefix: getStageLabel(detail.kind, t),
+        label: detail.title,
+        monospace: detail.kind === 'model',
+        onRemove: () => updateSelection(undefined),
+      }
+    }
+  }
   const filteredDetailModels = useMemo(() => {
     if (!detail) return []
     const query = modelKeyword.trim().toLowerCase()
@@ -560,6 +975,49 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
     }
 
     if (flowData.links.length === 0) {
+      if (hasActiveFilters) {
+        return (
+          <div className='p-6'>
+            <EmptyState
+              title={t('No matching routes for current filters')}
+              description={t('Try adjusting or clearing the current filters.')}
+              action={
+                <div className='flex flex-wrap items-center justify-center gap-2'>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    onClick={clearAllFiltersAndSelection}
+                  >
+                    {t('Clear filters')}
+                  </Button>
+                  {usageMode ? (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      onClick={() => handleModeChange('topology')}
+                    >
+                      {t('Topology')}
+                    </Button>
+                  ) : null}
+                  {!usageMode && enabledOnly ? (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      onClick={() => setEnabledOnly(false)}
+                    >
+                      {t('Include disabled channels')}
+                    </Button>
+                  ) : null}
+                </div>
+              }
+            />
+          </div>
+        )
+      }
+
       if (usageMode) {
         return (
           <div className='p-6'>
@@ -638,15 +1096,22 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
       )
     }
 
+    const filterKey = [
+      activeFilters.vendors.join(','),
+      activeFilters.models.join(','),
+      activeFilters.channelIds.join(','),
+      activeFilters.groups.join(','),
+    ].join('|')
     const chartKey = [
       mode,
       timeRange,
       enabledOnly ? 'enabled' : 'all',
-      showModelColumn ? 'models' : '3col',
+      isFourColumn ? '4col' : '3col',
       activeSites.length,
       flowData.nodes.length,
       flowData.links.length,
       themeMode,
+      filterKey,
     ].join('-')
 
     return (
@@ -679,7 +1144,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
         !props.embedded && 'mr-card-paper overflow-hidden'
       )}
     >
-      <div className='@container/flow flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5'>
+      <div className='@container/flow flex flex-wrap items-center justify-between gap-3 px-4 py-2.5'>
         <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2 @max-md/flow:w-full'>
           <Tabs
             value={mode}
@@ -729,12 +1194,30 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
               </TabsList>
             </Tabs>
           ) : null}
+
+          {hasFlowDataSource || hasActiveFilters ? (
+            <>
+              <Separator
+                orientation='vertical'
+                className='mx-0.5 hidden h-4 sm:block'
+              />
+              <UpstreamFlowFilterTriggers
+                facets={filterFacets}
+                filters={activeFilters}
+                mode={mode}
+                locale={props.locale}
+                themeMode={themeMode}
+                onChange={updateFilters}
+              />
+            </>
+          ) : null}
         </div>
 
         <div className='flex flex-wrap items-center gap-3'>
           {!usageMode ? (
             <div className='flex items-center gap-2'>
               <Switch
+                key='upstream-flow-enabled-only'
                 id='upstream-flow-enabled-only'
                 checked={enabledOnly}
                 onCheckedChange={(checked) => {
@@ -752,8 +1235,10 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           ) : (
             <div className='flex items-center gap-1.5'>
               <Switch
+                key='upstream-flow-show-models'
                 id='upstream-flow-show-models'
-                checked={showModelColumn}
+                checked={modelColumnForced || showModelColumn}
+                disabled={modelColumnForced}
                 onCheckedChange={(checked) => {
                   setShowModelColumn(checked)
                   updateSelection(undefined)
@@ -761,7 +1246,12 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
               />
               <Label
                 htmlFor='upstream-flow-show-models'
-                className='cursor-pointer text-xs font-normal'
+                className={cn(
+                  'text-xs font-normal',
+                  modelColumnForced
+                    ? 'text-muted-foreground cursor-not-allowed'
+                    : 'cursor-pointer'
+                )}
               >
                 {t('Show model column')}
               </Label>
@@ -779,9 +1269,13 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                 </TooltipTrigger>
                 <TooltipContent>
                   <p className='max-w-xs text-xs'>
-                    {t(
-                      'Append the top 15 models as a 4th column and merge remaining models into Other.'
-                    )}
+                    {modelColumnForced
+                      ? t(
+                          'Model column is expanded automatically while filters or channel/group focus are active.'
+                        )
+                      : t(
+                          'Append the top 15 models as a 4th column and merge remaining models into Other.'
+                        )}
                   </p>
                 </TooltipContent>
               </Tooltip>
@@ -810,7 +1304,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
         </div>
       </div>
 
-      <div className='bg-muted/15 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs'>
+      <div className='flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs'>
         <div className='flex flex-wrap items-center gap-x-2.5 gap-y-1'>
           <span className='text-foreground font-medium'>{modeTitle}</span>
           <span className='text-muted-foreground tabular-nums'>
@@ -826,6 +1320,11 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                 groups: flowData.summary.groupCount,
               }
             )}
+            {flowData.stages.includes('model')
+              ? ` · ${t('{{count}} model(s)', {
+                  count: flowData.summary.modelCount,
+                })}`
+              : ''}
           </span>
           {flowData.summary.partialGroupCount > 0 ? (
             <Tooltip>
@@ -994,14 +1493,26 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
 
       {!collapsed ? (
         <>
+          <UpstreamFlowActiveFiltersBar
+            facets={filterFacets}
+            filters={activeFilters}
+            channelLabelMap={channelLabelMap}
+            peerChannelCount={peerChannels.length}
+            selectionChip={selectionChip}
+            onChange={updateFilters}
+            onRemoveChannel={handleRemoveChannelFilter}
+            onRemoveGroup={handleRemoveGroupFilter}
+            onClearAll={clearAllFiltersAndSelection}
+          />
+
           {activeGroupTray && activeTrayGroups.length > 0 ? (
             <div
               data-slot='upstream-flow-status-groups'
               className={cn(
-                'flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs',
+                'flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs',
                 activeGroupTray === 'unavailable'
-                  ? 'border-red-500/25 bg-red-500/6 dark:bg-red-500/10'
-                  : 'border-amber-500/25 bg-amber-500/6 dark:bg-amber-500/10'
+                  ? 'bg-red-500/6 dark:bg-red-500/10'
+                  : 'bg-amber-500/6 dark:bg-amber-500/10'
               )}
             >
               <div className='flex flex-wrap items-center gap-1.5'>
@@ -1030,12 +1541,18 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                       activeSelection?.type === 'group_status' &&
                       activeSelection.status === activeGroupTray
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      if (activeFilters.groups.length > 0) {
+                        updateFilters({
+                          ...activeFilters,
+                          groups: [],
+                        })
+                      }
                       updateSelection({
                         type: 'group_status',
                         status: activeGroupTray,
                       })
-                    }
+                    }}
                     className={cn(
                       'inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
                       activeSelection?.type === 'group_status' &&
@@ -1048,26 +1565,14 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                   </button>
                 ) : null}
                 {activeTrayGroups.map((group) => {
-                  const candidate: UpstreamFlowSelection = {
-                    type: 'node',
-                    kind: 'group',
-                    id: group.id,
-                  }
-                  const pressed = isSameUpstreamFlowSelection(
-                    activeSelection,
-                    candidate
-                  )
+                  const pressed = activeFilters.groups.includes(group.name)
                   return (
                     <button
                       key={group.id}
                       type='button'
                       aria-pressed={pressed}
                       onClick={() =>
-                        updateSelection(
-                          pressed
-                            ? { type: 'group_status', status: activeGroupTray }
-                            : candidate
-                        )
+                        handleFocusGroup(group.name, { keepTray: true })
                       }
                       className={cn(
                         'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors',
@@ -1089,22 +1594,12 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                   )
                 })}
               </div>
-              <Button
-                type='button'
-                size='xs'
-                variant='ghost'
-                onClick={() => updateSelection(undefined)}
-                className='h-6 gap-1 px-2 text-[11px]'
-              >
-                <X className='h-3 w-3' aria-hidden='true' />
-                {t('Clear selection')}
-              </Button>
             </div>
           ) : null}
 
           {renderChartBody()}
 
-          <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[11px]'>
+          <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-2 px-4 pt-2 pb-3 text-[11px]'>
             <div className='flex flex-wrap items-center gap-x-4 gap-y-1'>
               <span className='inline-flex items-center gap-1.5'>
                 <span
@@ -1149,7 +1644,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
           {detail ? (
             <div
               data-slot='upstream-flow-drilldown'
-              className='bg-muted/20 space-y-3 border-t px-4 py-3.5'
+              className='space-y-3 border-t px-4 py-3.5'
             >
               <div className='flex flex-wrap items-start justify-between gap-2'>
                 <div className='min-w-0 space-y-1'>
@@ -1158,12 +1653,12 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                       {getStageLabel(detail.kind, t)}
                     </Badge>
                     <h3 className='text-sm font-semibold'>{detail.title}</h3>
-                    {detail.groupAvailability === 'unavailable' ? (
+                    {detailAvailability === 'unavailable' ? (
                       <Badge variant='destructive' className='text-[11px]'>
                         {t('Not available')}
                       </Badge>
                     ) : null}
-                    {detail.groupAvailability === 'partial' ? (
+                    {detailAvailability === 'partial' ? (
                       <Badge
                         variant='outline'
                         className='border-amber-500/50 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-200'
@@ -1240,17 +1735,6 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                     ) : null}
                   </div>
                 </div>
-
-                <Button
-                  type='button'
-                  size='xs'
-                  variant='outline'
-                  onClick={() => updateSelection(undefined)}
-                  className='gap-1'
-                >
-                  <X className='h-3.5 w-3.5' aria-hidden='true' />
-                  {t('Clear selection')}
-                </Button>
               </div>
 
               <div className='grid grid-cols-1 gap-3 lg:grid-cols-12'>
@@ -1262,15 +1746,23 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                     <div className='flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1'>
                       {detail.channels.map((ch) => {
                         const avail = getChannelAvailability(ch.status)
+                        const isFocusedChannel =
+                          activeFilters.channelIds.includes(ch.channelId)
                         return (
-                          <span
+                          <button
                             key={ch.channelId}
+                            type='button'
+                            aria-pressed={isFocusedChannel}
+                            title={t('Click to focus this channel')}
+                            onClick={() => handleFocusChannel(ch.channelId)}
                             className={cn(
-                              'bg-background inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs',
+                              'bg-background hover:bg-muted inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
                               avail === 'auto_disabled' &&
                                 'border-red-500/45 bg-red-500/8 text-red-700 dark:text-red-300',
                               avail === 'manually_disabled' &&
-                                'border-border bg-muted/50 text-muted-foreground'
+                                'border-border bg-muted/50 text-muted-foreground',
+                              isFocusedChannel &&
+                                'border-primary/60 bg-primary/10 text-foreground'
                             )}
                           >
                             <span
@@ -1311,7 +1803,7 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                                 {t('Manual disabled')}
                               </span>
                             ) : null}
-                          </span>
+                          </button>
                         )
                       })}
                     </div>
@@ -1323,22 +1815,90 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                         {t('Matched groups')} ({detail.groups.length})
                       </p>
                       <div className='flex flex-wrap gap-1.5'>
-                        {detail.groups.map((group) => (
-                          <button
-                            key={group}
-                            type='button'
-                            onClick={() =>
-                              updateSelection({
-                                type: 'node',
-                                kind: 'group',
-                                id: `group:${group}`,
-                              })
-                            }
-                            className='bg-secondary text-secondary-foreground hover:bg-secondary/80 inline-flex cursor-pointer items-center rounded-md px-2 py-0.5 text-[11px] font-normal transition-colors'
-                          >
-                            {group}
-                          </button>
-                        ))}
+                        {detail.groups.map((group) => {
+                          const isFocusedGroup =
+                            activeFilters.groups.includes(group)
+                          return (
+                            <button
+                              key={group}
+                              type='button'
+                              aria-pressed={isFocusedGroup}
+                              onClick={() => handleFocusGroup(group)}
+                              className={cn(
+                                'bg-secondary text-secondary-foreground hover:bg-secondary/80 inline-flex cursor-pointer items-center rounded-md border border-transparent px-2 py-0.5 text-[11px] font-normal transition-colors',
+                                isFocusedGroup &&
+                                  'border-primary/60 bg-primary/10 text-foreground'
+                              )}
+                            >
+                              {group}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {activeFilters.channelIds.length > 0 &&
+                  peerChannels.length > 0 ? (
+                    <div className='space-y-1.5'>
+                      <p className='text-muted-foreground text-xs font-medium'>
+                        {t('Peer channels in shared groups')} (
+                        {peerChannels.length})
+                      </p>
+                      <div className='flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1'>
+                        {peerChannels.map((peer) => {
+                          const avail = getChannelAvailability(peer.status)
+                          return (
+                            <button
+                              key={peer.channelId}
+                              type='button'
+                              title={
+                                peer.siteName
+                                  ? `${peer.siteName} · ${t('Click to focus this channel')}`
+                                  : t('Click to focus this channel')
+                              }
+                              onClick={() => handleFocusChannel(peer.channelId)}
+                              className={cn(
+                                'bg-background hover:bg-muted inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors',
+                                avail === 'auto_disabled' &&
+                                  'border-red-500/45 bg-red-500/8 text-red-700 dark:text-red-300',
+                                avail === 'manually_disabled' &&
+                                  'border-border bg-muted/50 text-muted-foreground'
+                              )}
+                            >
+                              <span
+                                className='h-1.5 w-1.5 shrink-0 rounded-full'
+                                style={{
+                                  backgroundColor: getAvailabilityDotColor(
+                                    avail,
+                                    healthyDotColor,
+                                    semanticColors.unavailable,
+                                    semanticColors.disabled
+                                  ),
+                                }}
+                                aria-hidden='true'
+                              />
+                              <span
+                                className={cn(
+                                  avail === 'manually_disabled' &&
+                                    'line-through'
+                                )}
+                              >
+                                {peer.channelName}
+                              </span>
+                              {avail === 'auto_disabled' ? (
+                                <span className='rounded bg-red-600 px-1 py-0.5 text-[10px] leading-none font-semibold text-white'>
+                                  {t('Auto-disabled')}
+                                </span>
+                              ) : null}
+                              {avail === 'manually_disabled' ? (
+                                <span className='bg-muted text-muted-foreground rounded px-1 py-0.5 text-[10px] leading-none font-medium'>
+                                  {t('Manual disabled')}
+                                </span>
+                              ) : null}
+                            </button>
+                          )
+                        })}
                       </div>
                     </div>
                   ) : null}
@@ -1381,23 +1941,38 @@ export function UpstreamFlowPanel(props: UpstreamFlowPanelProps) {
                   visibleDetailModels.length > 0 ? (
                     <>
                       <div className='flex flex-wrap gap-1.5'>
-                        {visibleDetailModels.map((item) => (
-                          <span
-                            key={item.model}
-                            className='bg-background inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums'
-                          >
-                            <span className='font-mono text-[11px]'>
-                              {item.model}
-                            </span>
-                            <span className='text-muted-foreground text-[11px]'>
-                              {formatDrilldownModelMetric(
-                                mode,
-                                item,
-                                props.locale
+                        {visibleDetailModels.map((item) => {
+                          const isFilteredModel = activeFilters.models.includes(
+                            item.model
+                          )
+                          return (
+                            <button
+                              key={item.model}
+                              type='button'
+                              aria-pressed={isFilteredModel}
+                              title={t(
+                                'Click to filter routing for this model'
                               )}
-                            </span>
-                          </span>
-                        ))}
+                              onClick={() => toggleModelFilter(item.model)}
+                              className={cn(
+                                'bg-background hover:bg-muted inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums transition-colors',
+                                isFilteredModel &&
+                                  'border-primary/60 bg-primary/10 text-foreground'
+                              )}
+                            >
+                              <span className='font-mono text-[11px]'>
+                                {item.model}
+                              </span>
+                              <span className='text-muted-foreground text-[11px]'>
+                                {formatDrilldownModelMetric(
+                                  mode,
+                                  item,
+                                  props.locale
+                                )}
+                              </span>
+                            </button>
+                          )
+                        })}
                       </div>
                       {filteredDetailModels.length > DEFAULT_VISIBLE_MODELS &&
                       !showAllModels ? (

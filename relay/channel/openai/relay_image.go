@@ -20,6 +20,22 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// imageBodyError turns an error that arrived with status 200 into a failed
+// attempt. A gateway that keeps slow connections open has sent its status
+// before it knows the outcome; passing the 200 on would look like a success to
+// the client and keep the request from moving to another channel.
+func imageBodyError(oaiError types.OpenAIError, statusCode int) *types.NewAPIError {
+	apiErr := types.WithOpenAIError(oaiError, statusCode)
+	if statusCode >= http.StatusMultipleChoices {
+		return apiErr
+	}
+	apiErr.StatusCode = http.StatusBadGateway
+	if service.IsContentPolicyRejection(apiErr) {
+		apiErr.StatusCode = http.StatusBadRequest
+	}
+	return apiErr
+}
+
 // OpenaiImageHandler handles non-streaming OpenAI image responses
 // (generations/edits), returning the parsed usage for billing.
 func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -27,20 +43,23 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway)
 	}
 
 	var usageResp dto.SimpleResponse
 	err = common.Unmarshal(responseBody, &usageResp)
 	if err != nil {
+		if requiresImagePayload(info) {
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
 	if oaiError := usageResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+		return nil, imageBodyError(*oaiError, resp.StatusCode)
 	}
 
-	if err := recordImageDelivery(info, openaiImageResponseCount(responseBody, requiresImagePayload(info))); err != nil {
+	if err := recordImageDelivery(info, openaiImageResponseCount(responseBody, requiresImagePayload(info), &info.ImageSizes), !hasOpenAIImageDataContentPolicyError(responseBody)); err != nil {
 		return nil, err
 	}
 
@@ -61,11 +80,37 @@ func requiresImagePayload(info *relaycommon.RelayInfo) bool {
 	return info != nil && (common.IsImageGenerationModel(info.OriginModelName) || common.IsGeminiNativeImageModel(info.OriginModelName))
 }
 
+func hasOpenAIImageDataContentPolicyError(responseBody []byte) bool {
+	for _, item := range ojson.GetBytesNoCopy(responseBody, "data").Array() {
+		errField := item.Get("error")
+		if !errField.Exists() {
+			continue
+		}
+		var message string
+		if errField.Type == ojson.String {
+			message = errField.Str
+		} else if errField.IsObject() {
+			message = strings.TrimSpace(strings.Join([]string{
+				errField.Get("message").Str,
+				errField.Get("code").Str,
+				errField.Get("type").Str,
+			}, " "))
+		}
+		if message != "" && service.IsContentPolicyRejection(types.NewOpenAIError(fmt.Errorf("%s", message), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest)) {
+			return true
+		}
+	}
+	return false
+}
+
 // A completed, empty response on a per-image route is a failed generation,
 // not a successful request for the entire reservation. Other protocols may
 // return a task handle instead of image data and keep their original policy.
-func recordImageDelivery(info *relaycommon.RelayInfo, count int64) *types.NewAPIError {
+func recordImageDelivery(info *relaycommon.RelayInfo, count int64, allowRetry bool) *types.NewAPIError {
 	if count == 0 && requiresImagePayload(info) && (info.PriceData.UsePrice || info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil) {
+		if allowRetry {
+			return types.NewOpenAIError(fmt.Errorf("upstream returned no completed image"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
 		return types.NewErrorWithStatusCode(fmt.Errorf("upstream returned no completed image"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 	if count > 0 && info != nil && info.ImageLayerTask {
@@ -79,23 +124,27 @@ func recordImageDelivery(info *relaycommon.RelayInfo, count int64) *types.NewAPI
 // index identifies the same output across representations and repeated SSE
 // events. Without identity, retain the conservative split-image fallback.
 type imageOutputCounter struct {
-	indexed [dto.MaxImageN]bool
-	unique  int64
-	urls    int64
-	base64s int64
-	outputs int64
+	indexed  [dto.MaxImageN]bool
+	measured [dto.MaxImageN]bool
+	sizes    *relaycommon.ImageSizes
+	unique   int64
+	urls     int64
+	base64s  int64
+	outputs  int64
 }
 
-func imagePayloadFields(item ojson.Result, validate bool) (bool, bool) {
+func imagePayloadFields(item ojson.Result, validate bool) (bool, string) {
 	url, b64 := item.Get("url"), item.Get("b64_json")
 	hasURL := url.Type == ojson.String && strings.TrimSpace(url.Str) != ""
-	hasB64 := b64.Type == ojson.String && b64.Str != "" && (!validate || service.ValidImageBase64(b64.Str))
-	return hasURL, hasB64
+	if b64.Type == ojson.String && b64.Str != "" && (!validate || service.ValidImageBase64(b64.Str)) {
+		return hasURL, b64.Str
+	}
+	return hasURL, ""
 }
 
 func (counter *imageOutputCounter) observe(item ojson.Result, validate bool) bool {
 	url, b64 := imagePayloadFields(item, validate)
-	if !url && !b64 {
+	if !url && b64 == "" {
 		return false
 	}
 	index := item.Get("image_index")
@@ -104,22 +153,62 @@ func (counter *imageOutputCounter) observe(item ojson.Result, validate bool) boo
 		if !counter.indexed[i] {
 			counter.indexed[i] = true
 			counter.unique++
+			if counter.sizes != nil {
+				counter.measured[i] = service.ObserveImageSize(counter.sizes, b64)
+			}
+		} else if counter.sizes != nil && !counter.measured[i] && b64 != "" {
+			// An indexed URL may be followed by the bytes of that same output.
+			counter.sizes.Unknown--
+			counter.measured[i] = service.ObserveImageSize(counter.sizes, b64)
 		}
 		return true
+	}
+	if counter.sizes != nil {
+		service.ObserveImageSize(counter.sizes, b64)
 	}
 	counter.outputs++
 	if url {
 		counter.urls++
 	}
-	if b64 {
+	if b64 != "" {
 		counter.base64s++
 	}
 	return true
 }
 
-func openaiImageResponseCount(responseBody []byte, validate bool) int64 {
+// ProbeImagePayload selects one final image from a single-image probe. Prefer
+// inline bytes over a second representation that would require a download.
+func ProbeImagePayload(body []byte) (encoded, location string) {
+	observe := func(item ojson.Result) bool {
+		hasURL, b64 := imagePayloadFields(item, true)
+		if hasURL && location == "" {
+			location = strings.TrimSpace(item.Get("url").Str)
+		}
+		encoded = b64
+		return encoded == ""
+	}
+	root := ojson.GetBytesNoCopy(body, "@this")
+	switch root.Get("type").Str {
+	case "image_generation.completed", "image_edit.completed", "image_generation.partial_succeeded":
+		if !observe(root) {
+			return encoded, location
+		}
+	case "":
+	default:
+		return "", ""
+	}
+	data := root.Get("data")
+	if data.IsObject() {
+		observe(data)
+	} else if data.IsArray() {
+		data.ForEach(func(_, item ojson.Result) bool { return observe(item) })
+	}
+	return encoded, location
+}
+
+func openaiImageResponseCount(responseBody []byte, validate bool, sizes *relaycommon.ImageSizes) int64 {
 	data := ojson.GetBytesNoCopy(responseBody, "data")
-	var counter imageOutputCounter
+	counter := imageOutputCounter{sizes: sizes}
 	if data.IsObject() {
 		counter.observe(data, validate)
 	} else if data.IsArray() {
@@ -193,7 +282,9 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// field (real OpenAI image events keep event == type).
 	usage := &dto.Usage{}
 	var lastStreamData []byte
-	var completed, sequence imageOutputCounter
+	completed := imageOutputCounter{sizes: &relaycommon.ImageSizes{}}
+	sequence := imageOutputCounter{sizes: &relaycommon.ImageSizes{}}
+	var summarySizes relaycommon.ImageSizes
 	var summaryImages int64
 	validate := requiresImagePayload(info)
 
@@ -224,7 +315,11 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 					counter = &sequence
 				}
 				if !counter.observe(item, validate) {
-					summaryImages = max(summaryImages, openaiImageResponseCount(raw, validate))
+					var sizes relaycommon.ImageSizes
+					count := openaiImageResponseCount(raw, validate, &sizes)
+					if count > summaryImages || count == summaryImages && len(sizes.Actual) > len(summarySizes.Actual) {
+						summaryImages, summarySizes = count, sizes
+					}
 				}
 			}
 		}
@@ -248,9 +343,17 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// guard only blocks lowering the charge: if completed events already
 	// exceed the recorded n, bill the higher actual count regardless.
 	if info.StreamStatus != nil {
-		count := max(completed.unique+completed.outputs, sequence.unique+sequence.outputs, summaryImages)
+		// A summary can repeat the sequence. Keep the most complete view,
+		// never combine alternative representations into extra images.
+		count, sizes := summaryImages, &summarySizes
+		for _, counter := range []*imageOutputCounter{&completed, &sequence} {
+			if n := counter.unique + counter.outputs; n > count || n == count && len(counter.sizes.Actual) > len(sizes.Actual) {
+				count, sizes = n, counter.sizes
+			}
+		}
+		info.ImageSizes.Actual, info.ImageSizes.Unknown = sizes.Actual, sizes.Unknown
 		if info.ImageStreamFinished() || count > int64(info.RequestedImageCount()) {
-			if err := recordImageDelivery(info, count); err != nil {
+			if err := recordImageDelivery(info, count, false); err != nil {
 				return nil, err
 			}
 		}
@@ -327,7 +430,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway)
 	}
 
 	// Only decode usage/error. Do not Unmarshal data[] into dto.ImageResponse —
@@ -335,15 +438,18 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	// re-marshaled for each SSE event.
 	var usageResp dto.SimpleResponse
 	if err := common.Unmarshal(responseBody, &usageResp); err != nil {
+		if requiresImagePayload(info) {
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if oaiError := usageResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+		return nil, imageBodyError(*oaiError, resp.StatusCode)
 	}
 	normalizeOpenAIUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
 
-	if err := recordImageDelivery(info, openaiImageResponseCount(responseBody, requiresImagePayload(info))); err != nil {
+	if err := recordImageDelivery(info, openaiImageResponseCount(responseBody, requiresImagePayload(info), &info.ImageSizes), !hasOpenAIImageDataContentPolicyError(responseBody)); err != nil {
 		return nil, err
 	}
 
@@ -376,7 +482,8 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	// not forwarded.
 	emitted := 0
 	for _, image := range ojson.GetBytesNoCopy(responseBody, "data").Array() {
-		hasURL, hasB64 := imagePayloadFields(image, requiresImagePayload(info))
+		hasURL, b64 := imagePayloadFields(image, requiresImagePayload(info))
+		hasB64 := b64 != ""
 		if !hasURL && !hasB64 {
 			continue
 		}
@@ -413,7 +520,11 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		if info != nil && info.StreamStatus != nil {
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
 		}
+		service.SaveRecoveredImageTask(c, info, responseBody)
 		return &usageResp.Usage, nil
+	}
+	if _, disconnected := service.GetClientDisconnectInfo(c); disconnected {
+		service.SaveRecoveredImageTask(c, info, responseBody)
 	}
 	if info != nil {
 		info.ReceivedResponseCount += emitted

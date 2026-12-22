@@ -41,7 +41,7 @@ function PanelHeader(props: {
   actions?: ReactNode
 }) {
   return (
-    <div className='dash-panel-head px-4 pt-4 sm:px-5 sm:pt-5'>
+    <div className='dash-panel-head pt-5'>
       <div className='flex min-w-0 flex-col gap-1'>
         <h3 className='dash-panel-title'>{props.title}</h3>
         {props.description != null && (
@@ -65,9 +65,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
     return (
       <div className={frameClassName}>
         <PanelHeader title={props.title} description={props.description} />
-        <div
-          className={cn('px-4 pb-4 sm:px-5 sm:pb-5', props.contentClassName)}
-        >
+        <div className={cn('pb-2', props.contentClassName)}>
           <Skeleton className={`w-full ${height}`} />
         </div>
       </div>
@@ -80,7 +78,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
         <PanelHeader title={props.title} description={props.description} />
         <div
           className={cn(
-            'text-muted-foreground flex items-center justify-center px-4 text-sm',
+            'text-muted-foreground flex items-center justify-center text-sm',
             height,
             props.contentClassName
           )}
@@ -98,9 +96,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
         description={props.description}
         actions={props.headerActions}
       />
-      <div className={cn('px-4 pb-4 sm:px-5 sm:pb-5', props.contentClassName)}>
-        {props.children}
-      </div>
+      <div className={cn('pb-2', props.contentClassName)}>{props.children}</div>
     </div>
   )
 }

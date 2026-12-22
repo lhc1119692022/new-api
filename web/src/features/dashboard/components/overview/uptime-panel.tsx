@@ -1834,7 +1834,9 @@ export function UptimePanel(props: { group?: string }) {
           {visibleRealGroups.length > 0 ? (
             <ul
               className={
-                listView ? 'channel-groups-list' : 'channel-groups-grid'
+                listView
+                  ? 'channel-groups-list'
+                  : 'channel-groups-grid flat-grid is-cells'
               }
               aria-label={t('Group status')}
               data-media-only={mediaOnly || undefined}

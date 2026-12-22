@@ -671,7 +671,7 @@ export function CheckinSettingsSection({
                 />
               </div>
 
-              <div className='bg-muted/20 space-y-3 rounded-xl border p-4'>
+              <div className='flat-section space-y-3'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
                   <div>
                     <div className='text-sm font-medium'>
@@ -769,7 +769,7 @@ export function CheckinSettingsSection({
             />
 
             {topUpUpgradeEnabled && (
-              <div className='bg-muted/20 space-y-3 rounded-xl border p-4'>
+              <div className='flat-section space-y-3'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
                   <div className='space-y-0.5'>
                     <p className='text-muted-foreground text-xs'>
@@ -797,13 +797,13 @@ export function CheckinSettingsSection({
                 </div>
 
                 {upgradeRuleDrafts.length === 0 ? (
-                  <p className='text-muted-foreground rounded-lg border border-dashed py-4 text-center text-xs'>
+                  <p className='text-muted-foreground py-4 text-center text-xs'>
                     {t(
                       'No upgrade rules configured yet. Add a cumulative top-up or usage threshold and target group.'
                     )}
                   </p>
                 ) : (
-                  <div className='space-y-2'>
+                  <div className='flat-rows'>
                     {upgradeRuleDrafts.map((rule, index) => {
                       const parsedTopUp = Number(
                         rule.thresholdAmount.trim() || 0
@@ -833,10 +833,7 @@ export function CheckinSettingsSection({
                       }
 
                       return (
-                        <div
-                          key={rule.id}
-                          className='bg-background space-y-3 rounded-lg border p-3'
-                        >
+                        <div key={rule.id} className='space-y-3'>
                           <div className='flex flex-wrap items-center justify-between gap-2'>
                             <div className='flex flex-wrap items-center gap-1.5'>
                               <Badge

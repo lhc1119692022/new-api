@@ -177,7 +177,7 @@ export function CreemProductsVisualEditor({
             : t('No products configured. Click "Add product" to get started.')}
         </div>
       ) : (
-        <div className='rounded-md border'>
+        <div className='flat-table'>
           {/* Desktop table view */}
           <StaticDataTable
             className='hidden rounded-none border-0 md:block'

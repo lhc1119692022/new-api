@@ -298,6 +298,8 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 			logOtherAuditInfoKey,
 			"is_model_mapped",
 			"upstream_model_name",
+			"image_upstream_size",
+			"image_upstream_size_mismatch",
 		} {
 			if _, exists := values[key]; exists {
 				delete(values, key)

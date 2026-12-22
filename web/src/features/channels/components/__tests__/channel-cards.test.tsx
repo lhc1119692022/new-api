@@ -97,14 +97,12 @@ async function renderCards() {
   return screen.findByRole('article', { name: channelName })
 }
 
-test('channel cards share a single paper surface and reflow metrics when narrow', async () => {
+test('channel cards share a single surface and reflow metrics when narrow', async () => {
   const card = await renderCards()
   const surface = card.closest('[data-slot="data-table-card"]')
-  expect(surface).toHaveClass(
-    'rounded-(--rounded-card)',
-    'shadow-(--card-paper-shadow)'
-  )
   expect(surface?.parentElement).toHaveClass(
+    'flat-grid',
+    'is-cells',
     'grid-cols-[repeat(auto-fill,minmax(min(100%,23rem),1fr))]'
   )
   expect(
@@ -113,9 +111,10 @@ test('channel cards share a single paper surface and reflow metrics when narrow'
   expect(card).toHaveClass('@container', 'min-w-0')
   expect(card.querySelector('dl')).toHaveClass(
     'grid-cols-2',
-    '@xs:grid-cols-[minmax(0,1fr)_auto_auto]',
-    'border-y'
+    '@xs:grid-cols-[minmax(0,1fr)_auto_auto]'
   )
+  // Metrics sit between the title and the groups without lines around them.
+  expect(card.querySelector('.border-y, .border-t, .border-b')).toBeNull()
   expect(within(card).getByText(channelName)).toBeVisible()
   expect(within(card).getByText('primary')).toBeVisible()
   expect(within(card).getByText('backup')).toBeVisible()

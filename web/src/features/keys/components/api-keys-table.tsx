@@ -92,7 +92,7 @@ function isDisabledApiKeyRow(apiKey: ApiKey) {
 
 function ApiKeysMobileSkeleton() {
   return (
-    <div className='min-w-0 space-y-3'>
+    <div className='min-w-0'>
       {API_KEYS_MOBILE_SKELETON_IDS.map((id) => (
         <div key={id} className='keys-mobile-card space-y-2'>
           <div className='flex items-center justify-between'>
@@ -195,7 +195,7 @@ function ApiKeysMobileList({
               <IpRestrictionsCell apiKey={apiKey} detailsTrigger='click' />
             </div>
 
-            <div className='grid grid-cols-3 items-start gap-3 border-t pt-2'>
+            <div className='grid grid-cols-3 items-start gap-3 pt-1'>
               <div className='col-span-2 min-w-0'>
                 <ApiKeyActivityCell
                   apiKey={apiKey}

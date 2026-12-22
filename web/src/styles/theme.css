@@ -119,16 +119,20 @@ For commercial licensing, please contact support@quantumnous.com
   /* Static build-channel fallback consumed when JS hasn't booted yet. */
   --app-rev: '2k6e8r7p';
   --font-fallback:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC',
+    'MiSans', 'Noto Sans SC', 'Source Han Sans SC', 'Source Han Sans CN',
+    'Hiragino Sans GB', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    sans-serif;
   --font-default-sans: 'Inter Variable', var(--font-public-sans);
   --font-ui-sans: var(--font-default-sans);
   --font-mono:
     'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
     Menlo, Consolas, monospace;
-  --font-medium-ui: 450;
+  --font-medium-ui: 440;
   --font-title-ui: 500;
   --font-body: var(--font-ui-sans);
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.42;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);

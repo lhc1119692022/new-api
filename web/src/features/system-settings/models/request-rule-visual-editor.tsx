@@ -283,7 +283,7 @@ function RequestConditionRow(props: {
   }
 
   return (
-    <div className='bg-muted/30 flex flex-wrap items-center gap-2 rounded-lg border p-2'>
+    <div className='flex flex-wrap items-center gap-2'>
       <Select
         items={sourceItems}
         value={condition.source}

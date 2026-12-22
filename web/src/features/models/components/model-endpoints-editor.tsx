@@ -416,7 +416,7 @@ export function ModelEndpointsEditor(props: ModelEndpointsEditorProps) {
               })}
             </div>
           ) : (
-            <div className='text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed px-4 text-center text-sm'>
+            <div className='text-muted-foreground flex h-24 items-center justify-center px-4 text-center text-sm'>
               {t(
                 'No endpoints configured. Select templates above or add a custom endpoint.'
               )}

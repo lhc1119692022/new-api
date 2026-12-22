@@ -28,6 +28,7 @@ export const MAX_LOADED_MESSAGE_CHARS = 40_000
 
 export const pendingImageTaskSchema = z.object({
   taskId: z.string().min(1),
+  startedAt: z.number().int().positive().optional(),
   outputFormat: z.string(),
   requestedPixelSize: z.string().optional(),
   requestedLabel: z.string(),

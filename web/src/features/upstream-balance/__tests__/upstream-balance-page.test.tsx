@@ -377,9 +377,9 @@ describe('UpstreamBalance page', () => {
     await user.type(search, 'nano')
     await user.click(screen.getByRole('button', { name: 'Configure' }))
     const dialog = within(await screen.findByRole('dialog'))
-    expect(dialog.getByLabelText('Manual upstream balance (CNY ¥)')).toHaveValue(
-      62.5
-    )
+    expect(
+      dialog.getByLabelText('Manual upstream balance (CNY ¥)')
+    ).toHaveValue(62.5)
     await user.type(dialog.getByLabelText('Note'), 'ops note')
     await user.click(dialog.getByRole('button', { name: 'Save' }))
     await waitFor(() =>

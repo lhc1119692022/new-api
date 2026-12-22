@@ -87,8 +87,8 @@ export function SecurityPipelineMonitorSection(
       : '-'
 
   return (
-    <Card className='gap-0 overflow-hidden py-0'>
-      <div className='flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3.5 sm:px-5'>
+    <Card className='gap-6 px-5'>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex min-w-0 flex-wrap items-center gap-2.5'>
           <StatusBadge
             showDot
@@ -165,8 +165,8 @@ export function SecurityPipelineMonitorSection(
         </div>
       </div>
 
-      <div className='grid grid-cols-2 divide-x divide-y border-b sm:grid-cols-3 lg:grid-cols-6 lg:divide-y-0'>
-        <div className='px-4 py-3'>
+      <div className='flat-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'>
+        <div>
           <p className='text-muted-foreground text-xs'>
             {t('Total AI reviews')}
           </p>
@@ -174,13 +174,13 @@ export function SecurityPipelineMonitorSection(
             {formatNumber(props.stats.ai_reviews, locale)}
           </p>
         </div>
-        <div className='px-4 py-3'>
+        <div>
           <p className='text-muted-foreground text-xs'>{t('AI blocks')}</p>
           <p className='text-destructive mt-1 text-xl font-semibold tabular-nums'>
             {formatNumber(props.stats.ai_blocks, locale)}
           </p>
         </div>
-        <div className='px-4 py-3'>
+        <div>
           <p className='text-muted-foreground text-xs'>
             {t('Prefilter saved calls')}
           </p>
@@ -188,7 +188,7 @@ export function SecurityPipelineMonitorSection(
             {formatNumber(props.stats.builtin_bypass_saved, locale)}
           </p>
         </div>
-        <div className='px-4 py-3'>
+        <div>
           <p className='text-muted-foreground text-xs'>
             {t('Result cache hits')}
           </p>
@@ -196,7 +196,7 @@ export function SecurityPipelineMonitorSection(
             {formatNumber(props.stats.result_cache_hits, locale)}
           </p>
         </div>
-        <div className='px-4 py-3'>
+        <div>
           <p className='text-muted-foreground text-xs'>
             {t('Average latency')}
           </p>
@@ -204,7 +204,7 @@ export function SecurityPipelineMonitorSection(
             {avgLatencyText}
           </p>
         </div>
-        <div className='px-4 py-3'>
+        <div>
           <p className='text-muted-foreground text-xs'>
             {t('Prompt cache / Errors')}
           </p>

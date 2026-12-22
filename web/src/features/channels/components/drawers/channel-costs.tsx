@@ -654,7 +654,7 @@ export function ChannelCosts(props: Props) {
                 />
               )}
             </div>
-            <div className='max-h-80 divide-y overflow-y-auto rounded-lg border px-2'>
+            <div className='max-h-80 divide-y overflow-y-auto border-y px-2'>
               {filtered.slice(0, limit).map((row) => (
                 <div key={row.model} className='space-y-1.5 py-2'>
                   <ChannelCostRule

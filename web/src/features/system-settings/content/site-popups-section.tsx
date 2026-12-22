@@ -258,7 +258,7 @@ function SitePopupsEditor({ initialItems }: { initialItems: SitePopupItem[] }) {
         onSave={handleSave}
       />
 
-      <div className='bg-muted/30 grid gap-3 rounded-xl border p-4 text-sm'>
+      <div className='mr-card grid gap-3 p-4 text-sm'>
         <p className='text-muted-foreground leading-relaxed'>
           {t(
             'Configure modal notices and disclaimers for key entry pages such as Sign-up and Console. Supports Markdown content, frequency limits, mandatory confirmation, and agreement checkboxes.'
@@ -322,10 +322,7 @@ function SitePopupsEditor({ initialItems }: { initialItems: SitePopupItem[] }) {
       ) : (
         <div className='grid gap-3'>
           {items.map((item, index) => (
-            <div
-              key={item.id}
-              className='bg-background grid gap-2 rounded-xl border p-4'
-            >
+            <div key={item.id} className='mr-card-paper grid gap-2 p-4'>
               <div className='flex flex-wrap items-start justify-between gap-2'>
                 <div className='min-w-0 space-y-1'>
                   <div className='flex flex-wrap items-center gap-2'>
@@ -679,7 +676,7 @@ function SitePopupsEditor({ initialItems }: { initialItems: SitePopupItem[] }) {
               </FieldDescription>
             </Field>
 
-            <div className='flex items-center justify-between rounded-lg border px-3 py-2'>
+            <div className='flat-section flex items-center justify-between'>
               <div>
                 <div className='text-sm font-medium'>
                   {t('Require Explicit Confirmation')}
@@ -700,7 +697,7 @@ function SitePopupsEditor({ initialItems }: { initialItems: SitePopupItem[] }) {
               />
             </div>
 
-            <div className='flex items-center justify-between rounded-lg border px-3 py-2'>
+            <div className='flat-section flex items-center justify-between'>
               <div className='text-sm font-medium'>{t('Enabled')}</div>
               <Switch
                 checked={draft.enabled}

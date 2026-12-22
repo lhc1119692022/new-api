@@ -218,15 +218,14 @@ func TestCacheGetRandomSatisfiedChannelFailsOverAutoGroupWhenPrimaryGroupDegrade
 	assert.Equal(t, "vip", group)
 	assert.Empty(t, common.GetContextKeyString(ctx1, constant.ContextKeyRouteFallbackFrom))
 
-	// After two 504 timeouts on vip's sole channel, auto routing fails over to default.
-	for range 2 {
-		channelrouting.RecordAttempt(2201, channelrouting.AttemptSample{
-			LatencyMs:           60000,
-			Success:             false,
-			IsTimeout:           true,
-			SkipLatencyDemotion: true,
-		})
-	}
+	// After a 504 timeout on vip's sole channel, auto routing fails over to default.
+	channelrouting.RecordAttempt(2201, channelrouting.AttemptSample{
+		Model:               modelName,
+		LatencyMs:           60000,
+		Success:             false,
+		IsTimeout:           true,
+		SkipLatencyDemotion: true,
+	})
 	ctx2, param2 := newParam()
 	ch, group, err = CacheGetRandomSatisfiedChannel(param2)
 	require.NoError(t, err)
@@ -237,18 +236,67 @@ func TestCacheGetRandomSatisfiedChannelFailsOverAutoGroupWhenPrimaryGroupDegrade
 	assert.Equal(t, "vip", common.GetContextKeyString(ctx2, constant.ContextKeyRouteFallbackFrom))
 
 	// If every group is degraded, fallback still returns the primary group instead of nil.
-	for range 2 {
-		channelrouting.RecordAttempt(2202, channelrouting.AttemptSample{
-			LatencyMs:           60000,
-			Success:             false,
-			IsTimeout:           true,
-			SkipLatencyDemotion: true,
-		})
-	}
+	channelrouting.RecordAttempt(2202, channelrouting.AttemptSample{
+		Model:               modelName,
+		LatencyMs:           60000,
+		Success:             false,
+		IsTimeout:           true,
+		SkipLatencyDemotion: true,
+	})
 	_, param3 := newParam()
 	ch, group, err = CacheGetRandomSatisfiedChannel(param3)
 	require.NoError(t, err)
 	require.NotNil(t, ch)
 	assert.Equal(t, 2201, ch.Id)
+	assert.Equal(t, "vip", group)
+}
+
+func TestCacheGetRandomSatisfiedChannelSkipsAlreadyTriedPrimaryGroupWhenCrossGroupEnabled(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	channelrouting.ResetForTest()
+	t.Cleanup(channelrouting.ResetForTest)
+
+	const modelName = "auto-tried-failover-model"
+	createChannelSelectAutoGroupsChannel(t, db, 2401, "vip", modelName)
+	createChannelSelectAutoGroupsChannel(t, db, 2402, "default", modelName)
+	model.InitChannelCache()
+
+	common.RetryTimes = 2
+	newCtx := func(crossGroup bool) *gin.Context {
+		gin.SetMode(gin.TestMode)
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+		common.SetContextKey(ctx, constant.ContextKeyTokenCrossGroupRetry, crossGroup)
+		AppendUsedChannel(ctx, 2401)
+		return ctx
+	}
+
+	// Cross-group retry enabled: move immediately to untried default instead of repeating vip's sole channel.
+	retry1 := 1
+	ch, group, err := CacheGetRandomSatisfiedChannel(&RetryParam{
+		Ctx:         newCtx(true),
+		TokenGroup:  "auto",
+		ModelName:   modelName,
+		RequestPath: "/v1/images/generations",
+		Retry:       &retry1,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Equal(t, 2402, ch.Id)
+	assert.Equal(t, "default", group)
+
+	// Cross-group retry disabled: stay in vip.
+	retry2 := 1
+	ch, group, err = CacheGetRandomSatisfiedChannel(&RetryParam{
+		Ctx:         newCtx(false),
+		TokenGroup:  "auto",
+		ModelName:   modelName,
+		RequestPath: "/v1/images/generations",
+		Retry:       &retry2,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Equal(t, 2401, ch.Id)
 	assert.Equal(t, "vip", group)
 }

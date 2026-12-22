@@ -202,7 +202,7 @@ export function GroupPricingEditor(props: GroupPricingEditorProps) {
         const isInactiveGroup = hasActiveGroups && !activeGroupSet.has(group)
         return (
           <TabsContent key={group} value={group} className='space-y-4 pt-0'>
-            <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2'>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex flex-wrap items-center gap-2 text-xs'>
                 <GroupBadge group={group} size='sm' />
                 {isInactiveGroup ? (

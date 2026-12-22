@@ -214,7 +214,7 @@ function HomeShowcaseEditor({
         ))}
       </datalist>
       <fieldset disabled={save.isPending} className='grid min-w-0 gap-5'>
-        <fieldset className='grid min-w-0 gap-4 rounded-xl border p-4'>
+        <fieldset className='flat-section grid min-w-0 gap-4'>
           <legend className='text-sm font-semibold'>
             {t('Auto-rotate Showcase Tabs')}
           </legend>
@@ -267,10 +267,7 @@ function HomeShowcaseEditor({
           )
           const tabError = encoded.errors[key]
           return (
-            <fieldset
-              key={key}
-              className='grid min-w-0 gap-4 rounded-xl border p-4'
-            >
+            <fieldset key={key} className='flat-section grid min-w-0 gap-4'>
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <div>
                   <legend className='text-sm font-semibold'>

@@ -334,7 +334,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
   const { t, i18n } = useTranslation()
 
   return (
-    <div className='overflow-x-auto rounded-md border'>
+    <div className='flat-table overflow-x-auto'>
       <Table className='min-w-[1340px]'>
         <TableHeader>
           <TableRow className='bg-muted/40 hover:bg-muted/40'>
@@ -681,7 +681,7 @@ export function SystemInstancesPanel() {
   let instancesContent: ReactNode
   if (loading) {
     instancesContent = (
-      <div className='space-y-2 p-4 sm:p-5'>
+      <div className='space-y-2'>
         {INSTANCE_SKELETON_KEYS.map((key) => (
           <Skeleton key={key} className='h-9 w-full rounded-md' />
         ))}
@@ -704,7 +704,7 @@ export function SystemInstancesPanel() {
     )
   } else if (instances.length === 0) {
     instancesContent = (
-      <div className='px-4 py-10 text-center sm:px-5'>
+      <div className='py-10 text-center'>
         <div className='bg-muted mx-auto mb-3 flex size-10 items-center justify-center rounded-lg'>
           <ServerCog
             className='text-muted-foreground size-5'
@@ -718,24 +718,22 @@ export function SystemInstancesPanel() {
     )
   } else {
     instancesContent = (
-      <div className='p-4 sm:p-5'>
-        <SystemInstancesList
-          instances={instances}
-          sync={syncQuery.data}
-          deletingNodeName={deletingNodeName}
-          isDeletingInstance={
-            isMutatingInstance || deleteStaleInstancesMutation.isPending
-          }
-          onDeleteStaleInstance={setDeleteTarget}
-        />
-      </div>
+      <SystemInstancesList
+        instances={instances}
+        sync={syncQuery.data}
+        deletingNodeName={deletingNodeName}
+        isDeletingInstance={
+          isMutatingInstance || deleteStaleInstancesMutation.isPending
+        }
+        onDeleteStaleInstance={setDeleteTarget}
+      />
     )
   }
 
   return (
     <>
-      <section className='mr-card-paper overflow-hidden'>
-        <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
+      <section className='mr-card-paper flat-section'>
+        <div className='flex flex-col gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between'>
           <div className='min-w-0'>
             <div className='flex items-center gap-2'>
               <span className='bg-muted text-muted-foreground inline-flex size-7 items-center justify-center rounded-md'>

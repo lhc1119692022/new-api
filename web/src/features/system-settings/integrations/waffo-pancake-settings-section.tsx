@@ -545,7 +545,7 @@ export function WaffoPancakeSettingsSection({
               for. Subscriptions reuse the same Store but get their own
               per-plan product, configured in the Subscriptions admin.
             */}
-          <div className='mr-card text-foreground border border-transparent p-3 text-xs'>
+          <div className='mr-card text-foreground p-3 text-xs'>
             <p className='mb-1 font-medium'>
               {t('Why only one store + product?')}
             </p>

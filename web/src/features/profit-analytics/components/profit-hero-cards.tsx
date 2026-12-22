@@ -1,7 +1,6 @@
 import { Coins, CreditCard, Percent, TrendingUp } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -85,30 +84,24 @@ export function ProfitHeroCards(props: ProfitHeroCardsProps) {
             </span>
           )}
       </div>
-      <dl className='grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4'>
+      <dl className='flat-grid grid grid-cols-2 lg:grid-cols-4'>
         {metrics.map((item) => (
-          <Card key={item.label} className='min-w-0 gap-0 py-0'>
-            <CardContent className='space-y-2 p-3 sm:p-4'>
-              <dt className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
-                <IconBadge
-                  tone='chart-2'
-                  size='stat'
-                  className='hidden sm:flex'
-                >
-                  <item.icon aria-hidden='true' />
-                </IconBadge>
-                {item.label}
-              </dt>
-              <dd
-                className={cn(
-                  'text-lg font-semibold tracking-tight wrap-anywhere tabular-nums',
-                  item.color
-                )}
-              >
-                {item.value}
-              </dd>
-            </CardContent>
-          </Card>
+          <div key={item.label} className='min-w-0 space-y-2'>
+            <dt className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
+              <IconBadge tone='chart-2' size='stat' className='hidden sm:flex'>
+                <item.icon aria-hidden='true' />
+              </IconBadge>
+              {item.label}
+            </dt>
+            <dd
+              className={cn(
+                'text-lg font-semibold tracking-tight wrap-anywhere tabular-nums',
+                item.color
+              )}
+            >
+              {item.value}
+            </dd>
+          </div>
         ))}
       </dl>
       <p className='text-muted-foreground text-xs leading-relaxed'>

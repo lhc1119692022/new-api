@@ -20,6 +20,7 @@ import * as React from 'react'
 
 import { cn } from '@/lib/utils'
 
+/** A card nested in a card or an overlay drops its frame, see flat-surfaces.css. */
 function Card({
   className,
   size = 'default',
@@ -30,10 +31,7 @@ function Card({
       data-slot='card'
       data-size={size}
       className={cn(
-        'group/card bg-card text-card-foreground flex min-w-0 flex-col gap-4 overflow-hidden py-4 text-sm ring-(length:--hairline) has-data-[slot=card-footer]:pb-0 has-[>img:first-child]:pt-0 data-[size=sm]:gap-3 data-[size=sm]:py-3 data-[size=sm]:has-data-[slot=card-footer]:pb-0 *:[img:first-child]:rounded-t-[inherit] *:[img:last-child]:rounded-b-[inherit]',
-        size === 'sm'
-          ? 'rounded-(--rounded-card-sm) ring-(color:--card-edge)'
-          : 'rounded-(--rounded-card) shadow-(--shadow-sm) ring-(color:--card-paper-edge)',
+        'group/card bg-card text-card-foreground flex min-w-0 flex-col gap-4 overflow-hidden rounded-(--rounded-card) py-5 text-sm has-[>img:first-child]:pt-0 data-[size=sm]:gap-3 data-[size=sm]:rounded-(--rounded-card-sm) data-[size=sm]:py-4 *:[img:first-child]:rounded-t-[inherit] *:[img:last-child]:rounded-b-[inherit]',
         className
       )}
       {...props}
@@ -46,7 +44,7 @@ function CardHeader({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot='card-header'
       className={cn(
-        'group/card-header @container/card-header grid auto-rows-min items-start gap-1 rounded-t-[inherit] px-4 group-data-[size=sm]/card:px-3 has-data-[slot=card-action]:grid-cols-[1fr_auto] has-data-[slot=card-description]:grid-rows-[auto_auto] [.border-b]:pb-4 group-data-[size=sm]/card:[.border-b]:pb-3',
+        'group/card-header @container/card-header grid auto-rows-min items-start gap-1 rounded-t-[inherit] px-5 group-data-[size=sm]/card:px-4 has-data-[slot=card-action]:grid-cols-[1fr_auto] has-data-[slot=card-description]:grid-rows-[auto_auto] [.border-b]:pb-4 group-data-[size=sm]/card:[.border-b]:pb-3',
         className
       )}
       {...props}
@@ -94,7 +92,7 @@ function CardContent({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot='card-content'
-      className={cn('px-4 group-data-[size=sm]/card:px-3', className)}
+      className={cn('px-5 group-data-[size=sm]/card:px-4', className)}
       {...props}
     />
   )
@@ -105,7 +103,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot='card-footer'
       className={cn(
-        'bg-muted/50 flex items-center rounded-b-[inherit] border-t p-4 group-data-[size=sm]/card:p-3',
+        'flex items-center rounded-b-[inherit] px-5 group-data-[size=sm]/card:px-4',
         className
       )}
       {...props}

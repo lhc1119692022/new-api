@@ -682,7 +682,8 @@ func TestGeminiNativeImagePriceCountsOnlyDeliveredImages(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
-	const body = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"intro"},{"inlineData":{"mimeType":"image/png","data":"YQ=="}},{"thought":true,"inlineData":{"mimeType":"image/png","data":"Yg=="}},{"inlineData":{"mimeType":"image/png","data":"!!!!"}},{"inlineData":{"mimeType":"image/png","data":"Yw=="}}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":100,"totalTokenCount":101}}`
+	const png = `iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==`
+	const body = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"intro"},{"inlineData":{"mimeType":"image/png","data":"` + png + `"}},{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + png + `"}},{"inlineData":{"mimeType":"image/png","data":"!!!!"}},{"inlineData":{"mimeType":"image/png","data":"Yw=="}}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":100,"totalTokenCount":101}}`
 	for _, stream := range []bool{false, true} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-nano-banana-3:generateContent", nil)
@@ -697,6 +698,8 @@ func TestGeminiNativeImagePriceCountsOnlyDeliveredImages(t *testing.T) {
 		usage, apiErr := handler(c, info, resp)
 		require.Nil(t, apiErr)
 		assert.Equal(t, 100, usage.CompletionTokens)
+		assert.Equal(t, []string{"1x1"}, info.ImageSizes.Actual)
+		assert.Equal(t, 1, info.ImageSizes.Unknown)
 		require.NotNil(t, info.BillingImageCount)
 		assert.Equal(t, 2, *info.BillingImageCount)
 	}

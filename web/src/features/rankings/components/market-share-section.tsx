@@ -202,9 +202,9 @@ export function MarketShareSection(props: MarketShareSectionProps) {
   const right = visible.slice(half)
 
   return (
-    <section className='mr-card-paper overflow-hidden border border-transparent'>
+    <section className='mr-card-paper flat-section'>
       {/* Chart block ----------------------------------------------------- */}
-      <header className='px-5 py-4'>
+      <header className='py-4'>
         <h2 className='text-foreground inline-flex items-center gap-2 text-base font-semibold'>
           <PieChart className='text-primary size-4' />
           {t('Market Share')}
@@ -214,7 +214,7 @@ export function MarketShareSection(props: MarketShareSectionProps) {
         </p>
       </header>
 
-      <div className='px-5 pb-5'>
+      <div className='pb-5'>
         <div className='h-60 sm:h-72'>
           {themeReady && spec ? (
             <VChart
@@ -236,7 +236,7 @@ export function MarketShareSection(props: MarketShareSectionProps) {
 
       {/* Vendor list block ----------------------------------------------- */}
       <div className='border-t'>
-        <header className='px-5 pt-4 pb-2'>
+        <header className='pt-4 pb-2'>
           <h3 className='text-foreground text-sm font-semibold'>
             {t('By model author')}
           </h3>
@@ -245,11 +245,11 @@ export function MarketShareSection(props: MarketShareSectionProps) {
           </p>
         </header>
         {visible.length === 0 ? (
-          <div className='text-muted-foreground px-5 py-8 text-center text-sm'>
+          <div className='text-muted-foreground py-8 text-center text-sm'>
             {t('No vendor data available')}
           </div>
         ) : (
-          <div className='grid grid-cols-1 gap-x-8 px-5 pt-1 pb-4 md:grid-cols-2'>
+          <div className='grid grid-cols-1 gap-x-8 pt-1 pb-4 md:grid-cols-2'>
             <VendorList rows={left} colourMap={colourMap} />
             {right.length > 0 && (
               <VendorList rows={right} colourMap={colourMap} />

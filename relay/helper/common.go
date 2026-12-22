@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -20,15 +21,31 @@ import (
 // streamKeepAliveWriter 在业务写入前保活，写入开始时等待心跳退出。
 type streamKeepAliveWriter struct {
 	gin.ResponseWriter
-	mutex       sync.Mutex
-	cancel      context.CancelFunc
-	done        chan struct{}
-	pingContext *gin.Context
+	mutex  sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
+	beat   func() error
+	// staged 暂存业务在等待期间设置的响应头。心跳会自行提交响应头，两边不能同时读写同一个 map。
+	// 事件流在心跳开始前就已设好响应头，不需要暂存，为 nil。
+	staged http.Header
 }
 
 func (writer *streamKeepAliveWriter) stop() {
 	writer.cancel()
 	<-writer.done
+	if writer.staged != nil {
+		header := writer.ResponseWriter.Header()
+		clear(header)
+		maps.Copy(header, writer.staged)
+		writer.staged = nil
+	}
+}
+
+func (writer *streamKeepAliveWriter) Header() http.Header {
+	if writer.staged != nil {
+		return writer.staged
+	}
+	return writer.ResponseWriter.Header()
 }
 
 func (writer *streamKeepAliveWriter) Unwrap() http.ResponseWriter {
@@ -81,7 +98,7 @@ func (writer *streamKeepAliveWriter) Written() bool {
 func (writer *streamKeepAliveWriter) ping() error {
 	writer.mutex.Lock()
 	defer writer.mutex.Unlock()
-	return PingData(writer.pingContext)
+	return writer.beat()
 }
 
 // StartStreamKeepAlive 按 interval 发送心跳，覆盖请求准备和重试；业务写入开始后交给流处理器。
@@ -108,9 +125,38 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	pingContext := c.Copy()
 	// 心跳使用原 writer，业务写入才会触发交接。
 	pingContext.Writer = c.Writer
-	writer := &streamKeepAliveWriter{ResponseWriter: c.Writer, cancel: cancel, done: make(chan struct{}), pingContext: pingContext}
+	writer := &streamKeepAliveWriter{ResponseWriter: c.Writer, cancel: cancel, done: make(chan struct{}), beat: func() error { return PingData(pingContext) }}
 	c.Writer = writer
-	go writer.keepAlive(ctx, interval)
+	go writer.keepAlive(ctx, interval, interval)
+	return writer.stop
+}
+
+// StartJSONKeepAlive keeps a slow JSON response open through proxies that drop
+// connections on which nothing arrives. After delay it sends a line break every
+// interval; JSON allows whitespace before the value, so clients parse the body
+// that follows as usual. The first line break commits status 200, and an error
+// that comes later can only be told from the body.
+func StartJSONKeepAlive(c *gin.Context, delay, interval time.Duration) func() {
+	if keepAliveWriter(c) != nil || requestContextDone(c) {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	inner := c.Writer
+	writer := &streamKeepAliveWriter{ResponseWriter: inner, cancel: cancel, done: make(chan struct{}), staged: inner.Header().Clone()}
+	writer.beat = func() error {
+		if !inner.Written() {
+			inner.Header().Set("Content-Type", "application/json; charset=utf-8")
+			inner.Header().Set("Cache-Control", "no-store")
+			inner.Header().Set("X-Accel-Buffering", "no")
+		}
+		if _, err := inner.WriteString("\n"); err != nil {
+			return err
+		}
+		inner.Flush()
+		return nil
+	}
+	c.Writer = writer
+	go writer.keepAlive(ctx, delay, interval)
 	return writer.stop
 }
 
@@ -130,24 +176,25 @@ func keepAliveWriter(c *gin.Context) *streamKeepAliveWriter {
 	return nil
 }
 
-func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval time.Duration) {
+func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, delay, interval time.Duration) {
 	defer close(writer.done)
 	defer writer.cancel()
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			logger.LogDebug(writer.pingContext, "SSE ping goroutine panic recovered: %v", recovered)
+			logger.LogDebug(ctx, "keep-alive goroutine panic recovered: %v", recovered)
 		}
 	}()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if ctx.Err() != nil || writer.ping() != nil {
 				return
 			}
+			timer.Reset(interval)
 		}
 	}
 }

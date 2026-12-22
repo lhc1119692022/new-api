@@ -24,10 +24,7 @@ export function ChannelEditorLoadingState() {
   const { t } = useTranslation()
 
   return (
-    <div
-      className='border-border/60 flex flex-col gap-4 rounded-lg border p-4'
-      aria-live='polite'
-    >
+    <div className='flat-section flex flex-col gap-4' aria-live='polite'>
       <div>
         <p className='text-sm font-medium'>{t('Loading channel details')}</p>
         <p className='text-muted-foreground mt-1 text-xs'>

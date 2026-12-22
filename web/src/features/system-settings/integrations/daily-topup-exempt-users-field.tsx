@@ -210,7 +210,7 @@ export function DailyTopUpExemptUsersField(
       )}
 
       {entries.length > 0 ? (
-        <div className='bg-muted/30 space-y-2 rounded-lg border p-3'>
+        <div className='flat-section space-y-2'>
           <div className='flex items-center justify-between gap-2'>
             <span className='text-muted-foreground text-xs'>
               {t('Whitelisted users: {{count}}', { count: entries.length })}

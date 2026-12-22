@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
 
 import type { UsageLog } from '../../data/schema'
+import { taskActionMapper } from '../../lib/mappers'
 import { buildApiParams } from '../../lib/utils'
 import { DetailsDialog } from '../dialogs/details-dialog'
 
@@ -53,6 +54,11 @@ function renderDialog(isAdmin: boolean, overrides: Partial<UsageLog> = {}) {
   )
 }
 
+test('image task actions are labeled for old and new task rows', () => {
+  expect(taskActionMapper.getLabel('image_generation')).toBe('Image generation')
+  expect(taskActionMapper.getLabel('image_edit')).toBe('Image edit')
+})
+
 test('DetailsDialog hides upstream_request_id and channel for non-admin users', () => {
   renderDialog(false)
 
@@ -66,6 +72,158 @@ test('DetailsDialog shows upstream_request_id and channel for admin users', () =
 
   expect(screen.getByText('local-req-123')).toBeTruthy()
   expect(screen.getByText('upstream-req-secret-999')).toBeTruthy()
+})
+
+test('image details distinguish original, submitted and measured pixels, keeping the retry trace private', () => {
+  const log = {
+    type: 2,
+    model_name: 'gpt-image-2',
+    other: JSON.stringify({
+      image_requested_size: '1024x1024',
+      image_upstream_size: '1536x1536',
+      image_actual_sizes: ['1254x1254'],
+      image_unknown_size_count: 1,
+      image_size_mismatch: true,
+      admin_info: {
+        request_policy: [
+          {
+            attempt: 1,
+            channel_id: 23,
+            elapsed_ms: 1200,
+            status: 429,
+            poll: 2,
+            progress: '40%',
+            upstream_task_id: 'vendor-task-77',
+            error_type: 'capacity',
+            error_detail: 'busy worker',
+            decision: {
+              action: 'poll_retry',
+              source: 'upstream',
+              reason: 'query_unavailable',
+            },
+          },
+          {
+            attempt: 1,
+            channel_id: 23,
+            elapsed_ms: 3000,
+            status: 200,
+            poll: 3,
+            decision: {
+              action: 'image_task',
+              source: 'upstream',
+              reason: 'query_recovered',
+            },
+          },
+        ],
+      },
+    }),
+  }
+  const user = renderDialog(false, log)
+  expect(screen.getByText('1024x1024')).toBeInTheDocument()
+  expect(screen.getByText('1254x1254')).toBeInTheDocument()
+  expect(screen.getByText('Pixel mismatch')).toBeInTheDocument()
+  expect(screen.getByText('Unmeasured images')).toBeInTheDocument()
+  expect(screen.queryByText('1536x1536')).toBeNull()
+  expect(screen.queryByText(/vendor-task-77|busy worker/)).toBeNull()
+  user.unmount()
+  renderDialog(true, log)
+  expect(screen.getByText('1536x1536')).toBeInTheDocument()
+  expect(screen.getByText(/vendor-task-77/)).toBeInTheDocument()
+  expect(screen.getByText(/busy worker/)).toBeInTheDocument()
+  expect(screen.getByText(/Polling 2 · 40%/)).toBeInTheDocument()
+  expect(screen.getByText(/Image task query recovered/)).toBeInTheDocument()
+})
+
+test('an unavailable image URL is not reported as a size match or a mismatch', () => {
+  renderDialog(false, { other: JSON.stringify({ image_unknown_size_count: 1 }) })
+  expect(screen.getByText('Unmeasured images')).toBeInTheDocument()
+  expect(screen.queryByText('Pixel mismatch')).toBeNull()
+  expect(screen.queryByText('Returned pixels')).toBeNull()
+})
+
+test('a budget rejection identifies the skipped channel only for admins', () => {
+  const log = {
+    channel: 0,
+    other: JSON.stringify({
+      admin_info: {
+        request_policy: [
+          {
+            attempt: 0,
+            channel_id: 224,
+            elapsed_ms: 2,
+            decision: {
+              action: 'skip',
+              reason: 'upstream_budget_exhausted',
+              source: 'routing',
+            },
+          },
+        ],
+      },
+    }),
+  }
+  const user = renderDialog(false, log)
+  expect(screen.queryByText(/routing paused|#224/)).toBeNull()
+  user.unmount()
+  renderDialog(true, log)
+  expect(
+    screen.getByText(/Budget exhausted · routing paused · #224/)
+  ).toBeInTheDocument()
+})
+
+test('a probe cost entry distinguishes a download timeout from an invalid image', () => {
+  for (const [reason, label] of [
+    [
+      'channel_test_unconfirmed',
+      'Image delivery could not be verified. Check usage logs before retrying.',
+    ],
+    [
+      'image_delivery_invalid',
+      'The returned image is missing, inaccessible or invalid.',
+    ],
+  ] as const) {
+    const dialog = renderDialog(true, {
+      type: 2,
+      content: 'Model test',
+      other: JSON.stringify({
+        admin_info: {
+          request_policy: [
+            {
+              attempt: 0,
+              elapsed_ms: 10,
+              decision: { action: 'stop', reason, source: 'system' },
+            },
+          ],
+        },
+      }),
+    })
+    expect(screen.getByText(label)).toBeInTheDocument()
+    dialog.unmount()
+  }
+})
+
+test('an async failure keeps its image task ID even without an upstream job', () => {
+  renderDialog(false, {
+    other: JSON.stringify({ is_task: true, task_id: 'img_gateway_1' }),
+  })
+  expect(screen.getByText('img_gateway_1')).toBeInTheDocument()
+  expect(screen.queryByText('Upstream Task ID')).toBeNull()
+})
+
+test('a failed image lookup links to the original submission without exposing its channel', () => {
+  renderDialog(false, {
+    channel: 0,
+    content: 'Image task query failed',
+    other: JSON.stringify({
+      error_code: 'image_task_query_failed',
+      task_id: 'img_query_1',
+      task_status: 'completed',
+      submit_request_id: 'submit-123',
+      admin_info: { task_channel_id: 999 },
+    }),
+  })
+  expect(screen.getByText('submit-123')).toBeInTheDocument()
+  expect(screen.getByText('img_query_1')).toBeInTheDocument()
+  expect(screen.queryByText('#999')).toBeNull()
 })
 
 test('DetailsDialog hides upstream model and disclaimer for non-admin users', () => {
@@ -145,6 +303,30 @@ test('DetailsDialog shows fallback Model Mapping section for admin users', () =>
   expect(screen.getByText('Model Mapping')).toBeTruthy()
   expect(screen.getByText('Actual Model')).toBeTruthy()
   expect(screen.getByText('internal-mapped-model')).toBeTruthy()
+})
+
+test('DetailsDialog shows the original upstream error and request to admin users only', () => {
+  const overrides = {
+    other: JSON.stringify({
+      status_code: 400,
+      admin_info: {
+        upstream_error: 'check the prompt, reference images and parameters',
+        upstream_request: '{"size":"4096x4096","image":<image/png, 640x480>}',
+      },
+    }),
+  }
+  const { unmount } = renderDialog(true, overrides)
+  expect(
+    screen.getByText('check the prompt, reference images and parameters')
+  ).toBeTruthy()
+  expect(
+    screen.getByText('{"size":"4096x4096","image":<image/png, 640x480>}')
+  ).toBeTruthy()
+  unmount()
+
+  renderDialog(false, overrides)
+  expect(screen.queryByText('Original upstream error')).toBeNull()
+  expect(screen.queryByText('Request sent to the upstream')).toBeNull()
 })
 
 test('buildApiParams strips upstream_request_id and channel for non-admin users', () => {

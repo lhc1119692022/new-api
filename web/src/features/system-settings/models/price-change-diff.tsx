@@ -253,11 +253,8 @@ function PriceAfterSaving(props: { row: ModelRow }) {
 export function PriceChangeCard(props: { row: ModelRow; onUndo: () => void }) {
   const { t } = useTranslation()
   return (
-    <section
-      aria-label={t('Unsaved price changes')}
-      className='bg-muted/20 rounded-lg border'
-    >
-      <div className='flex items-center justify-between gap-3 border-b px-3 py-2'>
+    <section aria-label={t('Unsaved price changes')} className='flat-table'>
+      <div className='flex items-center justify-between gap-3 border-b py-2'>
         <div className='flex items-center gap-2 text-sm font-medium'>
           <span
             aria-hidden='true'
@@ -316,7 +313,7 @@ export function PriceChangesDialog(props: {
       isLoading={props.isLoading}
       handleConfirm={props.onConfirm}
     >
-      <ul className='max-h-[60dvh] divide-y overflow-y-auto rounded-lg border sm:hidden'>
+      <ul className='max-h-[60dvh] divide-y overflow-y-auto border-y sm:hidden'>
         {props.rows.map((row) => {
           const kind = getPriceChangeKind(row)
           return (
