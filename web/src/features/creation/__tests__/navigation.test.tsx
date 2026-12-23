@@ -20,7 +20,9 @@ import { api } from '@/lib/api'
 import { CreationCenter } from '..'
 import {
   BUILTIN_CREATION_PRESETS,
+  CREATION_SCENE_CATEGORIES,
   CREATION_TOOL_PRESETS,
+  STUDIO_WORKSPACE_TOOLS,
 } from '../builtin-presets'
 import { PresetWorkspace } from '../preset-workspace'
 
@@ -301,7 +303,7 @@ it('filters by video mode, disables empty categories, and builds Workspace hando
     within(categoryGroup).getByRole('button', { name: /图片编辑/ })
   ).toBeDisabled()
   expect(
-    within(categoryGroup).getByRole('button', { name: /影视创作/ })
+    within(categoryGroup).getByRole('button', { name: /影视与视频/ })
   ).toBeEnabled()
 
   const videoPreset = BUILTIN_CREATION_PRESETS.find(
@@ -512,4 +514,103 @@ it('resolves creation tool presets in PresetWorkspace', async () => {
     screen.getByRole('button', { name: 'Image Generation' })
   ).toHaveAttribute('aria-pressed', 'true')
   expect(writes).not.toHaveBeenCalled()
+})
+
+it('renders merged catalog tabs (scenes first, workspace tools second) and passes skill deep-link params', async () => {
+  const user = userEvent.setup()
+  await renderPage(CreationCenter, [], true)
+
+  const tablist = screen.getByRole('tablist', { name: 'Catalog view' })
+  const tabs = within(tablist).getAllByRole('tab')
+  expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+    'Creation scenarios',
+    'Workspace tools',
+  ])
+  expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+
+  // Verify mode segment shares the top row with the tablist
+  const topRow = tablist.parentElement
+  expect(topRow).toContainElement(screen.getByRole('group', { name: 'Mode' }))
+
+  // Verify refactored 7-category taxonomy (no 游戏MV)
+  const catKeys = CREATION_SCENE_CATEGORIES.map((c) => c.key)
+  expect(catKeys).not.toContain('游戏MV')
+  expect(catKeys).toContain('游戏与动漫')
+  expect(catKeys).toContain('影视与视频')
+  expect(catKeys).toContain('品牌与广告')
+  expect(
+    BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-mv-beat-storyboard')
+      ?.category
+  ).toBe('影视与视频')
+  expect(
+    BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-game-splash-ua')
+      ?.category
+  ).toBe('游戏与动漫')
+
+  // Verify zero duplicate covers in scenes and workspace tools
+  const sceneCovers = BUILTIN_CREATION_PRESETS.map((p) => p.cover_url)
+  expect(new Set(sceneCovers).size).toBe(sceneCovers.length)
+  const toolCovers = STUDIO_WORKSPACE_TOOLS.map((p) => p.cover_url)
+  expect(new Set(toolCovers).size).toBe(toolCovers.length)
+  expect(
+    BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-ai-headshot')?.title
+  ).toBe('高管形象照')
+  expect(
+    BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-virtual-tryon')
+      ?.title
+  ).toBe('模特换装与服装上身')
+
+  const scenesRegion = screen.getByRole('region', {
+    name: 'Creation scenarios',
+  })
+  await user.click(
+    within(scenesRegion).getByRole('button', { name: /社媒图文/ })
+  )
+  const infoLink = await within(scenesRegion).findByRole('link', {
+    name: 'Continue in Workspace: 知识科普信息图',
+  })
+  expect(infoLink.getAttribute('href')).toContain('agentId=social_creator')
+  expect(infoLink.getAttribute('href')).toContain(
+    'skillId=social-infographic-designer'
+  )
+
+  await user.click(tabs[1])
+  const workspaceRegion = screen.getByRole('region', {
+    name: 'Workspace tools',
+  })
+  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(23)
+  const detailLink = within(workspaceRegion).getByRole('link', {
+    name: 'Open in Workspace: 详情页长图',
+  })
+  expect(detailLink).toHaveAttribute(
+    'href',
+    'https://workspace.example.test/#/ecommerce/detail'
+  )
+  const flat3dLink = within(workspaceRegion).getByRole('link', {
+    name: 'Open in Workspace: 平铺转 3D',
+  })
+  expect(flat3dLink).toHaveAttribute(
+    'href',
+    'https://workspace.example.test/#/ecommerce/flat-to-3d'
+  )
+  const memeLink = within(workspaceRegion).getByRole('link', {
+    name: 'Open in Workspace: 表情包编辑',
+  })
+  expect(memeLink).toHaveAttribute(
+    'href',
+    'https://workspace.example.test/#/tools/meme-editor'
+  )
+  const dramaLink = within(workspaceRegion).getByRole('link', {
+    name: 'Open in Workspace: 短漫剧创作工坊',
+  })
+  expect(dramaLink).toHaveAttribute(
+    'href',
+    'https://workspace.example.test/#/drama'
+  )
+  // Verify single badge per StudioWorkspaceToolCard (no .creation-scene-models-pill)
+  expect(workspaceRegion.querySelectorAll('.creation-scene-models-pill')).toHaveLength(0)
+
+  // Sub-category filter works
+  await user.click(within(workspaceRegion).getByRole('button', { name: /^电商/ }))
+  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(10)
 })

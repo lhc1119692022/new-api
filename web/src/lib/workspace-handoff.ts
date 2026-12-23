@@ -52,6 +52,9 @@ export interface WorkspacePresetLaunchInput {
   title: string
   prompt: string
   model?: string
+  workspaceToolPath?: string
+  agentId?: string
+  skillId?: string
   parameters?: Record<string, unknown>
 }
 
@@ -60,8 +63,17 @@ export function buildWorkspacePresetUrl(
   item: WorkspacePresetLaunchInput
 ): string {
   const normalizedBase = normalizeWorkspaceAgentRouteBase(baseUrl)
+  if (item.workspaceToolPath?.startsWith('/')) {
+    return `${normalizedBase}#${item.workspaceToolPath}`
+  }
   const params = new URLSearchParams()
   params.set('mode', item.mode === 'chat' ? 'auto' : item.mode)
+  if (item.agentId?.trim() && item.agentId.trim() !== 'general') {
+    params.set('agentId', item.agentId.trim())
+  }
+  if (item.skillId?.trim()) {
+    params.set('skillId', item.skillId.trim())
+  }
   if (item.title.trim()) {
     params.set('title', item.title.trim().slice(0, 120))
   }

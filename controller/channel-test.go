@@ -48,6 +48,7 @@ import (
 
 type testResult struct {
 	context           *gin.Context
+	imageInfo         *relaycommon.RelayInfo
 	localErr          error
 	newAPIError       *types.NewAPIError
 	upstreamAttempted bool
@@ -197,7 +198,7 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
-func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool, requestID string) testResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -583,14 +584,25 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	if err := model.CheckUpstreamBudget(channel.UpstreamSiteKey(), channel.Id); err != nil {
 		return testResult{context: c, localErr: model.ErrUpstreamBudget, newAPIError: types.NewOpenAIError(model.ErrUpstreamBudget, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable)}
 	}
+	outcome := testResult{context: c, upstreamAttempted: true}
+	if imageProbe {
+		outcome.imageInfo = info
+		if requestID == "" {
+			requestID = common.NewRequestId()
+		}
+		c.Set(common.RequestIdKey, requestID)
+		common.SetContextKey(c, constant.ContextKeyRequestStartTime, tik)
+		policy := service.RequestPolicy(c)
+		policy.StartedAt = tik
+		policy.BeginAttempt(channel, info.UsingGroup)
+	}
+	failed := func(localErr error, apiErr *types.NewAPIError) testResult {
+		outcome.localErr, outcome.newAPIError = localErr, apiErr
+		return outcome
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
-		return testResult{
-			context:           c,
-			localErr:          err,
-			newAPIError:       types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
-			upstreamAttempted: true,
-		}
+		return failed(err, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError))
 	}
 	var httpResp *http.Response
 	if resp != nil {
@@ -598,11 +610,16 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		if imageProbe {
 			httpResp, newAPIError = service.FollowUpstreamImageTask(c, info, httpResp)
 			if newAPIError != nil {
-				return testResult{context: c, localErr: newAPIError, newAPIError: newAPIError, upstreamAttempted: true}
+				return failed(newAPIError, newAPIError)
 			}
 		}
 		if httpResp.StatusCode != http.StatusOK {
-			err := service.RelayErrorHandler(c.Request.Context(), httpResp, !imageProbe)
+			var err *types.NewAPIError
+			if imageProbe {
+				err = service.ImageProbeResponseError(c.Request.Context(), httpResp, common.UpstreamAddresses(c)...)
+			} else {
+				err = service.RelayErrorHandler(c.Request.Context(), httpResp, true)
+			}
 			common.SysError(common.LogText(
 				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
 				channel.Id,
@@ -613,31 +630,19 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 				httpResp.StatusCode,
 				err,
 			))
-			return testResult{
-				context:           c,
-				localErr:          err,
-				newAPIError:       types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
-				upstreamAttempted: true,
+			if imageProbe {
+				return failed(fmt.Errorf("HTTP %d: %s", httpResp.StatusCode, err.Error()), err)
 			}
+			return failed(err, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError))
 		}
 	}
 	usageA, respErr := adaptor.DoResponse(c, httpResp, info)
 	if respErr != nil {
-		return testResult{
-			context:           c,
-			localErr:          respErr,
-			newAPIError:       respErr,
-			upstreamAttempted: true,
-		}
+		return failed(respErr, respErr)
 	}
 	usage, usageErr := coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
 	if usageErr != nil {
-		return testResult{
-			context:           c,
-			localErr:          usageErr,
-			newAPIError:       types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
-			upstreamAttempted: true,
-		}
+		return failed(usageErr, types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError))
 	}
 	result := w.Result()
 	// A final image can follow many preview events and exceed the text log prefix.
@@ -648,24 +653,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	} else {
 		respBody, err = readTestResponseBody(result.Body, isStream)
 		if err != nil {
-			return testResult{
-				context:           c,
-				localErr:          err,
-				newAPIError:       types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
-				upstreamAttempted: true,
-			}
+			return failed(err, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError))
 		}
 	}
 	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
-		return testResult{
-			context:           c,
-			localErr:          bodyErr,
-			newAPIError:       types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
-			upstreamAttempted: true,
-		}
+		return failed(bodyErr, types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError))
 	}
 	content := []*common.Message{common.NewMessage("Model test")}
-	outcome := testResult{context: c, upstreamAttempted: true}
 	if imageProbe {
 		delivery := verifyProbeImage(c, respBody, relayFormat)
 		if delivery.reason != "" {
@@ -1032,12 +1026,9 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 			}
 		case constant.EndpointTypeGemini:
 			if common.IsGeminiNativeImageModel(model) {
-				// Nano Banana 3 starts at 1K and does not share 2.1's minimal thinking setting.
+				// Some native 2.1 providers reject 512px. Use the playground's
+				// shared 1K default once, never a second paid size fallback.
 				imageConfig := json.RawMessage(`{"imageSize":"1K","aspectRatio":"1:1"}`)
-				switch baseModelNameForProtocol(model) {
-				case "gemini-nano-banana-2.1", "nano-banana-2.1":
-					imageConfig = json.RawMessage(`{"imageSize":"512px","aspectRatio":"1:1"}`)
-				}
 				return &dto.GeminiChatRequest{
 					Contents:         []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "Draw a blue circle on white."}}}},
 					GenerationConfig: dto.GeminiChatGenerationConfig{ResponseModalities: []string{"IMAGE"}, ImageConfig: imageConfig},
@@ -1268,6 +1259,29 @@ func resetChannelTestSlotsForTest() {
 	inFlightChannelTests.globalManualCount = 0
 }
 
+// Manual probes do not pass through the relay retry loop. Record a definitive
+// failure without changing channel health or charging for another attempt.
+func recordManualImageProbeFailure(channelID int, result testResult) {
+	if !constant.ErrorLogEnabled || model.LOG_DB == nil || !types.IsRecordErrorLog(result.newAPIError) {
+		return
+	}
+	c, info := result.context, result.imageInfo
+	c.Set("token_name", model.ChannelTestTokenName)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, info.OriginModelName)
+	common.SetContextKey(c, constant.ContextKeyIsStream, info.IsStream)
+	err := service.ImageProbeError(result.newAPIError, common.UpstreamAddresses(c)...)
+	policy := service.RequestPolicy(c)
+	if !policy.OutcomeRecorded {
+		policy.OutcomeRecorded = true
+		policy.AddEvent(service.PolicyEvent{
+			ChannelID: channelID, Status: err.StatusCode, ErrorCode: string(err.GetErrorCode()),
+			ErrorSource: service.RelayErrorSource(result.newAPIError), ErrorDetail: err.Error(),
+			Decision: service.PolicyDecision{Action: "stop", Reason: "image_probe_failed", Source: "system"},
+		})
+	}
+	service.RecordRelayErrorLog(c, channelID, err, info)
+}
+
 func TestChannel(c *gin.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -1322,15 +1336,19 @@ func TestChannel(c *gin.Context) {
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
-	result := testChannel(requestCtx, channel, testUserID, resolvedModel, endpointType, isStream)
+	result := testChannel(requestCtx, channel, testUserID, resolvedModel, endpointType, isStream, c.GetString(common.RequestIdKey))
 	if result.localErr != nil {
 		elapsed := 0.0
-		if result.upstreamAttempted && (isChannelTestImageModel(resolvedModel) || common.IsGeminiNativeImageModel(resolvedModel) || endpointType == string(constant.EndpointTypeImageGeneration)) {
+		// Plugin routes can resolve to image generation without a recognizable model name.
+		if result.imageInfo != nil {
 			now := time.Now()
 			elapsed = now.Sub(tik).Seconds()
 			channel.UpdateTestTimeOnly()
-			if channel.Status == common.ChannelStatusEnabled && result.newAPIError.GetErrorCode() != channelTestUnconfirmed {
-				perfmetrics.RecordChannelProbe(channel.GetGroups(), perfmetrics.ProbeSample{Timestamp: now.Unix(), Model: resolvedModel, Success: false, LatencyMs: now.Sub(tik).Milliseconds()})
+			if result.newAPIError.GetErrorCode() != channelTestUnconfirmed {
+				recordManualImageProbeFailure(channel.Id, result)
+				if channel.Status == common.ChannelStatusEnabled {
+					perfmetrics.RecordChannelProbe(channel.GetGroups(), perfmetrics.ProbeSample{Timestamp: now.Unix(), Model: resolvedModel, Success: false, LatencyMs: now.Sub(tik).Milliseconds()})
+				}
 			}
 		}
 		resp := gin.H{
@@ -1422,7 +1440,7 @@ func probeChannelModelForHealthCheck(
 	disableThreshold int64,
 ) channelModelProbeOutcome {
 	tik := time.Now()
-	result := testChannel(ctx, channel, testUserID, modelName, "", shouldUseStreamForAutomaticChannelTest(channel, modelName))
+	result := testChannel(ctx, channel, testUserID, modelName, "", shouldUseStreamForAutomaticChannelTest(channel, modelName), "")
 	milliseconds := time.Since(tik).Milliseconds()
 	shouldBanChannel := false
 	newAPIError := result.newAPIError

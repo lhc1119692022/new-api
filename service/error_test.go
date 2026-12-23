@@ -93,6 +93,36 @@ func TestRelayErrorHandlerTruncatesInvalidJSONBodyInLog(t *testing.T) {
 	require.NotContains(t, logBuffer.String(), strings.Repeat("b", common.LocalLogContentLimit+1))
 }
 
+func TestImageProbeResponseErrorOmitsSignedMedia(t *testing.T) {
+	withDebugEnabled(t, true)
+	var logs bytes.Buffer
+	common.LogWriterMu.Lock()
+	oldWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &logs
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = oldWriter
+		common.LogWriterMu.Unlock()
+	})
+	const location = "https://cdn.invalid/asset?signature=redaction-test"
+	for _, body := range []string{
+		"<html>" + location + "</html>",
+		`{"result":"` + location + `"}`,
+		`{"error":{"message":"invalid size ` + location + `","code":"invalid_size"}}`,
+		`{"error":{"message":"{\"error\":{\"message\":\"invalid size ` + location + `\"}}"}}`,
+	} {
+		resp := &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(body))}
+		err := ImageProbeResponseError(t.Context(), resp)
+		require.Equal(t, http.StatusBadRequest, err.StatusCode)
+		require.NotContains(t, logs.String()+err.Error(), "redaction-test")
+		if strings.Contains(body, "invalid size") {
+			require.Contains(t, err.Error(), "invalid size")
+		}
+	}
+	require.Contains(t, logs.String(), "[image probe:")
+}
+
 func TestRelayErrorHandlerKeepsStructuredErrorMessage(t *testing.T) {
 	message := strings.Repeat("c", common.LocalLogContentLimit+256)
 	body := `{"message":"` + message + `"}`

@@ -224,7 +224,8 @@ func TestImageProbeRequestAndDelivery(t *testing.T) {
 		modelName string
 		imageSize string
 	}{
-		{"gemini-nano-banana-2.1", "512px"},
+		{"gemini-nano-banana-2.1", "1K"},
+		{"google/nano-banana-2.1", "1K"},
 		{"gemini-nano-banana-3", "1K"},
 	} {
 		channel := &model.Channel{Type: constant.ChannelTypeNewAPI}
@@ -296,6 +297,9 @@ func TestImageProbeRequestAndDelivery(t *testing.T) {
 }
 
 func TestManualImageProbeFollowsTaskAndRecordsOutcome(t *testing.T) {
+	oldErrorLog := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = oldErrorLog })
 	oldInterval := service.UpstreamImagePollInterval
 	service.UpstreamImagePollInterval = 0
 	t.Cleanup(func() { service.UpstreamImagePollInterval = oldInterval })
@@ -313,7 +317,7 @@ func TestManualImageProbeFollowsTaskAndRecordsOutcome(t *testing.T) {
 
 func testImageProbeDeliveryOutcomes(t *testing.T, kind, dsn string, pixel []byte) {
 	t.Helper()
-	for _, outcome := range []string{"delivered", "task-failed", "download-timeout", "invalid-image"} {
+	for _, outcome := range []string{"delivered", "submit-rejected", "task-failed", "download-timeout", "invalid-image"} {
 		t.Run(outcome, func(t *testing.T) {
 			success := outcome == "delivered"
 			perfmetrics.ResetChannelProbesForTest()
@@ -344,6 +348,11 @@ func testImageProbeDeliveryOutcomes(t *testing.T, kind, dsn string, pixel []byte
 					if assert.NotNil(t, req.N) {
 						assert.EqualValues(t, 1, *req.N)
 					}
+					if outcome == "submit-rejected" {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"error":{"code":"invalid_size","message":"Image size not supported. https://cdn.invalid/file?signature=redaction-test"}}`)
+						return
+					}
 					w.Header().Set("Location", "/job/1")
 					w.WriteHeader(http.StatusAccepted)
 					return
@@ -371,6 +380,7 @@ func testImageProbeDeliveryOutcomes(t *testing.T, kind, dsn string, pixel []byte
 			c.Request = httptest.NewRequest(http.MethodGet, "/api/channel/test/102?model="+channel.Models, nil)
 			c.Set("id", 1)
 			c.Params = gin.Params{{Key: "id", Value: "102"}}
+			c.Set(common.RequestIdKey, "manual-image-probe")
 			TestChannel(c)
 			// Successful probes persist the channel timestamp asynchronously.
 			require.Eventually(t, func() bool {
@@ -378,11 +388,41 @@ func testImageProbeDeliveryOutcomes(t *testing.T, kind, dsn string, pixel []byte
 				return db.First(&stored, channel.Id).Error == nil && stored.TestTime > 0
 			}, 2*time.Second, 20*time.Millisecond)
 			assert.EqualValues(t, 1, posts.Load())
-			assert.EqualValues(t, 1, polls.Load())
+			var failures []model.Log
+			require.NoError(t, db.Where("type = ? AND channel_id = ?", model.LogTypeError, channel.Id).Find(&failures).Error)
+			if success || outcome == "download-timeout" {
+				assert.Empty(t, failures)
+			} else {
+				require.Len(t, failures, 1)
+				failure := failures[0]
+				assert.Equal(t, "manual-image-probe", failure.RequestId)
+				assert.Equal(t, model.ChannelTestTokenName, failure.TokenName)
+				assert.Equal(t, channel.Models, failure.ModelName)
+				assert.Zero(t, failure.TokenId)
+				assert.Zero(t, failure.Quota)
+				assert.Contains(t, failure.Other, `"probe_log_only":true`)
+				assert.Contains(t, failure.Other, `"duration_ms":`)
+				assert.Contains(t, failure.Other, `"image_upstream_size":"1024x1024"`)
+				assert.Contains(t, failure.Other, `"action":"stop"`)
+				assert.NotContains(t, failure.Other+failure.Content, "redaction-test")
+				if outcome == "submit-rejected" {
+					assert.Contains(t, failure.Other, `"status_code":400`)
+					assert.Contains(t, recorder.Body.String(), "HTTP 400")
+					assert.Zero(t, polls.Load())
+				} else {
+					assert.Contains(t, failure.Other, `"status_code":502`)
+					assert.Contains(t, failure.Other, `"upstream_async":true`)
+				}
+			}
+			if outcome != "submit-rejected" {
+				assert.EqualValues(t, 1, polls.Load())
+			}
 			assert.Contains(t, recorder.Body.String(), fmt.Sprintf(`"success":%t`, success))
 			assert.NotContains(t, recorder.Body.String(), "redaction-test")
 			if outcome == "task-failed" {
 				assert.Contains(t, recorder.Body.String(), "no_capacity")
+			}
+			if outcome == "task-failed" || outcome == "submit-rejected" {
 				assert.Zero(t, downloads.Load())
 			} else {
 				assert.EqualValues(t, 1, downloads.Load())
@@ -391,7 +431,7 @@ func testImageProbeDeliveryOutcomes(t *testing.T, kind, dsn string, pixel []byte
 			// the CDN subsequently fails. It is never a user charge.
 			var logs []model.Log
 			require.NoError(t, db.Where("type = ? AND channel_id = ?", model.LogTypeConsume, channel.Id).Find(&logs).Error)
-			if outcome == "task-failed" {
+			if outcome == "task-failed" || outcome == "submit-rejected" {
 				assert.Empty(t, logs)
 			} else {
 				require.Len(t, logs, 1)

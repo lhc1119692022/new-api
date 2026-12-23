@@ -12,8 +12,12 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { buildWorkspacePresetUrl } from '@/lib/workspace-handoff'
+import {
+  buildWorkspacePresetUrl,
+  normalizeWorkspaceAgentRouteBase,
+} from '@/lib/workspace-handoff'
 
+import type { StudioWorkspaceToolItem } from '../builtin-presets'
 import {
   mediaLabels,
   resolveCreationItemTarget,
@@ -71,6 +75,8 @@ function resolveCardLaunchState(
         title: preset.title,
         prompt: preset.prompt,
         model: resolvedModel,
+        agentId: preset.workspaceAgentId,
+        skillId: preset.workspaceSkillId,
         parameters: preset.parameters as Record<string, unknown> | undefined,
       })
     : undefined
@@ -418,6 +424,61 @@ export function CreationSceneCard(props: {
         workspaceHref={launch.workspaceHref}
         playgroundSearch={launch.playgroundSearch}
       />
+    </article>
+  )
+}
+
+export function StudioWorkspaceToolCard(props: {
+  tool: StudioWorkspaceToolItem
+  workspaceBaseUrl?: string
+}) {
+  const { t } = useTranslation()
+  const tool = props.tool
+  const href = props.workspaceBaseUrl
+    ? `${normalizeWorkspaceAgentRouteBase(props.workspaceBaseUrl)}#${tool.workspaceToolPath}`
+    : undefined
+
+  return (
+    <article className='creation-workspace-tool-card'>
+      <div className='creation-workspace-tool-media'>
+        <img
+          src={tool.cover_url}
+          alt={tool.title}
+          loading='lazy'
+          decoding='async'
+          className='creation-tool-cover-img'
+        />
+        <span className='creation-scene-scrim' aria-hidden='true' />
+        <div className='creation-scene-top'>
+          <span className='creation-scene-badge'>{tool.badge}</span>
+        </div>
+        <div className='creation-scene-overlay-copy'>
+          <h4 title={tool.title}>{tool.title}</h4>
+          <p className='creation-scene-desc'>{tool.description}</p>
+        </div>
+        <div className='creation-card-hover-overlay'>
+          <div className='creation-hover-pills'>
+            {href ? (
+              <a
+                href={href}
+                target='_blank'
+                rel='noopener noreferrer'
+                className='creation-hover-pill'
+                aria-label={`${t('Open in Workspace')}: ${tool.title}`}
+              >
+                <Layers size={14} aria-hidden='true' />
+                <span>{t('Open in Workspace')}</span>
+                <ExternalLink size={12} aria-hidden='true' />
+              </a>
+            ) : (
+              <span className='creation-hover-pill is-disabled' aria-disabled='true'>
+                <Layers size={14} aria-hidden='true' />
+                <span>{t('Open in Workspace')}</span>
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
     </article>
   )
 }

@@ -215,6 +215,8 @@ export type CreationCatalogItem = CreationPreset & {
   recommendedModels?: readonly string[]
   workspaceToolPath?: string
   workspaceToolLabel?: string
+  workspaceAgentId?: string
+  workspaceSkillId?: string
 }
 export const creationPresetOption = 'console_setting.creation_presets'
 export const mediaLabels = {
@@ -432,6 +434,8 @@ export function stripCatalogItemToPreset(
     recommendedModels: _recommended,
     workspaceToolPath: _toolPath,
     workspaceToolLabel: _toolLabel,
+    workspaceAgentId: _agentId,
+    workspaceSkillId: _skillId,
     ...base
   } = item
   return {

@@ -160,6 +160,26 @@ func imageErrorDetail(raw string, upstreamURLs ...string) string {
 	return strings.Join(strings.Fields(clean), " ")
 }
 
+// ImageProbeError keeps the provider's status and a bounded diagnostic for the
+// operator, without copying signed URLs, embedded payloads or trace metadata.
+func ImageProbeError(err *types.NewAPIError, upstreamURLs ...string) *types.NewAPIError {
+	message := extractRawUpstreamMessage(err)
+	if len(message) <= 2048 && strings.HasPrefix(message, "{") {
+		var wrapped dto.GeneralErrorResponse
+		if common.UnmarshalJsonStr(message, &wrapped) == nil {
+			if detail := wrapped.TryToOpenAIError(); detail != nil {
+				message = detail.Message
+			}
+		}
+	}
+	message = cmp.Or(imageErrorDetail(message, upstreamURLs...), http.StatusText(err.StatusCode), "Image probe failed")
+	return types.WithOpenAIError(types.OpenAIError{
+		Message: message,
+		Code:    cmp.Or(imageErrorLabel(string(err.GetErrorCode())), string(types.ErrorCodeBadResponse)),
+		Type:    imageErrorLabel(err.ToOpenAIError().Type),
+	}, err.StatusCode)
+}
+
 func (task upstreamImageTask) failure(noRetry bool) *types.NewAPIError {
 	detail := types.OpenAIError{
 		Message: cmp.Or(task.reason, "upstream image task failed"),

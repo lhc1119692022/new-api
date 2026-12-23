@@ -347,6 +347,10 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		userGroup = c.GetString("group")
 	}
 	other := model.NewLogOther()
+	if tokenId == 0 && tokenName == model.ChannelTestTokenName {
+		other.SetAdmin("probe_log_only", true)
+		other.SetPublic("duration_ms", relayRequestElapsed(c).Milliseconds())
+	}
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}

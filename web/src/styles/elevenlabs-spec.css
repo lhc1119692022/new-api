@@ -7827,7 +7827,7 @@ html[data-theme='dark'] .audio-wave-bar {
 
 /* ── 23. Console Shell (design tokens on the shadcn sidebar/inset shell) ── */
 [data-slot='sidebar-inner'] {
-  background: var(--bg-subtle);
+  background: var(--sidebar, var(--bg-subtle));
 }
 [data-slot='sidebar-content'] {
   padding: 14px 12px 10px;
@@ -7861,16 +7861,16 @@ html[data-theme='dark'] .audio-wave-bar {
     color 140ms var(--ease-default);
 }
 [data-slot='sidebar-menu-button']:hover {
-  background: color-mix(in srgb, var(--ink-strong) 4.5%, transparent);
+  background: color-mix(in srgb, var(--sidebar-accent) 70%, transparent);
   color: var(--ink-strong);
 }
 [data-slot='sidebar-menu-button'][data-active] {
-  background: var(--bg-cream);
+  background: var(--sidebar-accent);
   color: var(--ink-strong);
   font-weight: 500;
 }
 html[data-theme='dark'] [data-slot='sidebar-menu-button'][data-active] {
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--sidebar-accent);
 }
 [data-slot='sidebar-menu-button'] svg {
   width: 16px;
@@ -7900,12 +7900,12 @@ html[data-theme='dark'] [data-slot='sidebar-menu-button'][data-active] {
   color: var(--ink-muted);
 }
 [data-slot='sidebar-menu-sub-button'][data-active] {
-  background: var(--bg-cream);
+  background: var(--sidebar-accent);
   color: var(--ink-strong);
   font-weight: 500;
 }
 [data-slot='sidebar-menu-sub-button']:hover {
-  background: color-mix(in srgb, var(--ink-strong) 4.5%, transparent);
+  background: color-mix(in srgb, var(--sidebar-accent) 70%, transparent);
   color: var(--ink-strong);
 }
 [data-slot='sidebar-inset'] {

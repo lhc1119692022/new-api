@@ -84,8 +84,129 @@
   margin-top: 44px;
 }
 
+.creation-workspace-tools-section {
+  margin-top: 40px;
+}
+
+.creation-workspace-tools-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.creation-workspace-tool-card {
+  position: relative;
+  min-width: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #1c1917;
+}
+
+.creation-workspace-tool-media {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.creation-workspace-tool-card:hover .creation-tool-cover-img,
+.creation-workspace-tool-card:focus-within .creation-tool-cover-img {
+  transform: scale(1.045);
+}
+
+.creation-workspace-tool-media .creation-tool-cover-img {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  transition: transform 320ms cubic-bezier(0.31, 0.325, 0, 0.92);
+}
+
+.creation-workspace-tool-card:hover .creation-card-hover-overlay,
+.creation-workspace-tool-card:focus-within .creation-card-hover-overlay {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.creation-workspace-tool-card:hover .creation-scene-overlay-copy,
+.creation-workspace-tool-card:focus-within .creation-scene-overlay-copy,
+.creation-workspace-tool-card:hover .creation-scene-top,
+.creation-workspace-tool-card:focus-within .creation-scene-top {
+  opacity: 0;
+}
+
 .creation-scenes-header {
   margin-bottom: 14px;
+}
+
+.creation-catalog-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.creation-catalog-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+
+.creation-catalog-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.creation-catalog-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.creation-catalog-tab::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  background: var(--ink-strong);
+  opacity: 0;
+  transform: scaleX(0.6);
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.creation-catalog-tab:hover {
+  color: var(--ink-strong);
+}
+
+.creation-catalog-tab[aria-selected='true'] {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.creation-catalog-tab[aria-selected='true']::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.creation-catalog-tab:focus-visible {
+  outline: 2px solid var(--ink-strong);
+  outline-offset: 2px;
 }
 
 /* ── 4-card near-square Creation Tools grid ── */
@@ -504,12 +625,12 @@ html[data-theme='dark'] .creation-doc-sheet {
 .creation-category-tabs {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
   flex: 1;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-block: 1px;
+  padding-block: 2px;
 }
 
 .creation-category-tabs::-webkit-scrollbar {
@@ -517,26 +638,27 @@ html[data-theme='dark'] .creation-doc-sheet {
 }
 
 .creation-category-tabs button {
-  height: 34px;
-  padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--ink-strong);
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-muted);
   font-size: 13px;
   line-height: 1;
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease;
 }
 
 .creation-category-tabs button:hover:not(:disabled):not([aria-pressed='true']) {
-  border-color: var(--ring-strong);
-  background: var(--card);
+  color: var(--ink-strong);
+  background: color-mix(in srgb, var(--muted) 72%, transparent);
 }
 
 .creation-category-tabs button[aria-pressed='true'] {
-  border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-foreground);
   font-weight: 600;
@@ -938,6 +1060,10 @@ html[data-theme='dark'] .creation-doc-sheet {
   .creation-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
+
+  .creation-workspace-tools-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 1024px) {
@@ -960,6 +1086,10 @@ html[data-theme='dark'] .creation-doc-sheet {
   .creation-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .creation-workspace-tools-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 768px) {
@@ -979,6 +1109,11 @@ html[data-theme='dark'] .creation-doc-sheet {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 12px;
     row-gap: 20px;
+  }
+
+  .creation-workspace-tools-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
   }
 }
 

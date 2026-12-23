@@ -85,7 +85,20 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
-func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) *types.NewAPIError {
+	return relayErrorHandler(ctx, resp, showBodyWhenFail, common.LocalLogPreview)
+}
+
+// ImageProbeResponseError omits raw body previews even in debug mode. A failed
+// media endpoint can return signed links or image bytes instead of JSON.
+func ImageProbeResponseError(ctx context.Context, resp *http.Response, upstreamURLs ...string) *types.NewAPIError {
+	err := relayErrorHandler(ctx, resp, false, func(body string) string {
+		return fmt.Sprintf("[image probe: %d bytes]", len(body))
+	})
+	return ImageProbeError(err, upstreamURLs...)
+}
+
+func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool, preview func(string) string) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
 	responseBody, err := io.ReadAll(resp.Body)
@@ -95,7 +108,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
-	responseBodyPreview := common.LocalLogPreview(responseBodyText)
+	responseBodyPreview := preview(responseBodyText)
 	buildErrWithBody := func(message string) error {
 		if message == "" {
 			return fmt.Errorf("bad response status code %d, body: %s", resp.StatusCode, responseBodyText)
