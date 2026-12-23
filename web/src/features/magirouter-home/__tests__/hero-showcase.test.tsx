@@ -271,7 +271,7 @@ test('renders light-tone default media assets across image, video, and audio tab
   expect(panel).toHaveAttribute('data-media-tone', 'light')
   expect(document.querySelector('img.showcase-media-bg')).toHaveAttribute(
     'src',
-    '/showcase-media/image.webp?v=20261216c'
+    'https://media.magirouter.com/v1/showcase/image.webp'
   )
 
   await user.click(screen.getByRole('tab', { name: '视频生成' }))
@@ -280,11 +280,11 @@ test('renders light-tone default media assets across image, video, and audio tab
   const videoBg = document.querySelector('video.showcase-media-bg')
   expect(videoBg).toHaveAttribute(
     'src',
-    '/showcase-media/video.mp4?v=20261216c'
+    'https://media.magirouter.com/v1/showcase/video.mp4'
   )
   expect(videoBg).toHaveAttribute(
     'poster',
-    '/showcase-media/video-poster.webp?v=20261216c'
+    'https://media.magirouter.com/v1/showcase/video-poster.webp'
   )
 
   await user.click(screen.getByRole('tab', { name: '音频生成' }))
@@ -293,11 +293,11 @@ test('renders light-tone default media assets across image, video, and audio tab
   const audioBg = document.querySelector('video.showcase-media-bg')
   expect(audioBg).toHaveAttribute(
     'src',
-    '/showcase-media/audio.mp4?v=20261216c'
+    'https://media.magirouter.com/v1/showcase/audio.mp4'
   )
   expect(audioBg).toHaveAttribute(
     'poster',
-    '/showcase-media/audio-poster.webp?v=20261216c'
+    'https://media.magirouter.com/v1/showcase/audio-poster.webp'
   )
 })
 

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { siteMediaUrl } from '@/lib/media-cdn'
 import {
   buildWorkspacePresetUrl,
   normalizeWorkspaceAgentRouteBase,
@@ -232,7 +233,7 @@ function CreationToolPreview(props: { tool: CreationCatalogItem }) {
       <div className='creation-tool-split-preview' aria-hidden='true'>
         <div className='creation-split-pane'>
           <img
-            src='/creation-covers/commerce-skin.jpg'
+            src={siteMediaUrl('samples/commerce-skin.webp')}
             alt=''
             loading='lazy'
             decoding='async'
@@ -241,7 +242,7 @@ function CreationToolPreview(props: { tool: CreationCatalogItem }) {
         </div>
         <div className='creation-split-pane'>
           <img
-            src='/creation-covers/viral.jpg'
+            src={siteMediaUrl('tools/viral.webp')}
             alt=''
             loading='lazy'
             decoding='async'
@@ -256,7 +257,7 @@ function CreationToolPreview(props: { tool: CreationCatalogItem }) {
     return (
       <div className='creation-tool-video-preview' aria-hidden='true'>
         <img
-          src='/showcase-media/video-poster.webp'
+          src={siteMediaUrl('showcase/video-poster.webp')}
           alt=''
           className='creation-tool-cover-img'
           loading='lazy'
@@ -264,7 +265,7 @@ function CreationToolPreview(props: { tool: CreationCatalogItem }) {
         />
         <span className='creation-video-ref-card'>
           <img
-            src='/showcase-media/video-poster.webp'
+            src={siteMediaUrl('showcase/video-poster.webp')}
             alt=''
             loading='lazy'
             decoding='async'
@@ -279,7 +280,7 @@ function CreationToolPreview(props: { tool: CreationCatalogItem }) {
     return (
       <div className='creation-tool-audio-preview' aria-hidden='true'>
         <img
-          src='/showcase-media/audio-poster.webp'
+          src={siteMediaUrl('showcase/audio-poster.webp')}
           alt=''
           className='creation-tool-cover-img'
           loading='lazy'

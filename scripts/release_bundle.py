@@ -39,10 +39,6 @@ def allowed(name):
         return parts[1] in WEB_FILES
     if len(parts) == 3 and parts[:2] == ('web', 'public'):
         return parts[-1] in PUBLIC
-    if re.fullmatch(r'web/public/showcase-media/[\w-]+\.(?:mp4|webp)', name):
-        return True
-    if re.fullmatch(r'web/public/creation-covers/[\w-]+\.(?:jpg|jpeg|png|webp|svg)', name):
-        return True
     if parts[:2] != ('web', 'src'):
         return False
     return (path.suffix in {'.ts', '.tsx', '.css'} or name in {'web/src/assets/brand-icons/sglang.svg', 'web/src/assets/custom/wan.png', 'web/src/assets/magi-portrait.webp'}
