@@ -1077,6 +1077,7 @@ export function Playground(props: {
             canSavePresets={canSavePresets}
             mode={activeTab}
             currentModel={metadata}
+            group={scope?.group ?? authoringGroup}
             draft={
               mediaDrafts[activeTab] ??
               (props.preset?.mode === activeTab ? props.preset.prompt : '')

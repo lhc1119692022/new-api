@@ -20,6 +20,7 @@ export type ImageModelFamily =
   | 'grok-imagine-image'
   | 'grok-2-image'
   | 'midjourney-v8.2'
+  | 'midjourney-niji-8'
   | 'midjourney-v9'
   | 'midjourney-v9-4k'
   | 'midjourney-v9-单张'
@@ -137,6 +138,8 @@ export interface ImageModelProfile {
   isXaiImage: boolean
   maxPromptLength: number
   maxReferences: number
+  midjourneySyncGrid?: boolean
+  maxStyleReferences?: number
   referenceRoutingMode: 'auto' | 'always-edits' | 'always-generations'
   supportsLayerDecomposition: boolean
   maxLayers: number
@@ -206,6 +209,8 @@ export interface ImageStudioParams {
   complexity: ImageComplexity
   inputFidelity: ImageInputFidelity
   style: ImageStyleMode
+  nijiStyle?: string
+  styleReferenceUrls?: string
   responseFormat: ImageResponseFormat
   optimizePromptMode: ImageOptimizePromptMode
   layerDecomposition: boolean
@@ -1147,6 +1152,20 @@ const MIDJOURNEY_V9: ImageModelProfile = {
   supportsSvgOutput: false,
   supportsWatermark: false,
   supportsSafetyIdentifier: false,
+}
+
+const MIDJOURNEY_V8_DISCOUNT: ImageModelProfile = {
+  ...MIDJOURNEY_V9,
+  family: 'midjourney-v8.2',
+  midjourneySyncGrid: true,
+  maxPromptLength: 1024,
+  maxReferences: 1,
+  supportsAsync: false,
+  supportsResponseFormat: false,
+  sizeSpec: {
+    ...MIDJOURNEY_V9.sizeSpec,
+    aspectRatios: ['1:1', '16:9', '9:16'],
+  },
 }
 
 const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
@@ -2128,6 +2147,20 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     supportsWatermark: false,
     supportsSafetyIdentifier: false,
   },
+  'midjourney-niji-8': {
+    ...MIDJOURNEY_V9,
+    family: 'midjourney-niji-8',
+    maxPromptLength: 1000,
+    maxReferences: 14,
+    maxStyleReferences: 14,
+    supportsAsync: false,
+    sizeSpec: {
+      ...MIDJOURNEY_V9.sizeSpec,
+      aspectRatios: MIDJOURNEY_V9.sizeSpec.aspectRatios.filter(
+        (ratio) => ratio !== 'auto'
+      ),
+    },
+  },
   'midjourney-v9': MIDJOURNEY_V9,
   'midjourney-v9-单张': {
     ...MIDJOURNEY_V9,
@@ -2395,8 +2428,11 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
   },
 }
 
+export const DISCOUNT_IMAGE_GROUP = '「生图」特惠'
+
 export function resolveImageModelProfile(
-  modelName?: string
+  modelName?: string,
+  group?: string
 ): ImageModelProfile {
   const normalized = (modelName ?? '').trim().toLowerCase()
   if (/seedream[-_.\s]*5[._-]?5/.test(normalized)) {
@@ -2462,6 +2498,16 @@ export function resolveImageModelProfile(
   }
   if (/grok[-_.\s]*2[-_.\s]*image/.test(normalized)) {
     return PROFILES['grok-2-image']
+  }
+  // The discount and Fast routes share the public V8.2 model ID.
+  if (
+    normalized === 'midjourney-v8.2' &&
+    group?.trim() === DISCOUNT_IMAGE_GROUP
+  ) {
+    return MIDJOURNEY_V8_DISCOUNT
+  }
+  if (normalized === 'midjourney-niji-8') {
+    return PROFILES['midjourney-niji-8']
   }
   if (normalized === 'midjourney-v9-单张') {
     return PROFILES['midjourney-v9-单张']
@@ -3137,6 +3183,14 @@ export function buildImageRequestPayload(options: {
       prompt: trimmedPrompt,
       n: 1,
     }
+    if (profile.midjourneySyncGrid) {
+      // An explicit prompt ratio must not compete with the form default.
+      if (!/(?:^|\s)--(?:ar|aspect)\b/i.test(trimmedPrompt)) {
+        payload.size = safeRatio
+      }
+      if (cleanedRefs.length > 0) payload.image = cleanedRefs[0]
+      return payload
+    }
     if (safeRatio !== 'auto') {
       payload.aspect_ratio = safeRatio
     }
@@ -3145,7 +3199,15 @@ export function buildImageRequestPayload(options: {
         ? params.sizeTier
         : profile.defaultSizeTier
     }
-    if (cleanedRefs.length > 0) {
+    if (profile.family === 'midjourney-niji-8') {
+      if (cleanedRefs.length) payload.input_images = cleanedRefs
+      const sref = params.styleReferenceUrls
+        ?.trim()
+        .split(/\s+/)
+        .filter(Boolean)
+      if (sref?.length) payload.sref = sref
+      if (params.nijiStyle?.trim()) payload.style = params.nijiStyle.trim()
+    } else if (cleanedRefs.length > 0) {
       payload.images = cleanedRefs
     }
     if (profile.supportsResponseFormat) {
@@ -3361,6 +3423,62 @@ export function buildImageRequestPayload(options: {
   return payload
 }
 
+function isImageReference(value: unknown, allowData: boolean): boolean {
+  if (typeof value !== 'string') return false
+  if (allowData && /^data:image\/[\w.+-]+;base64,[a-z0-9+/]+=*$/i.test(value)) {
+    return true
+  }
+  return /^https:\/\//i.test(value) && URL.canParse(value)
+}
+
+export function midjourneyParameterError(
+  payload: Record<string, unknown>,
+  profile: ImageModelProfile
+): string | undefined {
+  const grid = profile.midjourneySyncGrid
+  if (!grid && profile.family !== 'midjourney-niji-8') return
+  if (payload.model !== profile.family) return 'model'
+  if (
+    typeof payload.prompt !== 'string' ||
+    !payload.prompt.trim() ||
+    [...payload.prompt].length > profile.maxPromptLength
+  ) {
+    return `prompt (1–${profile.maxPromptLength})`
+  }
+  if (!grid && /--(?:cref|oref)\b/i.test(payload.prompt)) {
+    return 'prompt: --cref / --oref'
+  }
+  for (const [key, value] of Object.entries(payload)) {
+    if (key === 'model' || key === 'prompt') continue
+    if (key === 'n') {
+      if (value !== 1) return 'n = 1'
+    } else if (key === 'async' || key === 'stream') {
+      if (value !== false) return key
+    } else if (key === (grid ? 'size' : 'aspect_ratio')) {
+      if (!profile.sizeSpec.aspectRatios.some((ratio) => ratio === value)) {
+        return `${key} (${profile.sizeSpec.aspectRatios.join(' / ')})`
+      }
+    } else if (grid && key === 'image') {
+      if (!isImageReference(value, true)) return 'image: HTTPS / data:image'
+    } else if (!grid && (key === 'input_images' || key === 'sref')) {
+      const max =
+        key === 'sref' ? profile.maxStyleReferences : profile.maxReferences
+      if (!Array.isArray(value) || value.length > (max ?? 0)) {
+        return `${key} ≤ ${max}`
+      }
+      if (value.some((url) => !isImageReference(url, key !== 'sref'))) {
+        return key
+      }
+    } else if (!grid && key === 'style') {
+      if (typeof value !== 'string') return key
+    } else if (!grid && key === 'response_format') {
+      if (value !== 'url' && value !== 'b64_json') return key
+    } else {
+      return key
+    }
+  }
+}
+
 function flux3ParameterError(
   payload: Record<string, unknown>,
   profile: ImageModelProfile
@@ -3435,8 +3553,11 @@ export function parseEditedJsonPayload(
       }
     }
     const value = parsed as Record<string, unknown>
-    if (imageProfile?.family === 'flux-3-image') {
-      const error = flux3ParameterError(value, imageProfile)
+    if (imageProfile) {
+      const error =
+        imageProfile.family === 'flux-3-image'
+          ? flux3ParameterError(value, imageProfile)
+          : midjourneyParameterError(value, imageProfile)
       if (error !== undefined) {
         return {
           ok: false,
@@ -3495,8 +3616,8 @@ export function extractReferencesFromPayload(
     }
     return urls
   }
-  if ('images' in payload) {
-    const imagesField = payload.images
+  if ('images' in payload || 'input_images' in payload) {
+    const imagesField = payload.images ?? payload.input_images
     if (Array.isArray(imagesField)) {
       const urls: string[] = []
       for (const item of imagesField) {
@@ -3568,6 +3689,23 @@ export function syncImageParamsFromJson(
   profile: ImageModelProfile,
   current: ImageStudioParams
 ): ImageStudioParams {
+  if (profile.family === 'midjourney-niji-8' || profile.midjourneySyncGrid) {
+    const ratio = profile.midjourneySyncGrid
+      ? payload.size
+      : payload.aspect_ratio
+    return {
+      ...createDefaultImageParams(profile),
+      aspectRatio:
+        profile.sizeSpec.aspectRatios.find((choice) => choice === ratio) ??
+        profile.defaultAspectRatio,
+      nijiStyle: typeof payload.style === 'string' ? payload.style : '',
+      styleReferenceUrls: Array.isArray(payload.sref)
+        ? payload.sref.join('\n')
+        : '',
+      responseFormat:
+        payload.response_format === 'b64_json' ? 'b64_json' : 'url',
+    }
+  }
   if (profile.family === 'flux-3-image') {
     const ratio = payload.aspect_ratio ?? payload.aspectRatio ?? payload.ratio
     return {

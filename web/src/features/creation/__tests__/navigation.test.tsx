@@ -279,6 +279,19 @@ it('paginates scenarios at 20 cards per page and expands via Show more', async (
   expect(loadMore).toHaveTextContent(`20 / ${BUILTIN_CREATION_PRESETS.length}`)
 
   await user.click(loadMore)
+  const afterFirstClick = Math.min(40, BUILTIN_CREATION_PRESETS.length)
+  expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
+    afterFirstClick
+  )
+  let nextLoadMore = within(scenesRegion).queryByRole('button', {
+    name: /Show more/,
+  })
+  while (nextLoadMore) {
+    await user.click(nextLoadMore)
+    nextLoadMore = within(scenesRegion).queryByRole('button', {
+      name: /Show more/,
+    })
+  }
   expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
     BUILTIN_CREATION_PRESETS.length
   )
@@ -333,7 +346,7 @@ it('resets pagination when switching filters after loading more cards', async ()
     within(scenesRegion).getByRole('button', { name: /Show more/ })
   )
   expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
-    BUILTIN_CREATION_PRESETS.length
+    Math.min(40, BUILTIN_CREATION_PRESETS.length)
   )
 
   const modeGroup = within(scenesRegion).getByRole('group', { name: 'Mode' })
@@ -559,6 +572,19 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-virtual-tryon')
       ?.title
   ).toBe('模特换装与服装上身')
+  expect(
+    BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-character-casting')
+      ?.workspaceSkillId
+  ).toBe('character-casting-director')
+  expect(
+    BUILTIN_CREATION_PRESETS.find((p) => p.id === 'builtin-ip-mascot-architect')
+      ?.workspaceSkillId
+  ).toBe('ip-mascot-architect')
+  expect(
+    BUILTIN_CREATION_PRESETS.find(
+      (p) => p.id === 'builtin-oriental-cultural-poster'
+    )?.workspaceSkillId
+  ).toBe('oriental-cultural-poster')
 
   const scenesRegion = screen.getByRole('region', {
     name: 'Creation scenarios',

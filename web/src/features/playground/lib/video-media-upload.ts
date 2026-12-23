@@ -120,6 +120,34 @@ export function resolveVideoMediaRoleForFile(
   return matched ? matched.role : null
 }
 
+/** Read local metadata before taking an upload slot. Never download pasted URLs. */
+export async function readReferenceDuration(
+  file: File,
+  role: VideoMediaRole
+): Promise<number | undefined> {
+  const element = document.createElement(
+    role === 'reference_audio' ? 'audio' : 'video'
+  )
+  const url = URL.createObjectURL(file)
+  try {
+    return await new Promise<number | undefined>((resolve) => {
+      element.addEventListener(
+        'loadedmetadata',
+        () => resolve(element.duration),
+        { once: true }
+      )
+      element.addEventListener('error', () => resolve(undefined), {
+        once: true,
+      })
+      element.preload = 'metadata'
+      element.src = url
+    })
+  } finally {
+    element.removeAttribute('src')
+    URL.revokeObjectURL(url)
+  }
+}
+
 async function computeFileSha256Hex(file: File): Promise<string> {
   if (
     typeof globalThis.crypto === 'undefined' ||

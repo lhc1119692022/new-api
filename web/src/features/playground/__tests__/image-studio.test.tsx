@@ -28,6 +28,7 @@ async function renderImagePlayground(
   modelName: string,
   options?: {
     role?: number
+    group?: string
     autoSelectKey?: boolean
     supportedEndpointTypes?: string[]
     initialMode?: 'image' | 'video'
@@ -35,6 +36,7 @@ async function renderImagePlayground(
     pricingOverride?: Partial<PricingModel>
   }
 ) {
+  const group = options?.group ?? 'default'
   const initialMode = options?.initialMode ?? 'image'
   const outputModalities = initialMode === 'video' ? ['video'] : ['image']
   const defaultEndpoints =
@@ -57,7 +59,7 @@ async function renderImagePlayground(
       return {
         data: {
           success: true,
-          group: 'default',
+          group,
           billing_key_id: 42,
           data: [modelName],
         },
@@ -67,7 +69,7 @@ async function renderImagePlayground(
       return {
         data: {
           success: true,
-          data: { default: { desc: 'Default', ratio: 1 } },
+          data: { [group]: { desc: 'Default', ratio: 1 } },
         },
       }
     }
@@ -91,7 +93,7 @@ async function renderImagePlayground(
               supported_endpoint_types: options?.supportedEndpointTypes ?? [
                 ...defaultEndpoints,
               ],
-              enable_groups: ['default'],
+              enable_groups: [group],
               ...(options?.imageDeliveryMode !== undefined
                 ? { image_delivery_mode: options.imageDeliveryMode }
                 : {}),
@@ -113,7 +115,7 @@ async function renderImagePlayground(
                 status: 1,
                 expired_time: -1,
                 unlimited_quota: true,
-                group: 'default',
+                group,
               },
             ],
           },
@@ -163,6 +165,60 @@ afterEach(() => {
 })
 
 describe('Image Playground Studio', () => {
+  it('selects the synchronous four-image contract from the V8.2 billing group', async () => {
+    const model = 'midjourney-v8.2'
+    const user = await renderImagePlayground(model, {
+      group: '「生图」特惠',
+      supportedEndpointTypes: ['image-generation'],
+      imageDeliveryMode: 'async',
+    })
+    const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+    const text = '风'.repeat(1025)
+    fireEvent.input(prompt, { target: { value: text } })
+    expect(prompt).toHaveValue(text)
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+    fireEvent.input(prompt, { target: { value: 'wind' } })
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    expect(JSON.parse(editor.value)).toEqual({
+      model,
+      prompt: 'wind',
+      size: '1:1',
+      n: 1,
+    })
+  })
+
+  it('blocks unsupported Niji flags in the form and preserves style links when switching input modes', async () => {
+    const user = await renderImagePlayground('midjourney-niji-8', {
+      supportedEndpointTypes: ['image-generation'],
+      imageDeliveryMode: 'async',
+    })
+    const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+    fireEvent.input(prompt, { target: { value: 'A vase --cref x' } })
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    expect(generate).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('cref')
+    fireEvent.input(prompt, { target: { value: 'A vase' } })
+    const url = 'https://example.com/style.png'
+    fireEvent.input(screen.getByRole('textbox', { name: /sref/ }), {
+      target: { value: url },
+    })
+    await user.type(screen.getByRole('textbox', { name: 'Style' }), 'raw')
+    expect(generate).toBeEnabled()
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    expect(JSON.parse(editor.value)).toMatchObject({
+      style: 'raw',
+      sref: [url],
+      n: 1,
+    })
+    expect(JSON.parse(editor.value)).not.toHaveProperty('async')
+  })
+
   it('offers only three FLUX 3 tiers and rejects unsupported edited JSON before submission', async () => {
     const user = await renderImagePlayground('flux-3-image', {
       supportedEndpointTypes: ['image-generation'],

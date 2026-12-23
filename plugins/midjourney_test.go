@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -58,9 +59,79 @@ func TestMidjourneyFast(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestOrbisFour(t *testing.T) {
+	p := loadBuiltinPluginForStageTest(t, "orbis-mj-four")
+	ctx := t.Context()
+	in := jsplugin.ConvertInput{Model: "midjourney-v8.2", Body: []byte(`{"prompt":"boat","aspect_ratio":"4:3","image":["https://cdn.test/ref"]}`)}
+	req, err := p.CallConvertRequest(ctx, jsplugin.HookContext{}, in)
+	require.NoError(t, err)
+	require.Equal(t, "/v1/images/generations", req.Path)
+	require.JSONEq(t, `{"model":"midjourney-v8.2","n":1,"prompt":"boat --ar 4:3","image":"https://cdn.test/ref"}`, string(req.Body))
+	for _, bad := range []string{`{"prompt":"boat","n":4}`, `{"prompt":"boat","task_id":"yy82_1"}`, `{"prompt":"boat","images":["https://cdn.test/a","https://cdn.test/b"]}`, `{"prompt":"` + strings.Repeat("船", 1024) + `","size":"4:3"}`} {
+		in.Body = []byte(bad)
+		_, err := p.CallConvertRequest(ctx, jsplugin.HookContext{}, in)
+		require.Error(t, err)
+	}
+	ok := `{"data":[{"url":"https://cdn.test/1"},{"url":"https://cdn.test/2"},{"url":"https://cdn.test/3"},{"url":"https://cdn.test/4"}]}`
+	for _, tc := range []struct {
+		status int
+		body   string
+		passed bool
+	}{{200, ok, true}, {200, strings.Replace(ok, "/4", "/1", 1), false}, {200, `{}`, false}, {202, `{"id":"queued"}`, false}, {504, "timeout", false}} {
+		out, failure, err := p.CallConvertResponse(ctx, jsplugin.HookContext{}, tc.status, nil, []byte(tc.body))
+		require.NoError(t, err)
+		require.Nil(t, failure)
+		require.Nil(t, out.Next)
+		require.Contains(t, string(out.Body), `"safe_to_retry":false`)
+		if tc.passed {
+			require.JSONEq(t, `{"status":"completed","safe_to_retry":false,`+ok[1:], string(out.Body))
+		} else {
+			require.Contains(t, string(out.Body), `"status":"failed"`)
+		}
+	}
+}
+
+func TestOrbisNiji(t *testing.T) {
+	p := loadBuiltinPluginForStageTest(t, "orbis-mj-single")
+	ctx := t.Context()
+	refs := make([]any, 15)
+	for i := range refs {
+		refs[i] = "https://cdn.test/ref"
+	}
+	payload := map[string]any{"prompt": "boat", "input_images": refs[:14], "sref": refs[:14], "style": "raw"}
+	decode := func(model string) (any, error) {
+		return p.Engine.CallPath(ctx, "protocols", []string{"openai_image", "decodeRequest"}, map[string]any{
+			"model": model, "operation": "generate", "body": map[string]any{"kind": "json", "value": payload},
+		})
+	}
+	const model = "midjourney-niji-8"
+	intent, err := decode(model)
+	require.NoError(t, err)
+	body := intent.(map[string]any)["requestBody"].(map[string]any)
+	require.Equal(t, model, body["model"])
+	require.Len(t, body["input_images"], 14)
+	payload["input_images"] = refs
+	_, err = decode(model)
+	require.Error(t, err)
+	_, err = decode("midjourney-v9-单张")
+	require.NoError(t, err)
+	payload = map[string]any{"prompt": "boat --oref https://cdn.test/ref"}
+	_, err = decode(model)
+	require.Error(t, err)
+	driver := map[string]any{"model": model, "taskId": "ref_1"}
+	data := map[string]any{"id": "ref_1", "model": model, "status": "completed", "metadata": map[string]any{"url": "https://cdn.test/out.jpg"}}
+	result, err := p.CallParseTaskResult(ctx, driver, data, map[string]any{"status": 200})
+	require.NoError(t, err)
+	require.Equal(t, "SUCCESS", result.Status)
+	data["model"] = "midjourney-v9"
+	result, err = p.CallParseTaskResult(ctx, driver, data, map[string]any{"status": 200})
+	require.NoError(t, err)
+	require.Equal(t, "UNKNOWN", result.Status)
+}
+
 func TestOrbisSingle(t *testing.T) {
 	p := loadBuiltinPluginForStageTest(t, "orbis-mj-single")
-	require.Equal(t, []string{"midjourney-v9-单张"}, p.Meta.Models)
+	require.Equal(t, []string{"midjourney-v9-单张", "midjourney-niji-8"}, p.Meta.Models)
 	require.Len(t, p.Meta.Protocols, 1)
 	require.Equal(t, p.Meta.Models, p.Meta.Protocols[0].Models)
 	ctx := t.Context()
@@ -77,7 +148,7 @@ func TestOrbisSingle(t *testing.T) {
 	intent, err := decode(map[string]any{"prompt": "boat", "n": 1, "images": []any{"https://cdn.test/ref"}})
 	require.NoError(t, err)
 	require.Equal(t, "midjourney-v9-单张", intent.(map[string]any)["model"])
-	driver := map[string]any{"requestBody": intent.(map[string]any)["requestBody"], "baseUrl": "https://orbis.test", "taskId": "task_1"}
+	driver := map[string]any{"model": "midjourney-v9-单张", "requestBody": intent.(map[string]any)["requestBody"], "baseUrl": "https://orbis.test", "taskId": "task_1"}
 	request, err := p.Engine.Call(ctx, "buildSubmitRequest", driver)
 	require.NoError(t, err)
 	body := request.(map[string]any)["body"].(map[string]any)

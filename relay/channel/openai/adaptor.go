@@ -748,16 +748,9 @@ func resolveImagePartMimeType(fileHeader *multipart.FileHeader) string {
 
 func createMultipartFilePart(writer *multipart.Writer, fieldName, filename, mimeType string) (io.Writer, error) {
 	h := make(textproto.MIMEHeader)
-	params := map[string]string{"name": fieldName}
-	if filename != "" {
-		params["filename"] = filename
-	}
-	disposition := mime.FormatMediaType("form-data", params)
-	if disposition == "" {
-		escaper := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-		disposition = fmt.Sprintf(`form-data; name="%s"; filename="%s"`, escaper.Replace(fieldName), escaper.Replace(filename))
-	}
-	h.Set("Content-Disposition", disposition)
+	// RFC 7578 §4.2 forbids filename* in form-data. Generic MIME formatting
+	// emits it for non-ASCII names, so some receivers miss the upload.
+	h.Set("Content-Disposition", multipart.FileContentDisposition(fieldName, filename))
 	if mimeType != "" {
 		h.Set("Content-Type", mimeType)
 	}

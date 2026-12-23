@@ -137,6 +137,7 @@ export interface VideoMediaItem {
   role: VideoMediaRole
   url: string
   name?: string
+  durationSeconds?: number
 }
 
 export type WanShotType = 'single' | 'multi'
@@ -222,6 +223,9 @@ export interface VideoModelProfile {
   h3Templates?: boolean
   firstFrameOnly?: boolean
   maxRefVideoTotalSec?: number
+  maxRefAudioTotalSec?: number
+  orbisModelId?: string
+  audioRequired?: boolean
   refCapMode?: 'output_duration' | 'min_15_output'
   requiresPublicVideoAudioUrls?: boolean
   maxPromptLength?: number
@@ -1577,6 +1581,99 @@ function createVideoToolBase(
   }
 }
 
+// Match public route IDs, not family prefixes: native MAGI-2 and the
+// suffixed official relay routes have different media and wire contracts.
+function orbisVideoProfile(
+  model: string,
+  pricing?: PricingModel
+): BaseVideoProfile | undefined {
+  const wan = model === 'wan-3.0-特惠'
+  const happy = model === 'happywan-特惠' || model === 'happywan-prime-特惠'
+  const magi = model === 'magi-2'
+  const kling = model === 'kling-4.5'
+  if (!wan && !happy && !magi && !kling) return
+  const variants = pricing?.billing_plugin_variants ?? []
+  if (
+    variants.some((v) => RELAY_PLUGIN_KEYS.has(v.plugin_key)) &&
+    !variants.some((v) => v.plugin_key === 'orbis-video')
+  ) {
+    return
+  }
+
+  const common = {
+    orbisModelId: model,
+    supportsSeed: false,
+    imageUploadFormat: 'url' as const,
+  }
+  if (kling) {
+    return {
+      ...createRelayVideoBase('kling-4.5', 'Kling 4.5', {
+        modes: ['t2v', 'i2v'],
+        resolutions: ['480p', '1080p'],
+        defaultResolution: '1080p',
+        minDuration: 3,
+        maxDuration: 45,
+        promptOptionalWithMedia: false,
+        mediaCaps: {
+          firstFrame: 1,
+          lastFrame: 1,
+          refImages: 0,
+          refVideos: 0,
+          refAudios: 0,
+        },
+      }),
+      ...common,
+    }
+  }
+  if (happy) {
+    const prime = model === 'happywan-prime-特惠'
+    return {
+      ...createRelayVideoBase(
+        prime ? 'happywan-prime' : 'happywan',
+        prime ? 'HappyWan Prime' : 'HappyWan',
+        {
+          resolutions: ['480p', '720p', '1080p'],
+          minDuration: 10,
+          maxDuration: 45,
+          ratios: [...WAN3_RATIOS],
+          mediaCaps: {
+            firstFrame: 1,
+            lastFrame: 1,
+            refImages: 50,
+            refVideos: 10,
+            refAudios: 10,
+          },
+        }
+      ),
+      ...common,
+      audioRequired: true,
+    }
+  }
+  return {
+    ...createRelayVideoBase(
+      wan ? 'wan-3.0' : 'magi-2',
+      wan ? 'Wan 3.0' : 'MAGI-2',
+      {
+        modes: ['t2v', 'ref2v'],
+        resolutions: wan ? ['480p', '720p', '1080p'] : ['1080p'],
+        minDuration: wan ? 3 : 4,
+        maxDuration: wan ? 15 : 30,
+        ratios: wan ? [...WAN3_RATIOS] : [...GENERIC_RATIOS],
+        mediaCaps: {
+          firstFrame: 0,
+          lastFrame: 0,
+          refImages: 10,
+          refVideos: 5,
+          refAudios: 5,
+        },
+      }
+    ),
+    ...common,
+    maxRefAudioTotalSec: wan ? 15 : undefined,
+    maxRefVideoTotalSec: wan ? 15 : undefined,
+  }
+}
+
 function matchBaseProfile(
   rawName?: string,
   pricingModel?: PricingModel
@@ -1588,6 +1685,8 @@ function matchBaseProfile(
     )
   }
 
+  const orbis = orbisVideoProfile(rawName?.trim() ?? '', pricingModel)
+  if (orbis) return orbis
   const useRelayVideo = isUnifiedRelayVideoModel(normalized, pricingModel)
 
   // Video processing tools
@@ -3943,7 +4042,8 @@ export function reconcileVideoParams(
   const aspectRatio = ratios.includes(prev.aspectRatio)
     ? prev.aspectRatio
     : (ratios[0] ?? profile.defaultRatio)
-  const nativeAudio = profile.supportsAudio ? prev.nativeAudio : false
+  const nativeAudio =
+    profile.audioRequired || (profile.supportsAudio && prev.nativeAudio)
   let qualityMode: VideoQualityMode = profile.qualityModes?.includes(
     prev.qualityMode
   )
@@ -4099,13 +4199,17 @@ export function buildVideoRequestPayload(input: {
         resolution: params.resolution.toLowerCase(),
       }),
     }
-    if (profile.ratios.length > 0 && params.aspectRatio !== 'adaptive') {
+    if (
+      profile.ratios.length > 0 &&
+      (params.aspectRatio !== 'adaptive' || profile.orbisModelId)
+    ) {
       payload.aspect_ratio = params.aspectRatio
     }
     if (profile.h3Templates && params.h3Template) {
       payload.mode = params.h3Template
     }
-    if (profile.supportsAudio) payload.generate_audio = params.nativeAudio
+    if (profile.audioRequired) payload.generate_audio = true
+    else if (profile.supportsAudio) payload.generate_audio = params.nativeAudio
     if (parsedSeed !== undefined) payload.seed = parsedSeed
     if (profile.supportsWatermark) payload.watermark = params.watermark
     if (profile.supportsPromptExtend) {
@@ -4123,7 +4227,11 @@ export function buildVideoRequestPayload(input: {
     if (profile.supportsReasoningEffort && params.reasoningEffort) {
       payload.reasoning_effort = params.reasoningEffort
     }
-    if (refVideos.length && params.referenceVideoDurations?.length) {
+    if (
+      !profile.orbisModelId &&
+      refVideos.length &&
+      params.referenceVideoDurations?.length
+    ) {
       payload.reference_video_durations = params.referenceVideoDurations
     }
     if (firstFrame) payload.first_frame_url = firstFrame.url
@@ -4828,7 +4936,12 @@ export function extractVideoMediaFromPayload(
           const item = entry as Record<string, unknown>
           url = item.url ?? item.image_url ?? item.video_url
         }
-        if (typeof url !== 'string' || seen.has(url.trim())) continue
+        if (
+          typeof url !== 'string' ||
+          (!profile.orbisModelId && seen.has(url.trim()))
+        ) {
+          continue
+        }
         seen.add(url.trim())
         pushItem(role, url)
       }
@@ -5268,6 +5381,128 @@ export function syncVideoParamsFromJson(
   return reconcileVideoParams(next, profile, extracted)
 }
 
+// Reject non-public literals locally. DNS resolution and reachability belong
+// to the gateway, not the browser editing a request.
+export function isPublicHttpsMediaUrl(raw: string): boolean {
+  if (!/^https:\/\//i.test(raw) || !URL.canParse(raw)) return false
+  const url = new URL(raw)
+  if (url.username || url.password) return false
+  const host = url.hostname.replace(/\.$/, '')
+  if (host.startsWith('[')) return /^\[[23][0-9a-f]{3}:/i.test(host)
+  if (!host.includes('.') || /\.(localhost|local|internal)$/.test(host)) {
+    return false
+  }
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return true
+  const [a, b] = host.split('.').map(Number)
+  return !(
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19))
+  )
+}
+
+export function referenceDurationError(
+  profile: VideoModelProfile,
+  media: VideoMediaItem[]
+): string | undefined {
+  for (const [role, limit] of [
+    ['reference_audio', profile.maxRefAudioTotalSec],
+    ['reference_video', profile.maxRefVideoTotalSec],
+  ] as const) {
+    if (!limit) continue
+    let total = 0
+    for (const item of media) {
+      if (item.role !== role || item.durationSeconds === undefined) continue
+      if (!Number.isFinite(item.durationSeconds) || item.durationSeconds <= 0) {
+        return role
+      }
+      total += item.durationSeconds
+    }
+    if (total > limit) return `${role} ≤ ${limit}s`
+  }
+}
+
+// JSON input must be checked before the form reconciles invalid enums,
+// rounds durations, or drops references that do not fit an active slot.
+export function orbisVideoParameterError(
+  record: Record<string, unknown>,
+  profile: VideoModelProfile
+): string | undefined {
+  if (!profile.orbisModelId) return
+  if (record.model !== profile.orbisModelId) return 'model'
+  for (const [key, value] of Object.entries(record)) {
+    switch (key) {
+      case 'model':
+        break
+      case 'prompt':
+        if (typeof value !== 'string') return key
+        break
+      case 'duration':
+        if (
+          typeof value !== 'number' ||
+          !Number.isInteger(value) ||
+          value < profile.minDuration ||
+          value > profile.maxDuration
+        ) {
+          return `duration: ${profile.minDuration}–${profile.maxDuration}s`
+        }
+        break
+      case 'resolution':
+        if (!profile.resolutions.some((item) => item === value)) return key
+        break
+      case 'aspect_ratio':
+        if (!profile.ratios.some((item) => item === value)) return key
+        break
+      case 'generate_audio':
+        if (
+          typeof value !== 'boolean' ||
+          (profile.audioRequired && !value) ||
+          (!profile.supportsAudio && value && !profile.audioRequired)
+        ) {
+          return key
+        }
+        break
+      case 'first_frame_url':
+      case 'last_frame_url':
+        if (
+          !profile.modes.includes('i2v') ||
+          typeof value !== 'string' ||
+          !value.trim()
+        ) {
+          return key
+        }
+        break
+      case 'reference_images':
+      case 'reference_videos':
+      case 'reference_audios':
+        if (
+          !profile.modes.includes('ref2v') ||
+          !Array.isArray(value) ||
+          value.some((url) => typeof url !== 'string' || !url.trim())
+        ) {
+          return key
+        }
+        break
+      default:
+        return key
+    }
+  }
+  const media = extractVideoMediaFromPayload(record, profile)
+  const params = syncVideoParamsFromJson(
+    record,
+    profile,
+    createDefaultVideoParams(profile)
+  )
+  const prompt = typeof record.prompt === 'string' ? record.prompt.trim() : ''
+  return validateRelayInput(profile, params, media, prompt)
+}
+
 // Check explicit input before the form's active-slot projection truncates it.
 function validateRelayInput(
   profile: VideoModelProfile,
@@ -5396,7 +5631,14 @@ function validateRelayInput(
       'reference_videos'
     )
   }
-  if (params.videoTask === 't2v') return undefined
+  if (profile.audioRequired && !params.nativeAudio) {
+    return 'generate_audio: true'
+  }
+  if (params.videoTask === 't2v' && !profile.orbisModelId) return undefined
+  if (profile.orbisModelId) {
+    const error = referenceDurationError(profile, media)
+    if (error) return error
+  }
   const counts = {
     first_frame: 0,
     last_frame: 0,
@@ -5406,6 +5648,9 @@ function validateRelayInput(
   }
   for (const item of media) {
     if (!item.url.trim()) return item.role
+    if (profile.orbisModelId && !isPublicHttpsMediaUrl(item.url.trim())) {
+      return `${item.role}: HTTPS URL`
+    }
     if (
       profile.requiresPublicVideoAudioUrls &&
       (item.role === 'reference_audio' || item.role === 'reference_video') &&
@@ -5417,7 +5662,11 @@ function validateRelayInput(
   }
   const references =
     counts.reference_image + counts.reference_video + counts.reference_audio
-  if (profile.exclusiveFrames && counts.last_frame && !counts.first_frame) {
+  if (
+    (profile.exclusiveFrames || profile.orbisModelId) &&
+    counts.last_frame &&
+    !counts.first_frame
+  ) {
     return 'last_frame_url: first_frame_url'
   }
   if (profile.exclusiveFrames && counts.first_frame && references) {

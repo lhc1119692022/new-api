@@ -1714,6 +1714,126 @@ describe('lossless PNG defaults and image delivery mode', () => {
 })
 
 describe('Midjourney, FLUX, and MOSS Image profiles', () => {
+  it('keeps V8.2 Fast unchanged and uses synchronous size/image only for the discount group', () => {
+    const model = 'midjourney-v8.2'
+    const profile = resolveImageModelProfile(model, '「生图」特惠')
+    const params = createDefaultImageParams(profile, undefined, 'async')
+    expect(profile.maxReferences).toBe(1)
+    expect(profile.sizeSpec.aspectRatios).toEqual(['1:1', '16:9', '9:16'])
+    expect(params.asyncTask).toBe(false)
+    const image = 'data:image/png;base64,YQ=='
+    const input = {
+      model,
+      prompt: '海'.repeat(1024),
+      profile,
+      references: [image],
+      params,
+    }
+    const request = buildImageRequestPayload(input)
+    expect(request).toEqual({
+      model,
+      prompt: input.prompt,
+      n: 1,
+      size: '1:1',
+      image,
+    })
+    expect(parseEditedJsonPayload(JSON.stringify(request), profile).ok).toBe(
+      true
+    )
+    const custom = buildImageRequestPayload({
+      ...input,
+      prompt: `${input.prompt} --ar 3:4`,
+    })
+    expect(custom).not.toHaveProperty('size')
+    expect(custom.prompt).toBe(`${input.prompt} --ar 3:4`)
+    for (const field of [
+      custom,
+      { n: 4 },
+      { image: 'http://example.com/x' },
+      { async: true },
+      { custom_id: 'U1' },
+    ]) {
+      expect(
+        parseEditedJsonPayload(
+          JSON.stringify({ ...request, ...field }),
+          profile
+        ).ok
+      ).toBe(false)
+    }
+    const fast = resolveImageModelProfile(model, '「生图」专线')
+    expect(fast).toBe(resolveImageModelProfile(model))
+    expect(
+      buildImageRequestPayload({
+        ...input,
+        profile: fast,
+        params: { ...params, asyncTask: true },
+      })
+    ).toMatchObject({
+      model,
+      images: [image],
+      aspect_ratio: '1:1',
+      async: true,
+    })
+  })
+
+  it('round-trips Niji input and style images independently and rejects unsupported follow-ups and flags', () => {
+    const model = 'midjourney-niji-8'
+    const profile = resolveImageModelProfile(model)
+    const params = createDefaultImageParams(profile, undefined, 'async')
+    const references = Array.from(
+      { length: 14 },
+      (_, i) => `https://example.com/${i}.png`
+    )
+    const request = buildImageRequestPayload({
+      model,
+      prompt: '🌅'.repeat(1000),
+      references,
+      profile,
+      params: {
+        ...params,
+        nijiStyle: 'raw',
+        styleReferenceUrls: references.join('\n'),
+      },
+    })
+    expect(request).toMatchObject({
+      model,
+      n: 1,
+      input_images: references,
+      sref: references,
+      style: 'raw',
+    })
+    expect(request).not.toHaveProperty('async')
+    expect(extractReferencesFromPayload(request)).toEqual(references)
+    expect(syncImageParamsFromJson(request, profile, params)).toMatchObject({
+      nijiStyle: 'raw',
+      styleReferenceUrls: references.join('\n'),
+    })
+    expect(parseEditedJsonPayload(JSON.stringify(request), profile).ok).toBe(
+      true
+    )
+    const tooMany = [...references, references[0]]
+    for (const field of [
+      { input_images: tooMany },
+      { sref: tooMany },
+      { style: 1 },
+      { cref: 'x' },
+      { oref: 'x' },
+      { prompt: 'a --cref x' },
+      { prompt: 'a --OREF=x' },
+      { prompt: '画'.repeat(1001) },
+      { task_id: 'U4' },
+      { async: true },
+      { n: 4 },
+    ]) {
+      expect(
+        parseEditedJsonPayload(
+          JSON.stringify({ ...request, ...field }),
+          profile
+        ).ok
+      ).toBe(false)
+    }
+  })
+
   it('keeps V9-单张 synchronous even with a previous async preference', () => {
     const model = 'midjourney-v9-单张'
     const profile = resolveImageModelProfile(model)

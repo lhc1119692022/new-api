@@ -395,7 +395,7 @@ export function buildVideoGuide(
   if ('generate_audio' in payload) {
     rows.push([
       'generate_audio',
-      'true / false',
+      profile.audioRequired ? 'true' : 'true / false',
       defaults(String(params.nativeAudio)),
     ])
   }
@@ -482,12 +482,23 @@ export function buildVideoGuide(
       ['reference_videos', limit(vid), vid ? urls : '—'],
       ['reference_audios', limit(aud), aud ? format : '—']
     )
+    if (profile.orbisModelId) {
+      notes.push(t('Use public HTTPS URLs for all reference media.'))
+      if (profile.audioRequired) notes.push(t('Per second'))
+      if (aud && profile.maxRefAudioTotalSec) {
+        notes.push(
+          `${t('Total reference audio duration')}: ≤ ${profile.maxRefAudioTotalSec} s`
+        )
+      }
+    }
     if (vid && protocol === 'relay-video') {
-      rows.push([
-        'reference_video_durations',
-        'number[]',
-        t('One positive duration in seconds per video, in the same order.'),
-      ])
+      if (!profile.orbisModelId) {
+        rows.push([
+          'reference_video_durations',
+          'number[]',
+          t('One positive duration in seconds per video, in the same order.'),
+        ])
+      }
       if (
         (family === 'seedance-2.6' || family === 'seedance-2.6-flash') &&
         profile.maxRefVideoTotalSec === 30

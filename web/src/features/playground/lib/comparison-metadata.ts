@@ -216,7 +216,10 @@ function resolveImageComparisonFacts(
   model: PricingModel,
   t: TFunction
 ): Array<string | undefined> {
-  const profile = resolveImageModelProfile(model.model_name)
+  const profile = resolveImageModelProfile(
+    model.model_name,
+    model.enable_groups?.length === 1 ? model.enable_groups[0] : undefined
+  )
   const knownProfile = isKnownImageProfile(profile)
   const tasks = getModelTaskCapabilities(model)
   const endpoints = normalizedEndpointSet(model.supported_endpoint_types)
@@ -296,7 +299,10 @@ function resolveImageComparisonFacts(
         addUnique(capabilities, 'SVG')
       }
     }
-    if (model.image_delivery_mode === 'async') {
+    if (
+      model.image_delivery_mode === 'async' &&
+      profile.supportsAsync !== false
+    ) {
       addUnique(capabilities, t('Async task'))
     }
   }

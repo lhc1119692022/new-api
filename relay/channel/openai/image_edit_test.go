@@ -13,6 +13,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -105,6 +106,55 @@ func TestConvertImageEditRequestMultipart(t *testing.T) {
 
 		convertAndReplay(t, c, prompt)
 	})
+}
+
+func TestConvertImageEditRequestMultipartRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var input bytes.Buffer
+	writer := multipart.NewWriter(&input)
+	require.NoError(t, writer.WriteField("model", "gpt-image-2.5-sunburst"))
+	require.NoError(t, writer.WriteField("prompt", "edit this image"))
+	require.NoError(t, writer.WriteField("size", "2736x1536"))
+	require.NoError(t, writer.WriteField("async", "true"))
+	const filename = `参考图 "一".jpg`
+	part, err := writer.CreateFormFile("image", filename)
+	require.NoError(t, err)
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xe0, 0, 0x0d, 0x0a, 0xff, 0xd9}
+	_, err = part.Write(jpeg)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &input)
+	c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesEdits}
+	for _, model := range []string{"gpt-image-2", "gpt-image-2.5-sunburst"} {
+		converted, err := (&Adaptor{}).ConvertImageRequest(c, info, dto.ImageRequest{Model: model})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, c.Request.URL.Path, converted.(*bytes.Buffer))
+		req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+		require.NoError(t, req.ParseMultipartForm(32<<20))
+		assert.Equal(t, []string{model}, req.PostForm["model"])
+		assert.Equal(t, "2736x1536", req.PostForm.Get("size"))
+		assert.Equal(t, "edit this image", req.PostForm.Get("prompt"))
+		assert.False(t, req.PostForm.Has("async"))
+		require.Len(t, req.MultipartForm.File["image"], 1)
+		header := req.MultipartForm.File["image"][0]
+		// Go also accepts filename*, but form-data receivers may treat it as a text field.
+		disposition := header.Header.Get("Content-Disposition")
+		assert.Contains(t, disposition, `name="image"`)
+		assert.Contains(t, disposition, `filename="`)
+		assert.NotContains(t, disposition, `filename*=`)
+		assert.Equal(t, filename, header.Filename)
+		assert.Equal(t, "image/jpeg", header.Header.Get("Content-Type"))
+		file, err := header.Open()
+		require.NoError(t, err)
+		got, err := io.ReadAll(file)
+		require.NoError(t, file.Close())
+		require.NoError(t, err)
+		assert.Equal(t, jpeg, got)
+	}
 }
 
 func TestConvertImageEditRequestMultipartStripsAsyncAndDisabledStream(t *testing.T) {

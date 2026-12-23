@@ -252,6 +252,8 @@ it.each([
   ['midjourney-v9', 'one task'],
   ['midjourney-v9', 'Fast V9 does not support follow-ups'],
   ['midjourney-v9-单张', 'One image per request'],
+  ['midjourney-niji-8', 'One image per request'],
+  ['midjourney-niji-8', 'input_images'],
   ['midjourney-v9-4k', 'One image per request'],
 ])('explains the batch contract for %s in API details', (name, hint) => {
   client.setQueryData(['status'], {})
@@ -268,6 +270,27 @@ it.each([
     </QueryClientProvider>
   )
   expect(document.body).toHaveTextContent(hint)
+})
+
+it('explains the synchronous V8.2 discount group without recommending paid upscales', () => {
+  client.setQueryData(['status'], {})
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'midjourney-v8.2',
+          enable_groups: ['「生图」特惠'],
+          supported_endpoint_types: ['image-generation'],
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent('No U/V follow-ups')
+  expect(document.body).toHaveTextContent('1024')
+  expect(document.body).toHaveTextContent('"size": "1:1"')
+  expect(document.body).not.toHaveTextContent('Upscaling is a separate task')
 })
 
 it('shows FLUX 3 image parameters instead of pixel sizes in every API sample', async () => {

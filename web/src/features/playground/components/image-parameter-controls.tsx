@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 
 import {
@@ -783,6 +784,40 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
         </div>
       )}
 
+      {props.profile.midjourneySyncGrid && (
+        <p className='pg-field-hint'>
+          {t('Standard sync')} · 4 {t('Images')} · {t('Prompt')}: --ar 4:3
+        </p>
+      )}
+      {props.profile.maxStyleReferences && (
+        <>
+          <label className='pg-field'>
+            <span className='pg-field-label'>{t('Style')}</span>
+            <Input
+              value={props.params.nijiStyle ?? ''}
+              disabled={props.disabled}
+              onChange={(event) =>
+                props.onChange({ nijiStyle: event.target.value })
+              }
+            />
+          </label>
+          <label className='pg-field'>
+            <span className='pg-field-label'>
+              sref · {t('Reference image URL')} ≤{' '}
+              {props.profile.maxStyleReferences}
+            </span>
+            <Textarea
+              rows={2}
+              value={props.params.styleReferenceUrls ?? ''}
+              disabled={props.disabled}
+              placeholder='https://…'
+              onChange={(event) =>
+                props.onChange({ styleReferenceUrls: event.target.value })
+              }
+            />
+          </label>
+        </>
+      )}
       {props.profile.styleOptions.length > 0 && (
         <div className='pg-field'>
           <span className='pg-field-label'>{t('Style')}</span>

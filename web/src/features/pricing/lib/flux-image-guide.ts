@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next'
 import {
   buildImageRequestPayload,
   createDefaultImageParams,
+  DISCOUNT_IMAGE_GROUP,
   resolveImageModelProfile,
 } from '@/features/playground/lib/image-model-params'
 
@@ -10,9 +11,15 @@ import {
 export function buildImageQuantityGuide(
   model: string,
   t: TFunction,
-  edit = false
+  edit = false,
+  groups: readonly string[] = []
 ) {
-  const profile = resolveImageModelProfile(model)
+  const discountGrid =
+    model === 'midjourney-v8.2' && groups.includes(DISCOUNT_IMAGE_GROUP)
+  const profile = resolveImageModelProfile(
+    model,
+    discountGrid ? DISCOUNT_IMAGE_GROUP : undefined
+  )
   const rows: [string, string, string][] = []
   switch (profile.protocol) {
     case 'gpt-image':
@@ -29,6 +36,49 @@ export function buildImageQuantityGuide(
       }
       break
     case 'midjourney': {
+      if (discountGrid) {
+        rows.push(
+          [
+            DISCOUNT_IMAGE_GROUP,
+            'n = 1',
+            t('Four candidates are billed as one task. No U/V follow-ups.'),
+          ],
+          [
+            'prompt',
+            `1–${profile.maxPromptLength} ${t('characters')}`,
+            t('Standard sync'),
+          ],
+          [
+            'size',
+            profile.sizeSpec.aspectRatios.join(' / '),
+            `${t('Prompt')}: --ar 4:3`,
+          ],
+          ['image', '≤ 1', 'HTTPS / data:image']
+        )
+        if (groups.length > 1) {
+          rows.push([
+            '「生图」专线',
+            'n = 1',
+            t(
+              'Four candidates are billed as one task. Upscaling is a separate task.'
+            ),
+          ])
+        }
+        break
+      }
+      if (profile.family === 'midjourney-niji-8') {
+        rows.push(
+          [
+            'prompt',
+            `1–${profile.maxPromptLength} ${t('characters')}`,
+            t('Standard sync'),
+          ],
+          ['input_images', `≤ ${profile.maxReferences}`, 'HTTPS / data:image'],
+          ['sref', `≤ ${profile.maxStyleReferences}`, 'HTTPS URL[]'],
+          ['style', 'string', t('Optional')],
+          ['cref / oref / --cref / --oref / U/V', t('Not supported'), '—']
+        )
+      }
       let quantity = t('One image per request')
       if (profile.family === 'midjourney-v9') {
         quantity = t(
@@ -74,6 +124,11 @@ export function buildImageQuantityGuide(
     profile,
     params: createDefaultImageParams(profile, undefined, 'sync'),
   })
+  if (discountGrid && groups.length > 1) {
+    // Only the common text-to-image fields work on both V8.2 groups.
+    delete payload.size
+    delete payload.image
+  }
   return { payload, rows }
 }
 

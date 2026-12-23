@@ -7,6 +7,7 @@ import {
 } from '@tanstack/react-router'
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -144,6 +145,34 @@ afterEach(() => {
 })
 
 describe('Video studio parameter panel, constraints, and async polling', () => {
+  it('locks HappyWan discount audio on and blocks invalid JSON even after switching modes', async () => {
+    const user = await renderVideoPlayground('happywan-特惠')
+    const audio = screen.getByRole('checkbox', { name: '生成原生音频' })
+    expect(audio).toBeChecked()
+    expect(audio).toBeDisabled()
+    expect(screen.getByRole('slider', { name: '视频时长' })).toHaveAttribute(
+      'min',
+      '10'
+    )
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lake')
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const request = JSON.parse(editor.value)
+    expect(request).toMatchObject({ duration: 10, generate_audio: true })
+    for (const field of [
+      { duration: 10.5 },
+      { generate_audio: false },
+      { last_frame_url: 'https://example.com/end.jpg' },
+    ]) {
+      fireEvent.input(editor, {
+        target: { value: JSON.stringify({ ...request, ...field }) },
+      })
+      expect(screen.getByRole('alert')).toHaveTextContent(Object.keys(field)[0])
+    }
+  })
+
   it('renders Muse controls with fixed 720p, 1-60s duration, and submits /v1/videos with auto polling and authenticated content download', async () => {
     const user = await renderVideoPlayground('muse')
     expect(screen.getByText('720p（固定输出）')).toBeVisible()

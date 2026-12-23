@@ -11,6 +11,7 @@ import {
   getEffectiveVideoDurations,
   getEffectiveVideoRatios,
   getEffectiveVideoResolutions,
+  orbisVideoParameterError,
   parseVideoTaskStatusResponse,
   reconcileVideoParams,
   resolveVideoDownloadTarget,
@@ -36,6 +37,171 @@ function makeModel(
     ...overrides,
   }
 }
+
+describe('Orbis route-specific video contracts', () => {
+  it.each([
+    ['wan-3.0-特惠', 3, 15, ['480p', '720p', '1080p'], [0, 0, 10, 5, 5]],
+    ['magi-2', 4, 30, ['1080p'], [0, 0, 10, 5, 5]],
+    ['kling-4.5', 3, 45, ['480p', '1080p'], [1, 1, 0, 0, 0]],
+    ['happywan-特惠', 10, 45, ['480p', '720p', '1080p'], [1, 1, 50, 10, 10]],
+    [
+      'happywan-prime-特惠',
+      10,
+      45,
+      ['480p', '720p', '1080p'],
+      [1, 1, 50, 10, 10],
+    ],
+  ] as const)(
+    'uses the published flat contract and limits for %s',
+    (model, min, max, resolutions, caps) => {
+      const profile = resolveVideoModelProfile(makeModel(model))
+      expect(profile.protocol).toBe('relay-video')
+      expect(resolveVideoEndpointPath(model)).toBe('/v1/videos')
+      expect(profile.resolutions).toEqual(resolutions)
+      expect(profile.mediaCaps).toEqual({
+        firstFrame: caps[0],
+        lastFrame: caps[1],
+        refImages: caps[2],
+        refVideos: caps[3],
+        refAudios: caps[4],
+      })
+      expect(profile.ratios).toEqual([
+        '16:9',
+        '9:16',
+        '1:1',
+        '4:3',
+        '3:4',
+        '21:9',
+        ...(model.includes('wan') ? ['adaptive'] : []),
+      ])
+      const params = createDefaultVideoParams(profile, { duration: min })
+      const payload = buildVideoRequestPayload({
+        model,
+        profile,
+        params,
+        prompt: 'sea',
+        media: [],
+      })
+      expect(payload).toEqual({
+        model,
+        prompt: 'sea',
+        duration: min,
+        resolution: profile.defaultResolution,
+        aspect_ratio: '16:9',
+        generate_audio: true,
+      })
+      expect(
+        orbisVideoParameterError({ ...payload, duration: max }, profile)
+      ).toBeUndefined()
+      for (const duration of [min - 1, min + 0.1, max + 1, -1, String(min)]) {
+        expect(
+          orbisVideoParameterError({ ...payload, duration }, profile)
+        ).toContain('duration')
+      }
+      const first_frame_url = 'https://cdn.example.com/start.jpg'
+      const last_frame_url = 'https://cdn.example.com/end.jpg'
+      expect(
+        orbisVideoParameterError({ ...payload, last_frame_url }, profile)
+      ).toBeTruthy()
+      expect(
+        !orbisVideoParameterError(
+          { ...payload, first_frame_url, last_frame_url },
+          profile
+        )
+      ).toBe(Boolean(caps[0]))
+      for (const [key, count] of [
+        ['reference_images', caps[2]],
+        ['reference_audios', caps[3]],
+        ['reference_videos', caps[4]],
+      ] as const) {
+        const media = Array.from({ length: count }, () => first_frame_url)
+        if (count) {
+          expect(
+            orbisVideoParameterError({ ...payload, [key]: media }, profile)
+          ).toBeUndefined()
+        }
+        expect(
+          orbisVideoParameterError(
+            { ...payload, [key]: [...media, last_frame_url] },
+            profile
+          )
+        ).toBeTruthy()
+        for (const url of [
+          'http://example.com/ref',
+          'data:image/png;base64,YQ==',
+          'https://127.0.0.1/x',
+          'https://[::1]/x',
+        ]) {
+          expect(
+            orbisVideoParameterError({ ...payload, [key]: [url] }, profile)
+          ).toBeTruthy()
+        }
+      }
+    }
+  )
+
+  it('checks Wan audio and video totals independently, forwarding only reference URLs and explicit false', () => {
+    const model = 'wan-3.0-特惠'
+    const profile = resolveVideoModelProfile(model)
+    const params = createDefaultVideoParams(profile, {
+      videoTask: 'ref2v',
+      nativeAudio: false,
+      aspectRatio: 'adaptive',
+    })
+    const media: VideoMediaItem[] = [
+      {
+        id: 'a',
+        role: 'reference_audio',
+        url: 'https://example.com/a.mp3',
+        durationSeconds: 15,
+      },
+      {
+        id: 'v',
+        role: 'reference_video',
+        url: 'https://example.com/v.mp4',
+        durationSeconds: 15,
+      },
+    ]
+    const input = { model, profile, params, media, prompt: 'sea' }
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(buildVideoRequestPayload(input)).toEqual({
+      model,
+      prompt: 'sea',
+      duration: 5,
+      resolution: '720p',
+      aspect_ratio: 'adaptive',
+      generate_audio: false,
+      reference_audios: [media[0].url],
+      reference_videos: [media[1].url],
+    })
+    for (const extra of media) {
+      expect(
+        validateVideoParams({
+          ...input,
+          media: [...media, { ...extra, durationSeconds: 0.1 }],
+        }).valid
+      ).toBe(false)
+    }
+  })
+
+  it('does not let a stale preset or JSON disable HappyWan audio', () => {
+    const model = 'happywan-prime-特惠'
+    const profile = resolveVideoModelProfile(model)
+    expect(
+      createDefaultVideoParams(profile, { nativeAudio: false }).nativeAudio
+    ).toBe(true)
+    expect(
+      orbisVideoParameterError(
+        { model, prompt: 'lake', generate_audio: false },
+        profile
+      )
+    ).toBe('generate_audio')
+    expect(resolveVideoModelProfile('happywan').minDuration).toBe(2)
+    expect(resolveVideoModelProfile('kling-4.5-受限').resolutions).toEqual([
+      '1080p',
+    ])
+  })
+})
 
 describe('wan-3.0-按秒 video requests', () => {
   const model = 'wan-3.0-按秒'

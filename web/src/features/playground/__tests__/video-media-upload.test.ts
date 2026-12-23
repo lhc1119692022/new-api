@@ -6,6 +6,7 @@ import {
   acceptForAvailableVideoRoles,
   acceptForVideoMediaRole,
   matchesVideoMediaRole,
+  readReferenceDuration,
   resolveVideoMediaRoleForFile,
   uploadVideoReferenceMedia,
   VideoMediaUploadError,
@@ -15,6 +16,25 @@ describe('video-media-upload', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
+
+  it.each(['reference_video', 'reference_audio'] as const)(
+    'reads local %s duration without uploading and releases the temporary URL',
+    async (role) => {
+      const media = document.createElement(
+        role === 'reference_audio' ? 'audio' : 'video'
+      )
+      vi.spyOn(document, 'createElement').mockReturnValueOnce(media)
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test-media')
+      const revoke = vi
+        .spyOn(URL, 'revokeObjectURL')
+        .mockImplementation(() => {})
+      Object.defineProperty(media, 'duration', { value: 7.6 })
+      const duration = readReferenceDuration(new File(['test'], 'sample'), role)
+      media.dispatchEvent(new Event('loadedmetadata'))
+      expect(await duration).toBe(7.6)
+      expect(revoke).toHaveBeenCalledWith('blob:test-media')
+    }
+  )
 
   it('matches image, video, and audio roles accurately', () => {
     expect(acceptForVideoMediaRole('first_frame')).toBe('image/*')

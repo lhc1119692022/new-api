@@ -1,5 +1,6 @@
 import i18next from 'i18next'
 
+import { DISCOUNT_IMAGE_GROUP } from '@/features/playground/lib/image-model-params'
 import { sortCatalogVendors } from '@/features/pricing/lib/filter-order-config'
 import { buildFlux3Guide } from '@/features/pricing/lib/flux-image-guide'
 import {
@@ -1480,7 +1481,7 @@ export function buildStaticDocs(
             `文生图统一调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations），带参考图或蒙版编辑调用 /v1/images/edits。`,
             '画一张高清图通常需要十几到几十秒。为兼顾画质与兼容性，图像接口默认输出无损 PNG，按需显式指定 output_format 才切换为压缩格式。',
             '请求数不等于计费张数。GPT Image 2 和 Grok Imagine Image 2.0 支持 n=1–10。n=4 时网关一次提交，不主动拆单；固定价按 4 张预扣，正常完成后只收实际成图费用。按 Token 的分组不另乘张数。',
-            'Seedream 5.0 Pro 连续出图用 sequential_image_generation="auto" 和 sequential_image_generation_options.max_images。FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。V9-单张 和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
+            'Seedream 5.0 Pro 连续出图用 sequential_image_generation="auto" 和 sequential_image_generation_options.max_images。FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。V8.2「生图」特惠不支持 U/V 续作。Niji 8、V9-单张和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
           ],
         },
         {
@@ -2348,7 +2349,8 @@ function buildModelRequestObject(
 function buildModelParameterSection(
   cap: DocsModality,
   modelId: string,
-  video?: VideoGuide
+  video?: VideoGuide,
+  discountGridOnly = false
 ): DocsSection | null {
   if (video) {
     return {
@@ -2413,6 +2415,88 @@ function buildModelParameterSection(
     }
   }
   if (cap === 'image') {
+    if (lower === 'midjourney-niji-8') {
+      return {
+        id: 'model-params',
+        title: '2. 单图参数与计费说明',
+        paragraphs: [
+          'Niji 8 同步调用 POST /v1/images/generations，每次返回 1 张成图，按张计费。不支持 U/V 续作。',
+          '不支持 cref、oref，也不能在提示词中使用 --cref 或 --oref。',
+        ],
+        table: {
+          headers: ['参数', '类型 / 取值', '说明'],
+          rows: [
+            ['prompt', 'string', '必填，最多 1000 字符'],
+            ['n', '1', '每次生成 1 张'],
+            ['aspect_ratio', '宽:高', '默认 1:1，例如 16:9'],
+            ['input_images', 'string[]', '最多 14 张 HTTPS 或 Data URL 参考图'],
+            [
+              'sref',
+              'string[]',
+              '最多 14 张 HTTPS 风格参考图，与 input_images 分别计数',
+            ],
+            ['style', 'string', '可选，指定风格'],
+          ],
+        },
+      }
+    }
+    if (lower === 'midjourney-v8.2') {
+      const paragraphs = [
+        '同一模型标识 midjourney-v8.2，使用密钥分组选择线路。POST /v1/images/generations，n 固定为 1，每次返回 4 张候选图，整组只计 1 次任务费。',
+        '「生图」特惠同步返回 4 张图，不支持 U/V 续作，无需轮询。其他比例请直接在 prompt 中写 --ar，例如 --ar 4:3，此时省略 size。提示词与参数合计最多 1024 字符，超限请自行缩短，不会自动截断。',
+      ]
+      const rows = [
+        [
+          'prompt',
+          'string',
+          '「生图」特惠：必填，含 --ar 等参数最多 1024 字符',
+        ],
+        ['size', '1:1 / 16:9 / 9:16', '「生图」特惠：推荐画幅'],
+        [
+          'image',
+          'string',
+          '「生图」特惠：最多 1 张 HTTPS 或 data:image 参考图',
+        ],
+      ]
+      if (!discountGridOnly) {
+        paragraphs.push(
+          '「生图」专线沿用 Fast 参数。仅专线支持查询任务、使用原渠道返回的 U/V 按钮续作，放大另计。'
+        )
+        rows.push(
+          [
+            'aspect_ratio',
+            '1:1 / 16:9 / 9:16 / 3:2 / 2:3 / 4:3 / 3:4 / 5:4 / 4:5 / 21:9',
+            '「生图」专线：画幅比例',
+          ],
+          [
+            'images',
+            'string[]（最多 5 张）',
+            '「生图」专线：Fast 支持最多 4 张 JPEG、PNG 或 WebP Data URL，合计不超过 8 MiB。HTTPS 或第 5 张参考图依赖备线。',
+          ],
+          [
+            'stylize / chaos / seed / weird / raw / tile',
+            'number / boolean',
+            '「生图」专线：风格化（0–1000）、变化度（0–100）、随机种子、奇异度（0–3000）等',
+          ],
+          [
+            'sref / sw',
+            'string / number',
+            '「生图」专线：风格参考图与权重（0–1000）',
+          ],
+          [
+            'operation / task_id / index / custom_id',
+            'string / number',
+            '「生图」专线：仅限原渠道任务支持的后续操作',
+          ]
+        )
+      }
+      return {
+        id: 'model-params',
+        title: '2. 分组参数与按次计费说明',
+        paragraphs,
+        table: { headers: ['参数', '类型 / 取值', '说明'], rows },
+      }
+    }
     if (lower === 'midjourney-v9-单张') {
       return {
         id: 'model-params',
@@ -2722,7 +2806,28 @@ export function buildModelDocArticle(
   const video = isVideoLike
     ? buildVideoGuide(liveModel ?? modelId, i18next.getFixedT('zhCN'))
     : undefined
-  const snippets = video && mediaSnippets(video.payload, targetUrl)
+  const v8 = modelId.toLowerCase() === 'midjourney-v8.2'
+  const discountGridOnly =
+    v8 &&
+    liveModel?.enable_groups?.length === 1 &&
+    liveModel.enable_groups[0] === DISCOUNT_IMAGE_GROUP
+  let snippets = video && mediaSnippets(video.payload, targetUrl)
+  if (
+    v8 &&
+    (!liveModel?.enable_groups?.length ||
+      liveModel.enable_groups.includes(DISCOUNT_IMAGE_GROUP))
+  ) {
+    // A shared model page must not suggest Fast-only fields to a discount key.
+    snippets = mediaSnippets(
+      {
+        model: modelId,
+        prompt: '极简建筑摄影，晨光与几何阴影',
+        n: 1,
+        ...(discountGridOnly ? { size: '16:9' } : {}),
+      },
+      targetUrl
+    )
+  }
   const curlSnippet =
     snippets?.curl ?? buildModelCurlSnippet(cap, root, v1, modelId)
   const pythonSnippet =
@@ -2755,7 +2860,10 @@ export function buildModelDocArticle(
     ]
   } else if (
     isMidjourneyModel(modelId) &&
-    modelId.toLowerCase() !== 'midjourney-v9-单张' &&
+    !['midjourney-v9-单张', 'midjourney-niji-8'].includes(
+      modelId.toLowerCase()
+    ) &&
+    !discountGridOnly &&
     !override?.endpoint_path
   ) {
     defaultEndpoints = [
@@ -2763,7 +2871,12 @@ export function buildModelDocArticle(
       { method: 'GET', path: '/v1/images/tasks/{task_id}' },
     ]
   }
-  const paramSection = buildModelParameterSection(cap, modelId, video)
+  const paramSection = buildModelParameterSection(
+    cap,
+    modelId,
+    video,
+    discountGridOnly
+  )
   let markdown = override?.markdown
     ? applyDocsPlaceholders(override.markdown, vars)
     : undefined
@@ -2791,10 +2904,20 @@ export function buildModelDocArticle(
     defaultResponseJson = `{\n  "id": "video_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
   } else if (
     cap === 'image' &&
-    ['flux-3-image', 'midjourney-v9-单张'].includes(modelId.toLowerCase())
+    (v8 ||
+      ['flux-3-image', 'midjourney-v9-单张', 'midjourney-niji-8'].includes(
+        modelId.toLowerCase()
+      ))
   ) {
     defaultResponseJson = JSON.stringify(
-      { created: 1784300000, data: [{ url: 'https://example.com/image.png' }] },
+      {
+        created: 1784300000,
+        data: v8
+          ? Array.from({ length: 4 }, (_, index) => ({
+              url: `https://example.com/image-${index + 1}.png`,
+            }))
+          : [{ url: 'https://example.com/image.png' }],
+      },
       null,
       2
     )

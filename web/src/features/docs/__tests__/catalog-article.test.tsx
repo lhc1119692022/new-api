@@ -970,6 +970,80 @@ it('lists Vidu reference-mode limits separately from the eight-second image mode
   })
 })
 
+it('distinguishes the V8.2 discount grid from Fast and the Niji single-image endpoint', () => {
+  const base = 'https://example.com'
+  const model = 'midjourney-v8.2'
+  const family = {
+    name: 'Midjourney',
+    vendor: 'Midjourney',
+    cap: 'image' as const,
+    models: [model],
+  }
+  const discount = buildModelDocArticle(model, base, family, {
+    id: 1,
+    model_name: model,
+    quota_type: 1,
+    model_ratio: 1,
+    completion_ratio: 1,
+    enable_groups: ['「生图」特惠'],
+    supported_endpoint_types: ['image-generation'],
+  })
+  expect(discount.endpoints).toEqual([
+    { method: 'POST', path: '/v1/images/generations' },
+  ])
+  expect(JSON.parse(discount.snippets.json)).toMatchObject({
+    model,
+    size: '16:9',
+    n: 1,
+  })
+  expect(JSON.parse(discount.responseJson ?? '').data).toHaveLength(4)
+  const text = JSON.stringify(discount.sections)
+  expect(text).toContain('1024')
+  expect(text).toContain('--ar')
+  expect(text).not.toContain('custom_id')
+  const shared = buildModelDocArticle(model, base, family)
+  expect(JSON.stringify(shared.sections)).toContain('「生图」专线')
+  expect(shared.endpoints).toHaveLength(2)
+  const niji = buildModelDocArticle('midjourney-niji-8', base, family)
+  expect(niji.endpoints).toHaveLength(1)
+  expect(JSON.parse(niji.responseJson ?? '').data).toHaveLength(1)
+  expect(JSON.stringify(niji.sections)).toContain('input_images')
+  expect(JSON.stringify(niji.sections)).toContain('--oref')
+  expect(JSON.stringify(niji.sections)).not.toContain('4 张候选图')
+})
+
+it.each([
+  ['wan-3.0-特惠', '3–15', '≤ 10'],
+  ['magi-2', '4–30', '≤ 10'],
+  ['kling-4.5', '3–45', '480p / 1080p'],
+  ['happywan-特惠', '10–45', '≤ 50'],
+  ['happywan-prime-特惠', '10–45', '≤ 50'],
+])(
+  'publishes relay limits and URL requirements for %s',
+  (model, duration, hint) => {
+    const article = buildModelDocArticle(model, 'https://example.com', {
+      name: 'Video',
+      cap: 'video',
+      vendor: 'Studio',
+      models: [model],
+    })
+    expect(article.endpoints?.[0]).toEqual({
+      method: 'POST',
+      path: '/v1/videos',
+    })
+    expect(JSON.parse(article.snippets.json)).toMatchObject({
+      model,
+      duration: expect.any(Number),
+      aspect_ratio: '16:9',
+    })
+    const text = JSON.stringify(article.sections)
+    expect(text).toContain(duration)
+    expect(text).toContain(hint)
+    expect(text).toContain('HTTPS')
+    expect(text).not.toContain('reference_video_durations')
+  }
+)
+
 it('documents V9-单张 as one synchronous image without candidate actions', () => {
   const model = 'midjourney-v9-单张'
   const family = {

@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils'
 
 import {
   acceptForAvailableVideoRoles,
+  readReferenceDuration,
   resolveVideoMediaRoleForFile,
   uploadVideoReferenceMedia,
   VideoMediaUploadError,
@@ -33,6 +34,8 @@ import {
   getEffectiveVideoMediaCaps,
   getEffectiveVideoRatios,
   getEffectiveVideoResolutions,
+  isPublicHttpsMediaUrl,
+  referenceDurationError,
   resolveSoraPixelSize,
   type VideoAspectRatioOption,
   type VideoMediaItem,
@@ -50,7 +53,12 @@ interface VideoParameterControlsProps {
   disabled?: boolean
   modeSlot?: HTMLDivElement | null
   onChangeParams: (patch: Partial<VideoStudioParams>) => void
-  onAddMedia: (role: VideoMediaRole, url: string, name?: string) => void
+  onAddMedia: (
+    role: VideoMediaRole,
+    url: string,
+    name?: string,
+    durationSeconds?: number
+  ) => void
   onRemoveMedia: (id: string) => void
   onMoveMedia: (id: string, direction: -1 | 1) => void
 }
@@ -324,6 +332,10 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
   const handleCommitMedia = () => {
     const cleaned = mediaUrlInput.trim()
     if (!cleaned || !canAddAnyMedia) return
+    if (profile.orbisModelId && !isPublicHttpsMediaUrl(cleaned)) {
+      setUploadError(t('Use public HTTPS URLs for all reference media.'))
+      return
+    }
     const targetRole = resolveTargetRole(false)
     if (!targetRole) return
     if (targetRole === 'last_frame' && firstFrameCount === 0) {
@@ -343,6 +355,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
     const workingSlots: VideoRoleSlotOption[] = roleSlots.map((slot) => ({
       ...slot,
     }))
+    const workingMedia = [...activeMedia]
     let workingFirstFrameCount = firstFrameCount
     setUploadError(null)
     setIsUploading(true)
@@ -380,6 +393,32 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
           continue
         }
 
+        let durationSeconds: number | undefined
+        if (profile.orbisModelId && !imageRole && profile.maxRefAudioTotalSec) {
+          durationSeconds = await readReferenceDuration(file, targetRole)
+          if (
+            !durationSeconds ||
+            !Number.isFinite(durationSeconds) ||
+            durationSeconds < 0
+          ) {
+            setUploadError(
+              t('Invalid request parameters: {{error}}', {
+                error: `${targetRole}: duration`,
+              })
+            )
+            continue
+          }
+          const error = referenceDurationError(profile, [
+            ...workingMedia,
+            { role: targetRole, id: file.name, url: '', durationSeconds },
+          ])
+          if (error) {
+            setUploadError(
+              t('Invalid request parameters: {{error}}', { error })
+            )
+            continue
+          }
+        }
         let resolvedUrl: string
         if (imageRole && profile.imageUploadFormat === 'data-url') {
           resolvedUrl = await readImageFileAsDataUrl(file)
@@ -406,7 +445,17 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
           }
         }
 
-        props.onAddMedia(targetRole, resolvedUrl, file.name)
+        if (profile.orbisModelId && !isPublicHttpsMediaUrl(resolvedUrl)) {
+          setUploadError(t('Use public HTTPS URLs for all reference media.'))
+          continue
+        }
+        workingMedia.push({
+          role: targetRole,
+          id: file.name,
+          url: resolvedUrl,
+          durationSeconds,
+        })
+        props.onAddMedia(targetRole, resolvedUrl, file.name, durationSeconds)
         const matchedSlot = workingSlots.find(
           (slot) => slot.role === targetRole
         )
@@ -586,6 +635,13 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
               ))}
           </div>
 
+          {profile.orbisModelId && (
+            <p className='pg-field-hint'>
+              {t('Use public HTTPS URLs for all reference media.')}
+              {profile.maxRefAudioTotalSec &&
+                ` ${t('Total reference audio duration')} ≤ ${profile.maxRefAudioTotalSec} s · ${t('Total reference video duration')} ≤ ${profile.maxRefVideoTotalSec} s`}
+            </p>
+          )}
           {profile.mediaNote && (
             <p className='pg-field-hint' style={{ margin: 0 }}>
               {profile.mediaNote}
@@ -1071,7 +1127,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
               <span>生成原生音频</span>
               <input
                 type='checkbox'
-                disabled={disabled}
+                disabled={disabled || profile.audioRequired}
                 checked={params.nativeAudio}
                 onChange={(event) =>
                   props.onChangeParams({ nativeAudio: event.target.checked })

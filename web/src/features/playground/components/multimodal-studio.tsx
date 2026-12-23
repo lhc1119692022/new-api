@@ -60,6 +60,7 @@ import {
   getActiveImageSize,
   getGeminiImageEndpointPath,
   getReturnedImagePixelSize,
+  midjourneyParameterError,
   normalizePixelSize,
   parseEditedJsonPayload,
   resolveImageModelProfile,
@@ -69,6 +70,7 @@ import {
   validateImagePixelSize,
   type GeminiImageTask,
   type ImageBatchPixelEvaluation,
+  type ImageModelProfile,
   type ImageStudioParams,
   type RequestedImageSizeInfo,
 } from '../lib/image-model-params'
@@ -90,6 +92,7 @@ import {
   formatVideoStageSpec,
   getActiveVideoMedia,
   isVideoPromptOptional,
+  orbisVideoParameterError,
   parseVideoTaskStatusResponse,
   reconcileVideoParams,
   resolveVideoDownloadTarget,
@@ -121,6 +124,7 @@ interface MultimodalStudioProps {
   canSavePresets?: boolean
   mode: MultimodalMode
   currentModel?: PricingModel
+  group?: string
   draft: string
   onDraftChange: (value: string) => void
   billing?: ReactNode
@@ -955,12 +959,12 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
     props.mode === 'video' &&
     videoProfile.protocol === 'video-tool' &&
     videoProfile.promptOptionalWithMedia
+  const imageProfile = useMemo(
+    () => resolveImageModelProfile(props.currentModel?.model_name, props.group),
+    [props.currentModel?.model_name, props.group]
+  )
   let promptMaxLength: number | undefined = 2000
-  if (props.mode === 'image') {
-    promptMaxLength = resolveImageModelProfile(
-      props.currentModel?.model_name
-    ).maxPromptLength
-  }
+  if (props.mode === 'image') promptMaxLength = imageProfile.maxPromptLength
   if (props.mode === 'video') promptMaxLength = videoProfile.maxPromptLength
 
   return (
@@ -1014,8 +1018,11 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
                     )}
                   </span>
                   <span className='pg-char-count' aria-hidden='true'>
-                    {props.mode === 'video' &&
-                    videoProfile.protocol === 'relay-video'
+                    {(props.mode === 'video' &&
+                      videoProfile.protocol === 'relay-video') ||
+                    (props.mode === 'image' &&
+                      (imageProfile.midjourneySyncGrid ||
+                        imageProfile.family === 'midjourney-niji-8'))
                       ? [...props.draft].length
                       : props.draft.length}
                     {promptMaxLength != null && ` / ${promptMaxLength}`}
@@ -1047,6 +1054,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               canSavePresets={props.canSavePresets}
               mode={props.mode}
               currentModel={props.currentModel}
+              imageProfile={imageProfile}
               videoProfile={videoProfile}
               draft={hidePrompt ? '' : props.draft}
               onDraftChange={props.onDraftChange}
@@ -1085,6 +1093,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 function MediaSession(
   props: Omit<MultimodalStudioProps, 'billing' | 'sessionKey'> & {
     imageTaskKey: string | null
+    imageProfile: ImageModelProfile
     videoProfile: VideoModelProfile
     inputView: 'form' | 'json'
     onPromptOptionalModeChange: (
@@ -1110,11 +1119,7 @@ function MediaSession(
     vendor: current?.vendor_name ?? '',
   }
 
-  const imageProfile = useMemo(
-    () => resolveImageModelProfile(current?.model_name),
-    [current?.model_name]
-  )
-  const { videoProfile } = props
+  const { imageProfile, videoProfile } = props
   const resolvedVideoEndpoint = useMemo(
     () => resolveVideoEndpointPath(current),
     [current]
@@ -1372,13 +1377,27 @@ function MediaSession(
   const activeJsonText =
     props.inputView === 'json' && jsonDirty ? jsonDraft : payloadJson
   const editedImageProfile =
-    mode === 'image' && props.inputView === 'json' && jsonDirty
+    mode === 'image' &&
+    props.inputView === 'json' &&
+    (jsonDirty ||
+      imageProfile.midjourneySyncGrid ||
+      imageProfile.family === 'midjourney-niji-8')
       ? imageProfile
       : undefined
-  const parsedJson = useMemo(
-    () => parseEditedJsonPayload(activeJsonText, editedImageProfile),
-    [activeJsonText, editedImageProfile]
-  )
+  const parsedJson = useMemo(() => {
+    const result = parseEditedJsonPayload(activeJsonText, editedImageProfile)
+    if (result.ok && mode === 'video' && props.inputView === 'json') {
+      const error = orbisVideoParameterError(result.value, videoProfile)
+      if (error) {
+        return {
+          ok: false as const,
+          errorKey: 'Invalid request parameters: {{error}}',
+          error,
+        }
+      }
+    }
+    return result
+  }, [activeJsonText, editedImageProfile, mode, props.inputView, videoProfile])
 
   const effectiveImageRoute = useMemo(() => {
     if (props.mode !== 'image') return formImageRoute
@@ -1551,6 +1570,10 @@ function MediaSession(
   const selectedKey = props.billingKeyId
   const keyAllowed = !!selectedKey
   const jsonInvalid = props.inputView === 'json' && !parsedJson.ok
+  const imageParamError =
+    mode === 'image' && props.inputView === 'form' && effectivePrompt
+      ? midjourneyParameterError(payloadObject, imageProfile)
+      : undefined
 
   const jsonHasPromptOrLayer = (() => {
     if (props.inputView !== 'json') return true
@@ -1602,6 +1625,10 @@ function MediaSession(
   let blockingReason: string | undefined
   if (jsonInvalid) {
     blockingReason = t(parsedJson.errorKey, { error: parsedJson.error })
+  } else if (imageParamError) {
+    blockingReason = t('Invalid request parameters: {{error}}', {
+      error: imageParamError,
+    })
   } else if (!supportedSceneModel) {
     if (mode === 'image' || mode === 'video') {
       blockingReason = t('This model does not have {{endpoint}} configured.', {
@@ -1719,14 +1746,15 @@ function MediaSession(
   const handleAddVideoMedia = (
     role: VideoMediaRole,
     url: string,
-    name?: string
+    name?: string,
+    durationSeconds?: number
   ) => {
     const cleaned = url.trim()
     if (!cleaned) return
     const entryId = `vmedia-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     setVideoMedia((prev) => [
       ...prev,
-      { id: entryId, role, url: cleaned, ...(name ? { name } : {}) },
+      { id: entryId, role, url: cleaned, name, durationSeconds },
     ])
   }
 
@@ -2267,6 +2295,7 @@ function MediaSession(
       !selectedKey ||
       insufficientReferences ||
       invalidCustomPixels ||
+      imageParamError ||
       jsonInvalid ||
       !activePayloadForSend ||
       !supportedSceneModel ||
@@ -2920,6 +2949,7 @@ function MediaSession(
     keyAllowed &&
     !insufficientReferences &&
     !invalidCustomPixels &&
+    !imageParamError &&
     !jsonInvalid &&
     supportedSceneModel
 

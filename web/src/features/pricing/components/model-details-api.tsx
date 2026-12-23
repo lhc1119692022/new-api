@@ -500,7 +500,12 @@ function CodeSamplesSection(props: {
   if (image) {
     imageGuide = flux3
       ? buildFlux3Guide(props.model.model_name, t)
-      : buildImageQuantityGuide(props.model.model_name, t, edit)
+      : buildImageQuantityGuide(
+          props.model.model_name,
+          t,
+          edit,
+          props.model.enable_groups
+        )
   }
   const guide = imageGuide ?? video
   const imageHelp = flux3 ? 'data[0].url' : 'data[].url / data[].b64_json'

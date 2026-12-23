@@ -268,7 +268,7 @@ export function resolveImageRoute(options: {
 export function extractImageReferenceCountFromPayload(
   payload: Record<string, unknown>
 ): number {
-  const imagesField = payload.images
+  const imagesField = payload.images ?? payload.input_images
   if (Array.isArray(imagesField)) {
     return imagesField.filter((item) => {
       if (typeof item === 'string') {
