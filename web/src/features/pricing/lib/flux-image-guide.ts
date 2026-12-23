@@ -28,17 +28,20 @@ export function buildImageQuantityGuide(
         rows.push(['SVG', 'n=1', t('One image per request')])
       }
       break
-    case 'midjourney':
-      rows.push([
-        'n',
-        '1',
-        profile.family === 'midjourney-v9-4k'
-          ? t('One image per request')
-          : t(
-              'Four candidates are billed as one task. Upscaling is a separate task.'
-            ),
-      ])
+    case 'midjourney': {
+      let quantity = t('One image per request')
+      if (profile.family === 'midjourney-v9') {
+        quantity = t(
+          'Four candidates are billed as one task. Fast V9 does not support follow-ups.'
+        )
+      } else if (profile.family === 'midjourney-v8.2') {
+        quantity = t(
+          'Four candidates are billed as one task. Upscaling is a separate task.'
+        )
+      }
+      rows.push(['n', '1', quantity])
       break
+    }
     case 'seedream':
       rows.push(['n', '1', t('Layers of one composition are billed together.')])
       if (profile.supportsSequentialGeneration) {

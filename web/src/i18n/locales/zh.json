@@ -4380,6 +4380,7 @@
     "Forward requests directly to upstream providers without any post-processing.": "将请求直接转发给上游提供商，不进行任何后处理。",
     "Forwarded routes": "转发路由",
     "Forwarding Routes": "路由转发",
+    "Four candidates are billed as one task. Fast V9 does not support follow-ups.": "4 张候选图整组计 1 次任务费，Fast V9 不支持续作。",
     "Four candidates are billed as one task. Upscaling is a separate task.": "4 张候选图整组计 1 次任务费，放大另计。",
     "Frame count": "动画帧数",
     "Frame duration": "每帧时长",

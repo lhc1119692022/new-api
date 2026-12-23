@@ -1480,7 +1480,7 @@ export function buildStaticDocs(
             `文生图统一调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations），带参考图或蒙版编辑调用 /v1/images/edits。`,
             '画一张高清图通常需要十几到几十秒。为兼顾画质与兼容性，图像接口默认输出无损 PNG，按需显式指定 output_format 才切换为压缩格式。',
             '请求数不等于计费张数。GPT Image 2 和 Grok Imagine Image 2.0 支持 n=1–10。n=4 时网关一次提交，不主动拆单；固定价按 4 张预扣，正常完成后只收实际成图费用。按 Token 的分组不另乘张数。',
-            'Seedream 5.0 Pro 连续出图用 sequential_image_generation="auto" 和 sequential_image_generation_options.max_images。FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 的 4 张候选图按整组收 1 份，放大另计。',
+            'Seedream 5.0 Pro 连续出图用 sequential_image_generation="auto" 和 sequential_image_generation_options.max_images。FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。V9-单张 和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
           ],
         },
         {
@@ -2413,14 +2413,38 @@ function buildModelParameterSection(
     }
   }
   if (cap === 'image') {
+    if (lower === 'midjourney-v9-单张') {
+      return {
+        id: 'model-params',
+        title: '2. 单图参数与计费说明',
+        paragraphs: [
+          'V9-单张 每次返回 1 张标准成图，按张计费，不支持 4K 或 U/V 续作。请同步调用 POST /v1/images/generations，网关负责查询原订单。超时后先查任务记录，勿重复提交。',
+        ],
+        table: {
+          headers: ['参数', '类型 / 取值', '说明'],
+          rows: [
+            ['prompt', 'string', '必填，最多 1000 字符'],
+            ['n', '1', '每次生成 1 张'],
+            ['aspect_ratio', '宽:高', '默认 1:1，例如 16:9'],
+            ['images', 'string[]', '最多 20 张 HTTPS 或 Data URL 参考图'],
+            ['sref', 'string[]', '最多 14 张 HTTPS 风格参考图'],
+          ],
+        },
+      }
+    }
     if (isMidjourneyModel(modelId)) {
+      const fastV9 = lower === 'midjourney-v9'
+      const is4k = lower.includes('4k')
+      const followUps = fastV9
+        ? 'Fast V9 不支持付费续作。'
+        : '仅可使用原渠道返回的 U/V 按钮，不支持跨渠道续作。放大另计。'
       return {
         id: 'model-params',
         title: '2. 扁平参数与按次计费说明',
         paragraphs: [
-          lower.includes('4k')
+          is4k
             ? 'midjourney-v9-4k 自动锁定 V9 与 4K 分辨率，按次计费且固定输出 1 张 4K 放大成图；U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。'
-            : `${modelId} 使用顶层扁平参数直调 /v1/images/generations。n 固定为 1，生图一次返回 4 张候选图，整组只计 1 次任务费，不要传 n=4。放大一次返回 1 张，另计 1 次任务费。U1–U4 / V1–V4 后续操作依赖上游 task_id 与 custom_id，不支持跨渠道滑落。`,
+            : `${modelId} 使用顶层扁平参数直调 /v1/images/generations。n 固定为 1，生图一次返回 4 张候选图，整组只计 1 次任务费，不要传 n=4。${followUps}`,
         ],
         table: {
           headers: ['参数', '类型 / 取值', '说明'],
@@ -2430,19 +2454,29 @@ function buildModelParameterSection(
               '1:1 / 16:9 / 9:16 / 3:2 / 2:3 / 4:3 / 3:4 / 5:4 / 4:5 / 21:9',
               '画幅比例（顶层扁平字段）',
             ],
-            ['images', 'string[]（最多 5 张）', '参考图公网 URL（免费）'],
+            [
+              'images',
+              'string[]（最多 5 张）',
+              is4k
+                ? '参考图公网 URL（免费）'
+                : 'Fast 支持最多 4 张 JPEG、PNG 或 WebP Data URL，合计不超过 8 MiB。HTTPS 或第 5 张参考图依赖备线。',
+            ],
             [
               'stylize / chaos / seed / weird / raw / tile',
               'number / boolean',
               '风格化（0–1000）、变化度（0–100）、随机种子、奇异度（0–3000）等',
             ],
             ['sref / sw', 'string / number', '风格参考图与权重（0–1000）'],
-            [
-              'operation / task_id / index / custom_id',
-              'string / number',
-              'U/V/zoom/pan/inpaint 等后续操作（仅限原渠道任务）',
-            ],
-            ...(lower.includes('4k')
+            ...(fastV9
+              ? []
+              : [
+                  [
+                    'operation / task_id / index / custom_id',
+                    'string / number',
+                    '仅限原渠道任务支持的后续操作',
+                  ],
+                ]),
+            ...(is4k
               ? [['resolution', '固定 "4k"', '网关已锁定 V9 + 4K，固定返 1 张']]
               : []),
           ],
@@ -2719,7 +2753,11 @@ export function buildModelDocArticle(
       { method: 'POST', path: '/v1/audio/generations' },
       { method: 'GET', path: '/v1/audio/generations/{task_id}' },
     ]
-  } else if (isMidjourneyModel(modelId) && !override?.endpoint_path) {
+  } else if (
+    isMidjourneyModel(modelId) &&
+    modelId.toLowerCase() !== 'midjourney-v9-单张' &&
+    !override?.endpoint_path
+  ) {
     defaultEndpoints = [
       { method: 'POST', path: '/v1/images/generations' },
       { method: 'GET', path: '/v1/images/tasks/{task_id}' },
@@ -2751,7 +2789,10 @@ export function buildModelDocArticle(
   let defaultResponseJson = `{\n  "id": "mr_01ok",\n  "model": "${modelId}",\n  "status": "ok"\n}`
   if (isVideoLike) {
     defaultResponseJson = `{\n  "id": "video_01mr",\n  "model": "${modelId}",\n  "status": "queued"\n}`
-  } else if (cap === 'image' && modelId.toLowerCase() === 'flux-3-image') {
+  } else if (
+    cap === 'image' &&
+    ['flux-3-image', 'midjourney-v9-单张'].includes(modelId.toLowerCase())
+  ) {
     defaultResponseJson = JSON.stringify(
       { created: 1784300000, data: [{ url: 'https://example.com/image.png' }] },
       null,

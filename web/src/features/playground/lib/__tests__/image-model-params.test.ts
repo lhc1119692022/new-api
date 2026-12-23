@@ -1714,6 +1714,45 @@ describe('lossless PNG defaults and image delivery mode', () => {
 })
 
 describe('Midjourney, FLUX, and MOSS Image profiles', () => {
+  it('keeps V9-单张 synchronous even with a previous async preference', () => {
+    const model = 'midjourney-v9-单张'
+    const profile = resolveImageModelProfile(model)
+    expect(profile).toMatchObject({
+      family: model,
+      maxPromptLength: 1000,
+      maxReferences: 20,
+      supportsAsync: false,
+      supportsStream: false,
+      resolutionTiers: [],
+    })
+    expect(profile.sizeSpec.aspectRatios).not.toContain('auto')
+    const params = createDefaultImageParams(profile, undefined, 'async')
+    expect(params.asyncTask).toBe(false)
+    expect(
+      syncImageParamsFromJson({ async: true }, profile, params).asyncTask
+    ).toBe(false)
+    expect(
+      buildImageRequestPayload({
+        model,
+        prompt: 'A paper boat',
+        references: ['https://example.com/ref.jpg'],
+        profile,
+        params: { ...params, asyncTask: true, sizeTier: '4k' },
+      })
+    ).toEqual({
+      model,
+      prompt: 'A paper boat',
+      images: ['https://example.com/ref.jpg'],
+      n: 1,
+      aspect_ratio: '1:1',
+      response_format: 'url',
+    })
+    const four = resolveImageModelProfile('midjourney-v9')
+    expect(createDefaultImageParams(four, undefined, 'async').asyncTask).toBe(
+      true
+    )
+  })
+
   it('uses the FLUX 3 default tier for obsolete presets and accepts both ratio aliases', () => {
     const profile = resolveImageModelProfile('flux-3-image')
     const defaults = createDefaultImageParams(profile, {

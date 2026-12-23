@@ -578,7 +578,7 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
   const workspaceRegion = screen.getByRole('region', {
     name: 'Workspace tools',
   })
-  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(23)
+  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(32)
   const detailLink = within(workspaceRegion).getByRole('link', {
     name: 'Open in Workspace: 详情页长图',
   })
@@ -608,9 +608,13 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     'https://workspace.example.test/#/drama'
   )
   // Verify single badge per StudioWorkspaceToolCard (no .creation-scene-models-pill)
-  expect(workspaceRegion.querySelectorAll('.creation-scene-models-pill')).toHaveLength(0)
+  expect(
+    workspaceRegion.querySelectorAll('.creation-scene-models-pill')
+  ).toHaveLength(0)
 
   // Sub-category filter works
-  await user.click(within(workspaceRegion).getByRole('button', { name: /^电商/ }))
+  await user.click(
+    within(workspaceRegion).getByRole('button', { name: /^电商/ })
+  )
   expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(10)
 })

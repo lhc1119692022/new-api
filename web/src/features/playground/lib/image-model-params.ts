@@ -22,6 +22,7 @@ export type ImageModelFamily =
   | 'midjourney-v8.2'
   | 'midjourney-v9'
   | 'midjourney-v9-4k'
+  | 'midjourney-v9-单张'
   | 'flux-3-image'
   | 'flux-2-pro'
   | 'moss-image-sft-1.0'
@@ -171,6 +172,7 @@ export interface ImageModelProfile {
   supportsResponseFormat: boolean
   supportsSequentialGeneration: boolean
   supportsStream: boolean
+  supportsAsync?: boolean
   maxPartialImages: number
   supportsGifOptions: boolean
   supportsSvgOutput: boolean
@@ -1076,6 +1078,75 @@ const DEFAULT_EXTENDED_CAPABILITIES = {
   thinkingLevelOptions: [] as readonly GeminiThinkingLevel[],
   defaultThinkingLevel: 'minimal' as const,
   supportsIncludeThoughts: false,
+}
+
+const MIDJOURNEY_V9: ImageModelProfile = {
+  ...DEFAULT_EXTENDED_CAPABILITIES,
+  family: 'midjourney-v9',
+  protocol: 'midjourney',
+  isSeedream: false,
+  isGptImage: false,
+  maxPromptLength: 4000,
+  maxReferences: 5,
+  referenceRoutingMode: 'always-generations',
+  supportsLayerDecomposition: false,
+  maxLayers: 0,
+  supportsLayerDecompositionOptions: false,
+  sizeSpec: {
+    strategy: 'tier_and_ratio',
+    resolutionTiers: [],
+    defaultTier: '',
+    aspectRatios: [
+      'auto',
+      '1:1',
+      '3:2',
+      '2:3',
+      '4:3',
+      '3:4',
+      '5:4',
+      '4:5',
+      '16:9',
+      '9:16',
+      '21:9',
+    ],
+    defaultAspectRatio: '1:1',
+    sizePresets: [],
+    supportsCustomPixels: false,
+  },
+  resolutionTiers: [],
+  layerResolutionTiers: [],
+  defaultSizeMode: 'tier',
+  defaultSizeTier: '',
+  defaultAspectRatio: '1:1',
+  defaultPixelSize: '',
+  defaultLayerSizeTier: '',
+  sizePresets: [],
+  qualityOptions: [],
+  defaultQuality: 'auto',
+  maxImageCount: 1,
+  imageCountPresets: [],
+  outputFormats: [],
+  defaultOutputFormat: 'png',
+  supportsOutputCompression: false,
+  backgroundOptions: [],
+  defaultBackground: 'auto',
+  moderationOptions: [],
+  defaultModeration: 'auto',
+  complexityOptions: [],
+  defaultComplexity: 'high',
+  inputFidelityOptions: [],
+  defaultInputFidelity: 'low',
+  styleOptions: [],
+  defaultStyle: 'vivid',
+  optimizePromptModes: [],
+  supportsResponseFormat: true,
+  supportsSequentialGeneration: false,
+  supportsStream: false,
+  maxPartialImages: 0,
+  supportsGifOptions: false,
+  supportsSvgOutput: false,
+  supportsWatermark: false,
+  supportsSafetyIdentifier: false,
 }
 
 const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
@@ -2057,73 +2128,19 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     supportsWatermark: false,
     supportsSafetyIdentifier: false,
   },
-  'midjourney-v9': {
-    ...DEFAULT_EXTENDED_CAPABILITIES,
-    family: 'midjourney-v9',
-    protocol: 'midjourney',
-    isSeedream: false,
-    isGptImage: false,
-    maxPromptLength: 4000,
-    maxReferences: 5,
-    referenceRoutingMode: 'always-generations',
-    supportsLayerDecomposition: false,
-    maxLayers: 0,
-    supportsLayerDecompositionOptions: false,
+  'midjourney-v9': MIDJOURNEY_V9,
+  'midjourney-v9-单张': {
+    ...MIDJOURNEY_V9,
+    family: 'midjourney-v9-单张',
+    maxPromptLength: 1000,
+    maxReferences: 20,
+    supportsAsync: false,
     sizeSpec: {
-      strategy: 'tier_and_ratio',
-      resolutionTiers: [],
-      defaultTier: '',
-      aspectRatios: [
-        'auto',
-        '1:1',
-        '3:2',
-        '2:3',
-        '4:3',
-        '3:4',
-        '5:4',
-        '4:5',
-        '16:9',
-        '9:16',
-        '21:9',
-      ],
-      defaultAspectRatio: '1:1',
-      sizePresets: [],
-      supportsCustomPixels: false,
+      ...MIDJOURNEY_V9.sizeSpec,
+      aspectRatios: MIDJOURNEY_V9.sizeSpec.aspectRatios.filter(
+        (ratio) => ratio !== 'auto'
+      ),
     },
-    resolutionTiers: [],
-    layerResolutionTiers: [],
-    defaultSizeMode: 'tier',
-    defaultSizeTier: '',
-    defaultAspectRatio: '1:1',
-    defaultPixelSize: '',
-    defaultLayerSizeTier: '',
-    sizePresets: [],
-    qualityOptions: [],
-    defaultQuality: 'auto',
-    maxImageCount: 1,
-    imageCountPresets: [],
-    outputFormats: [],
-    defaultOutputFormat: 'png',
-    supportsOutputCompression: false,
-    backgroundOptions: [],
-    defaultBackground: 'auto',
-    moderationOptions: [],
-    defaultModeration: 'auto',
-    complexityOptions: [],
-    defaultComplexity: 'high',
-    inputFidelityOptions: [],
-    defaultInputFidelity: 'low',
-    styleOptions: [],
-    defaultStyle: 'vivid',
-    optimizePromptModes: [],
-    supportsResponseFormat: true,
-    supportsSequentialGeneration: false,
-    supportsStream: false,
-    maxPartialImages: 0,
-    supportsGifOptions: false,
-    supportsSvgOutput: false,
-    supportsWatermark: false,
-    supportsSafetyIdentifier: false,
   },
   'midjourney-v9-4k': {
     ...DEFAULT_EXTENDED_CAPABILITIES,
@@ -2446,6 +2463,9 @@ export function resolveImageModelProfile(
   if (/grok[-_.\s]*2[-_.\s]*image/.test(normalized)) {
     return PROFILES['grok-2-image']
   }
+  if (normalized === 'midjourney-v9-单张') {
+    return PROFILES['midjourney-v9-单张']
+  }
   if (/midjourney[-_.\s]*v?9[-_.\s]*4k/.test(normalized)) {
     return PROFILES['midjourney-v9-4k']
   }
@@ -2579,7 +2599,10 @@ export function createDefaultImageParams(
   const canStream =
     profile.supportsStream && presetFormat !== 'gif' && presetFormat !== 'svg'
   const canAsync =
-    !isGeminiNative && presetFormat !== 'gif' && presetFormat !== 'svg'
+    profile.supportsAsync !== false &&
+    !isGeminiNative &&
+    presetFormat !== 'gif' &&
+    presetFormat !== 'svg'
   let asyncTask = false
   let stream = false
 
@@ -3128,7 +3151,7 @@ export function buildImageRequestPayload(options: {
     if (profile.supportsResponseFormat) {
       payload.response_format = params.responseFormat
     }
-    if (params.asyncTask) {
+    if (profile.supportsAsync !== false && params.asyncTask) {
       payload.async = true
     }
     return payload
@@ -3995,7 +4018,9 @@ export function syncImageParamsFromJson(
     }
   }
 
-  if (typeof payload.async === 'boolean') {
+  if (profile.supportsAsync === false) {
+    next.asyncTask = false
+  } else if (typeof payload.async === 'boolean') {
     next.asyncTask = payload.async
     if (payload.async) {
       next.stream = false

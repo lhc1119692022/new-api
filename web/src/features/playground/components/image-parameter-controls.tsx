@@ -134,6 +134,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     !layerMode &&
     !isGifFormat &&
     !isSvgFormat &&
+    props.profile.supportsAsync !== false &&
     props.profile.protocol !== 'moss-image'
   let activeDeliveryMode: Exclude<ImageDeliveryMode, ''> = 'sync'
   if (props.params.asyncTask) {

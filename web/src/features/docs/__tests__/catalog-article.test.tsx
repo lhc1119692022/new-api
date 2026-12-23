@@ -970,6 +970,44 @@ it('lists Vidu reference-mode limits separately from the eight-second image mode
   })
 })
 
+it('documents V9-单张 as one synchronous image without candidate actions', () => {
+  const model = 'midjourney-v9-单张'
+  const family = {
+    name: 'Midjourney 系列',
+    vendor: 'Midjourney',
+    cap: 'image' as const,
+    models: [model],
+  }
+  const base = 'https://magirouter.com'
+  const article = buildModelDocArticle(model, base, family)
+  const endpoint = '/v1/images/generations'
+  expect(article.endpoints).toEqual([{ method: 'POST', path: endpoint }])
+  expect(JSON.parse(article.responseJson ?? '').data).toEqual([
+    { url: expect.any(String) },
+  ])
+  expect(JSON.parse(article.snippets.json)).toEqual({
+    model,
+    prompt: expect.any(String),
+    n: 1,
+    aspect_ratio: '16:9',
+  })
+  const text = JSON.stringify(article.sections)
+  expect(text).toContain('1 张标准成图')
+  expect(text).toContain('20 张')
+  expect(text).not.toMatch(/4 张候选图|custom_id|U1–U4/)
+  const markdown = '## V9-单张\n\n每次返回 1 张独立成图。'
+  const override = { model_id: model, markdown, endpoint_path: endpoint }
+  const custom = buildModelDocArticle(model, base, family, undefined, {
+    override,
+  })
+  expect(custom.markdown).toBe(markdown)
+  expect(custom.endpoints).toEqual(article.endpoints)
+  const fast = buildModelDocArticle('midjourney-v9', base, family)
+  expect(fast.endpoints).toHaveLength(2)
+  expect(JSON.stringify(fast.sections)).toContain('Fast V9 不支持付费续作')
+  expect(JSON.stringify(fast.sections)).not.toContain('custom_id')
+})
+
 it('documents actual input requirements for processing tools and the long clip template', () => {
   function video(id: string) {
     return buildModelDocArticle(id, 'https://example.com', {

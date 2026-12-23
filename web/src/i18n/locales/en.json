@@ -4380,6 +4380,7 @@
     "Forward requests directly to upstream providers without any post-processing.": "Forward requests directly to upstream providers without any post-processing.",
     "Forwarded routes": "Forwarded routes",
     "Forwarding Routes": "Forwarding Routes",
+    "Four candidates are billed as one task. Fast V9 does not support follow-ups.": "Four candidates are billed as one task. Fast V9 does not support follow-ups.",
     "Four candidates are billed as one task. Upscaling is a separate task.": "Four candidates are billed as one task. Upscaling is a separate task.",
     "Frame count": "Frame count",
     "Frame duration": "Frame duration",

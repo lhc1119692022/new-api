@@ -250,6 +250,9 @@ it.each([
   ['grok-imagine-image-2.0', 'n=4'],
   ['seedream-5.0-pro', 'sequential_image_generation_options.max_images'],
   ['midjourney-v9', 'one task'],
+  ['midjourney-v9', 'Fast V9 does not support follow-ups'],
+  ['midjourney-v9-单张', 'One image per request'],
+  ['midjourney-v9-4k', 'One image per request'],
 ])('explains the batch contract for %s in API details', (name, hint) => {
   client.setQueryData(['status'], {})
   render(

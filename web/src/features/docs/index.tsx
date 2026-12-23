@@ -64,6 +64,7 @@ import {
   resolveDocsExampleModels,
   useDocsConfig,
 } from './lib/docs-config'
+import { getDocsTableColumnClasses } from './lib/docs-table'
 
 const CODE_TABS: {
   value: Exclude<CodeLanguage, 'bash' | 'toml' | 'powershell'>
@@ -1219,95 +1220,114 @@ export function DocsCenter() {
                       ))}
                     </>
                   ) : (
-                    activeArticle.sections.map((section) => (
-                      <div
-                        key={section.id}
-                        id={`doc-sec-${section.id}`}
-                        className='docs-section-block scroll-mt-28'
-                      >
-                        <h2>{section.title}</h2>
-                        {section.paragraphs.map((paragraph) => (
-                          <p key={`${section.id}-${paragraph.slice(0, 40)}`}>
-                            {paragraph}
-                          </p>
-                        ))}
-                        {section.table && (
-                          <div className='docs-table-wrap'>
-                            <table className='docs-param-table'>
-                              <thead>
-                                <tr>
-                                  {section.table.headers.map((header) => (
-                                    <th key={header}>{header}</th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {section.table.rows.map((row) => {
-                                  const rowKey = row.join('|')
-                                  const headers = section.table?.headers ?? []
-                                  return (
-                                    <tr key={rowKey}>
-                                      {row.map((cell, cellIndex) => (
-                                        <td
-                                          key={`${rowKey}-${headers[cellIndex] ?? cell}`}
+                    activeArticle.sections.map((section) => {
+                      const tableColumnClasses = section.table
+                        ? getDocsTableColumnClasses(section.table)
+                        : []
+                      return (
+                        <div
+                          key={section.id}
+                          id={`doc-sec-${section.id}`}
+                          className='docs-section-block scroll-mt-28'
+                        >
+                          <h2>{section.title}</h2>
+                          {section.paragraphs.map((paragraph) => (
+                            <p key={`${section.id}-${paragraph.slice(0, 40)}`}>
+                              {paragraph}
+                            </p>
+                          ))}
+                          {section.table && (
+                            <div className='docs-table-wrap'>
+                              <table className='docs-param-table'>
+                                <thead>
+                                  <tr>
+                                    {section.table.headers.map(
+                                      (header, headerIndex) => (
+                                        <th
+                                          key={header}
+                                          className={
+                                            tableColumnClasses[headerIndex] ||
+                                            undefined
+                                          }
                                         >
-                                          {renderTableCell(cell, cellIndex)}
-                                        </td>
-                                      ))}
-                                    </tr>
-                                  )
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                        {section.codeBlocks &&
-                          section.codeBlocks.length > 0 && (
-                            <div className='docs-code-blocks'>
-                              {section.codeBlocks.map((block) => (
-                                <div
-                                  key={block.title}
-                                  className='docs-ref-card docs-code-block'
-                                >
-                                  <div className='docs-ref-head'>
-                                    <span>{block.title}</span>
-                                    <CopyButton
-                                      value={block.code}
-                                      variant='outline'
-                                      size='sm'
-                                      aria-label={`复制 ${block.title}`}
-                                    >
-                                      <span>复制</span>
-                                    </CopyButton>
-                                  </div>
-                                  <HighlightedCode
-                                    code={block.code}
-                                    language={block.language}
-                                    showLineNumbers
-                                    className='docs-ref-pre'
-                                  />
-                                </div>
-                              ))}
+                                          {header}
+                                        </th>
+                                      )
+                                    )}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {section.table.rows.map((row) => {
+                                    const rowKey = row.join('|')
+                                    const headers = section.table?.headers ?? []
+                                    return (
+                                      <tr key={rowKey}>
+                                        {row.map((cell, cellIndex) => (
+                                          <td
+                                            key={`${rowKey}-${headers[cellIndex] ?? cell}`}
+                                            className={
+                                              tableColumnClasses[cellIndex] ||
+                                              undefined
+                                            }
+                                          >
+                                            {renderTableCell(cell, cellIndex)}
+                                          </td>
+                                        ))}
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
                             </div>
                           )}
-                        {section.actionLink && (
-                          <button
-                            type='button'
-                            className='docs-section-action-link'
-                            onClick={() => {
-                              if (section.actionLink) {
-                                selectArticle(
-                                  section.actionLink.docId,
-                                  section.actionLink.sectionId
-                                )
-                              }
-                            }}
-                          >
-                            {section.actionLink.label}
-                          </button>
-                        )}
-                      </div>
-                    ))
+                          {section.codeBlocks &&
+                            section.codeBlocks.length > 0 && (
+                              <div className='docs-code-blocks'>
+                                {section.codeBlocks.map((block) => (
+                                  <div
+                                    key={block.title}
+                                    className='docs-ref-card docs-code-block'
+                                  >
+                                    <div className='docs-ref-head'>
+                                      <span>{block.title}</span>
+                                      <CopyButton
+                                        value={block.code}
+                                        variant='outline'
+                                        size='sm'
+                                        aria-label={`复制 ${block.title}`}
+                                      >
+                                        <span>复制</span>
+                                      </CopyButton>
+                                    </div>
+                                    <HighlightedCode
+                                      code={block.code}
+                                      language={block.language}
+                                      showLineNumbers
+                                      className='docs-ref-pre'
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          {section.actionLink && (
+                            <button
+                              type='button'
+                              className='docs-section-action-link'
+                              onClick={() => {
+                                if (section.actionLink) {
+                                  selectArticle(
+                                    section.actionLink.docId,
+                                    section.actionLink.sectionId
+                                  )
+                                }
+                              }}
+                            >
+                              {section.actionLink.label}
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })
                   )}
 
                   {hasReferenceSection && (
