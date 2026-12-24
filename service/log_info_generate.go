@@ -77,8 +77,13 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		other.SetPublic("is_task", true)
 		other.SetPublic("task_id", asyncTaskID)
 	}
-	if task := currentImageRequestTask(ctx); task != nil && task.update(false, nil) {
-		other.SetPublic("image_task_id", task.row.TaskID)
+	if task := currentImageRequestTask(ctx); task != nil {
+		if task.update(false, nil) {
+			other.SetPublic("image_task_id", task.row.TaskID)
+		}
+		if task.delivery != nil {
+			other.SetAdmin("image_delivery", *task.delivery)
+		}
 	}
 	upstreamTaskID := common.GetContextKeyString(ctx, constant.ContextKeyUpstreamImageTaskId)
 	if common.GetContextKeyBool(ctx, constant.ContextKeyUpstreamAsync) || upstreamTaskID != "" {

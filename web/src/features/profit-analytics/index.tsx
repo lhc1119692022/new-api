@@ -197,7 +197,7 @@ export function ProfitAnalytics({
   const trendBasis = allPending ? 'flow' : chartBasis
 
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>
         <div className='flex flex-wrap items-center gap-2'>
           <span>{t('Profit Analysis')}</span>

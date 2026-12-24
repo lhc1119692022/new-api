@@ -44,8 +44,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { supportsStudioTask } from '@/features/creation/presets'
+import { SIDEBAR_DRAWER_BREAKPOINT } from '@/components/ui/sidebar'
 import { BrandFooter } from '@/features/magirouter-home/components/brand-footer'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useStatus } from '@/hooks/use-status'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { useAuthStore } from '@/stores/auth-store'
@@ -70,10 +71,15 @@ import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
 import { parsePricingBannerConfig } from './lib/banner-config'
 import {
+  getBuiltInBannerSlides,
+  getPricingBannerVariables,
+  resolvePricingBannerSlide,
+} from './lib/banner-presets'
+import {
   parsePricingFilterOrderConfig,
   sortCatalogVendors,
 } from './lib/filter-order-config'
-import { getCatalogFacets, getModelPlaygroundModes } from './lib/filters'
+import { getCatalogFacets } from './lib/filters'
 
 function renderCatalogSortIcon(icon: CatalogSortIconKind, className: string) {
   switch (icon) {
@@ -107,6 +113,8 @@ export function Pricing() {
     null
   )
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false)
+  const sidebarIsDrawer = useIsMobile(SIDEBAR_DRAWER_BREAKPOINT)
   const [extraFiltersOpen, setExtraFiltersOpen] = useState(false)
 
   const {
@@ -242,10 +250,21 @@ export function Pricing() {
   )
 
   const bannerSlides = useMemo(() => {
-    if (configuredBannerSlides.length > 0) {
-      return configuredBannerSlides.map((slide, position) => ({
+    const variables = getPricingBannerVariables(
+      models,
+      facets.groups,
+      groupRatio,
+      t
+    )
+    const slides =
+      configuredBannerSlides.length > 0
+        ? configuredBannerSlides
+        : getBuiltInBannerSlides(t)
+    return slides.map((entry, position) => {
+      const slide = resolvePricingBannerSlide(entry, variables, t)
+      return {
         ...slide,
-        id: `configured-${position}-${slide.title}`,
+        id: `${position}-${entry.title}`,
         onAction: () => {
           const href = slide.cta_href
           if (!href) return
@@ -253,71 +272,18 @@ export function Pricing() {
             window.open(href, '_blank', 'noopener,noreferrer')
             return
           }
-          void navigate({ to: href as '/' })
-        },
-      }))
-    }
-
-    const flagshipModel = models?.[0]?.model_name
-    const videoModel = models?.find(
-      (item) =>
-        getModelPlaygroundModes(item).includes('video') &&
-        (supportsStudioTask(item, 'video', 't2v') ||
-          supportsStudioTask(item, 'video', 'i2v') ||
-          supportsStudioTask(item, 'video', 'ref2v'))
-    )?.model_name
-    const lowestRatioEntry = Object.entries(groupRatio || {})
-      .filter(
-        ([groupName, ratio]) => facets.groups.includes(groupName) && ratio > 0
-      )
-      .sort((first, second) => first[1] - second[1])[0]
-    const cheapestLabel = lowestRatioEntry
-      ? `${lowestRatioEntry[0]} 分组低至 ×${lowestRatioEntry[1]} 倍率`
-      : t('Browse model pricing')
-
-    return [
-      {
-        id: 'default-pricing',
-        title: flagshipModel
-          ? `${flagshipModel} · ${t('Model Pricing')}`
-          : t('No models available'),
-        subtitle: `一个 API 密钥统一调用 OpenAI Responses、Anthropic Messages 与 Gemini 原生协议，${cheapestLabel}。`,
-        cta_label: '立即体验',
-        onAction: () => {
-          if (models?.[0]) {
-            setSelectedModelName(models[0].model_name)
-          } else {
-            void navigate({ to: '/playground' })
+          const linkedModel = models.find(
+            (model) =>
+              href === `/pricing/${encodeURIComponent(model.model_name)}`
+          )
+          if (linkedModel) {
+            setSelectedModelName(linkedModel.model_name)
+            return
           }
+          void navigate({ href })
         },
-      },
-      {
-        id: 'default-playground',
-        title: videoModel
-          ? `${t('Video Generation')} · ${videoModel}`
-          : t('Playground'),
-        subtitle:
-          '在 Playground 中一站式调试文本推理、图像生成、视频制作与语音合成，实时生成可复用的 cURL 与 JSON 请求。',
-        cta_label: '打开 Playground',
-        onAction: () => {
-          void navigate({
-            to: '/playground',
-            search: videoModel
-              ? { mode: 'video', model: videoModel }
-              : undefined,
-          })
-        },
-      },
-      {
-        id: 'default-docs',
-        title: '官方定价 × 分组倍率 · 失败免扣费',
-        subtitle: t('Browse model pricing'),
-        cta_label: '查看文档说明',
-        onAction: () => {
-          void navigate({ to: '/docs' })
-        },
-      },
-    ]
+      }
+    })
   }, [configuredBannerSlides, facets.groups, groupRatio, models, navigate, t])
 
   const renderPricingContent = () => {
@@ -381,12 +347,21 @@ export function Pricing() {
   return (
     <PublicLayout
       showMainContainer={false}
-      onToggleSidebar={() => setSidebarCollapsed((previous) => !previous)}
-      sidebarCollapsed={sidebarCollapsed}
+      onToggleSidebar={() =>
+        sidebarIsDrawer
+          ? setSidebarDrawerOpen((previous) => !previous)
+          : setSidebarCollapsed((previous) => !previous)
+      }
+      sidebarCollapsed={sidebarIsDrawer ? !sidebarDrawerOpen : sidebarCollapsed}
     >
       <section data-page='models' className='models-view-wrap'>
         <div className='models-workspace'>
-          <CatalogNavigation collapsed={sidebarCollapsed} loading={isLoading} />
+          <CatalogNavigation
+            collapsed={sidebarCollapsed}
+            drawerOpen={sidebarDrawerOpen}
+            onDrawerOpenChange={setSidebarDrawerOpen}
+            loading={isLoading}
+          />
 
           <div className='models-main'>
             {isLoading ? (

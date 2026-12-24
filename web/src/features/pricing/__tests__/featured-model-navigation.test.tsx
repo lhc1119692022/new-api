@@ -93,7 +93,12 @@ it.each([
 
 async function renderCatalog(
   models: PricingModel[],
-  slides?: { title: string; media_url?: string }[]
+  slides?: {
+    title: string
+    media_url?: string
+    cta_label?: string
+    cta_href?: string
+  }[]
 ) {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -228,4 +233,58 @@ it('keeps the text and manual controls when a background fails with reduced moti
   expect(title).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Slide 2' }))
   expect(screen.getByRole('heading', { name: 'Text' })).toBeVisible()
+})
+
+it('fills the current model into a saved banner and opens its workspace link', async () => {
+  const router = await renderCatalog(
+    [catalogOnly, runnable],
+    [
+      {
+        title: '本周推荐 {video_model}',
+        cta_label: '去试用',
+        cta_href: '/playground?mode=video&model={video_model}',
+      },
+    ]
+  )
+  expect(
+    await screen.findByRole('heading', { name: '本周推荐 studio/film' })
+  ).toBeVisible()
+  await userEvent.setup().click(screen.getByRole('button', { name: '去试用' }))
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe('/playground')
+  )
+  expect(router.state.location.search).toEqual({
+    mode: 'video',
+    model: 'studio/film',
+  })
+})
+
+it('sends a saved banner to the general workspace once its model leaves the catalog', async () => {
+  const router = await renderCatalog(
+    [catalogOnly],
+    [
+      {
+        title: '本周推荐 {video_model}',
+        cta_label: '去试用',
+        cta_href: '/playground?mode=video&model={video_model}',
+      },
+    ]
+  )
+  expect(
+    await screen.findByRole('heading', { name: 'Playground', level: 2 })
+  ).toBeVisible()
+  await userEvent.setup().click(screen.getByRole('button', { name: '去试用' }))
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe('/playground')
+  )
+  expect(router.state.location.search).toEqual({})
+})
+
+it('opens the model details in place from the featured model banner', async () => {
+  const router = await renderCatalog([runnable])
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: '立即体验' }))
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  expect(router.state.location.pathname).toBe('/pricing')
 })

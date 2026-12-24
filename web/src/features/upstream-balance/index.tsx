@@ -22,6 +22,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,6 +32,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -87,9 +89,8 @@ export function UpstreamBalance() {
   const { resolvedTheme } = useChartTheme()
   const themeMode = resolvedTheme === 'dark' ? 'dark' : 'light'
   const queryClient = useQueryClient()
-  const isRoot = useAuthStore(
-    (state) => (state.auth.user?.role ?? 0) >= ROLE.SUPER_ADMIN
-  )
+  const role = useAuthStore((state) => state.auth.user?.role ?? 0)
+  const isRoot = role >= ROLE.SUPER_ADMIN
 
   const [activeTab, setActiveTab] = useState<FilterTab>('all')
   const [keyword, setKeyword] = useState('')
@@ -121,9 +122,15 @@ export function UpstreamBalance() {
     channelId: number | null
   }>({ siteKey: null, channelId: null })
 
+  const editing =
+    globalSettingsOpen || !!editingSiteTarget || !!editingChannelTarget
   const overviewQuery = useQuery({
     queryKey: ['upstream-balance-overview'],
     queryFn: getUpstreamBalanceOverview,
+    enabled: role >= ROLE.ADMIN,
+    refetchInterval: editing ? false : 30_000,
+    refetchOnWindowFocus: !editing,
+    refetchOnReconnect: !editing,
   })
 
   const refreshMutation = useMutation({
@@ -138,7 +145,10 @@ export function UpstreamBalance() {
       })
       return refreshUpstreamBalances(params)
     },
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
+      await queryClient.cancelQueries({
+        queryKey: ['upstream-balance-overview'],
+      })
       queryClient.setQueryData(['upstream-balance-overview'], result.overview)
       if (result.summary.alert_email_error) {
         toast.error(
@@ -171,7 +181,10 @@ export function UpstreamBalance() {
 
   const saveSettingsMutation = useMutation({
     mutationFn: updateUpstreamBalanceSettings,
-    onSuccess: (overview) => {
+    onSuccess: async (overview) => {
+      await queryClient.cancelQueries({
+        queryKey: ['upstream-balance-overview'],
+      })
       queryClient.setQueryData(['upstream-balance-overview'], overview)
       setGlobalSettingsOpen(false)
       setEditingSiteTarget(null)
@@ -180,6 +193,10 @@ export function UpstreamBalance() {
     },
     onError: (error) => {
       handleServerError(error)
+      // A stale calibration can be reviewed again after reopening the editor.
+      if (getServerErrorStatus(error) === 409 && isRoot) {
+        void overviewQuery.refetch()
+      }
     },
   })
 
@@ -194,6 +211,29 @@ export function UpstreamBalance() {
   })
 
   const data = overviewQuery.data
+
+  // Count original ledgers, not merged snapshots or channels using a site balance.
+  const pendingCount = useMemo(() => {
+    let total = 0
+    for (const site of data?.sites ?? []) {
+      if (
+        site.effective_provider === 'manual' &&
+        site.config.manual_balance_cny != null
+      ) {
+        total += site.manual_usage?.pending_count ?? 0
+      }
+      for (const channel of site.channels) {
+        if (
+          channel.effective_provider === 'manual' &&
+          channel.config.manual_balance_cny != null &&
+          !channel.snapshot.follows_site_balance
+        ) {
+          total += channel.manual_usage?.pending_count ?? 0
+        }
+      }
+    }
+    return total
+  }, [data?.sites])
 
   const mergedSites = useMemo(
     () => mergeUpstreamSitesByOrigin(data?.sites ?? []),
@@ -418,15 +458,15 @@ export function UpstreamBalance() {
     handleFlowSelectionChange(candidate)
   }
 
-  const handleSaveGlobalSettings = async (next: UpstreamBalanceSetting) => {
-    await saveSettingsMutation.mutateAsync(next)
+  const handleSaveGlobalSettings = (next: UpstreamBalanceSetting) => {
+    if (isRoot) saveSettingsMutation.mutate(next)
   }
 
-  const handleSaveSiteConfig = async (
+  const handleSaveSiteConfig = (
     siteKey: string,
     siteConfig: UpstreamBalanceSiteConfig
   ) => {
-    if (!data) return
+    if (!data || !isRoot) return
     const next: UpstreamBalanceSetting = {
       ...data.settings,
       sites: {
@@ -434,14 +474,14 @@ export function UpstreamBalance() {
         [siteKey]: siteConfig,
       },
     }
-    await saveSettingsMutation.mutateAsync(next)
+    saveSettingsMutation.mutate(next)
   }
 
-  const handleQuickSetProvider = async (
+  const handleQuickSetProvider = (
     siteKey: string,
     provider: UpstreamProviderType
   ) => {
-    if (!data) return
+    if (!data || !isRoot) return
     const existingSite = data.settings.sites[siteKey]
     const next: UpstreamBalanceSetting = {
       ...data.settings,
@@ -461,17 +501,20 @@ export function UpstreamBalance() {
         },
       },
     }
-    await saveSettingsMutation.mutateAsync(next)
-    if (provider === 'new_api' || provider === 'sub2api') {
-      refreshMutation.mutate({ site_key: siteKey, send_alerts: false })
-    }
+    saveSettingsMutation.mutate(next, {
+      onSuccess: () => {
+        if (provider === 'new_api' || provider === 'sub2api') {
+          refreshMutation.mutate({ site_key: siteKey, send_alerts: false })
+        }
+      },
+    })
   }
 
-  const handleSaveChannelConfig = async (
+  const handleSaveChannelConfig = (
     channelId: number,
     channelConfig: UpstreamBalanceChannelConfig
   ) => {
-    if (!data) return
+    if (!data || !isRoot) return
     const next: UpstreamBalanceSetting = {
       ...data.settings,
       channels: {
@@ -479,7 +522,7 @@ export function UpstreamBalance() {
         [String(channelId)]: channelConfig,
       },
     }
-    await saveSettingsMutation.mutateAsync(next)
+    saveSettingsMutation.mutate(next)
   }
 
   const renderMainBody = () => {
@@ -488,7 +531,7 @@ export function UpstreamBalance() {
         <LoadingState message={t('Loading upstream balance overview...')} />
       )
     }
-    if (overviewQuery.isError) {
+    if (overviewQuery.isError && !data) {
       return (
         <ErrorState
           title={t('Failed to load upstream balance overview')}
@@ -519,6 +562,30 @@ export function UpstreamBalance() {
 
     return (
       <div className='space-y-5'>
+        {overviewQuery.isRefetchError ? (
+          <Alert variant='destructive'>
+            <AlertTriangle aria-hidden='true' />
+            <AlertTitle>
+              {t('Refresh failed. Showing the last known balances.')}
+            </AlertTitle>
+          </Alert>
+        ) : null}
+        {pendingCount > 0 ? (
+          <Alert className='border-amber-500/40 bg-amber-500/5'>
+            <AlertTriangle
+              className='text-amber-700 dark:text-amber-300'
+              aria-hidden='true'
+            />
+            <AlertTitle>
+              {t('{{count}} pending price checks', { count: pendingCount })}
+            </AlertTitle>
+            <AlertDescription className='text-xs'>
+              {t(
+                'Unpriced requests have not been deducted. Check the costs and verify the balance with the supplier.'
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {!data.meta.email_configured ? (
           <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3.5 py-2 text-xs'>
             <div className='flex min-w-0 items-center gap-2 text-amber-800 dark:text-amber-200'>
@@ -561,7 +628,7 @@ export function UpstreamBalance() {
                   </span>
                 </p>
                 <p className='text-xl font-semibold tracking-tight tabular-nums'>
-                  {formatCNY(data.summary.total_balance_cny, locale)}
+                  {formatCNY(data.summary.total_balance_cny, locale, 6)}
                 </p>
                 <p className='text-muted-foreground truncate text-[11px] tabular-nums'>
                   {formatUSD(data.summary.total_balance_usd, locale)} ·{' '}
@@ -818,9 +885,7 @@ export function UpstreamBalance() {
                       send_alerts: false,
                     })
                   }
-                  onQuickSetProvider={(siteKey, provider) => {
-                    void handleQuickSetProvider(siteKey, provider)
-                  }}
+                  onQuickSetProvider={handleQuickSetProvider}
                   onEditSite={(targetSite) =>
                     setEditingSiteTarget({
                       site: targetSite,
@@ -853,7 +918,7 @@ export function UpstreamBalance() {
   }
 
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>{t('Upstream Balance')}</SectionPageLayout.Title>
       <SectionPageLayout.Subtitle>
         {t('Unified supply topology, upstream balances, and alert monitoring')}
@@ -900,7 +965,7 @@ export function UpstreamBalance() {
         {renderMainBody()}
 
         <GlobalSettingsDialog
-          open={globalSettingsOpen}
+          open={isRoot && globalSettingsOpen}
           onOpenChange={setGlobalSettingsOpen}
           settings={data?.settings}
           sites={data?.sites}
@@ -922,7 +987,7 @@ export function UpstreamBalance() {
         />
 
         <SiteConfigDialog
-          open={editingSiteTarget !== null}
+          open={isRoot && editingSiteTarget !== null}
           onOpenChange={(open) => {
             if (!open) setEditingSiteTarget(null)
           }}
@@ -946,7 +1011,7 @@ export function UpstreamBalance() {
         />
 
         <ChannelConfigDialog
-          open={editingChannelTarget !== null}
+          open={isRoot && editingChannelTarget !== null}
           onOpenChange={(open) => {
             if (!open) setEditingChannelTarget(null)
           }}

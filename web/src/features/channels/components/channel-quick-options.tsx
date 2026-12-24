@@ -28,13 +28,17 @@ import { ChannelHealthSource } from '@/features/system-settings/request-policies
 import { cn } from '@/lib/utils'
 
 import { CHANNEL_TYPE_TASK_PLUGIN, MODEL_FETCHABLE_TYPES } from '../constants'
-import type { ChannelFormValues } from '../lib/channel-form'
+import {
+  getUserParameterFields,
+  type ChannelFormValues,
+} from '../lib/channel-form'
 import {
   getHeaderPassthroughState,
   setHeaderPassthrough,
 } from '../lib/header-passthrough'
 import { supportsResponsesWebSocket } from '../lib/responses-websocket'
 import type { PassthroughKind } from './dialogs/passthrough-warning-dialog'
+import { UserParameterPassthrough } from './user-parameter-passthrough'
 
 type ChannelQuickOptionsProps = {
   channelType: number
@@ -42,6 +46,8 @@ type ChannelQuickOptionsProps = {
   modelFetchable?: boolean
   /** Overrides the channel type rule, e.g. for a plugin that can serve it. */
   responsesWebsocket?: boolean
+  pluginProvider?: boolean
+  bodyPassthroughBlocker?: string
   sensitiveLocked: boolean
   disabled: boolean
   /**
@@ -110,14 +116,28 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       { shouldDirty: true, shouldValidate: true }
     )
 
+  const fields =
+    props.channelType === CHANNEL_TYPE_TASK_PLUGIN && !props.pluginProvider
+      ? []
+      : getUserParameterFields(props.channelType)
+  const parameters = fields.length > 0 && (
+    <UserParameterPassthrough
+      form={form}
+      fields={fields}
+      disabled={sensitiveDisabled}
+      inline={props.layout === 'inline'}
+    />
+  )
   const options: QuickOption[] = []
   if (props.channelType !== CHANNEL_TYPE_TASK_PLUGIN) {
     options.push({
       key: 'passthrough',
       label: t('Pass Through Body'),
-      description: t(
-        'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
-      ),
+      description: props.bodyPassthroughBlocker
+        ? t(props.bodyPassthroughBlocker)
+        : t(
+            'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+          ),
       checked: passthrough === true,
       onCheckedChange: (value) => {
         if (!value) {
@@ -128,7 +148,8 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
           if (confirmed) setOption('pass_through_body_enabled', true)
         })
       },
-      disabled: sensitiveDisabled,
+      disabled:
+        sensitiveDisabled || (!passthrough && !!props.bodyPassthroughBlocker),
     })
     options.push({
       key: 'passthrough-headers',
@@ -211,6 +232,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
         aria-label={t('Quick options')}
         className={cn('flex flex-wrap items-center gap-2', props.className)}
       >
+        {parameters}
         {options.map((option) => (
           <div
             key={option.key}
@@ -224,6 +246,11 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
             <Switch
               id={`${id}-${option.key}`}
               size='sm'
+              aria-description={
+                typeof option.description === 'string'
+                  ? option.description
+                  : undefined
+              }
               checked={option.checked}
               onCheckedChange={option.onCheckedChange}
               disabled={option.disabled}
@@ -253,6 +280,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
         {t('Quick options')}
       </h3>
       <FieldGroup className='grid gap-x-6 gap-y-0 @sm:grid-cols-2'>
+        {parameters}
         {options.map((option) => (
           <SettingsSwitchField
             key={option.key}

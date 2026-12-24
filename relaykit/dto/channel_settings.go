@@ -14,6 +14,16 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
+// HasParamOverride treats an empty operation list like an empty legacy object.
+func HasParamOverride(overrides map[string]any) bool {
+	if len(overrides) == 1 {
+		if ops, ok := overrides["operations"].([]any); ok && len(ops) == 0 {
+			return false
+		}
+	}
+	return len(overrides) != 0
+}
+
 type ChannelSettings struct {
 	TaskPluginKey             string `json:"task_plugin_key,omitempty"`
 	ForceFormat               bool   `json:"force_format,omitempty"`
@@ -309,6 +319,13 @@ const (
 // MatchPathForModel matches it; an empty list admits every model.
 func (r AdvancedCustomRoute) AcceptsModel(model string) bool {
 	return matchAdvancedCustomRouteModel(r.Models, strings.TrimSpace(model))
+}
+
+// UsesJSONBody distinguishes native JSON endpoints from opaque custom uploads.
+func (r AdvancedCustomRoute) UsesJSONBody() bool {
+	path := strings.TrimSpace(r.IncomingPath)
+	_, known := advancedCustomEndpointTypeFromIncomingPath(path)
+	return known || path == "/v1/completions" || path == "/v1/audio/speech" || path == "/v1/moderations"
 }
 
 // IsNative reports whether the route forwards requests without protocol

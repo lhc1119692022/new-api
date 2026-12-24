@@ -328,7 +328,7 @@ export function CommonLogsFilterBar<TData>(
             size='icon'
             onClick={() => setSensitiveVisible(!sensitiveVisible)}
             aria-label={sensitiveVisible ? t('Hide') : t('Show')}
-            className='text-muted-foreground hover:text-foreground size-7 max-sm:size-11'
+            className='text-muted-foreground hover:text-foreground size-7 max-sm:size-9'
           />
         }
       >
@@ -700,7 +700,7 @@ export function CommonLogsFilterBar<TData>(
             {hasAdditionalFilters && (
               <Button
                 type='button'
-                variant='ghost'
+                variant='outline'
                 size='sm'
                 onClick={handleReset}
                 className='h-[34px] gap-1 rounded-full px-2.5 text-xs'

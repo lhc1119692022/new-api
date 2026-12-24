@@ -74,6 +74,7 @@ type ChannelMeta struct {
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
+	requiresBodyRewrite  bool
 }
 
 type TokenCountMeta struct {
@@ -197,6 +198,8 @@ type RelayInfo struct {
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
 	BillingImageCount     *int
+	// DeliveredImageCount is measured even when the sale is per request or token.
+	DeliveredImageCount int
 	// ImageCostTier describes only the final outbound attempt, not the selling tariff.
 	ImageCostTier string
 	ImageSizes    ImageSizes
@@ -270,6 +273,7 @@ func (info *RelayInfo) UpdateImageCount(count int64) {
 	if info == nil || count <= 0 || count > int64(dto.MaxImageN) {
 		return
 	}
+	info.DeliveredImageCount = int(count)
 	if info.PriceData.UsePrice {
 		info.PriceData.AddOtherRatio("n", float64(count))
 	}
@@ -300,6 +304,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.DeliveredImageCount = 0
 	info.ImageSizes = ImageSizes{}
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
@@ -357,12 +362,11 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
 	}
 
-	if (channelType == constant.ChannelTypeAdvancedCustom || providerPlugin) &&
-		!channelMeta.ChannelSetting.PassThroughBodyEnabled &&
-		c.Request != nil && c.Request.URL != nil {
+	if (constant.IsAdvancedCustomChannel(channelType) || providerPlugin) && c.Request != nil && c.Request.URL != nil {
 		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, info.OriginModelName)
-		if matched && route.PassThroughBodyEnabled {
-			channelMeta.ChannelSetting.PassThroughBodyEnabled = true
+		if matched {
+			channelMeta.ChannelSetting.PassThroughBodyEnabled = channelMeta.ChannelSetting.PassThroughBodyEnabled || route.PassThroughBodyEnabled
+			channelMeta.requiresBodyRewrite = !route.SupportsPassThroughBody()
 		}
 	}
 
@@ -383,12 +387,13 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		delete(info.ResponsesUsageInfo.BuiltInTools, info.requestInferredToolKey)
 	}
 	info.requestInferredToolKey = ""
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelMeta.ChannelSetting.PassThroughBodyEnabled {
+	info.ReasoningConversion = nil
+	if channelMeta.requiresBodyRewrite || (info.PassThroughBody() && info.needsInferenceAdaptation()) {
+		info.RequireBodyRewrite()
+	} else if info.PassThroughBody() {
 		info.ReasoningEffort = ""
-		info.ReasoningConversion = nil
 	} else {
 		info.ReasoningEffort = reasoningEffortFromRequest(info.Request)
-		info.ReasoningConversion = nil
 	}
 
 	// reset some fields based on channel meta
@@ -1287,14 +1292,16 @@ func SetJSONMember(doc *ojson.Doc, parent, key string, value any) error {
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
-	return RemoveDisabledFieldsForFormat(jsonData, "", channelOtherSettings, channelPassThroughEnabled)
+	return RemoveDisabledFieldsForFormat(jsonData, "", channelOtherSettings, channelPassThroughEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled)
 }
 
 // RemoveDisabledFieldsForFormat removes channel-disabled fields strictly scoped
 // to the target wire protocol so Claude-only controls never leak into OpenAI
 // payloads and OpenAI-only controls never leak into Claude or Gemini payloads.
 func RemoveDisabledFieldsForFormat(jsonData []byte, format types.RelayFormat, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled {
+	// Callers pass the effective flag for this attempt. A forced conversion must
+	// still enforce the target protocol's privacy rules even under global raw mode.
+	if channelPassThroughEnabled {
 		return jsonData, nil
 	}
 	if !hasRemovableDisabledField(jsonData, format, channelOtherSettings) {

@@ -254,29 +254,17 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		}
 	}
 
-	imageReq, _ := info.Request.(*dto.ImageRequest)
-	wantsBase64 := imageReq != nil && strings.EqualFold(imageReq.ResponseFormat, "b64_json")
 	imageResponse := dto.ImageResponse{Created: common.GetTimestamp()}
 	for _, image := range images {
 		url := strings.TrimSpace(image.Url)
-		if url != "" && !wantsBase64 {
-			imageResponse.Data = append(imageResponse.Data, dto.ImageData{Url: url})
-			continue
-		}
 		encoded := strings.TrimSpace(image.B64Json)
 		if !service.ValidImageBase64(encoded) {
 			if url == "" {
 				continue
 			}
-			// The prediction is complete. A failed download must not place a
-			// second paid order or expose the signed URL in the error log.
-			_, data, err := service.GetImageFromUrl(url)
-			if err != nil || data == "" {
-				return nil, types.NewErrorWithStatusCode(errors.New("replicate adaptor: failed to download completed image"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
-			}
-			encoded = data
+			encoded = ""
 		}
-		imageResponse.Data = append(imageResponse.Data, dto.ImageData{B64Json: encoded})
+		imageResponse.Data = append(imageResponse.Data, dto.ImageData{Url: url, B64Json: encoded})
 	}
 
 	if len(imageResponse.Data) == 0 {
@@ -291,9 +279,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		return nil, types.NewError(fmt.Errorf("replicate adaptor: encode response failed: %w", err), types.ErrorCodeBadResponseBody)
 	}
 
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(http.StatusOK)
-	_, _ = c.Writer.Write(responseBytes)
+	jsonResp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
+	if deliveryErr := service.DeliverOpenAIImage(c, info, jsonResp, responseBytes); deliveryErr != nil {
+		return nil, deliveryErr
+	}
 
 	usage := &dto.Usage{}
 	return usage, nil

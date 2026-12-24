@@ -41,7 +41,8 @@ func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 		{name: "no override", effort: "high", wantReasoning: true},
 		{name: "thinking disabled", effort: "none"},
 		{name: "third party endpoint", effort: "none", override: "high", endpoint: "https://other.example"},
-		{name: "passthrough bypasses overrides and normalization", effort: "none", override: "high", passthrough: true},
+		{name: "override requires normalization even with passthrough", effort: "none", override: "high", passthrough: true, wantReasoning: true},
+		{name: "passthrough without overrides preserves raw bytes", effort: "high", passthrough: true},
 		{name: "global passthrough bypasses normalization", effort: "high", globalPassthrough: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,8 +77,8 @@ func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, closer.Close()) })
 			wire, err := io.ReadAll(body)
 			require.NoError(t, err)
-			if tc.passthrough || tc.globalPassthrough {
-				assert.JSONEq(t, raw, string(wire))
+			if (tc.passthrough || tc.globalPassthrough) && tc.override == "" {
+				assert.Equal(t, raw, string(wire))
 				return
 			}
 			wantEffort := tc.effort

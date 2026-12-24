@@ -368,29 +368,66 @@ func extractAnnouncementID(item map[string]any) int64 {
 	return 0
 }
 
-func trimAnnouncementsToLimit(list []map[string]any, limit int) []map[string]any {
-	if len(list) <= limit {
+// dropOldestAutoNotices removes auto-synced notices, oldest first, until the
+// list fits. Manual announcements are never removed, so the result can still
+// be over the limit.
+func dropOldestAutoNotices(list []map[string]any, limit int) []map[string]any {
+	excess := len(list) - limit
+	if excess <= 0 {
 		return list
 	}
-	excess := len(list) - limit
+	type autoNotice struct {
+		index       int
+		publishedAt time.Time
+	}
+	autoNotices := make([]autoNotice, 0, len(list))
+	for idx := len(list) - 1; idx >= 0; idx-- {
+		if source, _ := list[idx]["source"].(string); source != AutoModelNoticeSource {
+			continue
+		}
+		publishDate, _ := list[idx]["publishDate"].(string)
+		publishedAt, _ := time.Parse(time.RFC3339, publishDate)
+		autoNotices = append(autoNotices, autoNotice{index: idx, publishedAt: publishedAt})
+	}
+	sort.SliceStable(autoNotices, func(i, j int) bool {
+		return autoNotices[i].publishedAt.Before(autoNotices[j].publishedAt)
+	})
 	dropIndex := make(map[int]struct{}, excess)
-	for idx := len(list) - 1; idx >= 0 && len(dropIndex) < excess; idx-- {
-		if source, _ := list[idx]["source"].(string); source == AutoModelNoticeSource {
-			dropIndex[idx] = struct{}{}
-		}
+	for _, notice := range autoNotices[:min(excess, len(autoNotices))] {
+		dropIndex[notice.index] = struct{}{}
 	}
-	for idx := len(list) - 1; idx >= 0 && len(dropIndex) < excess; idx-- {
-		if _, dropped := dropIndex[idx]; !dropped {
-			dropIndex[idx] = struct{}{}
-		}
-	}
-	trimmed := make([]map[string]any, 0, limit)
+	kept := make([]map[string]any, 0, len(list)-len(dropIndex))
 	for idx, item := range list {
 		if _, dropped := dropIndex[idx]; !dropped {
-			trimmed = append(trimmed, item)
+			kept = append(kept, item)
 		}
 	}
-	return trimmed
+	return kept
+}
+
+func trimAnnouncementsToLimit(list []map[string]any, limit int) []map[string]any {
+	kept := dropOldestAutoNotices(list, limit)
+	return kept[:min(limit, len(kept))]
+}
+
+// MakeRoomForAnnouncements lets an admin publish while the list is full by
+// dropping the oldest auto-synced notices. Malformed input, and lists that are
+// over the limit with manual announcements alone, are left for validation to
+// reject.
+func MakeRoomForAnnouncements(raw string) string {
+	var list []map[string]any
+	if err := common.UnmarshalJsonStr(raw, &list); err != nil {
+		return raw
+	}
+	kept := dropOldestAutoNotices(list, maxConsoleAnnouncements)
+	if len(kept) == len(list) {
+		return raw
+	}
+	encoded, err := common.Marshal(kept)
+	if err != nil {
+		return raw
+	}
+	return string(encoded)
 }
 
 func prependConsoleAnnouncements(entries []map[string]any, now time.Time) error {

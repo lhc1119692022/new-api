@@ -397,6 +397,18 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
+// AppendProcurementUsage keeps probe and relay measurements independent of
+// which variables the selling expression actually references.
+func AppendProcurementUsage(other *model.LogOther, info *relaycommon.RelayInfo, usage *dto.Usage, local bool) {
+	appendUsageBillingPathForLog(other, local, usage)
+	if info.ImageCostTier != "" {
+		other.SetAdmin("image_cost_tier", info.ImageCostTier)
+	}
+	if info.DeliveredImageCount > 0 && info.DeliveredImageCount <= dto.MaxImageN {
+		other.SetPublic("image_count", info.DeliveredImageCount)
+	}
+}
+
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
@@ -490,10 +502,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
-	if relayInfo.ImageCostTier != "" {
-		other.SetAdmin("image_cost_tier", relayInfo.ImageCostTier)
-	}
-	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
 	}
@@ -540,8 +548,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
-
 	}
+	AppendProcurementUsage(other, relayInfo, originUsage, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens))
 
 	attachQuotaSaturation(ctx, relayInfo, other)
 

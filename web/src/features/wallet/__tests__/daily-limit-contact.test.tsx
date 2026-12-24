@@ -2,6 +2,8 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
+
 import { DailyLimitContactDialog } from '../components/dialogs/daily-limit-contact-dialog'
 import { RechargeFormCard } from '../components/recharge-form-card'
 import {
@@ -132,7 +134,14 @@ describe('RechargeFormCard daily top-up limit UI', () => {
     expect(
       screen.getByRole('note', { name: 'Daily top-up limit notice' })
     ).toHaveTextContent(
-      'During our early launch stage, online top-ups are capped daily to protect payment channel stability and cashflow security. For larger top-ups or whitelist access, please contact us via email.'
+      'To protect payment channel stability and cashflow security, online top-ups are capped daily. For larger top-ups or whitelist access, please contact us via email.'
+    )
+    expect(
+      zh.translation[
+        'To protect payment channel stability and cashflow security, online top-ups are capped daily. For larger top-ups or whitelist access, please contact us via email.'
+      ]
+    ).toBe(
+      '为保障资金流水与支付通道安全，在线自助充值暂设每日上限；如需大额充值或开通白名单，可发送邮件联系处理。'
     )
     expect(screen.getByText('billing@example.com')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Send Email' })).toHaveAttribute(
@@ -178,7 +187,14 @@ describe('RechargeFormCard daily top-up limit UI', () => {
     expect(
       screen.getByRole('note', { name: 'Daily top-up limit notice' })
     ).toHaveTextContent(
-      'During our early launch stage, online top-ups are capped daily to protect payment channel stability and cashflow security. For larger top-ups or whitelist access, please contact us via WeChat.'
+      'To protect payment channel stability and cashflow security, online top-ups are capped daily. For larger top-ups or whitelist access, please contact us via WeChat.'
+    )
+    expect(
+      zh.translation[
+        'To protect payment channel stability and cashflow security, online top-ups are capped daily. For larger top-ups or whitelist access, please contact us via WeChat.'
+      ]
+    ).toBe(
+      '为保障资金流水与支付通道安全，在线自助充值暂设每日上限；如需大额充值或开通白名单，可联系微信处理。'
     )
     expect(screen.getByText('Daily Top-up Limit Exceeded')).toBeInTheDocument()
     expect(screen.getByAltText('WeChat Contact QR Code')).toHaveAttribute(

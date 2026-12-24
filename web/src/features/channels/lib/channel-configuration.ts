@@ -22,12 +22,15 @@ import type { TaskPluginOption } from '../api'
 import {
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_TASK_PLUGIN,
-  CLAUDE_FIELD_PASSTHROUGH_TYPES,
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
-import { CHANNEL_TYPE_ADVANCED_CUSTOM } from './advanced-custom'
-import { channelFormSchema, type ChannelFormValues } from './channel-form'
+import { getBodyPassthroughState } from './body-passthrough'
+import {
+  channelFormSchema,
+  getUserParameterFields,
+  type ChannelFormValues,
+} from './channel-form'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 export type ChannelProviderTarget =
@@ -156,8 +159,8 @@ export function getChannelConfigurationState(
   const relays = !pluginChannel || plugin?.provider === true
   const openaiPassthrough =
     relays && OPENAI_FIELD_PASSTHROUGH_TYPES.has(values.type)
-  const claudePassthrough =
-    relays && CLAUDE_FIELD_PASSTHROUGH_TYPES.has(values.type)
+  const userParameterFields = relays ? getUserParameterFields(values.type) : []
+  const bodyPassthrough = getBodyPassthroughState(values)
   const configured: Record<ChannelConfigurationBlock, boolean> = {
     modelMapping: hasConfiguredJson(values.model_mapping),
     routingStrategy: Boolean(
@@ -174,8 +177,7 @@ export function getChannelConfigurationState(
     requestProcessing: Boolean(
       (values.type === 1 && values.force_format) ||
       values.thinking_to_content ||
-      (values.type !== CHANNEL_TYPE_ADVANCED_CUSTOM &&
-        values.pass_through_body_enabled) ||
+      values.pass_through_body_enabled ||
       values.disable_image_stream ||
       ((supportsResponsesWebSocket(values.type) ||
         (pluginChannel && plugin?.responsesWebsocket === true)) &&
@@ -185,15 +187,10 @@ export function getChannelConfigurationState(
       values.system_prompt_override
     ),
     fieldPassthrough: Boolean(
-      ((openaiPassthrough || claudePassthrough) &&
-        (values.allow_service_tier || values.allow_inference_geo)) ||
+      userParameterFields.some((field) => values[field]) ||
       (openaiPassthrough &&
-        (values.disable_store ||
-          values.allow_safety_identifier ||
-          values.allow_include_obfuscation)) ||
-      (claudePassthrough &&
-        (values.allow_speed ||
-          (values.type === 14 && values.claude_beta_query)))
+        (values.disable_store || values.allow_safety_identifier)) ||
+      (values.type === 14 && values.claude_beta_query)
     ),
     extraSettings: Boolean(
       values.proxy?.trim() ||
@@ -262,5 +259,5 @@ export function getChannelConfigurationState(
   ) {
     sections.connection = 'error'
   }
-  return { blocks, sections }
+  return { blocks, sections, userParameterFields, bodyPassthrough }
 }

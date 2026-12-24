@@ -40,6 +40,7 @@ import {
   stringifyAdvancedCustomConfig,
   validateAdvancedCustomConfig,
 } from './advanced-custom'
+import { getBodyPassthroughState } from './body-passthrough'
 import { validChannelCostRule } from './channel-cost'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
@@ -326,7 +327,7 @@ export const channelFormSchema = z
     disable_store: z.boolean().optional(), // OpenAI only
     allow_safety_identifier: z.boolean().optional(), // OpenAI only
     allow_include_obfuscation: z.boolean().optional(), // OpenAI: include usage obfuscation
-    allow_inference_geo: z.boolean().optional(), // OpenAI/Anthropic: inference geography
+    allow_inference_geo: z.boolean().optional(), // Anthropic: inference geography
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
@@ -374,10 +375,14 @@ export const channelFormSchema = z
       addRequiredIssue(ctx, 'task_plugin_key', 'Task plugin is required')
     }
 
+    const advancedCustomConfig =
+      data.type === CHANNEL_TYPE_ADVANCED_CUSTOM
+        ? parseAdvancedCustomConfig(data.advanced_custom)
+        : null
+    const { conflict } = getBodyPassthroughState(data, advancedCustomConfig)
+    if (conflict) addRequiredIssue(ctx, conflict.field, conflict.message)
+
     if (data.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {
-      const advancedCustomConfig = parseAdvancedCustomConfig(
-        data.advanced_custom
-      )
       const advancedCustomError =
         validateAdvancedCustomConfig(advancedCustomConfig)
       if (advancedCustomError) {
@@ -475,6 +480,29 @@ export const channelFormSchema = z
   })
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
+
+const USER_PARAMETER_FIELDS = [
+  'allow_service_tier',
+  'allow_inference_geo',
+  'allow_include_obfuscation',
+  'allow_speed',
+] as const satisfies readonly (keyof ChannelFormValues)[]
+
+export type UserParameterField = (typeof USER_PARAMETER_FIELDS)[number]
+
+/** The shortcut and the payload must use the same protocol-specific fields. */
+export function getUserParameterFields(type: number): UserParameterField[] {
+  if (!FIELD_PASSTHROUGH_TYPES.has(type)) return []
+  return USER_PARAMETER_FIELDS.filter((field) => {
+    if (field === 'allow_speed' || field === 'allow_inference_geo') {
+      return CLAUDE_FIELD_PASSTHROUGH_TYPES.has(type)
+    }
+    if (field === 'allow_include_obfuscation') {
+      return OPENAI_FIELD_PASSTHROUGH_TYPES.has(type)
+    }
+    return true
+  })
+}
 
 // ============================================================================
 // Default Form Values
@@ -892,47 +920,31 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.aws_api_type
   }
 
-  // Field passthrough controls:
-  // - OpenAI, Anthropic, Codex, and New API: allow_service_tier
-  // - OpenAI request fields: OpenAI, Codex, and New API
-  // - Claude request fields: Anthropic and New API
-  if (FIELD_PASSTHROUGH_TYPES.has(formData.type)) {
-    settingsObj.allow_service_tier = formData.allow_service_tier === true
-  } else if ('allow_service_tier' in settingsObj) {
-    delete settingsObj.allow_service_tier
+  const userParameterFields = getUserParameterFields(formData.type)
+  for (const field of USER_PARAMETER_FIELDS) {
+    if (userParameterFields.includes(field)) {
+      settingsObj[field] = formData[field] === true
+      continue
+    }
+    // Older OpenAI-only forms wrote inference_geo. Preserve it as stored,
+    // without introducing the key on channels that never had it.
+    if (
+      field === 'allow_inference_geo' &&
+      OPENAI_FIELD_PASSTHROUGH_TYPES.has(formData.type)
+    ) {
+      continue
+    }
+    delete settingsObj[field]
   }
 
+  // Privacy controls are independent of user parameter passthrough.
   if (OPENAI_FIELD_PASSTHROUGH_TYPES.has(formData.type)) {
     settingsObj.disable_store = formData.disable_store === true
     settingsObj.allow_safety_identifier =
       formData.allow_safety_identifier === true
-    settingsObj.allow_include_obfuscation =
-      formData.allow_include_obfuscation === true
   } else {
-    if ('disable_store' in settingsObj) {
-      delete settingsObj.disable_store
-    }
-    if ('allow_safety_identifier' in settingsObj) {
-      delete settingsObj.allow_safety_identifier
-    }
-    if ('allow_include_obfuscation' in settingsObj) {
-      delete settingsObj.allow_include_obfuscation
-    }
-  }
-
-  if (
-    OPENAI_FIELD_PASSTHROUGH_TYPES.has(formData.type) ||
-    CLAUDE_FIELD_PASSTHROUGH_TYPES.has(formData.type)
-  ) {
-    settingsObj.allow_inference_geo = formData.allow_inference_geo === true
-  } else if ('allow_inference_geo' in settingsObj) {
-    delete settingsObj.allow_inference_geo
-  }
-
-  if (CLAUDE_FIELD_PASSTHROUGH_TYPES.has(formData.type)) {
-    settingsObj.allow_speed = formData.allow_speed === true
-  } else if ('allow_speed' in settingsObj) {
-    delete settingsObj.allow_speed
+    delete settingsObj.disable_store
+    delete settingsObj.allow_safety_identifier
   }
 
   // Only the Anthropic adaptor supports forcing the Claude beta query.

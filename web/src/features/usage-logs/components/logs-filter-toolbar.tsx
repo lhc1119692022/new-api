@@ -147,7 +147,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
     return (
       <Drawer open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
         <DataTableMobileFilterPanel
-          compact={props.compactMobile}
+          fillActions
           className={cn(
             isEditorial && 'logs-editorial-mobile-toolbar',
             props.className
@@ -158,23 +158,13 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
               <DrawerTrigger asChild>
                 <Button
                   type='button'
-                  variant='ghost'
+                  variant='outline'
                   aria-label={t('Filter')}
-                  className={cn(
-                    'text-muted-foreground hover:text-foreground gap-1 px-2',
-                    props.compactMobile && 'min-h-9 gap-1.5',
-                    activeMobileFilterCount > 0 &&
-                      'text-primary hover:text-primary'
-                  )}
+                  className='gap-1.5'
                 >
                   {t('Filter')}
                   {activeMobileFilterCount > 0 && (
-                    <Badge
-                      className={cn(
-                        !props.compactMobile &&
-                          'ml-0.5 size-5 justify-center p-0 text-[10px]'
-                      )}
-                    >
+                    <Badge className='size-5 justify-center p-0 text-[11px] tabular-nums'>
                       {activeMobileFilterCount}
                     </Badge>
                   )}
@@ -197,9 +187,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
           {props.compactMobile ? (
             <div className='flex min-w-0 flex-col gap-2.5'>
               {props.stats}
-              <div className='w-full min-w-0 [&_button]:min-h-9'>
-                {props.mobilePinnedFilters}
-              </div>
+              <div className='w-full min-w-0'>{props.mobilePinnedFilters}</div>
             </div>
           ) : (
             <div className='grid gap-2'>

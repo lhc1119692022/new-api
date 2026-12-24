@@ -63,14 +63,11 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, err
 	}
 
-	// 写入新的 response body
-	service.IOCopyBytesGracefully(c, resp, responseBody)
-	if _, disconnected := service.GetClientDisconnectInfo(c); disconnected {
-		service.SaveRecoveredImageTask(c, info, responseBody)
-	}
-
 	normalizeOpenAIUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
+	if deliveryErr := service.DeliverOpenAIImage(c, info, resp, responseBody); deliveryErr != nil {
+		return nil, deliveryErr
+	}
 	return &usageResp.Usage, nil
 }
 
@@ -133,23 +130,12 @@ type imageOutputCounter struct {
 	outputs  int64
 }
 
-func imagePayloadFields(item ojson.Result, validate bool) (bool, string) {
-	url, b64 := item.Get("url"), item.Get("b64_json")
-	hasURL := url.Type == ojson.String && strings.TrimSpace(url.Str) != ""
-	if b64.Type == ojson.String && b64.Str != "" && (!validate || service.ValidImageBase64(b64.Str)) {
-		return hasURL, b64.Str
-	}
-	return hasURL, ""
-}
-
 func (counter *imageOutputCounter) observe(item ojson.Result, validate bool) bool {
-	url, b64 := imagePayloadFields(item, validate)
+	url, b64 := service.OpenAIImagePayloadFields(item, validate)
 	if !url && b64 == "" {
 		return false
 	}
-	index := item.Get("image_index")
-	if index.Type == ojson.Number && index.Float() >= 0 && index.Float() < dto.MaxImageN && index.Float() == float64(index.Int()) {
-		i := index.Int()
+	if i, indexed := service.OpenAIImageIndex(item); indexed {
 		if !counter.indexed[i] {
 			counter.indexed[i] = true
 			counter.unique++
@@ -180,7 +166,7 @@ func (counter *imageOutputCounter) observe(item ojson.Result, validate bool) boo
 // inline bytes over a second representation that would require a download.
 func ProbeImagePayload(body []byte) (encoded, location string) {
 	observe := func(item ojson.Result) bool {
-		hasURL, b64 := imagePayloadFields(item, true)
+		hasURL, b64 := service.OpenAIImagePayloadFields(item, true)
 		if hasURL && location == "" {
 			location = strings.TrimSpace(item.Get("url").Str)
 		}
@@ -482,7 +468,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	// not forwarded.
 	emitted := 0
 	for _, image := range ojson.GetBytesNoCopy(responseBody, "data").Array() {
-		hasURL, b64 := imagePayloadFields(image, requiresImagePayload(info))
+		hasURL, b64 := service.OpenAIImagePayloadFields(image, requiresImagePayload(info))
 		hasB64 := b64 != ""
 		if !hasURL && !hasB64 {
 			continue

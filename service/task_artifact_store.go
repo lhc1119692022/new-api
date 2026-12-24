@@ -249,7 +249,8 @@ func ReadStoredTaskArtifactBytes(ctx context.Context, ref *StoredArtifactRef, ma
 // ScheduleTaskArtifactPersistence triggers background artifact upload to object
 // storage when the task succeeded and media relay object storage is configured.
 func ScheduleTaskArtifactPersistence(task *model.Task) {
-	if task == nil || task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() {
+	// Short-lived synchronous backups must stay on the local node.
+	if task == nil || task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() || task.PrivateData.ImageResultExpiresAt != 0 {
 		return
 	}
 	if !GetTaskArtifactStore().Enabled() || PersistTaskArtifactsFunc == nil {

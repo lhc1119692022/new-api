@@ -86,7 +86,7 @@ test('keyboard selection identifies the new top-up preset without starting payme
   expect(next).toHaveFocus()
 })
 
-test('shows prominent invoicing not supported notice in RechargeFormCard', () => {
+test('does not show an invoicing notice in RechargeFormCard', () => {
   render(
     <RechargeFormCard
       topupInfo={{
@@ -114,12 +114,9 @@ test('shows prominent invoicing not supported notice in RechargeFormCard', () =>
     />
   )
 
-  expect(screen.getByText('Invoicing Not Yet Supported')).toBeVisible()
-  expect(
-    screen.getByText(
-      /does not support issuing invoices yet\. Please follow site announcements/
-    )
-  ).toBeVisible()
+  expect(screen.getByText('Online Top-up')).toBeVisible()
+  expect(screen.queryByText(/invoic/i)).not.toBeInTheDocument()
+  expect(screen.queryByRole('note')).not.toBeInTheDocument()
 })
 
 test('keeps SubscriptionPlansCard visible with Coming Soon state and admin configuration links when no plans exist', async () => {
@@ -264,7 +261,7 @@ test('hides admin configuration shortcuts from regular users on empty subscripti
   ).not.toBeInTheDocument()
 })
 
-test('renders compact billing balance hero with rate badge and invoicing note', async () => {
+test('renders compact billing balance hero with rate badge and no invoicing note', async () => {
   const root = createRootRoute()
   const wallet = createRoute({
     getParentRoute: () => root,
@@ -300,9 +297,7 @@ test('renders compact billing balance hero with rate badge and invoicing note', 
 
   expect(await screen.findByText('Current Available Balance')).toBeVisible()
   expect(screen.getByText('1:1 USD Exchange Billing')).toBeVisible()
-  expect(
-    screen.getByText('Invoicing is not yet supported during early launch.')
-  ).toBeVisible()
+  expect(screen.queryByText(/invoic/i)).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Billing rules' })).toHaveAttribute(
     'href',
     '/docs?doc=billing-model'

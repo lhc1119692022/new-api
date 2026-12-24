@@ -12,6 +12,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { SIDEBAR_DRAWER_BREAKPOINT } from '@/components/ui/sidebar'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -70,10 +71,18 @@ async function visitCatalog(width: number, role: number, pending = false) {
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+  if (width < SIDEBAR_DRAWER_BREAKPOINT) {
+    expect(
+      screen.queryByRole('complementary', { name: 'Console' })
+    ).not.toBeInTheDocument()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Expand sidebar' })
+    )
+  }
   return screen.findByRole('complementary', { name: 'Console' })
 }
 
-test('the pending mobile rail reserves the configured navigation rows without exposing inactive links', async () => {
+test('the pending navigation drawer reserves the configured rows without exposing inactive links', async () => {
   const sidebar = await visitCatalog(390, ROLE.USER, true)
   const placeholder = sidebar.querySelector('[data-sidebar-key="models"]')
   expect(placeholder).toBeInTheDocument()
@@ -147,7 +156,7 @@ test('a filtered catalog marks the active row, preserves disabled actions and sh
   expect(nav.getByRole('link', { name: 'Redemption Codes' })).toBeVisible()
 })
 
-test('a narrow guest catalog keeps inline navigation and its login action without admin tools', async () => {
+test('a narrow guest catalog opens its navigation as a drawer with the login action and without admin tools', async () => {
   const sidebar = await visitCatalog(390, ROLE.GUEST)
   expect(sidebar).toHaveAttribute('data-mobile', 'true')
   const nav = within(sidebar)

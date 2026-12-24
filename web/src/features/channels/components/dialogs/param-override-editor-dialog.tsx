@@ -1802,6 +1802,7 @@ export function ParamOverrideEditorDialog(
           <Button
             type='button'
             variant={editMode === 'visual' ? 'default' : 'outline'}
+            aria-pressed={editMode === 'visual'}
             size='sm'
             onClick={switchToVisualMode}
           >
@@ -1810,6 +1811,7 @@ export function ParamOverrideEditorDialog(
           <Button
             type='button'
             variant={editMode === 'json' ? 'default' : 'outline'}
+            aria-pressed={editMode === 'json'}
             size='sm'
             onClick={switchToJsonMode}
           >
@@ -2688,6 +2690,7 @@ function ReturnErrorEditor(returnErrorEditorProps: ReturnErrorEditorProps) {
           <Button
             type='button'
             variant={draft.simpleMode ? 'default' : 'outline'}
+            aria-pressed={draft.simpleMode}
             size='sm'
             className='h-7 text-xs'
             onClick={() =>
@@ -2702,6 +2705,7 @@ function ReturnErrorEditor(returnErrorEditorProps: ReturnErrorEditorProps) {
           <Button
             type='button'
             variant={draft.simpleMode ? 'outline' : 'default'}
+            aria-pressed={!draft.simpleMode}
             size='sm'
             className='h-7 text-xs'
             onClick={() =>
@@ -2797,6 +2801,7 @@ function ReturnErrorEditor(returnErrorEditorProps: ReturnErrorEditorProps) {
             <Button
               type='button'
               variant={draft.skipRetry ? 'default' : 'outline'}
+              aria-pressed={draft.skipRetry}
               size='sm'
               className='h-7 text-xs'
               onClick={() =>
@@ -2811,6 +2816,7 @@ function ReturnErrorEditor(returnErrorEditorProps: ReturnErrorEditorProps) {
             <Button
               type='button'
               variant={draft.skipRetry ? 'outline' : 'default'}
+              aria-pressed={!draft.skipRetry}
               size='sm'
               className='h-7 text-xs'
               onClick={() =>
@@ -2906,6 +2912,7 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
           <Button
             type='button'
             variant={draft.simpleMode ? 'default' : 'outline'}
+            aria-pressed={draft.simpleMode}
             size='sm'
             className='h-7 text-xs'
             onClick={() =>
@@ -2920,6 +2927,7 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
           <Button
             type='button'
             variant={draft.simpleMode ? 'outline' : 'default'}
+            aria-pressed={!draft.simpleMode}
             size='sm'
             className='h-7 text-xs'
             onClick={() =>
@@ -2992,6 +3000,7 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
                 <Button
                   type='button'
                   variant={draft.recursive ? 'default' : 'outline'}
+                  aria-pressed={draft.recursive}
                   size='sm'
                   className='h-8 text-xs'
                   onClick={() =>
@@ -3006,6 +3015,7 @@ function PruneObjectsEditor(pruneObjectsEditorProps: PruneObjectsEditorProps) {
                 <Button
                   type='button'
                   variant={draft.recursive ? 'outline' : 'default'}
+                  aria-pressed={!draft.recursive}
                   size='sm'
                   className='h-8 text-xs'
                   onClick={() =>

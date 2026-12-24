@@ -272,10 +272,54 @@ html[data-theme='dark'] .el-banner-close:hover {
   color: #ffffff;
 }
 
+/* Phones: one row — bell, message, action, close — instead of a centred stack. */
 @media (max-width: 760px) {
-  .el-banner-sub,
-  .el-banner-sep.hide-sm {
+  .el-banner {
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 8px 10px 8px 16px;
+  }
+  .el-banner-inner {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 10px;
+    line-height: 18px;
+  }
+  .el-banner-tag {
+    flex-shrink: 0;
+  }
+  .el-banner-tag svg {
+    width: 15px;
+    height: 15px;
+  }
+  .el-banner-tag > span,
+  .el-banner-sep {
     display: none;
+  }
+  .el-banner-text {
+    flex: 1;
+    text-wrap: pretty;
+  }
+  /* The full announcement is one tap away, so the preview stays at two lines. */
+  .el-banner-text:has(+ .el-banner-cta) {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .el-banner-cta {
+    flex-shrink: 0;
+    height: 32px;
+    white-space: nowrap;
+  }
+  .el-banner-close {
+    position: static;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    transform: none;
   }
 }
 
@@ -439,14 +483,11 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
 }
 .creation-nav-mobile .creation-nav-trigger {
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
   justify-content: space-between;
-}
-.creation-nav-mobile .nav-dropdown-panel {
-  position: static;
-  width: 100%;
-  min-width: 0;
-  box-shadow: none;
+  padding-inline: 14px;
+  border-radius: 0;
+  font-size: 14px;
 }
 .nav-dropdown-panel {
   max-width: calc(100vw - 32px);
@@ -466,6 +507,17 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
 }
 .nav-dropdown-panel[hidden] {
   display: none;
+}
+.creation-nav-mobile .nav-dropdown-panel {
+  position: static;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  max-height: none;
+  padding: 0 4px 6px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .dropdown-item {
   width: 100%;
@@ -696,9 +748,9 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
 }
 
 .el-btn-white {
-  background: transparent;
+  background: var(--btn-plate, transparent);
   color: var(--ink-strong);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px var(--btn-plate-line, transparent);
 }
 .el-btn-white:hover {
   background: var(--btn-white-hover);
@@ -715,6 +767,35 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
 .el-btn-ghost:hover {
   background: color-mix(in srgb, var(--ink-strong) 5%, transparent);
   color: var(--ink-strong);
+}
+
+/* 与实底主按钮并排的次按钮显示底色和细边，避免看成纯文字。
+   单独使用、工具栏、表格行内操作、分页与模式切换仍为轻量样式。 */
+:is(.btn-quiet, .el-btn-white):not(
+    .btn-icon,
+    [aria-pressed],
+    [role='radio'],
+    [role='tab'],
+    td *
+  ):is(
+    :is(.btn-solid, .el-btn-primary):not(
+        [aria-pressed],
+        [role='radio'],
+        [role='tab'],
+        .is-active
+      )
+      ~ *,
+    :has(
+      ~ :is(.btn-solid, .el-btn-primary):not(
+        [aria-pressed],
+        [role='radio'],
+        [role='tab'],
+        .is-active
+      )
+    )
+  ) {
+  --btn-plate: var(--btn-white-bg);
+  --btn-plate-line: var(--ring-strong);
 }
 .hero-start-btn .btn-arrow {
   transition: transform 180ms var(--ease-default);
@@ -805,6 +886,26 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   justify-content: center;
   gap: 10px;
   margin-top: 2px;
+}
+.hero-cta-row .hero-pricing-btn {
+  background-color: var(--btn-white-bg);
+  color: var(--btn-white-fg);
+  box-shadow:
+    inset 0 0 0 1px var(--card-paper-edge),
+    var(--shadow-sm);
+}
+.hero-cta-row .hero-pricing-btn:hover {
+  background-color: var(--btn-white-hover);
+  box-shadow:
+    inset 0 0 0 1px var(--ring-strong),
+    var(--shadow-sm);
+}
+.hero-cta-row .hero-pricing-btn:active {
+  background-color: color-mix(
+    in srgb,
+    var(--btn-white-hover) 95%,
+    var(--ink-strong)
+  );
 }
 
 .baseurl-copy-box {
@@ -2895,8 +2996,8 @@ body:not([data-current-page='models']):not([data-current-page='console'])
   bottom: auto;
   height: var(--sticky-sidebar-height);
 }
-/* Use the configured rows as placeholders so the wrapped mobile rail keeps its height. */
-.models-sidebar
+/* Use the configured rows as placeholders so the navigation keeps its height. */
+:is(.models-sidebar, .console-sidebar-drawer)
   [aria-busy='true']
   [inert]
   :is(
@@ -2909,7 +3010,7 @@ body:not([data-current-page='models']):not([data-current-page='console'])
   background: var(--skeleton-base);
   box-shadow: none;
 }
-.models-sidebar
+:is(.models-sidebar, .console-sidebar-drawer)
   [inert]
   :is(
     [data-sidebar='menu-button'],
@@ -2917,14 +3018,10 @@ body:not([data-current-page='models']):not([data-current-page='console'])
     .sidebar-playground-card
   )
   > *,
-.models-sidebar [inert] [data-sidebar='group-label'] {
+:is(.models-sidebar, .console-sidebar-drawer)
+  [inert]
+  [data-sidebar='group-label'] {
   visibility: hidden;
-}
-.models-sidebar .console-inline-sidebar {
-  width: 100%;
-  min-width: 0;
-  border-bottom: var(--hairline) solid var(--divider-color);
-  background: var(--sidebar);
 }
 .sidebar-footer {
   padding: 12px;
@@ -3051,11 +3148,14 @@ body:not([data-current-page='home'])
   gap: 28px;
 }
 @media (max-width: 1023px) {
+  /* Here the button opens a drawer, so it carries no pressed state. */
   .sidebar-collapse-btn {
-    display: none;
+    width: 36px;
+    height: 36px;
+    margin-right: -6px;
   }
-  body[data-current-page='console'] .sidebar-collapse-btn {
-    display: inline-flex;
+  .sidebar-collapse-btn[aria-expanded='false']:not(:hover) {
+    background: transparent;
   }
   .models-workspace {
     flex-direction: column;
@@ -3127,6 +3227,25 @@ body:not([data-current-page='home'])
   }
   .catalog-controls-right {
     width: 100%;
+  }
+  /* Sort, filter, price and view share one row under the search field. */
+  .catalog-search-input,
+  .sort-trigger-btn,
+  .filter-expand-btn {
+    height: 36px;
+  }
+  .sort-trigger-btn,
+  .filter-expand-btn {
+    width: 100%;
+    padding-inline: 8px;
+  }
+  .sort-dropdown-wrap,
+  .catalog-controls-right > :is(.sort-trigger-btn, .filter-expand-btn) {
+    flex: 1 1 0;
+    min-width: max-content;
+  }
+  .catalog-controls-right > [role='group'] {
+    height: 36px;
   }
 }
 
@@ -4273,6 +4392,10 @@ html[data-theme='dark'] .timeline-entry[data-tone='ongoing'] {
 .timeline-pagination button {
   border-radius: var(--radius);
 }
+.timeline-page-numbers {
+  display: flex;
+  gap: 4px;
+}
 .timeline-rank-toolbar,
 .timeline-share-row {
   display: flex;
@@ -4368,7 +4491,13 @@ html[data-theme='dark'] .timeline-entry[data-tone='ongoing'] {
     justify-content: space-between;
   }
   .timeline-pagination {
+    justify-content: center;
     padding: 12px 16px;
+  }
+  .timeline-page-numbers {
+    order: -1;
+    flex-basis: 100%;
+    justify-content: center;
   }
 }
 .create-preset-btn.is-active {
@@ -6362,35 +6491,6 @@ html[data-theme='dark'] .auth-editorial-note.is-warn svg {
 html[data-theme='dark'] .billing-rate-badge {
   color: #6ee7b7;
 }
-.billing-invoice-tip {
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-.billing-invoice-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 10px 13px;
-  border-radius: 12px;
-  background: color-mix(in srgb, #f59e0b 9%, var(--bg-subtle));
-  box-shadow: inset 0 0 0 var(--hairline)
-    color-mix(in srgb, #f59e0b 32%, transparent);
-  color: #78350f;
-  font-size: 12px;
-  line-height: 1.5;
-}
-html[data-theme='dark'] .billing-invoice-banner {
-  background: color-mix(in srgb, #f59e0b 12%, #1c1917);
-  color: #fef3c7;
-}
-.billing-invoice-banner svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: #d97706;
-}
-html[data-theme='dark'] .billing-invoice-banner svg {
-  color: #fbbf24;
-}
 .billing-preset-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -6718,6 +6818,21 @@ html[data-theme='dark'] .logs-table tbody tr:hover {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+/* Phones: the catalog link sits by the title and the mode switch fills a row. */
+@media (max-width: 640px) {
+  .pg-head-right {
+    display: contents;
+  }
+  .pg-head-right .theme-switch {
+    order: 1;
+    flex: 1 0 100%;
+  }
+  .pg-head-right .theme-switch > .el-btn {
+    flex: 1;
+    min-height: 32px;
+    padding-inline: 4px;
+  }
 }
 .pg-title-group {
   display: flex;

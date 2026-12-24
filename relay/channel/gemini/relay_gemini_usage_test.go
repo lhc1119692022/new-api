@@ -676,6 +676,13 @@ func TestGeminiLayeredSVGPreviewIsNotAnotherOutput(t *testing.T) {
 	media.recordDelivery(info)
 	require.NotNil(t, info.BillingImageCount)
 	assert.Equal(t, 1, *info.BillingImageCount)
+
+	perRequest := &relaycommon.RelayInfo{Request: req}
+	perRequest.PriceData.UsePrice = true
+	media.recordDelivery(perRequest)
+	assert.Equal(t, 1, perRequest.DeliveredImageCount)
+	assert.Nil(t, perRequest.BillingImageCount)
+	assert.Empty(t, perRequest.PriceData.OtherRatios())
 }
 
 func TestGeminiNativeImagePriceCountsOnlyDeliveredImages(t *testing.T) {
@@ -702,6 +709,16 @@ func TestGeminiNativeImagePriceCountsOnlyDeliveredImages(t *testing.T) {
 		assert.Equal(t, 1, info.ImageSizes.Unknown)
 		require.NotNil(t, info.BillingImageCount)
 		assert.Equal(t, 2, *info.BillingImageCount)
+		assert.Equal(t, 2, info.DeliveredImageCount)
+
+		tokenPrice := &relaycommon.RelayInfo{OriginModelName: info.OriginModelName, IsStream: stream, ChannelMeta: &relaycommon.ChannelMeta{}}
+		resp.Body = io.NopCloser(strings.NewReader(payload))
+		usage, apiErr = handler(c, tokenPrice, resp)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 100, usage.CompletionTokens)
+		assert.Equal(t, 2, tokenPrice.DeliveredImageCount)
+		assert.Nil(t, tokenPrice.BillingImageCount)
+		assert.Empty(t, tokenPrice.PriceData.OtherRatios())
 	}
 }
 

@@ -42,6 +42,7 @@ export type SectionPageLayoutProps = {
   children: ReactNode
   fixedContent?: boolean
   scrollWithDocument?: boolean
+  /** On phones, give a wrapping action group its own full-width row. */
   stackActionsOnMobile?: boolean
   wideContent?: boolean
 }
@@ -110,7 +111,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
                 <div
                   className={
                     props.stackActionsOnMobile
-                      ? 'console-head-right max-sm:basis-full'
+                      ? 'console-head-right console-head-stack'
                       : 'console-head-right'
                   }
                 >

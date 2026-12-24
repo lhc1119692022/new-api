@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -50,6 +51,46 @@ func TestServeLocalImageArtifactSetsSandboxHeadersAndBlocksSVG(t *testing.T) {
 	assert.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "no-referrer", recorder.Header().Get("Referrer-Policy"))
 	assert.NotEqual(t, "image/svg+xml", recorder.Header().Get("Content-Type"))
+}
+
+func TestLocalImageExpiryAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("IMAGE_ARTIFACT_DIR", dir)
+	t.Setenv("IMAGE_ARTIFACT_TTL_HOURS", "2")
+	now := time.Now().Truncate(time.Second)
+	write := func(id string, expiresAt int64) string {
+		t.Helper()
+		name, _, err := writeLocalImageArtifact(id, "image-1", []byte("image"), "image/png", expiresAt)
+		require.NoError(t, err)
+		return filepath.Join(dir, name)
+	}
+	expired := write("expired", now.Unix())
+	normal := write("normal", now.Add(30*time.Minute).Unix())
+	partial := write("partial", now.Add(6*time.Hour).Unix())
+	async := write("async", 0)
+	require.NoError(t, os.Chtimes(async, now, now))
+	require.NoError(t, os.WriteFile(normal+".tmp", []byte("interrupted"), 0600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "keep"), 0700))
+	_, err := ReadLocalImageArtifact(filepath.Base(expired))
+	assert.ErrorIs(t, err, os.ErrNotExist, "deny access before physical cleanup")
+	require.FileExists(t, expired)
+	t.Setenv("SYNC_IMAGE_RETENTION_MINUTES", "1")
+	t.Setenv("SYNC_IMAGE_EXCEPTION_RETENTION_MINUTES", "1")
+	cleanupExpiredImageArtifacts(dir, now.Add(30*time.Minute-time.Second))
+	assert.NoFileExists(t, expired)
+	assert.FileExists(t, normal)
+	assert.FileExists(t, normal+".tmp")
+	cleanupExpiredImageArtifacts(dir, now.Add(30*time.Minute))
+	assert.NoFileExists(t, normal)
+	assert.NoFileExists(t, normal+".tmp")
+	assert.FileExists(t, async)
+	assert.FileExists(t, partial)
+	cleanupExpiredImageArtifacts(dir, now.Add(2*time.Hour))
+	assert.NoFileExists(t, async)
+	assert.FileExists(t, partial)
+	cleanupExpiredImageArtifacts(dir, now.Add(6*time.Hour))
+	assert.NoFileExists(t, partial)
+	assert.DirExists(t, filepath.Join(dir, "keep"))
 }
 
 func TestSanitizeServedArtifactContentType(t *testing.T) {

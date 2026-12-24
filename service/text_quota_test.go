@@ -848,6 +848,13 @@ func TestAppendUsageBillingPathForLogWritesAdminInfo(t *testing.T) {
 	adminInfo, ok = other.Snapshot()["admin_info"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, usageBillingPathLocal, adminInfo["usage_billing_path"])
+
+	measured := &dto.Usage{CompletionTokens: 1000}
+	measured.CompletionTokenDetails.ImageTokens = 800
+	other = model.NewLogOther()
+	appendUsageBillingPathForLog(other, false, measured)
+	assert.NotContains(t, other.Snapshot(), "image_output_tokens")
+	assert.Equal(t, 800, other.Snapshot()["admin_info"].(map[string]any)["image_output_tokens"])
 }
 
 func TestCacheWriteTokensTotal(t *testing.T) {

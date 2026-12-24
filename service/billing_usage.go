@@ -57,7 +57,12 @@ func appendUsageBillingPathForLog(other *model.LogOther, isLocalCountTokens bool
 	if other == nil {
 		return
 	}
-	other.SetAdmin("usage_billing_path", usageBillingPathForLog(isLocalCountTokens, usage))
+	other.SetAdmin("usage_billing_path", usageBillingPathForLog(isLocalCountTokens || usage == nil, usage))
+	// The selling expression need not use img_o, but a publisher may bill
+	// image output separately from text and thinking on the same request.
+	if measured := effectiveBillingUsage(usage); measured != nil && measured.CompletionTokenDetails.ImageTokens > 0 {
+		other.SetAdmin("image_output_tokens", measured.CompletionTokenDetails.ImageTokens)
+	}
 }
 
 func usageFromBillingUsage(usage *dto.Usage) (*dto.Usage, bool) {

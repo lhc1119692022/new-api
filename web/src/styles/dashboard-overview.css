@@ -649,8 +649,27 @@
   }
 }
 @container overview-main (width < 630px) {
+  /* The toggle stays on the title row; the shortcut takes the line below. */
   .setup-guide-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
+  }
+  .setup-guide-actions {
+    display: contents;
+  }
+  .setup-guide-toggle {
+    grid-area: 1 / 2;
+  }
+  .setup-guide-actions > :not(.setup-guide-toggle) {
+    grid-area: 2 / 1 / auto / -1;
+    justify-self: start;
+  }
+  .overview-report-period .console-subtabs {
+    flex: 1 0 100%;
+  }
+  .overview-report-period .console-subtab-btn {
+    flex: 1;
   }
   .setup-step-card {
     gap: 8px;

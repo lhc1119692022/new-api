@@ -64,7 +64,7 @@ func ProxyCountTokens(c *gin.Context, info *relaycommon.RelayInfo, request dto.R
 	}
 
 	if info.RelayFormat == types.RelayFormatClaude || info.RelayFormat == types.RelayFormatOpenAIResponses {
-		jsonData, err = relaycommon.RemoveDisabledFieldsForFormat(jsonData, info.RelayFormat, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+		jsonData, err = relaycommon.RemoveDisabledFieldsForFormat(jsonData, info.RelayFormat, info.ChannelOtherSettings, info.PassThroughBody())
 		if err != nil {
 			return true, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}

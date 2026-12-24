@@ -210,16 +210,18 @@ type geminiInlineOutput struct {
 // Thought images still contribute to token estimates, not to the number of
 // final images sold. Token-priced groups have no image-count snapshot.
 func (o geminiInlineOutput) recordDelivery(info *relaycommon.RelayInfo) {
-	if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedImageCount == nil {
-		return
-	}
 	count := o.delivered
 	if request, ok := info.Request.(*dto.GeminiChatRequest); ok && o.svg > 0 && o.svg < count && ojson.GetBytesNoCopy(request.GenerationConfig.ImageConfig, "task").Str == "SVG_LAYERING" {
 		// Layered SVG returns a raster preview of each vector composition.
 		count = o.svg
 	}
 	if !info.IsStream || info.ImageStreamFinished() || count > info.RequestedImageCount() {
-		info.UpdateImageCount(int64(count))
+		if info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil {
+			info.UpdateImageCount(int64(count))
+		} else if count > 0 && count <= dto.MaxImageN {
+			// A native per-request price must not pick up a legacy n multiplier.
+			info.DeliveredImageCount = count
+		}
 	}
 }
 
@@ -755,9 +757,10 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, types.NewError(jsonErr, types.ErrorCodeBadResponseBody)
 	}
 
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(resp.StatusCode)
-	_, _ = c.Writer.Write(jsonResponse)
+	jsonResp := &http.Response{StatusCode: resp.StatusCode, Header: http.Header{"Content-Type": {"application/json"}}}
+	if deliveryErr := service.DeliverOpenAIImage(c, info, jsonResp, jsonResponse); deliveryErr != nil {
+		return nil, deliveryErr
+	}
 
 	// https://github.com/google-gemini/cookbook/blob/719a27d752aac33f39de18a8d3cb42a70874917e/quickstarts/Counting_Tokens.ipynb
 	// each image has fixed 258 tokens

@@ -21,14 +21,14 @@ import (
 const slowImageDelay = 30 * time.Second
 
 // imageRequestTask is the task log row of a synchronous image request. Quick
-// images never write it. The row carries no quota until the request has
-// settled: the request refunds itself, and the recovery of interrupted tasks
-// must not refund it a second time.
+// images only write it for retained results or upstream jobs. The row carries
+// no quota until settlement: interrupted tasks must not refund it twice.
 type imageRequestTask struct {
-	mutex  sync.Mutex
-	row    *model.Task
-	stored bool
-	closed bool
+	mutex    sync.Mutex
+	row      *model.Task
+	stored   bool
+	closed   bool
+	delivery *ImageDelivery
 }
 
 func newImageRequestTask(c *gin.Context, info *relaycommon.RelayInfo) *imageRequestTask {
@@ -71,13 +71,14 @@ func newImageRequestTask(c *gin.Context, info *relaycommon.RelayInfo) *imageRequ
 }
 
 // update changes the row, and writes it when show is set or the log has it
-// already. It reports whether the log has the row.
+// already. It reports whether the updated row is in the log.
 func (task *imageRequestTask) update(show bool, change func(*model.Task)) bool {
 	task.mutex.Lock()
 	defer task.mutex.Unlock()
 	if task.closed {
 		return task.stored
 	}
+	data, expires := task.row.Data, task.row.PrivateData.ImageResultExpiresAt
 	if change != nil {
 		change(task.row)
 	}
@@ -89,8 +90,11 @@ func (task *imageRequestTask) update(show bool, change func(*model.Task)) bool {
 		write = task.row.Insert
 	}
 	if err := write(); err != nil {
+		// The caller removes uncommitted files. A later settlement write must
+		// not publish references to those files if the database recovers.
+		task.row.Data, task.row.PrivateData.ImageResultExpiresAt = data, expires
 		common.SysError(common.LogText("failed to write the task log of image request %s: %s", task.row.TaskID, err.Error()))
-		return task.stored
+		return false
 	}
 	task.stored = true
 	return true
@@ -222,7 +226,7 @@ func TrackImageRequest(c *gin.Context, info *relaycommon.RelayInfo) func(*types.
 				return
 			}
 			row.Status = model.TaskStatusSuccess
-			// The client has the image; only an undelivered one is kept.
+			// A successful write alone cannot prove the client received the file.
 			row.PrivateData.ResultDiscarded = len(row.Data) == 0
 		})
 		task.mutex.Lock()

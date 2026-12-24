@@ -208,10 +208,9 @@ func miniMaxImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(resp.StatusCode)
-	if _, err := c.Writer.Write(jsonResponse); err != nil {
-		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
+	jsonResp := &http.Response{StatusCode: resp.StatusCode, Header: http.Header{"Content-Type": {"application/json"}}}
+	if deliveryErr := service.DeliverOpenAIImage(c, info, jsonResp, jsonResponse); deliveryErr != nil {
+		return nil, deliveryErr
 	}
 
 	return &dto.Usage{}, nil

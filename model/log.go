@@ -359,6 +359,8 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 const ChannelTestTokenName = "Model test"
 
 type RecordConsumeLogParams struct {
+	PendingTaskID    string            `json:"-"`
+	CostBooked       bool              `json:"-"`
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
 	CompletionTokens int               `json:"completion_tokens"`
@@ -378,14 +380,18 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	rawOtherStr := params.Other.JSONString()
-	RecordUpstreamManualCostForEvent(UpstreamCostEvent{
-		ChannelID: params.ChannelId,
-		ModelName: params.ModelName,
-		UseGroup:  params.Group,
-		Quota:     params.Quota,
-		OtherJSON: rawOtherStr,
-		IsRefund:  false,
-	})
+	if !params.CostBooked {
+		RecordUpstreamManualCostForEvent(UpstreamCostEvent{
+			TaskID:           params.PendingTaskID,
+			ChannelID:        params.ChannelId,
+			ModelName:        params.ModelName,
+			UseGroup:         params.Group,
+			Quota:            params.Quota,
+			PromptTokens:     params.PromptTokens,
+			CompletionTokens: params.CompletionTokens,
+			OtherJSON:        rawOtherStr,
+		})
+	}
 	if !common.LogConsumeEnabled {
 		return
 	}
@@ -470,6 +476,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 }
 
 type RecordTaskBillingLogParams struct {
+	TaskID    string
 	UserId    int
 	LogType   int
 	Content   []*common.Message
@@ -480,11 +487,14 @@ type RecordTaskBillingLogParams struct {
 	Group     string
 	Other     *LogOther
 	NodeName  string // 任务发起节点；为空时回退当前节点
+	// 仅释放用户预扣时，上游没有对应的消费，不能冲减其他请求的成本。
+	ReservationOnly bool
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
-	if params.LogType == LogTypeConsume || params.LogType == LogTypeRefund {
+	if params.LogType == LogTypeConsume || params.LogType == LogTypeRefund && !params.ReservationOnly {
 		RecordUpstreamManualCostForEvent(UpstreamCostEvent{
+			TaskID:    params.TaskID,
 			ChannelID: params.ChannelId,
 			ModelName: params.ModelName,
 			UseGroup:  params.Group,

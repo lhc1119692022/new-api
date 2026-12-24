@@ -24,6 +24,33 @@ import (
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
+	logTaskConsumption(c, info, task, false)
+}
+
+// InsertPendingTask 在轮询可以读取任务前，原子保存任务及其采购预扣。
+func InsertPendingTask(ctx context.Context, info *relaycommon.RelayInfo, task *model.Task, omitColumns ...string) error {
+	other := model.NewLogOther()
+	setSubmissionUsage(other, info)
+	return task.InsertWithProcurement(ctx, model.UpstreamCostEvent{
+		ModelName: info.OriginModelName, UseGroup: info.UsingGroup, Quota: info.PriceData.Quota, OtherJSON: other.JSONString(),
+	}, omitColumns...)
+}
+
+func setSubmissionUsage(other *model.LogOther, info *relaycommon.RelayInfo) {
+	if snap := info.TieredBillingSnapshot; snap != nil {
+		other.SetPublic("matched_tier", snap.EstimatedTier)
+		setTaskUsage(other, snap)
+	} else {
+		setTaskRatioUsage(other, info.PriceData.OtherRatios())
+	}
+}
+
+// LogInsertedTaskConsumption 异步任务已在入库时记录采购，即时结果仍按交付记账。
+func LogInsertedTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
+	logTaskConsumption(c, info, task, task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure)
+}
+
+func logTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task, booked bool) {
 	tokenName := c.GetString("token_name")
 	logContent := []*common.Message{common.NewMessage("Action {{action}}", map[string]any{"action": info.Action})}
 	// 支持任务仅按次计费
@@ -71,32 +98,29 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	if snap := info.TieredBillingSnapshot; snap != nil {
 		other.SetPublic("billing_mode", "tiered_expr")
 		other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
-		other.SetPublic("matched_tier", snap.EstimatedTier)
-		if snap.EstimatedVideoSeconds != nil {
-			other.SetPublic("video_seconds", *snap.EstimatedVideoSeconds)
-		}
-		if len(snap.UsageFacts) > 0 {
-			other.SetPublic("usage_facts", snap.UsageFacts)
-		}
-		setTaskImageCount(other, snap.UsageFacts["image_count"])
-	} else {
-		setTaskImageCount(other, info.PriceData.OtherRatios()["image_count"])
 	}
+	setSubmissionUsage(other, info)
 	appendTaskLogInfo(task, other)
 	attachQuotaSaturation(c, info, other)
 	if len(info.RequestPluginSteps) > 0 {
 		other.SetAdmin("request_plugins", info.RequestPluginSteps)
 	}
 	appendRequestPluginRecord(info, other)
+	var pendingTaskID string
+	if !booked && task != nil && task.ID > 0 && task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure {
+		pendingTaskID = task.TaskID
+	}
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-		ChannelId: info.ChannelId,
-		ModelName: info.OriginModelName,
-		TokenName: tokenName,
-		Quota:     info.PriceData.Quota,
-		Content:   logContent,
-		TokenId:   info.TokenId,
-		Group:     info.UsingGroup,
-		Other:     other,
+		CostBooked:    booked,
+		PendingTaskID: pendingTaskID,
+		ChannelId:     info.ChannelId,
+		ModelName:     info.OriginModelName,
+		TokenName:     tokenName,
+		Quota:         info.PriceData.Quota,
+		Content:       logContent,
+		TokenId:       info.TokenId,
+		Group:         info.UsingGroup,
+		Other:         other,
 	})
 	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, info.PriceData.Quota)
 	model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
@@ -167,6 +191,10 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 		other.SetPublic("group_ratio", bc.GroupRatio)
 		if priceData := taskBillingContextPriceData(bc); priceData != nil {
 			for k, v := range priceData.OtherRatios() {
+				// These quantities are published only after the unit checks below.
+				if k == "image_count" || k == "video_seconds" {
+					continue
+				}
 				if !other.SetPublic(k, v) {
 					common.SysError(common.LogText("task billing other ratio key rejected: %s", k))
 				}
@@ -182,18 +210,12 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 			if snap.EstimatedFixedPrice != nil {
 				other.SetPublic("fixed_price", *snap.EstimatedFixedPrice)
 			}
-			if snap.EstimatedVideoSeconds != nil {
-				other.SetPublic("video_seconds", *snap.EstimatedVideoSeconds)
-			}
 			if len(snap.EstimatedRequestRules) > 0 {
 				other.SetPublic("request_rules", snap.EstimatedRequestRules)
 			}
-			if len(snap.UsageFacts) > 0 {
-				other.SetPublic("usage_facts", snap.UsageFacts)
-			}
-			setTaskImageCount(other, snap.UsageFacts["image_count"])
+			setTaskUsage(other, snap)
 		} else if priceData := taskBillingContextPriceData(bc); priceData != nil {
-			setTaskImageCount(other, priceData.OtherRatios()["image_count"])
+			setTaskRatioUsage(other, priceData.OtherRatios())
 		}
 	}
 	props := task.Properties
@@ -205,13 +227,39 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 	return other
 }
 
+// Submit, settlement and refund events must carry the same usage dimensions.
+// A completion can replace just the seconds and keep the original resolution.
+func setTaskUsage(other *model.LogOther, snap *billingexpr.BillingSnapshot) {
+	if len(snap.UsageFacts) > 0 {
+		other.SetPublic("usage_facts", snap.UsageFacts)
+	}
+	if seconds, ok := extractTaskCompletionVideoSeconds(snap.UsageFacts); ok {
+		other.SetPublic("video_seconds", seconds)
+	} else if seconds := snap.EstimatedVideoSeconds; seconds != nil && *seconds > 0 && *seconds <= billingexpr.MaxVideoSeconds {
+		other.SetPublic("video_seconds", *seconds)
+	}
+	setTaskImageCount(other, snap.UsageFacts["image_count"])
+}
+
+func setTaskRatioUsage(other *model.LogOther, ratios map[string]float64) {
+	if count, present := ratios["image_count"]; present {
+		setTaskImageCount(other, count)
+	}
+	for _, key := range []string{"seconds", "duration", "video_seconds"} {
+		if seconds := ratios[key]; seconds > 0 && seconds <= billingexpr.MaxVideoSeconds {
+			other.SetPublic("video_seconds", seconds)
+			break
+		}
+	}
+}
+
 // setTaskImageCount publishes the billed image quantity of an image task as
 // other.image_count, the same field the HTTP image relay writes, so the log
 // detail shows one "billable image count" regardless of the serving path. The
 // value is a host-validated count fact (at most dto.MaxImageN), never a quota.
 func setTaskImageCount(other *model.LogOther, value any) {
 	count, ok := value.(float64)
-	if !ok || count < 0 || count > float64(dto.MaxImageN) {
+	if !ok || count < 0 || count > float64(dto.MaxImageN) || math.Trunc(count) != count {
 		return
 	}
 	other.SetPublic("image_count", common.QuotaRound(count))
@@ -285,6 +333,12 @@ func taskModelName(task *model.Task) string {
 func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool {
 	quota := task.Quota
 	if quota == 0 {
+		// A zero-priced sale may still have reserved supplier funds.
+		if task.Platform != constant.TaskPlatformOpenAIImage && task.TaskID != "" {
+			model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{
+				TaskID: task.TaskID, ChannelID: task.ChannelId, ModelName: taskModelName(task), IsRefund: true,
+			})
+		}
 		return true
 	}
 
@@ -309,14 +363,16 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("reason", reason)
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     quota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
+		TaskID:          task.TaskID,
+		UserId:          task.UserId,
+		LogType:         model.LogTypeRefund,
+		ChannelId:       task.ChannelId,
+		ModelName:       taskModelName(task),
+		Quota:           quota,
+		TokenId:         task.PrivateData.TokenId,
+		Group:           task.Group,
+		Other:           other,
+		ReservationOnly: task.Platform == constant.TaskPlatformOpenAIImage,
 	})
 
 	// 5. 资金退款完成后再清除持久化标记。
@@ -326,6 +382,14 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		logger.LogError(ctx, common.LogText("refund succeeded but clearing the task quota failed, task %s: %s", task.TaskID, err.Error()))
 	}
 	return true
+}
+
+func taskAdjustmentOther(task *model.Task, before, after int) *model.LogOther {
+	other := taskBillingOther(task)
+	other.SetPublic("task_id", task.TaskID)
+	other.SetPublic("pre_consumed_quota", before)
+	other.SetPublic("actual_quota", after)
+	return other
 }
 
 // RecalculateTaskQuota 通用的异步差额结算。
@@ -380,14 +444,12 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		logType = model.LogTypeRefund
 		logQuota = -quotaDelta
 	}
-	other := taskBillingOther(task)
-	other.SetPublic("task_id", task.TaskID)
-	other.SetPublic("pre_consumed_quota", preConsumedQuota)
-	other.SetPublic("actual_quota", actualQuota)
+	other := taskAdjustmentOther(task, preConsumedQuota, actualQuota)
 	for _, clamp := range clamps {
 		attachQuotaSaturationToOther(other, clamp)
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+		TaskID:    task.TaskID,
 		UserId:    task.UserId,
 		LogType:   logType,
 		Content:   []*common.Message{reason},
@@ -476,10 +538,19 @@ func EvaluateTaskCompletionUsage(snap *billingexpr.BillingSnapshot, facts map[st
 			ImageCount:   snap.EstimatedImageCount,
 			VideoSeconds: snap.EstimatedVideoSeconds,
 		}
-		if seconds, ok := extractTaskCompletionVideoSeconds(usage); ok {
+		// Only completion facts can replace the frozen sale quantity. A purchase
+		// meter may reserve a different number of seconds than the expression.
+		if seconds, ok := extractTaskCompletionVideoSeconds(facts); ok {
 			requestInput.VideoSeconds = &seconds
+			// Providers can report duration under a different key from the
+			// reservation. Purchases read the canonical seconds first.
+			usage["seconds"] = seconds
 		}
 		result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, billingexpr.TokenParams{}, requestInput)
+		if requestInput.VideoSeconds == nil {
+			// Do not promote the expression's default reservation to measured usage.
+			result.VideoSeconds = nil
+		}
 		if err == nil && (result.ActualQuotaBeforeGroup < 0 || math.IsNaN(result.ActualQuotaBeforeGroup)) {
 			err = fmt.Errorf("task completion expression produced an invalid cost")
 		}

@@ -198,6 +198,29 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
+var errChannelTestBillingGroup = common.NewMessage("Billing group required")
+
+// A probe has no API key to choose a route. The operator's group can only
+// disambiguate a channel if it is itself one of its billing groups.
+func channelTestBillingGroup(channel *model.Channel, userGroup string) string {
+	groups := channel.GetGroups()
+	if slices.Contains(groups, userGroup) && ratio_setting.IsBillingGroup(userGroup) {
+		return userGroup
+	}
+	ratios := ratio_setting.GetBillingGroupRatioCopy()
+	selected := ""
+	for _, group := range groups {
+		if _, ok := ratios[group]; !ok || group == "" || group == "auto" {
+			continue
+		}
+		if selected != "" && selected != group {
+			return ""
+		}
+		selected = group
+	}
+	return selected
+}
+
 func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool, requestID string) testResult {
 	if ctx == nil {
 		ctx = context.Background()
@@ -297,8 +320,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("channel", channel.Type)
 	c.Set("base_url", channel.GetBaseURL())
-	group, _ := model.GetUserGroup(testUserID, false)
-	c.Set("group", group)
+	group := channelTestBillingGroup(channel, cache.Group)
+	if group == "" {
+		return testResult{context: c, localErr: errChannelTestBillingGroup}
+	}
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, group)
 
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
 	if newAPIError != nil {
@@ -438,7 +465,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	//logInfo.ApiKey = ""
 	common.SysLog(common.LogText("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
 
+	// Procurement uses the channel's base ratio, not the operator's personal
+	// discount. Keep the operator's identity for overrides and audit logs.
+	info.UserGroup = ""
 	priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+	info.UserGroup = cache.Group
 	if err != nil {
 		return testResult{
 			context:     c,
@@ -578,6 +609,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	imageProbe := relayFormat == types.RelayFormatOpenAIImage || relayFormat == types.RelayFormatGemini && (common.IsGeminiNativeImageModel(info.OriginModelName) || common.IsGeminiNativeImageModel(testModel))
 	if imageProbe {
 		info.ObserveImageRequest(c, relaycommon.ImageSizeFromJSON(jsonData))
+		info.ImageCostTier = relay.ImagePurchaseTierFromJSON(info.UpstreamModelName, jsonData, relayFormat == types.RelayFormatGemini)
 	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
@@ -639,6 +671,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	usageA, respErr := adaptor.DoResponse(c, httpResp, info)
 	if respErr != nil {
 		return failed(respErr, respErr)
+	}
+	if usageA == nil && isStream {
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 	}
 	usage, usageErr := coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
 	if usageErr != nil {
@@ -750,14 +785,15 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData,
 	if !priceData.UsePrice {
 		completionQuota := common.QuotaRound(float64(usage.CompletionTokens) * priceData.CompletionRatio)
 		quota = common.QuotaRound(float64(usage.PromptTokens) + float64(completionQuota))
-		quota = common.QuotaRound(float64(quota) * priceData.ModelRatio)
-		if priceData.ModelRatio != 0 && quota <= 0 {
+		quota = common.QuotaRound(float64(quota) * priceData.ModelRatio * priceData.GroupRatioInfo.GroupRatio)
+		if priceData.ModelRatio != 0 && priceData.GroupRatioInfo.GroupRatio != 0 && quota <= 0 {
 			quota = 1
 		}
 		return quota, nil
 	}
 
-	return common.QuotaFromFloat(priceData.ModelPrice * common.QuotaPerUnit), nil
+	// Fixed-price probes already include the selected group in this quote.
+	return priceData.QuotaToPreConsume, nil
 }
 
 func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage, tieredResult *billingexpr.TieredResult) *model.LogOther {
@@ -765,6 +801,10 @@ func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData ho
 		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		service.InjectTieredBillingInfo(other, info, tieredResult)
+	}
+	service.AppendProcurementUsage(other, info, usage, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+	if images := usage.PromptTokensDetails.ImageTokens; images > 0 {
+		other.SetPublic("image_output", images)
 	}
 	return other
 }
@@ -1426,6 +1466,11 @@ type channelModelProbeOutcome struct {
 	shouldBanChannel bool
 }
 
+// Local billing constraints are not evidence of an upstream outage.
+func (result testResult) skipHealthCheck() bool {
+	return result.localErr == model.ErrUpstreamBudget || result.localErr == errChannelTestBillingGroup
+}
+
 func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, recordRecoveryBackoff bool, disableThreshold int64) channelTestSummary {
 	return testChannelForHealthCheckWithOptions(ctx, channel, testUserID, allowDisable, recordRecoveryBackoff, disableThreshold, false, nil)
 }
@@ -1549,7 +1594,7 @@ func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Ch
 	defer releaseChannelHealthCheckSlot(channel.Id, chosenModel)
 	tik := time.Now()
 	first := probeChannelModelForHealthCheck(ctx, channel, testUserID, chosenModel, isChannelEnabled, allowDisable, disableThreshold)
-	if ctx.Err() != nil || first.result.localErr == model.ErrUpstreamBudget {
+	if ctx.Err() != nil || first.result.skipHealthCheck() {
 		return summary
 	}
 
@@ -1619,7 +1664,7 @@ func testChannelForHealthCheckWithOptions(ctx context.Context, channel *model.Ch
 		if ctx.Err() != nil {
 			return summary
 		}
-		if outcome.result.localErr == model.ErrUpstreamBudget {
+		if outcome.result.skipHealthCheck() {
 			return summary
 		}
 		if outcome.newAPIError == nil && outcome.result.localErr == nil {

@@ -898,17 +898,29 @@ func TestRelayTaskSubmitFixedVideoSecondsAndResolutionRules(t *testing.T) {
 		wantPreQuota   int
 		completeFacts  map[string]any
 		wantFinalQuota int
+		wantUsage      map[string]any
+		override       bool
 	}{
 		{
 			name:           "per video fixed price",
 			model:          "magi-2-1080p-按条",
 			expr:           `tier("video", fixed(4))`,
-			body:           `{"model":"magi-2-1080p-按条","prompt":"a sunset"}`,
+			body:           `{"model":"magi-2-1080p-按条","prompt":"a sunset","seconds":1,"resolution":"1080p"}`,
+			wantUsage:      map[string]any{"seconds": 1.0, "resolution": "1080p"},
 			wantPreQuota:   int(4 * common.QuotaPerUnit),
 			wantFinalQuota: int(4 * common.QuotaPerUnit),
 		},
 		{
+			name:         "an unresolved channel override must not publish the original resolution",
+			model:        "magi-2-1080p-按条",
+			expr:         `tier("video", fixed(4))`,
+			body:         `{"model":"magi-2-1080p-按条","prompt":"a sunset","resolution":"720p"}`,
+			wantPreQuota: int(4 * common.QuotaPerUnit),
+			override:     true,
+		},
+		{
 			name:           "per second fixed price with resolution multiplier and actual completion seconds",
+			wantUsage:      map[string]any{"seconds": 5.0, "resolution": "1080p"},
 			model:          "seedance-2.5-按秒",
 			expr:           `tier("video", fixed(0.5)) * video_seconds * (param("resolution") == "1080p" || param("metadata.resolution") == "1080p" ? 1.5 : 1)`,
 			body:           `{"model":"seedance-2.5-按秒","prompt":"cyberpunk","seconds":5,"metadata":{"resolution":"1080p"}}`,
@@ -953,6 +965,9 @@ func TestRelayTaskSubmitFixedVideoSecondsAndResolutionRules(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-upstream")
 			c.Set("model_mapping", mustJSON(t, map[string]string{tc.model: "upstream-" + tc.model}))
+			if tc.override {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"resolution": "1080p"})
+			}
 
 			info := &relaycommon.RelayInfo{
 				UserGroup:       "default",
@@ -969,9 +984,22 @@ func TestRelayTaskSubmitFixedVideoSecondsAndResolutionRules(t *testing.T) {
 			assert.Equal(t, "upstream-"+tc.model, receivedBody["model"])
 			require.NotNil(t, info.TieredBillingSnapshot)
 			assert.False(t, info.TieredBillingSnapshot.TaskUsageBilling)
+			if tc.override {
+				assert.Equal(t, "1080p", receivedBody["resolution"])
+			}
+			if tc.wantUsage != nil {
+				assert.Equal(t, tc.wantUsage, info.TieredBillingSnapshot.UsageFacts)
+			} else {
+				assert.Empty(t, info.TieredBillingSnapshot.UsageFacts)
+				assert.Nil(t, info.TieredBillingSnapshot.EstimatedVideoSeconds, "a reserved base second is not measured usage")
+			}
 
 			if len(tc.completeFacts) > 0 {
-				settled, _, err := service.EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, tc.completeFacts)
+				settled, facts, err := service.EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, tc.completeFacts)
+				assert.Equal(t, tc.completeFacts["seconds"], facts["seconds"])
+				if tc.model == "seedance-2.5-按秒" {
+					assert.Equal(t, "1080p", facts["resolution"])
+				}
 				require.NoError(t, err)
 				assert.Equal(t, tc.wantFinalQuota, settled.ActualQuotaAfterGroup)
 			}

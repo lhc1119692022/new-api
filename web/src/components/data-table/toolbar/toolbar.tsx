@@ -356,7 +356,10 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
   if (isMobile && props.collapsibleOnMobile) {
     return (
       <DataTableMobileFilterPanel
-        compact
+        activeCount={
+          props.table.getState().columnFilters.length +
+          (props.table.getState().globalFilter ? 1 : 0)
+        }
         className={props.className}
         actions={
           <>
@@ -416,6 +419,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
     <div
       className={cn(
         'flex flex-wrap items-center gap-2 sm:gap-3',
+        isMobile && 'table-toolbar-mobile table-toolbar-row',
         props.className
       )}
     >
@@ -424,7 +428,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
       {filterChips}
       {expanded && hasExpandable && props.expandable}
 
-      <div className='ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2'>
+      <div className='ms-auto flex shrink-0 items-center gap-1.5 max-sm:flex-auto max-sm:justify-end sm:gap-2'>
         {props.preActions}
         {resetButton}
         {searchButton}

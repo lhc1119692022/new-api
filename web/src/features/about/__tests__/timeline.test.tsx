@@ -153,6 +153,47 @@ test('pagination, type and keyword filters share a feed and reset to its first p
   ).toBeVisible()
 })
 
+test('a long feed shows five page numbers with first and last page shortcuts', async () => {
+  const user = userEvent.setup()
+  notifications.announcements = Array.from({ length: 100 }, (_, index) => ({
+    id: index,
+    title: `Update ${index}`,
+    content: 'Scheduled release',
+  }))
+  openTimeline()
+  await screen.findByRole('heading', { name: 'Update 0' })
+  const pager = screen.getByRole('navigation', { name: 'Site updates' })
+  const pick = (name: string) =>
+    user.click(within(pager).getByRole('button', { name }))
+  const layout = () =>
+    within(pager)
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+      .join(' ')
+  expect(layout()).toBe('Previous page 1 2 3 4 5 Last page Next page')
+
+  await pick('5')
+  await pick('7')
+  expect(layout()).toBe(
+    'Previous page First page 5 6 7 8 9 Last page Next page'
+  )
+  expect(
+    within(pager).getByRole('button', { name: '7', current: 'page' })
+  ).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Update 30' })).toBeVisible()
+
+  await pick('Last page')
+  expect(layout()).toBe('Previous page First page 16 17 18 19 20 Next page')
+  expect(screen.getByRole('heading', { name: 'Update 99' })).toBeVisible()
+  expect(
+    within(pager).getByRole('button', { name: 'Next page' })
+  ).toBeDisabled()
+
+  await pick('First page')
+  expect(layout()).toBe('Previous page 1 2 3 4 5 Last page Next page')
+  expect(screen.getByRole('heading', { name: 'Update 0' })).toBeVisible()
+})
+
 test('a published badge is searchable without changing the archive category filter', async () => {
   notifications.announcements = [
     {

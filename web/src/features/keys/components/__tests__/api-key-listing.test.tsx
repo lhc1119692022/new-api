@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -644,4 +646,87 @@ it('does not show a protective-disable warning icon for healthy keys', async () 
   })
 
   expect(document.querySelector('[data-protective-disable-warning]')).toBeNull()
+})
+
+it('places a compact plated Copy text button immediately after Delete and before Open menu', async () => {
+  const css = readFileSync('src/features/keys/keys-editorial.css', 'utf8')
+  await renderKeysPage()
+  render(<style>{css}</style>)
+
+  const actions = document.querySelector('.key-row-actions')
+  expect(actions).not.toBeNull()
+  const deleteBtn = within(actions as HTMLElement).getByRole('button', {
+    name: 'Delete',
+  })
+  const copyBtn = within(actions as HTMLElement).getByRole('button', {
+    name: 'Copy',
+  })
+  const menuBtn = within(actions as HTMLElement).getByRole('button', {
+    name: 'Open menu',
+  })
+  const buttons = within(actions as HTMLElement).getAllByRole('button')
+  const deleteIdx = buttons.indexOf(deleteBtn)
+  expect(buttons[deleteIdx + 1]).toBe(copyBtn)
+  expect(buttons[deleteIdx + 2]).toBe(menuBtn)
+
+  const actionsStyle = getComputedStyle(actions as HTMLElement)
+  expect(actionsStyle.gap).toBe('2px')
+
+  const deleteStyle = getComputedStyle(deleteBtn)
+  expect(deleteStyle.width).toBe('26px')
+  expect(deleteStyle.height).toBe('26px')
+
+  expect(copyBtn).toHaveClass('key-action-copy-btn')
+  const copyStyle = getComputedStyle(copyBtn)
+  expect(copyStyle.height).toBe('26px')
+  expect(copyStyle.backgroundColor).toBe('var(--muted)')
+  expect(copyStyle.backgroundColor).not.toBe('transparent')
+  expect(copyStyle.boxShadow).toContain('var(--border)')
+  expect(copyStyle.boxShadow).not.toBe('none')
+})
+
+it('lazily fetches and caches the full API key when clicking the explicit Copy button', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  post.mockResolvedValue({
+    data: { success: true, data: { key: 'fake-key-for-test-only' } },
+  })
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+
+  expect(post).not.toHaveBeenCalled()
+  const actions = document.querySelector('.key-row-actions') as HTMLElement
+  const copyBtn = within(actions).getByRole('button', { name: 'Copy' })
+
+  await user.click(copyBtn)
+
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/token/7/key'))
+  expect(post).toHaveBeenCalledTimes(1)
+  await waitFor(() =>
+    expect(copy).toHaveBeenCalledWith('sk-fake-key-for-test-only')
+  )
+  expect(copyBtn).toHaveAttribute('data-copied', 'true')
+  expect(copyBtn).toHaveClass('is-copied')
+  expect(await screen.findByText('Copied')).toBeVisible()
+
+  await user.click(copyBtn)
+  await waitFor(() => expect(copy).toHaveBeenCalledTimes(2))
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('shows an error toast and skips clipboard write when explicit Copy key fetch fails', async () => {
+  const user = userEvent.setup()
+  const { post } = await renderKeysPage()
+  post.mockResolvedValue({
+    data: { success: false, message: 'Verification required' },
+  })
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+
+  const actions = document.querySelector('.key-row-actions') as HTMLElement
+  const copyBtn = within(actions).getByRole('button', { name: 'Copy' })
+
+  await user.click(copyBtn)
+
+  await screen.findByText('Verification required')
+  expect(copy).not.toHaveBeenCalled()
+  expect(copyBtn).not.toHaveAttribute('data-copied', 'true')
 })

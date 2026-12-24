@@ -180,7 +180,7 @@ function UsageLogsContent() {
 
   return (
     <>
-      <SectionPageLayout wideContent>
+      <SectionPageLayout wideContent stackActionsOnMobile>
         <SectionPageLayout.Title>
           {t(pageMeta.titleKey)}
         </SectionPageLayout.Title>

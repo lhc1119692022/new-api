@@ -213,6 +213,7 @@ export function ModelsFilter(props: ModelsFilterProps) {
                   type='button'
                   size='sm'
                   variant={selectedRange === range.days ? 'default' : 'outline'}
+                  aria-pressed={selectedRange === range.days}
                   onClick={() => handleQuickRange(range.days)}
                   className={cn(
                     'flex-1',

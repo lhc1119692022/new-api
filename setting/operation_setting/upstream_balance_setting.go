@@ -34,31 +34,34 @@ const (
 )
 
 type UpstreamBalanceSiteConfig struct {
-	Name              string   `json:"name"`
-	ProviderType      string   `json:"provider_type"`
-	CNYRate           *float64 `json:"cny_rate,omitempty"`
-	ManualBalanceCNY  *float64 `json:"manual_balance_cny,omitempty"`
-	ResetManualSpent  bool     `json:"reset_manual_spent,omitempty"`
-	ReferenceTotalCNY *float64 `json:"reference_total_cny,omitempty"`
-	AlertEnabled      *bool    `json:"alert_enabled,omitempty"`
-	MinBalanceCNY     *float64 `json:"min_balance_cny,omitempty"`
-	MinPercent        *float64 `json:"min_percent,omitempty"`
-	AccessToken       string   `json:"access_token,omitempty"`
-	ClearAccessToken  bool     `json:"clear_access_token,omitempty"`
-	HasAccessToken    bool     `json:"has_access_token,omitempty"`
-	UserID            string   `json:"user_id,omitempty"`
-	Note              string   `json:"note,omitempty"`
+	Name                  string   `json:"name"`
+	ProviderType          string   `json:"provider_type"`
+	CNYRate               *float64 `json:"cny_rate,omitempty"`
+	ManualBalanceCNY      *float64 `json:"manual_balance_cny,omitempty"`
+	ResetManualSpent      bool     `json:"reset_manual_spent,omitempty"`
+	ExpectedManualVersion string   `json:"expected_manual_version,omitempty"`
+	ReferenceTotalCNY     *float64 `json:"reference_total_cny,omitempty"`
+	AlertEnabled          *bool    `json:"alert_enabled,omitempty"`
+	MinBalanceCNY         *float64 `json:"min_balance_cny,omitempty"`
+	MinPercent            *float64 `json:"min_percent,omitempty"`
+	AccessToken           string   `json:"access_token,omitempty"`
+	ClearAccessToken      bool     `json:"clear_access_token,omitempty"`
+	HasAccessToken        bool     `json:"has_access_token,omitempty"`
+	UserID                string   `json:"user_id,omitempty"`
+	Note                  string   `json:"note,omitempty"`
 }
 
 type UpstreamBalanceChannelConfig struct {
-	ProviderOverride  string   `json:"provider_override,omitempty"`
-	ManualBalanceCNY  *float64 `json:"manual_balance_cny,omitempty"`
-	ResetManualSpent  bool     `json:"reset_manual_spent,omitempty"`
-	AlertEnabled      *bool    `json:"alert_enabled,omitempty"`
-	MinBalanceCNY     *float64 `json:"min_balance_cny,omitempty"`
-	MinPercent        *float64 `json:"min_percent,omitempty"`
-	ReferenceTotalCNY *float64 `json:"reference_total_cny,omitempty"`
-	Note              string   `json:"note,omitempty"`
+	ProviderOverride      string   `json:"provider_override,omitempty"`
+	CreditPerRequestCNY   *float64 `json:"credit_per_request_cny,omitempty"`
+	ManualBalanceCNY      *float64 `json:"manual_balance_cny,omitempty"`
+	ResetManualSpent      bool     `json:"reset_manual_spent,omitempty"`
+	ExpectedManualVersion string   `json:"expected_manual_version,omitempty"`
+	AlertEnabled          *bool    `json:"alert_enabled,omitempty"`
+	MinBalanceCNY         *float64 `json:"min_balance_cny,omitempty"`
+	MinPercent            *float64 `json:"min_percent,omitempty"`
+	ReferenceTotalCNY     *float64 `json:"reference_total_cny,omitempty"`
+	Note                  string   `json:"note,omitempty"`
 }
 
 type UpstreamBalanceSetting struct {
@@ -208,14 +211,15 @@ func cloneUpstreamBalanceChannelMap(source map[string]UpstreamBalanceChannelConf
 	result := make(map[string]UpstreamBalanceChannelConfig, len(source))
 	for key, item := range source {
 		result[key] = UpstreamBalanceChannelConfig{
-			ProviderOverride:  item.ProviderOverride,
-			ManualBalanceCNY:  cloneFloatPtr(item.ManualBalanceCNY),
-			ResetManualSpent:  item.ResetManualSpent,
-			AlertEnabled:      cloneBoolPtr(item.AlertEnabled),
-			MinBalanceCNY:     cloneFloatPtr(item.MinBalanceCNY),
-			MinPercent:        cloneFloatPtr(item.MinPercent),
-			ReferenceTotalCNY: cloneFloatPtr(item.ReferenceTotalCNY),
-			Note:              item.Note,
+			ProviderOverride:    item.ProviderOverride,
+			CreditPerRequestCNY: cloneFloatPtr(item.CreditPerRequestCNY),
+			ManualBalanceCNY:    cloneFloatPtr(item.ManualBalanceCNY),
+			ResetManualSpent:    item.ResetManualSpent,
+			AlertEnabled:        cloneBoolPtr(item.AlertEnabled),
+			MinBalanceCNY:       cloneFloatPtr(item.MinBalanceCNY),
+			MinPercent:          cloneFloatPtr(item.MinPercent),
+			ReferenceTotalCNY:   cloneFloatPtr(item.ReferenceTotalCNY),
+			Note:                item.Note,
 		}
 	}
 	return result
@@ -306,6 +310,9 @@ func (setting UpstreamBalanceSetting) Validate() error {
 		if !isValidUpstreamProviderType(channel.ProviderOverride, true) {
 			return common.NewMessage("Invalid upstream provider type")
 		}
+		if price := channel.CreditPerRequestCNY; price != nil && (sanitizePositiveFloat(price, MaxUpstreamCNYThreshold) == nil || *price < 0.000001) {
+			return common.NewMessage("Credit per request must be greater than 0 and no more than 100000000")
+		}
 		if err := validateOptionalAmount(channel.ManualBalanceCNY, MaxUpstreamCNYThreshold, "Manual balance must be between 0 and 100000000"); err != nil {
 			return err
 		}
@@ -341,6 +348,22 @@ func IsChannelManualBalanceActive(site UpstreamBalanceSiteConfig, ch UpstreamBal
 		ch.ProviderOverride != UpstreamBalanceProviderSub2API
 }
 
+// MayHaveManualBalance avoids a channel lookup only when no site or independent
+// channel could require a receipt, even before the channel's URL is known.
+func MayHaveManualBalance(channelID int) bool {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	if IsChannelManualBalanceActive(UpstreamBalanceSiteConfig{}, upstreamBalanceSetting.Channels[strconv.Itoa(channelID)]) {
+		return true
+	}
+	for _, site := range upstreamBalanceSetting.Sites {
+		if IsSiteManualBalanceActive(site) {
+			return true
+		}
+	}
+	return false
+}
+
 // ManualBalanceLimits returns cloned manual balance caps for the selected channel's
 // shared site and independent channel overrides without copying access tokens.
 func ManualBalanceLimits(siteKey string, channelID int) (siteLimit, channelLimit *float64) {
@@ -355,6 +378,19 @@ func ManualBalanceLimits(siteKey string, channelID int) (siteLimit, channelLimit
 		channelLimit = cloneFloatPtr(channel.ManualBalanceCNY)
 	}
 	return siteLimit, channelLimit
+}
+
+// ManualCreditPricing is independent of cash procurement and the customer tariff.
+func ManualCreditPricing(siteKey string, channelID int) (perRequest *float64, rate float64) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	channel := upstreamBalanceSetting.Channels[strconv.Itoa(channelID)]
+	if custom := upstreamBalanceSetting.Sites[siteKey].CNYRate; custom != nil {
+		rate = *custom
+	} else {
+		rate = USDExchangeRate
+	}
+	return cloneFloatPtr(channel.CreditPerRequestCNY), rate
 }
 
 func validateOptionalAmount(value *float64, maxValue float64, message string) error {
@@ -451,14 +487,15 @@ func (setting UpstreamBalanceSetting) Normalized() UpstreamBalanceSetting {
 			continue
 		}
 		normalizedChannel := UpstreamBalanceChannelConfig{
-			ProviderOverride:  normalizeUpstreamProviderType(channel.ProviderOverride, true),
-			ManualBalanceCNY:  sanitizeOptionalFloat(channel.ManualBalanceCNY, 0, MaxUpstreamCNYThreshold),
-			ResetManualSpent:  false,
-			AlertEnabled:      cloneBoolPtr(channel.AlertEnabled),
-			MinBalanceCNY:     sanitizeOptionalFloat(channel.MinBalanceCNY, 0, MaxUpstreamCNYThreshold),
-			MinPercent:        sanitizeOptionalFloat(channel.MinPercent, 0, 100),
-			ReferenceTotalCNY: sanitizePositiveFloat(channel.ReferenceTotalCNY, MaxUpstreamCNYThreshold),
-			Note:              strings.TrimSpace(channel.Note),
+			ProviderOverride:    normalizeUpstreamProviderType(channel.ProviderOverride, true),
+			CreditPerRequestCNY: sanitizePositiveFloat(channel.CreditPerRequestCNY, MaxUpstreamCNYThreshold),
+			ManualBalanceCNY:    sanitizeOptionalFloat(channel.ManualBalanceCNY, 0, MaxUpstreamCNYThreshold),
+			ResetManualSpent:    false,
+			AlertEnabled:        cloneBoolPtr(channel.AlertEnabled),
+			MinBalanceCNY:       sanitizeOptionalFloat(channel.MinBalanceCNY, 0, MaxUpstreamCNYThreshold),
+			MinPercent:          sanitizeOptionalFloat(channel.MinPercent, 0, 100),
+			ReferenceTotalCNY:   sanitizePositiveFloat(channel.ReferenceTotalCNY, MaxUpstreamCNYThreshold),
+			Note:                strings.TrimSpace(channel.Note),
 		}
 		if !isValidUpstreamProviderType(normalizedChannel.ProviderOverride, true) {
 			normalizedChannel.ProviderOverride = ""

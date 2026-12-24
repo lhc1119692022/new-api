@@ -465,7 +465,10 @@ export function Hero(props: HeroProps) {
                 <path d='m12 5 7 7-7 7' />
               </svg>
             </Link>
-            <Link to='/pricing' className='el-btn el-btn-xl el-btn-white'>
+            <Link
+              to='/pricing'
+              className='el-btn el-btn-xl el-btn-white hero-pricing-btn'
+            >
               浏览价格列表
             </Link>
           </div>

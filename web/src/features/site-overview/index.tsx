@@ -222,7 +222,7 @@ export function SiteOverview() {
     : ''
 
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>
         <div className='flex flex-wrap items-center gap-2'>
           <span>{t('Site Overview')}</span>

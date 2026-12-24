@@ -53,6 +53,7 @@ type HarnessProps = {
   channelType?: number
   layout?: 'stacked' | 'inline'
   values?: Partial<ChannelFormValues>
+  locked?: boolean
   confirm: (kind: PassthroughKind) => Promise<boolean>
   onSave?: (values: ChannelFormValues) => void
 }
@@ -84,7 +85,7 @@ function QuickOptionsHarness(props: HarnessProps) {
           >
             <ChannelQuickOptions
               channelType={channelType}
-              sensitiveLocked={false}
+              sensitiveLocked={props.locked === true}
               disabled={false}
               layout={props.layout}
               confirmEnablePassthrough={props.confirm}
@@ -220,6 +221,183 @@ describe('header passthrough quick option', () => {
       'title',
       'Enable when the upstream needs client information from Codex or Claude Code headers; may expose client information'
     )
+  })
+})
+
+describe('user parameter passthrough', () => {
+  const parameters = { name: 'User parameter passthrough' }
+
+  test.each([
+    { type: 1, layout: 'stacked', speed: undefined, obfuscation: true },
+    { type: 14, layout: 'inline', speed: true, obfuscation: undefined },
+    { type: 57, layout: 'inline', speed: undefined, obfuscation: true },
+    {
+      type: CHANNEL_TYPE_NEW_API,
+      layout: 'stacked',
+      speed: true,
+      obfuscation: true,
+    },
+  ] as const)(
+    'type $type supports partial selection and toggles only its functional fields in $layout options',
+    async ({ type, layout, speed, obfuscation }) => {
+      const user = userEvent.setup()
+      const confirm = vi.fn(() => Promise.resolve(true))
+      const saved: ChannelFormValues[] = []
+      render(
+        <QuickOptionsHarness
+          channelType={type}
+          layout={layout}
+          values={{
+            allow_service_tier: true,
+            allow_safety_identifier: true,
+            disable_store: true,
+            claude_beta_query: true,
+            settings: '{"unrelated":"keep"}',
+          }}
+          confirm={confirm}
+          onSave={(values) => saved.push(values)}
+        />
+      )
+      const toggle = screen.getByRole('checkbox', parameters)
+      expect(toggle).toBePartiallyChecked()
+      expect(screen.getByText('Partially enabled')).toBeVisible()
+      toggle.focus()
+      await user.keyboard(' ')
+      expect(toggle).toBeChecked()
+      expect(screen.getByRole('switch', BODY_SWITCH)).not.toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect(saved[0]).toMatchObject({
+        allow_safety_identifier: true,
+        disable_store: true,
+        claude_beta_query: true,
+        allow_speed: speed === true,
+        allow_include_obfuscation: obfuscation === true,
+      })
+      for (const payload of [
+        transformFormDataToCreatePayload(saved[0]).channel,
+        transformFormDataToUpdatePayload(saved[0], 42),
+      ]) {
+        const settings = JSON.parse(payload.settings ?? '{}')
+        expect(settings).toMatchObject({
+          allow_service_tier: true,
+          unrelated: 'keep',
+        })
+        expect(settings.allow_inference_geo).toBe(speed)
+        expect(settings.allow_speed).toBe(speed)
+        expect(settings.allow_include_obfuscation).toBe(obfuscation)
+        expect(
+          JSON.parse(payload.setting ?? '{}').pass_through_body_enabled
+        ).toBe(false)
+      }
+      await user.click(toggle)
+      expect(toggle).not.toBeChecked()
+      expect(toggle).not.toBePartiallyChecked()
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(2))
+      expect(saved[1]).toMatchObject({
+        allow_service_tier: false,
+        allow_inference_geo: false,
+        allow_speed: false,
+        allow_include_obfuscation: false,
+        allow_safety_identifier: true,
+        disable_store: true,
+        claude_beta_query: true,
+      })
+      expect(confirm).not.toHaveBeenCalled()
+    }
+  )
+
+  test.each([
+    { type: 1, geo: true },
+    { type: 57, geo: false },
+  ])(
+    'type $type retains stored inference_geo=$geo without counting it in the shortcut',
+    async ({ type, geo }) => {
+      const user = userEvent.setup()
+      const saved: ChannelFormValues[] = []
+      const channel = channelSchema.parse({
+        id: 42,
+        name: 'Legacy OpenAI channel',
+        type,
+        key: '',
+        status: 1,
+        created_time: 0,
+        test_time: 0,
+        response_time: 0,
+        balance_updated_time: 0,
+        settings: JSON.stringify({ allow_inference_geo: geo }),
+      })
+      render(
+        <QuickOptionsHarness
+          channelType={type}
+          values={transformChannelToFormDefaults(channel)}
+          confirm={() => Promise.resolve(true)}
+          onSave={(values) => saved.push(values)}
+        />
+      )
+      const toggle = screen.getByRole('checkbox', parameters)
+      expect(toggle).not.toBeChecked()
+      expect(toggle).not.toBePartiallyChecked()
+      for (const enabled of [true, false]) {
+        await user.click(toggle)
+        await user.click(screen.getByRole('button', { name: 'Save' }))
+        await waitFor(() => expect(saved).toHaveLength(enabled ? 1 : 2))
+        const values = saved[enabled ? 0 : 1]
+        expect(values.allow_inference_geo).toBe(geo)
+        const payload = transformFormDataToUpdatePayload(values, channel.id)
+        expect(JSON.parse(payload.settings ?? '{}')).toMatchObject({
+          allow_service_tier: enabled,
+          allow_include_obfuscation: enabled,
+          allow_inference_geo: geo,
+        })
+      }
+    }
+  )
+
+  test.each([24, CHANNEL_TYPE_TASK_PLUGIN])(
+    'type %s without supported relay fields hides the control',
+    (type) => {
+      render(
+        <QuickOptionsHarness
+          channelType={type}
+          confirm={() => Promise.resolve(true)}
+        />
+      )
+      expect(screen.queryByRole('checkbox', parameters)).not.toBeInTheDocument()
+    }
+  )
+
+  test('the field shortcut never changes an existing raw passthrough choice', async () => {
+    const user = userEvent.setup()
+    const confirm = vi.fn(() => Promise.resolve(true))
+    render(
+      <QuickOptionsHarness
+        values={{ pass_through_body_enabled: true }}
+        confirm={confirm}
+      />
+    )
+    const toggle = screen.getByRole('checkbox', parameters)
+    expect(toggle).toHaveAccessibleDescription(/bypasses field controls/i)
+    await user.click(toggle)
+    expect(toggle).toBeChecked()
+    expect(screen.getByRole('switch', BODY_SWITCH)).toBeChecked()
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  test('sensitive lock prevents changing a partial selection', async () => {
+    const user = userEvent.setup()
+    render(
+      <QuickOptionsHarness
+        locked
+        values={{ allow_service_tier: true }}
+        confirm={() => Promise.resolve(true)}
+      />
+    )
+    const toggle = screen.getByRole('checkbox', parameters)
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    await user.click(toggle)
+    expect(toggle).toBePartiallyChecked()
   })
 })
 

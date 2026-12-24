@@ -71,6 +71,35 @@ test.for(['light', 'dark'])(
   }
 )
 
+test('on phones the announcement is one row with a two-line preview while its full text is one tap away', ({
+  onTestFinished,
+}) => {
+  // jsdom applies `screen` blocks only, so present the phone rules as such.
+  const stylesheet = document.createElement('style')
+  stylesheet.textContent = readFileSync(
+    'src/styles/elevenlabs-spec.css',
+    'utf8'
+  ).replaceAll('@media (max-width: 760px)', '@media screen')
+  document.head.appendChild(stylesheet)
+  onTestFinished(() => stylesheet.remove())
+  const props = {
+    message: 'Site update',
+    onAction: vi.fn(),
+    onDismiss: vi.fn(),
+  }
+
+  const { rerender } = render(<AnnouncementBanner {...props} showAction />)
+  const message = screen.getByText('Site update')
+  expect(message.parentElement).toHaveStyle({ flexWrap: 'nowrap' })
+  expect(message).toHaveStyle({ overflow: 'hidden' })
+  expect(screen.getByRole('button', { name: 'Close' })).toHaveStyle({
+    position: 'static',
+  })
+
+  rerender(<AnnouncementBanner {...props} showAction={false} />)
+  expect(message).not.toHaveStyle({ overflow: 'hidden' })
+})
+
 test('sticky sidebars reserve only the visible part of a wrapping announcement and recover the space on dismissal', ({
   onTestFinished,
 }) => {

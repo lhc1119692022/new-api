@@ -36,38 +36,6 @@ type PersonalUsageRow struct {
 	CacheCreation int64    `json:"cache_creation_tokens"`
 }
 
-// Reprice each request before grouping: a context threshold applies to one
-// request, and input/output/cache prices need not scale together.
-func referenceUSD(row *PersonalUsageRow, ref *console_setting.OfficialModelPrice, usage *dto.Usage, input int) (float64, bool) {
-	if ref != nil {
-		if ref.USDPerRequest != nil {
-			return *ref.USDPerRequest, true
-		}
-		if input > 0 && ref.InputUSDPerMillion == nil || usage.CompletionTokens > 0 && ref.OutputUSDPerMillion == nil {
-			return 0, false
-		}
-		var cost float64
-		if ref.InputUSDPerMillion != nil {
-			cost += float64(input) * *ref.InputUSDPerMillion
-		}
-		if ref.OutputUSDPerMillion != nil {
-			cost += float64(usage.CompletionTokens) * *ref.OutputUSDPerMillion
-		}
-		return cost / 1e6, input+usage.CompletionTokens > 0
-	}
-	expr := billing_setting.GetReferenceExpr(row.ModelName, row.CreatedAt)
-	if expr == "" {
-		return 0, false
-	}
-	vars := billingexpr.UsedVars(expr)
-	params := BuildTieredTokenParams(usage, usage.UsageSemantic == "anthropic", vars)
-	raw, trace, err := billingexpr.RunExprWithRequest(expr, params, billingexpr.RequestInput{})
-	if err != nil || trace.BillingUnit == billingexpr.BillingUnitToken && input+usage.CompletionTokens == 0 {
-		return 0, false
-	}
-	return raw / 1e6, true
-}
-
 func (row *PersonalUsageRow) addReference(usd float64, known bool) {
 	if row.OfficialQuota == nil {
 		return
@@ -237,7 +205,7 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 		if row.OfficialQuota == nil {
 			continue
 		}
-		usd, known := referenceUSD(row, prices[key.name], usage, input)
+		usd, known := model.ReferenceUSD(row.ModelName, row.CreatedAt, prices[key.name], usage, input)
 		row.addReference(usd, known)
 	}
 	if err := cursor.Err(); err != nil {

@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -19,7 +19,7 @@ function NavigationFixture() {
         Navigation
       </button>
       <Sidebar id='test-navigation' variant={variant}>
-        <a href='/keys'>Keys</a>
+        <a href='#keys'>Keys</a>
       </Sidebar>
     </>
   )
@@ -44,23 +44,41 @@ afterEach(() => {
 })
 
 test.each([390, 768])(
-  'at %ipx the inline navigation starts visible and can be dismissed and reopened with the keyboard',
+  'at %ipx the navigation stays out of the page until its drawer is opened, and the keyboard can open and dismiss it',
   async (width) => {
     renderNavigation(width)
     const trigger = screen.getByRole('button', { name: 'Navigation' })
-    expect(screen.getByRole('complementary')).toContainElement(
-      screen.getByRole('link', { name: 'Keys' })
-    )
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    trigger.focus()
-    await userEvent.keyboard('[Space]')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('link', { name: 'Keys' })).not.toBeInTheDocument()
-    await userEvent.keyboard('{Control>}b{/Control}')
+
+    trigger.focus()
+    await userEvent.keyboard('[Space]')
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' })
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('link', { name: 'Keys' })).toBeVisible()
+    expect(within(drawer).getByRole('complementary')).toContainElement(
+      within(drawer).getByRole('link', { name: 'Keys' })
+    )
+    await waitFor(() =>
+      expect(
+        within(drawer).getByRole('button', { name: 'Close menu' })
+      ).toHaveFocus()
+    )
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   }
 )
+
+test('the navigation drawer opens with the shortcut and closes when a page is chosen', async () => {
+  renderNavigation(390)
+  await userEvent.keyboard('{Control>}b{/Control}')
+  await userEvent.click(await screen.findByRole('link', { name: 'Keys' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+})
 
 test.each(['sidebar', 'inset', 'floating'])(
   'at 1024px the desktop rail honors the saved %s layout',

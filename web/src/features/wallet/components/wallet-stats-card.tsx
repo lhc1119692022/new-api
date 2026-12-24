@@ -99,9 +99,6 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
           <CurrencyIcon className='size-3.5 shrink-0' />
           <span>{t('1:1 USD Exchange Billing')}</span>
         </span>
-        <span className='billing-invoice-tip'>
-          {t('Invoicing is not yet supported during early launch.')}
-        </span>
       </div>
     </div>
   )

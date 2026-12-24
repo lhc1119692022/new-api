@@ -160,6 +160,19 @@ func geminiImagePurchaseTierFromOpenAIRequest(target string, req *dto.GeneralOpe
 	return "1k"
 }
 
+// ImagePurchaseTierFromJSON lets probes price the final outbound payload
+// using the same tier rules as the full image relay.
+func ImagePurchaseTierFromJSON(target string, body []byte, nativeGemini bool) string {
+	if nativeGemini {
+		return geminiImagePurchaseTierFromJSON(target, body)
+	}
+	var fields outboundImageFields
+	if common.Unmarshal(body, &fields) != nil {
+		return ""
+	}
+	return fields.purchaseTier(target)
+}
+
 func (fields outboundImageFields) purchaseTier(target string) string {
 	var size string
 	if len(fields.Size) > 0 && common.Unmarshal(fields.Size, &size) != nil {
@@ -196,7 +209,36 @@ func (fields outboundImageFields) purchaseTier(target string) string {
 			tier += "_enhance"
 		}
 		return tier
-	case "flux-3-image", "seedream-5.5-高速":
+	case "seedream-5-5", "seedream-5.5", "seedream-5.5-高速":
+		var resolution string
+		if target == "seedream-5.5-高速" && string(fields.Resolution) == "768" {
+			return "768"
+		}
+		if len(fields.Resolution) > 0 && common.Unmarshal(fields.Resolution, &resolution) != nil {
+			return ""
+		}
+		resolution = strings.ToLower(strings.TrimSpace(resolution))
+		if target == "seedream-5.5-高速" && resolution == "768" {
+			return "768"
+		}
+		if resolution == "" {
+			resolution = strings.ToLower(strings.TrimSpace(size))
+			// These are the exact 1K, 1.5K and 2K presets sent by Image Studio's
+			// SEEDREAM_5_PIXEL_TABLE. A custom pixel size is not a tier.
+			switch resolution {
+			case "1024x1024", "1152x864", "864x1152", "1424x800", "800x1424", "1248x832", "832x1248", "1568x672",
+				"1536x1536", "1792x1344", "1344x1792", "2048x1152", "1152x2048", "1872x1248", "1248x1872", "2352x1008",
+				"2048x2048", "2368x1776", "1776x2368", "2816x1584", "1584x2816", "2496x1664", "1664x2496", "3136x1344":
+				return "standard"
+			}
+		}
+		switch resolution {
+		case "1k", "1.5k", "2k":
+			return "standard"
+		case "4k":
+			return "4k"
+		}
+	case "flux-3-image":
 		var resolution string
 		if string(fields.Resolution) == "768" {
 			resolution = "768"
@@ -210,9 +252,6 @@ func (fields outboundImageFields) purchaseTier(target string) string {
 				return ""
 			}
 			resolution = "1k"
-		}
-		if target == "seedream-5.5-高速" && (resolution == "1k" || resolution == "1.5k" || resolution == "2k") {
-			return "standard"
 		}
 		switch resolution {
 		case "768", "1k", "2k", "4k":
@@ -489,6 +528,11 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		size := relaycommon.ImageSizeFromRequest(imageReq)
 		if form := c.Request.MultipartForm; form != nil && len(form.Value["size"]) > 1 {
 			size = ""
+		} else if form != nil {
+			outbound.Size, _ = common.Marshal(imageReq.Size)
+			outbound.Resolution = imageReq.Extra["resolution"]
+			outbound.Enhance = imageReq.Extra["prompt_enhance"]
+			info.ImageCostTier = outbound.purchaseTier(info.UpstreamModelName)
 		}
 		info.ObserveImageRequest(c, size)
 	}
@@ -547,9 +591,7 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		}
 		// Stored artifacts can include two representations of one image or
 		// several layers. Storage can reduce, never inflate, the provider count.
-		if info.BillingImageCount != nil && available < *info.BillingImageCount {
-			info.UpdateImageCount(int64(available))
-		} else if info.PriceData.UsePrice && float64(available) < info.PriceData.OtherRatios()["n"] {
+		if available < info.DeliveredImageCount || info.PriceData.UsePrice && float64(available) < info.PriceData.OtherRatios()["n"] {
 			info.UpdateImageCount(int64(available))
 		}
 	}
@@ -557,8 +599,8 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 	// The log content shows the settled count: the count the handler derived
 	// from the upstream response when it did, otherwise the reserved quantity.
 	imageN := info.RequestedImageCount()
-	if info.BillingImageCount != nil {
-		imageN = *info.BillingImageCount
+	if info.DeliveredImageCount > 0 {
+		imageN = info.DeliveredImageCount
 	} else if count, ok := info.PriceData.OtherRatios()["n"]; ok && info.PriceData.UsePrice && count >= 1 && count <= dto.MaxImageN {
 		imageN = common.QuotaRound(count)
 	}

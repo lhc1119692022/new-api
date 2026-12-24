@@ -221,6 +221,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			c.Request.PostForm = formData
 			imageRequest.Prompt = formData.Get("prompt")
 			imageRequest.Model = formData.Get("model")
+			imageRequest.ResponseFormat = formData.Get("response_format")
 			for _, key := range []string{"n", "output_format", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition", "resolution", "prompt_enhance"} {
 				if len(formData[key]) > 1 {
 					return nil, fmt.Errorf("duplicate image parameter: %s", key)

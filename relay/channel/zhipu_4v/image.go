@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -51,7 +50,8 @@ type openAIImagePayload struct {
 }
 
 type openAIImageData struct {
-	B64Json string `json:"b64_json"`
+	Url     string `json:"url,omitempty"`
+	B64Json string `json:"b64_json,omitempty"`
 }
 
 func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
@@ -85,36 +85,15 @@ func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		if url == "" {
 			url = data.ImageUrl
 		}
-		if url == "" {
-			logger.LogWarn(c, common.LogText("zhipu_image_missing_url"))
-			continue
-		}
-
-		var b64 string
-		switch {
-		case data.B64Json != "":
-			b64 = data.B64Json
-		case data.B64Image != "":
-			b64 = data.B64Image
-		default:
-			_, downloaded, err := service.GetImageFromUrl(url)
-			if err != nil {
-				logger.LogError(c, common.LogText("zhipu_image_get_b64_failed: %s", err.Error()))
-				continue
-			}
-			b64 = downloaded
-		}
-
+		b64 := data.B64Json
 		if b64 == "" {
-			logger.LogWarn(c, common.LogText("zhipu_image_empty_b64"))
+			b64 = data.B64Image
+		}
+		if b64 == "" && url == "" {
 			continue
 		}
-
 		service.ObserveImageSize(&info.ImageSizes, b64)
-		imageData := openAIImageData{
-			B64Json: b64,
-		}
-		payload.Data = append(payload.Data, imageData)
+		payload.Data = append(payload.Data, openAIImageData{Url: url, B64Json: b64})
 	}
 
 	jsonResp, err := common.Marshal(payload)
@@ -122,7 +101,9 @@ func zhipu4vImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 
-	service.IOCopyBytesGracefully(c, resp, jsonResp)
+	if deliveryErr := service.DeliverOpenAIImage(c, info, resp, jsonResp); deliveryErr != nil {
+		return nil, deliveryErr
+	}
 
 	return &dto.Usage{}, nil
 }

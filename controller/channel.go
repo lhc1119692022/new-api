@@ -1558,11 +1558,19 @@ func UpdateChannel(c *gin.Context) {
 			return
 		}
 	}
+	// Reject a partial edit against the retained forwarding settings before writing a key.
+	if err := channel.ValidateForwardingUpdate(originChannel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
 	if keyChanged {
 		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
+			if err := channel.ValidateForwardingUpdate(stored); err != nil {
+				return err
+			}
 			next, err := nextKey(stored.Key)
 			if err != nil {
 				return err

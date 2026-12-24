@@ -623,7 +623,7 @@ export function ViolationAudit() {
 
   return (
     <>
-      <SectionPageLayout>
+      <SectionPageLayout stackActionsOnMobile>
         <SectionPageLayout.Title>
           {t('Violation Audit')}
         </SectionPageLayout.Title>
@@ -654,7 +654,7 @@ export function ViolationAudit() {
                 </Button>
               </>
             )}
-            <Button size='sm' variant='ghost' onClick={invalidateAll}>
+            <Button size='sm' variant='outline' onClick={invalidateAll}>
               <RefreshCw className='mr-1.5 size-4' />
               {t('Refresh')}
             </Button>

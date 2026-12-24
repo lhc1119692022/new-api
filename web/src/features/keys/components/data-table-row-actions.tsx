@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
+import { Button } from '@/components/ui/button'
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -89,12 +90,16 @@ export function DataTableRowActions<TData>({
     triggerRefresh,
     setResolvedKey,
     resolveRealKey,
+    resolvedKeys,
     loadingKeys,
+    copiedKeyId,
+    markKeyCopied,
   } = useApiKeys()
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
   const { chatPresets, serverAddress } = useChatPresets()
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
+  const isCopied = copiedKeyId === apiKey.id
 
   const hasChatPresets = chatPresets.length > 0
   const invalidGroupMessage = getApiKeyInvalidGroupMessage(apiKey, t)
@@ -176,6 +181,17 @@ export function DataTableRowActions<TData>({
     }
   }
 
+  const handleCopyKey = async (event?: React.MouseEvent<HTMLElement>) => {
+    event?.stopPropagation()
+    const realKey = resolvedKeys[apiKey.id] || (await resolveRealKey(apiKey.id))
+    if (!realKey) return
+    const ok = await copyToClipboard(realKey)
+    if (ok) {
+      markKeyCopied(apiKey.id)
+      toast.success(t('Copied'))
+    }
+  }
+
   let statusIcon = <CirclePlay className='size-3.5' aria-hidden='true' />
   if (isTogglingStatus) {
     statusIcon = (
@@ -246,6 +262,18 @@ export function DataTableRowActions<TData>({
         <TooltipContent>{t('Delete')}</TooltipContent>
       </Tooltip>
 
+      <Button
+        type='button'
+        variant='outline'
+        size='xs'
+        disabled={isRealKeyLoading}
+        data-copied={isCopied ? 'true' : undefined}
+        className={cn('key-action-copy-btn', isCopied && 'is-copied')}
+        onClick={handleCopyKey}
+      >
+        {t('Copy')}
+      </Button>
+
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
         contentClassName='w-[200px]'
@@ -256,15 +284,7 @@ export function DataTableRowActions<TData>({
           </button>
         }
       >
-        <DropdownMenuItem
-          disabled={isRealKeyLoading}
-          onClick={async () => {
-            const realKey = await resolveRealKey(apiKey.id)
-            if (!realKey) return
-            const ok = await copyToClipboard(realKey)
-            if (ok) toast.success(t('Copied'))
-          }}
-        >
+        <DropdownMenuItem disabled={isRealKeyLoading} onClick={handleCopyKey}>
           {t('Copy Key')}
           <DropdownMenuShortcut>
             <Copy size={16} />

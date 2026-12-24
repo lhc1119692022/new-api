@@ -243,7 +243,7 @@ export function mergeUpstreamSitesByOrigin(
           primary.snapshot.error ||
           (mergedStatus === 'error' ? firstError : undefined),
         balance_cny: hasCny
-          ? Math.round(balanceCny * 10000) / 10000
+          ? Math.round(balanceCny * 1_000_000) / 1_000_000
           : undefined,
         balance_usd: hasUsd
           ? Math.round(balanceUsd * 10000) / 10000
@@ -275,6 +275,8 @@ export function mergeUpstreamSitesByOrigin(
 
     merged.push({
       ...primary,
+      // A merged snapshot is not the ledger of its primary endpoint.
+      manual_usage: undefined,
       display_name: primary.config.name?.trim() || domain,
       enabled_channel_count: enabledChannelCount,
       limited_channel_count: limitedChannelCount,

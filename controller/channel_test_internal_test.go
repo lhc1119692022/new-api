@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -16,7 +17,9 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -278,6 +281,16 @@ func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
 	require.Equal(t, "stream", result.MatchedTier)
 }
 
+func TestSettleTestQuotaUsesLegacyGroupRatio(t *testing.T) {
+	price := types.PriceData{ModelRatio: 0.5, CompletionRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1.5}}
+	usage := &dto.Usage{PromptTokens: 100, CompletionTokens: 10}
+	quota, _ := settleTestQuota(&relaycommon.RelayInfo{}, price, usage)
+	assert.Equal(t, 90, quota)
+	price.GroupRatioInfo.GroupRatio = 0
+	quota, _ = settleTestQuota(&relaycommon.RelayInfo{}, price, usage)
+	assert.Zero(t, quota)
+}
+
 func TestBuildTestLogOtherInjectsTieredInfo(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -298,6 +311,9 @@ func TestBuildTestLogOtherInjectsTieredInfo(t *testing.T) {
 		},
 	}
 
+	usage.CompletionTokenDetails.ImageTokens = 512
+	info.ImageCostTier = "4k"
+	info.DeliveredImageCount = 2
 	requestRules := []billingexpr.RequestRuleTrace{{
 		Cond:       `param("service_tier") == "fast"`,
 		Multiplier: 2,
@@ -313,6 +329,99 @@ func TestBuildTestLogOtherInjectsTieredInfo(t *testing.T) {
 	require.Equal(t, "base", fields["matched_tier"])
 	require.Equal(t, requestRules, fields["request_rules"])
 	require.NotEmpty(t, fields["expr_b64"])
+	require.Equal(t, 2, fields["image_count"])
+	admin := fields["admin_info"].(map[string]any)
+	require.Equal(t, "4k", admin["image_cost_tier"])
+	require.Equal(t, 512, admin["image_output_tokens"])
+}
+
+func TestChannelTestBillingGroup(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	previousLogs := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() {
+		common.LogConsumeEnabled = previousLogs
+		model.ClearManualSpentCache()
+	})
+	previous := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(previous)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"group_ratio_setting.group_ratio":            `{"default":1,"auto":1,"operator":9,"GPT Pro":1.5,"other":2}`,
+		"group_ratio_setting.user_management_groups": `{"operator":"Admin tier"}`,
+		"group_ratio_setting.group_group_ratio":      `{"operator":{"GPT Pro":0.25}}`,
+		"billing_setting.group_billing_expr":         `{"GPT Pro::probe-model":"tier(\"probe\", p * 2)"}`,
+	}))
+	previousPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"probe-model":0.04}`))
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"chat.completion","model":"probe-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":1,"total_tokens":1001}}`)
+	}))
+	t.Cleanup(server.Close)
+	service.InitHttpClient()
+	for i, tc := range []struct {
+		name, userGroup, groups, wantGroup string
+		wantRatio                          float64
+	}{
+		{"management group", "operator", "GPT Pro", "GPT Pro", 1.5},
+		{"ignore stale groups and duplicates", "default", " auto,operator,unknown, GPT Pro, GPT Pro ", "GPT Pro", 1.5},
+		{"matching billing group", "other", "GPT Pro,other", "other", 2},
+		{"ambiguous", "operator", "GPT Pro,other", "", 0},
+		{"no billing group", "operator", "operator,auto,unknown", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := &model.User{Username: fmt.Sprintf("probe-%d", i), AffCode: fmt.Sprintf("probe-aff-%d", i), Group: tc.userGroup, Status: common.UserStatusEnabled, Quota: 12345}
+			require.NoError(t, db.Create(user).Error)
+			ch := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: tc.name, Group: tc.groups, Models: "probe-model",
+				Status: common.ChannelStatusEnabled, Key: "test-only", BaseURL: &server.URL,
+				Setting: common.GetPointer(`{"upstream_group_ratio":0.75}`),
+			}
+			require.NoError(t, db.Create(ch).Error)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"upstream_balance_setting.channels": fmt.Sprintf(`{"%d":{"provider_override":"manual","manual_balance_cny":10}}`, ch.Id),
+			}))
+			before := calls.Load()
+			result := testChannel(t.Context(), ch, user.Id, ch.Models, "", false, "")
+			if tc.wantGroup == "" {
+				require.ErrorContains(t, result.localErr, "Billing group required")
+				assert.False(t, result.upstreamAttempted)
+				assert.Zero(t, testChannelForHealthCheck(t.Context(), ch, user.Id, true, true, 5000))
+				assert.Equal(t, before, calls.Load())
+				return
+			}
+			require.NoError(t, result.localErr)
+			assert.Equal(t, before+1, calls.Load())
+			assert.Equal(t, tc.userGroup, common.GetContextKeyString(result.context, constant.ContextKeyUserGroup))
+			assert.Equal(t, tc.wantGroup, common.GetContextKeyString(result.context, constant.ContextKeyUsingGroup))
+			assert.Equal(t, tc.wantGroup, common.GetContextKeyString(result.context, constant.ContextKeyTokenGroup))
+			var log model.Log
+			require.NoError(t, db.Where("channel_id = ? AND type = ?", ch.Id, model.LogTypeConsume).First(&log).Error)
+			assert.Equal(t, tc.wantGroup, log.Group)
+			assert.Equal(t, model.ChannelTestTokenName, log.TokenName)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			assert.Equal(t, tc.wantRatio, other["group_ratio"])
+			if tc.wantGroup == "GPT Pro" {
+				assert.Equal(t, "probe", other["matched_tier"])
+				assert.Equal(t, common.QuotaRound(0.002*common.QuotaPerUnit*tc.wantRatio), log.Quota)
+				budget := operation_setting.GetUpstreamBalanceSettingSnapshot()
+				_, spent, err := model.ApplyManualBudgetUsage(&budget)
+				require.NoError(t, err)
+				// The supplier charges 0.75x; neither the sale price nor the operator's 0.25x discount applies.
+				assert.InDelta(t, 0.002*0.75*operation_setting.EffectiveUSDExchangeRate(), spent[fmt.Sprint(ch.Id)], 0.000001)
+			} else {
+				assert.Equal(t, common.QuotaFromFloat(0.04*common.QuotaPerUnit*tc.wantRatio), log.Quota)
+			}
+			require.NoError(t, db.First(user, user.Id).Error)
+			assert.Equal(t, 12345, user.Quota)
+			assert.Zero(t, user.UsedQuota)
+		})
+	}
 }
 
 func TestResolveChannelTestUserIDUsesRequestUser(t *testing.T) {

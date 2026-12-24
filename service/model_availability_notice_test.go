@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -181,4 +182,72 @@ func TestSyncModelAvailabilityNoticesRespectsCapAndValidation(t *testing.T) {
 		}
 	}
 	assert.True(t, hasManual, "trimming must drop oldest auto-synced notices before manual admin notices")
+}
+
+func TestMakeRoomForAnnouncements(t *testing.T) {
+	notice := func(id int, source string, publishedAt time.Time) map[string]any {
+		item := map[string]any{
+			"id":          id,
+			"content":     fmt.Sprintf("Notice #%d", id),
+			"publishDate": publishedAt.Format(time.RFC3339),
+		}
+		if source != "" {
+			item["source"] = source
+		}
+		return item
+	}
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	encode := func(list []map[string]any) string {
+		raw, err := common.Marshal(list)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	ids := func(raw string) []int64 {
+		var list []map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(raw, &list))
+		result := make([]int64, 0, len(list))
+		for _, item := range list {
+			result = append(result, extractAnnouncementID(item))
+		}
+		return result
+	}
+
+	t.Run("drops the oldest automatic notices by publish date and keeps older manual ones", func(t *testing.T) {
+		// Manual #1 is the oldest entry overall. Automatic #2 to #100 get newer
+		// with their id, so #2 and #3 are the oldest automatic notices even
+		// though they are not at the end of the list.
+		list := []map[string]any{notice(1, "", start.AddDate(0, 0, -30))}
+		for id := 2; id <= 100; id++ {
+			list = append(list, notice(id, AutoModelNoticeSource, start.Add(time.Duration(id)*time.Hour)))
+		}
+		list = append(list, notice(101, "", start.AddDate(0, 1, 0)), notice(102, "", start.AddDate(0, 1, 0)))
+
+		kept := ids(MakeRoomForAnnouncements(encode(list)))
+		require.Len(t, kept, 100)
+		assert.Equal(t, []int64{1, 4, 5}, kept[:3])
+		assert.Equal(t, []int64{100, 101, 102}, kept[97:])
+	})
+
+	t.Run("leaves a list within the limit untouched", func(t *testing.T) {
+		list := make([]map[string]any, 0, 100)
+		for id := 1; id <= 100; id++ {
+			list = append(list, notice(id, AutoModelNoticeSource, start))
+		}
+		raw := encode(list)
+		assert.Equal(t, raw, MakeRoomForAnnouncements(raw))
+	})
+
+	t.Run("never drops manual announcements to fit", func(t *testing.T) {
+		list := make([]map[string]any, 0, 101)
+		for id := 1; id <= 101; id++ {
+			list = append(list, notice(id, "", start))
+		}
+		raw := MakeRoomForAnnouncements(encode(list))
+		assert.Len(t, ids(raw), 101)
+		assert.Error(t, console_setting.ValidateConsoleSettings(raw, "Announcements"))
+	})
+
+	t.Run("passes malformed input through for validation", func(t *testing.T) {
+		assert.Equal(t, "{bad", MakeRoomForAnnouncements("{bad"))
+	})
 }

@@ -716,6 +716,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 logoLoaded
                 mobileLinksList={links}
                 creationActive={creationActive}
+                isLinkActive={isRouteActive}
                 showAuthButtons={showAuthButtons}
                 user={user}
               />

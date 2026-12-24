@@ -3,8 +3,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"fmt"
-	"image"
 	"io"
 	"net/http"
 	"strings"
@@ -69,8 +67,7 @@ func probeImagePayload(body []byte, format types.RelayFormat) (string, string) {
 	return "", location
 }
 
-// A manual probe verifies the actual raster. Normal user requests only inspect
-// headers and must not incur a second download or a change to settlement.
+// A manual probe verifies one small raster independently of user delivery and settlement.
 func verifyProbeImage(c *gin.Context, body []byte, format types.RelayFormat) probeImageDelivery {
 	encoded, location := probeImagePayload(body, format)
 	encoded = strings.TrimSpace(encoded)
@@ -136,15 +133,6 @@ func verifyProbeImage(c *gin.Context, body []byte, format types.RelayFormat) pro
 	if len(raw) > limit {
 		return probeImageDelivery{reason: "size_limit", fetchStatus: status, unconfirmed: true}
 	}
-	cfg, kind, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || !service.ImageFrameMatchesConfig(raw, kind, cfg) {
-		return probeImageDelivery{reason: "invalid_header", fetchStatus: status}
-	}
-	if cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 8<<20 {
-		return probeImageDelivery{reason: "pixel_limit", fetchStatus: status, unconfirmed: true}
-	}
-	if _, _, err := image.Decode(bytes.NewReader(raw)); err != nil {
-		return probeImageDelivery{reason: "decode_failed", fetchStatus: status}
-	}
-	return probeImageDelivery{size: fmt.Sprintf("%dx%d", cfg.Width, cfg.Height), fetchStatus: status}
+	size, reason := service.VerifyImageRaster(raw, 8<<20)
+	return probeImageDelivery{size: size, reason: reason, fetchStatus: status, unconfirmed: reason == "pixel_limit"}
 }

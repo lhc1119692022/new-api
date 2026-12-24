@@ -18,6 +18,7 @@ import {
 } from '@/lib/published-notices'
 
 const PAGE_SIZE = 5
+const PAGE_BUTTONS = 5
 type Filter = NoticeCategory | 'all'
 
 export function TimelineFeed(props: {
@@ -58,6 +59,14 @@ export function TimelineFeed(props: {
   )
   const pages = Math.ceil(matching.length / PAGE_SIZE)
   const currentPage = Math.min(page, Math.max(1, pages))
+  const firstShown = Math.max(
+    1,
+    Math.min(
+      currentPage - Math.floor(PAGE_BUTTONS / 2),
+      pages - PAGE_BUTTONS + 1
+    )
+  )
+  const lastShown = Math.min(pages, firstShown + PAGE_BUTTONS - 1)
   const visibleEntries = matching.slice(
     (currentPage - 1) * PAGE_SIZE,
     currentPage * PAGE_SIZE
@@ -234,8 +243,16 @@ export function TimelineFeed(props: {
             >
               {t('Previous page')}
             </Button>
-            {Array.from({ length: pages }, (_, index) => index + 1).map(
-              (number) => (
+            {firstShown > 1 && (
+              <Button variant='ghost' size='sm' onClick={() => setPage(1)}>
+                {t('First page')}
+              </Button>
+            )}
+            <div className='timeline-page-numbers'>
+              {Array.from(
+                { length: lastShown - firstShown + 1 },
+                (_, index) => firstShown + index
+              ).map((number) => (
                 <Button
                   variant='ghost'
                   size='sm'
@@ -246,7 +263,12 @@ export function TimelineFeed(props: {
                 >
                   {number}
                 </Button>
-              )
+              ))}
+            </div>
+            {lastShown < pages && (
+              <Button variant='ghost' size='sm' onClick={() => setPage(pages)}>
+                {t('Last page')}
+              </Button>
             )}
             <Button
               variant='ghost'

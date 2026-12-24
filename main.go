@@ -418,6 +418,13 @@ func InitResources() error {
 		return err
 	}
 
+	// Both the price book and consumption logs must be available before polling resumes.
+	if common.IsMasterNode {
+		if err := model.MigrateManualTaskReceipts(); err != nil {
+			return err
+		}
+	}
+
 	// Initialize Redis
 	err = common.InitRedisClient()
 	if err != nil {

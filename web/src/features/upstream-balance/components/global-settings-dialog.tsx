@@ -1,5 +1,5 @@
 import { Mail, Send } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -25,7 +25,7 @@ interface GlobalSettingsDialogProps {
   emailConfigured: boolean
   isSaving: boolean
   isSendingTest: boolean
-  onSave: (next: UpstreamBalanceSetting) => Promise<void>
+  onSave: (next: UpstreamBalanceSetting) => void
   onTestEmail: (notifyEmails: string) => Promise<void>
   onConfigureManualSite?: (site: UpstreamBalanceSiteView) => void
 }
@@ -39,8 +39,15 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
   const [minBalanceCNY, setMinBalanceCNY] = useState('')
   const [minPercent, setMinPercent] = useState('')
 
+  const initialized = useRef(false)
   useEffect(() => {
-    if (!props.open || !props.settings) return
+    if (!props.open) {
+      initialized.current = false
+      return
+    }
+    // An overview request already in flight must not overwrite unsaved fields.
+    if (initialized.current || !props.settings) return
+    initialized.current = true
     setEnabled(props.settings.enabled)
     setCheckInterval(String(props.settings.check_interval_minutes || 30))
     setCooldown(String(props.settings.alert_cooldown_minutes ?? 1440))
@@ -51,7 +58,7 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
     setMinPercent(formatEditableNumber(props.settings.default_min_percent))
   }, [props.open, props.settings])
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!props.settings) return
     const parsedInterval = Number(checkInterval)
@@ -69,7 +76,7 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
       default_min_balance_cny: parseOptionalNumber(minBalanceCNY),
       default_min_percent: parseOptionalNumber(minPercent),
     }
-    await props.onSave(next)
+    props.onSave(next)
   }
 
   const manualCandidateSites = (props.sites ?? []).filter(
@@ -290,7 +297,7 @@ export function GlobalSettingsDialog(props: GlobalSettingsDialogProps) {
                         variant='secondary'
                         className='text-[11px] tabular-nums'
                       >
-                        {formatCNY(site.snapshot.balance_cny, props.locale)}
+                        {formatCNY(site.snapshot.balance_cny, props.locale, 6)}
                       </Badge>
                     ) : (
                       <Badge

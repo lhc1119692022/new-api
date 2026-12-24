@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -8,19 +8,27 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import type { ShowcaseMediaType } from '@/features/magirouter-home/lib/showcase-config'
+import { usePricingData } from '@/features/pricing/hooks'
 import {
   MAX_PRICING_BANNER_SLIDES,
   PRICING_BANNER_OPTION_KEY,
   isSafeShowcaseMediaUrl,
   parsePricingBannerConfig,
-  resolveShowcaseMediaKind,
   serializePricingBannerConfig,
   type PricingBannerSlideConfig,
 } from '@/features/pricing/lib/banner-config'
+import {
+  PRICING_BANNER_VARIABLES,
+  getBuiltInBannerSlides,
+  getPricingBannerVariables,
+} from '@/features/pricing/lib/banner-presets'
+import { getCatalogFacets } from '@/features/pricing/lib/filters'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { PricingBannerPreview } from './pricing-banner-preview'
+import { PricingBannerTemplateDialog } from './pricing-banner-template-dialog'
 
 type BannerSlideDraft = {
   title: string
@@ -48,8 +56,19 @@ function toDrafts(slides: PricingBannerSlideConfig[]): BannerSlideDraft[] {
   }))
 }
 
+function toSlide(draft: BannerSlideDraft): PricingBannerSlideConfig {
+  return {
+    title: draft.title.trim(),
+    subtitle: draft.subtitle.trim() || undefined,
+    cta_label: draft.ctaLabel.trim() || undefined,
+    cta_href: draft.ctaHref.trim() || undefined,
+    media_url: draft.mediaUrl.trim() || undefined,
+    media_type: draft.mediaType,
+    poster_url: draft.posterUrl.trim() || undefined,
+  }
+}
+
 function encodeDrafts(drafts: BannerSlideDraft[]) {
-  const slides: PricingBannerSlideConfig[] = []
   const errors = drafts.map((draft) => {
     if (!draft.title.trim()) {
       return 'Enter a banner title.'
@@ -63,15 +82,6 @@ function encodeDrafts(drafts: BannerSlideDraft[]) {
     if (!isSafeShowcaseMediaUrl(draft.posterUrl)) {
       return 'Enter a relative /path or HTTP(S) poster URL.'
     }
-    slides.push({
-      title: draft.title.trim(),
-      subtitle: draft.subtitle.trim() || undefined,
-      cta_label: draft.ctaLabel.trim() || undefined,
-      cta_href: draft.ctaHref.trim() || undefined,
-      media_url: draft.mediaUrl.trim() || undefined,
-      media_type: draft.mediaType,
-      poster_url: draft.posterUrl.trim() || undefined,
-    })
     return ''
   })
   const hasErrors = errors.some(Boolean)
@@ -79,30 +89,35 @@ function encodeDrafts(drafts: BannerSlideDraft[]) {
     errors,
     value:
       !hasErrors && drafts.length <= MAX_PRICING_BANNER_SLIDES
-        ? serializePricingBannerConfig(slides)
+        ? serializePricingBannerConfig(drafts.map(toSlide))
         : undefined,
   }
 }
 
 export function PricingBannerSection({ value }: { value: string }) {
   const { t } = useTranslation()
-  const initialSlides = useMemo(() => parsePricingBannerConfig(value), [value])
+  const savedSlides = useMemo(() => parsePricingBannerConfig(value), [value])
   return (
     <SettingsSection title={t('Model Square Banner')}>
-      <PricingBannerEditor key={value} initialSlides={initialSlides} />
+      <PricingBannerEditor key={value} savedSlides={savedSlides} />
     </SettingsSection>
   )
 }
 
 function PricingBannerEditor({
-  initialSlides,
+  savedSlides,
 }: {
-  initialSlides: PricingBannerSlideConfig[]
+  savedSlides: PricingBannerSlideConfig[]
 }) {
   const { t } = useTranslation()
+  const catalog = usePricingData()
   const save = useUpdateOption()
+  const [templatesOpen, setTemplatesOpen] = useState(false)
+  const usesBuiltIn = savedSlides.length === 0
   const form = useForm<BannerFormValues>({
-    defaultValues: { slides: toDrafts(initialSlides) },
+    defaultValues: {
+      slides: toDrafts(usesBuiltIn ? getBuiltInBannerSlides(t) : savedSlides),
+    },
   })
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
@@ -113,6 +128,24 @@ function PricingBannerEditor({
     () => encodeDrafts(watchedSlides ?? []),
     [watchedSlides]
   )
+  const variables = useMemo(
+    () =>
+      catalog.catalogReady
+        ? getPricingBannerVariables(
+            catalog.models,
+            getCatalogFacets(catalog.models, catalog.usableGroup).groups,
+            catalog.groupRatio,
+            t
+          )
+        : undefined,
+    [
+      catalog.catalogReady,
+      catalog.groupRatio,
+      catalog.models,
+      catalog.usableGroup,
+      t,
+    ]
+  )
   const canSave =
     encoded.value !== undefined && form.formState.isDirty && !save.isPending
 
@@ -121,21 +154,20 @@ function PricingBannerEditor({
     if (result.value === undefined || !canSave) return
     save.mutate(
       { key: PRICING_BANNER_OPTION_KEY, value: result.value },
-      { onSuccess: () => form.reset(changes) }
+      {
+        onSuccess: () =>
+          form.reset(
+            changes.slides.length > 0
+              ? changes
+              : { slides: toDrafts(getBuiltInBannerSlides(t)) }
+          ),
+      }
     )
   })
 
-  const handleAddSlide = () => {
+  const handleAddSlide = (slide: PricingBannerSlideConfig) => {
     if (fields.length >= MAX_PRICING_BANNER_SLIDES) return
-    append({
-      title: '',
-      subtitle: '',
-      ctaLabel: '立即体验',
-      ctaHref: '/playground',
-      mediaUrl: '',
-      mediaType: 'auto',
-      posterUrl: '',
-    })
+    append(toDrafts([slide]))
   }
 
   return (
@@ -148,31 +180,45 @@ function PricingBannerEditor({
       <div className='text-muted-foreground grid gap-1 text-sm'>
         <p>
           {t(
-            'Configure carousel slides and adaptive image/video backgrounds for the top banner on Model Square. Leave empty to use built-in dynamic slides.'
-          )}
+            'Edit, reorder or remove the banners at the top of Model Square, or start a new one from a template.'
+          )}{' '}
+          {usesBuiltIn &&
+            t(
+              'The built-in banners are loaded below and stay in the list when you add more.'
+            )}
         </p>
         <p className='text-xs'>
           {t(
             'Recommended media ratio: 8:1 ultra-wide strip (e.g. 2400×300 or 1920×240) with abstract gradients, textures, or subtle motion loops.'
           )}
         </p>
+        <p className='text-xs'>
+          {t(
+            'These variables work in the headline, description and button URL, and always show the current value:'
+          )}
+        </p>
+        <ul className='flex flex-wrap gap-x-4 gap-y-1 text-xs'>
+          {PRICING_BANNER_VARIABLES.map((variable) => (
+            <li key={variable.name}>
+              <code className='text-foreground'>{`{${variable.name}}`}</code>{' '}
+              {t(variable.labelKey)}
+              {variables && `: ${variables[variable.name] ?? '—'}`}
+            </li>
+          ))}
+        </ul>
       </div>
 
       <fieldset disabled={save.isPending} className='grid min-w-0 gap-4'>
         {fields.length === 0 && (
           <div className='text-muted-foreground rounded-xl border border-dashed p-5 text-sm'>
             {t(
-              'No custom banner slides configured yet. Model Square currently shows built-in dynamic slides.'
+              'No banners in the list. Saving it empty restores the built-in banners.'
             )}
           </div>
         )}
 
         {fields.map((field, index) => {
           const current = watchedSlides?.[index]
-          const mediaKind = resolveShowcaseMediaKind(
-            current?.mediaUrl,
-            current?.mediaType
-          )
           const rowError = encoded.errors[index]
           return (
             <fieldset
@@ -213,25 +259,14 @@ function PricingBannerEditor({
                 </div>
               </div>
 
-              {mediaKind && current?.mediaUrl && (
-                <div className='relative aspect-[8/1] w-full overflow-hidden rounded-lg border bg-black/85'>
-                  {mediaKind === 'video' ? (
-                    <video
-                      src={current.mediaUrl}
-                      poster={current.posterUrl || undefined}
-                      muted
-                      loop
-                      playsInline
-                      className='h-full w-full object-cover'
-                    />
-                  ) : (
-                    <img
-                      src={current.mediaUrl}
-                      alt=''
-                      className='h-full w-full object-cover'
-                    />
-                  )}
-                </div>
+              {current && (
+                <PricingBannerPreview
+                  slide={{
+                    ...toSlide(current),
+                    title: current.title.trim() || t('Headline'),
+                  }}
+                  variables={variables}
+                />
               )}
 
               <div className='grid gap-3 sm:grid-cols-2'>
@@ -333,17 +368,41 @@ function PricingBannerEditor({
           )
         })}
 
-        <div>
+        <div className='flex flex-wrap gap-2'>
           <Button
             type='button'
             variant='outline'
             disabled={fields.length >= MAX_PRICING_BANNER_SLIDES}
-            onClick={handleAddSlide}
+            onClick={() => setTemplatesOpen(true)}
           >
-            {t('Add banner slide')}
+            {t('Add from template')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={fields.length >= MAX_PRICING_BANNER_SLIDES}
+            onClick={() =>
+              handleAddSlide({
+                title: '',
+                cta_label: '立即体验',
+                cta_href: '/playground',
+              })
+            }
+          >
+            {t('Add blank banner')}
           </Button>
         </div>
       </fieldset>
+
+      <PricingBannerTemplateDialog
+        open={templatesOpen}
+        variables={variables}
+        onOpenChange={setTemplatesOpen}
+        onSelect={(slide) => {
+          handleAddSlide(slide)
+          setTemplatesOpen(false)
+        }}
+      />
     </>
   )
 }

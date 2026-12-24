@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,10 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/jimeng"
+	"github.com/QuantumNous/new-api/relay/channel/minimax"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
+	"github.com/QuantumNous/new-api/relay/channel/zhipu_4v"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -547,6 +553,439 @@ func TestImageTaskQueryDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, task.Quota, current.UsedQuota)
 		})
 	}
+}
+
+func TestSyncImageURLDelivery(t *testing.T) {
+	raw := probePNG(t)
+	png := base64.StdEncoding.EncodeToString(raw)
+	allowPrivateTaskMediaTest(t)
+	t.Setenv("SYNC_IMAGE_RETENTION_ENABLED", "false")
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Cookie"))
+		switch r.URL.Path {
+		case "/png":
+			_, _ = w.Write(raw)
+		case "/html":
+			_, _ = io.WriteString(w, "<html>not an image</html>")
+		case "/short":
+			_, _ = w.Write(raw[:35])
+		case "/large":
+			w.Header().Set("Content-Length", "33554433")
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer cdn.Close()
+	for _, tc := range []struct {
+		name, format, path, result string
+		object, batch              bool
+	}{
+		{name: "GPT image default", path: "/png", result: "verified"},
+		{name: "object", format: "b64_json", path: "/png", result: "verified", object: true},
+		{name: "URL requested", format: "url", path: "/png", result: "not_needed"},
+		{name: "status", path: "/unavailable", result: "fetch_status"},
+		{name: "HTML", path: "/html", result: "invalid_header"},
+		{name: "truncated", path: "/short", result: "decode_failed"},
+		{name: "large", path: "/large", result: "size_limit"},
+		{name: "batch fallback", path: "/html", result: "invalid_header", batch: true},
+		{name: "explicit Base64 failed download", format: "b64_json", path: "/unavailable", result: "fetch_status"},
+		{name: "explicit Base64 invalid batch", format: "b64_json", path: "/html", result: "invalid_header", batch: true},
+		{name: "explicit Base64 truncated", format: "b64_json", path: "/short", result: "decode_failed"},
+		{name: "explicit Base64 oversize", format: "b64_json", path: "/large", result: "size_limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			c.Request.Header.Set("Authorization", "Bearer synthetic")
+			c.Request.Header.Set("Cookie", "synthetic=1")
+			info := &relaycommon.RelayInfo{Request: &dto.ImageRequest{ResponseFormat: tc.format}, ChannelMeta: &relaycommon.ChannelMeta{}, OriginModelName: "gpt-image-2.5-sunburst"}
+			finish := service.TrackImageRequest(c, info)
+			data := `{"url":"` + cdn.URL + tc.path + `?private-marker","revised_prompt":"kept"}`
+			count := 1
+			if tc.batch {
+				data = `{"url":"` + cdn.URL + `/png"},` + data
+				count++
+			}
+			if !tc.object {
+				data = "[" + data + "]"
+			}
+			body := `{"created":123,"data":` + data + `,"usage":{"output_tokens":17}}`
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Etag": {"upstream"}}, Body: io.NopCloser(strings.NewReader(body))}
+			usage, apiErr := openai.OpenaiImageHandler(c, info, resp)
+			finish(apiErr)
+			assert.EqualValues(t, count, info.DeliveredImageCount)
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			log := other.JSONString()
+			assert.NotContains(t, log, "private-marker")
+			assert.Equal(t, tc.result, ojson.Get(log, "admin_info.image_delivery.fetch").String())
+			if tc.format == "b64_json" && tc.result != "verified" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+				assert.Equal(t, "stop", service.DecideRelayRetry(c, apiErr, 3).Action)
+				assert.NotContains(t, apiErr.Error(), "private-marker")
+				assert.Nil(t, usage)
+				assert.False(t, c.Writer.Written())
+				assert.Empty(t, rec.Body.String())
+				assert.Equal(t, "not_attempted", ojson.Get(log, "admin_info.image_delivery.write").Str)
+				return
+			}
+			require.Nil(t, apiErr)
+			assert.Equal(t, 17, usage.CompletionTokens)
+			assert.Equal(t, "gateway_written", ojson.Get(log, "admin_info.image_delivery.write").String())
+			if tc.result != "verified" {
+				assert.Equal(t, body, rec.Body.String())
+				return
+			}
+			assert.Equal(t, []string{"2x1"}, info.ImageSizes.Actual)
+			assert.Zero(t, info.ImageSizes.Unknown)
+			assert.Empty(t, rec.Header().Get("ETag"))
+			assert.NotContains(t, rec.Body.String(), "private-marker")
+			assert.Contains(t, rec.Body.String(), `"revised_prompt":"kept"`)
+			assert.Contains(t, rec.Body.String(), `"b64_json":"`+png+`"`)
+			assert.Contains(t, rec.Body.String(), `"output_tokens":17`)
+		})
+	}
+}
+
+func TestSyncImageMixedDelivery(t *testing.T) {
+	setupAsyncImageTestDB(t)
+	allowPrivateTaskMediaTest(t)
+	t.Setenv("SYNC_IMAGE_RETENTION_ENABLED", "true")
+	raw := probePNG(t)
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	var reads atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		_, _ = w.Write(raw)
+	}))
+	defer cdn.Close()
+	location := `"url":"` + cdn.URL + `/image?private-marker"`
+	inline := `"b64_json":"` + encoded + `"`
+	for _, tc := range []struct {
+		id, body string
+		count    int
+		reads    int32
+	}{
+		{"distinct", `{"data":[{"image_index":0,` + location + `},{"image_index":1,` + inline + `}]}`, 2, 1},
+		{"split", `{"data":[{"image_index":0,` + location + `},{"image_index":0,` + inline + `}]}`, 1, 0},
+		{"same", `{"data":[{` + location + `,` + inline + `}]}`, 1, 0},
+		{"separate", `{"data":[{` + location + `},{` + inline + `}],"usage":{"generated_images":2}}`, 2, 1},
+		{"unindexed", `{"data":[{` + location + `},{` + inline + `}]}`, 1, 0},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			c.Set(common.RequestIdKey, tc.id)
+			info := &relaycommon.RelayInfo{UserId: 6, TokenId: 17, OriginModelName: "gpt-image-2", Request: &dto.ImageRequest{ResponseFormat: "b64_json"}, ChannelMeta: &relaycommon.ChannelMeta{}}
+			before := reads.Load()
+			finish := service.TrackImageRequest(c, info)
+			_, apiErr := openai.OpenaiImageHandler(c, info, &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))})
+			finish(apiErr)
+			require.Nil(t, apiErr)
+			assert.Equal(t, tc.reads, reads.Load()-before)
+			assert.Equal(t, tc.count, info.DeliveredImageCount)
+			assert.NotContains(t, rec.Body.String(), "private-marker")
+			entries := ojson.Get(rec.Body.String(), "data").Array()
+			require.Len(t, entries, tc.count)
+			for _, item := range entries {
+				assert.Equal(t, encoded, item.Get("b64_json").Str)
+			}
+			row, found, err := model.GetByTaskId(6, "img_"+tc.id)
+			require.NoError(t, err)
+			require.True(t, found)
+			result, err := service.ParseOpenAIImageTaskResult(row)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, result.Images, tc.count)
+		})
+	}
+}
+
+func TestSyncImageChannelDelivery(t *testing.T) {
+	allowPrivateTaskMediaTest(t)
+	raw := probePNG(t)
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(raw)
+	}))
+	defer cdn.Close()
+	for _, tc := range []struct {
+		name string
+		body string
+		do   func(*gin.Context, *http.Response, *relaycommon.RelayInfo) (any, *types.NewAPIError)
+	}{
+		{"jimeng", `{"code":10000,"data":{"image_urls":["` + cdn.URL + `"]}}`, (&jimeng.Adaptor{}).DoResponse},
+		{"minimax", `{"data":{"image_urls":["` + cdn.URL + `"]}}`, (&minimax.Adaptor{}).DoResponse},
+		{"zhipu", `{"data":[{"image_url":"` + cdn.URL + `"}]}`, (&zhipu_4v.Adaptor{}).DoResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations, Request: &dto.ImageRequest{ResponseFormat: "b64_json"}, ChannelMeta: &relaycommon.ChannelMeta{}}
+			finish := service.TrackImageRequest(c, info)
+			_, apiErr := tc.do(c, &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, info)
+			finish(apiErr)
+			require.Nil(t, apiErr)
+			assert.Equal(t, base64.StdEncoding.EncodeToString(raw), ojson.Get(rec.Body.String(), "data.0.b64_json").Str)
+			assert.NotContains(t, rec.Body.String(), cdn.URL)
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			assert.Equal(t, "verified", ojson.Get(other.JSONString(), "admin_info.image_delivery.fetch").Str)
+		})
+	}
+}
+
+func TestSyncImageRetention(t *testing.T) {
+	setupImageBillingGroups(t)
+	setupAsyncImageTestDB(t)
+	allowPrivateTaskMediaTest(t)
+	t.Setenv("SYNC_IMAGE_RETENTION_ENABLED", "true")
+	t.Setenv("IMAGE_ARTIFACT_TTL_HOURS", "2")
+	t.Setenv("SYNC_IMAGE_RETENTION_MINUTES", "")
+	t.Setenv("SYNC_IMAGE_EXCEPTION_RETENTION_MINUTES", "")
+	raw := probePNG(t)
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	var reads atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		_, _ = w.Write(raw)
+	}))
+	defer cdn.Close()
+	const userID, tokenID = 6, 17
+	const modelName = "gpt-image-2.5-sunburst"
+	for _, tc := range []struct {
+		id, format, retention string
+		fromURL, noStore      bool
+		multipart, disconnect bool
+		shortBatch, itemError bool
+	}{
+		{id: "inline", retention: "local"},
+		{id: "short-batch", shortBatch: true, retention: "local"},
+		{id: "item-error", itemError: true, retention: "local"},
+		{id: "download", fromURL: true, retention: "local"},
+		{id: "keep-url", format: "url", fromURL: true, retention: "local"},
+		{id: "private", noStore: true, retention: "disabled"},
+		{id: "private-form", noStore: true, multipart: true, retention: "disabled"},
+		{id: "disconnected", disconnect: true, retention: "recovered"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			c.Set(common.RequestIdKey, tc.id)
+			req := &dto.ImageRequest{ResponseFormat: tc.format, Model: modelName}
+			if tc.multipart {
+				c.Request.MultipartForm = &multipart.Form{Value: map[string][]string{"store": {"false"}}}
+			} else if tc.noStore {
+				require.NoError(t, json.Unmarshal([]byte(`{"model":"`+modelName+`","store":false}`), req))
+			}
+			if tc.disconnect {
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				cancel()
+				c.Request = c.Request.WithContext(ctx)
+			}
+			info := &relaycommon.RelayInfo{Request: req, TokenId: tokenID, UserId: userID, OriginModelName: modelName, RelayMode: relayconstant.RelayModeImagesEdits, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 231}}
+			if tc.shortBatch {
+				info.ImageRequestCount = 2
+			}
+			finish := service.TrackImageRequest(c, info)
+			item := `"b64_json":"` + encoded + `"`
+			if tc.fromURL {
+				item = `"url":"` + cdn.URL + `/image?private-marker"`
+			}
+			body := `{"data":[{` + item + `,"revised_prompt":"private-text"}]}`
+			if tc.itemError {
+				body = `{"data":[{` + item + `},{"error":{"message":"private-error"}}]}`
+			}
+			before := reads.Load()
+			_, apiErr := openai.OpenaiImageHandler(c, info, &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))})
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			common.SetContextKey(c, constant.ContextKeyConsumeLog, &model.RecordConsumeLogParams{Quota: 90000})
+			finish(apiErr)
+			require.Nil(t, apiErr)
+			diagnostic := other.JSONString()
+			assert.NotContains(t, diagnostic, "private-")
+			assert.NotContains(t, diagnostic, encoded)
+			assert.Equal(t, tc.retention, ojson.Get(diagnostic, "admin_info.image_delivery.retention").Str)
+			if tc.disconnect {
+				assert.Empty(t, rec.Body.String())
+				assert.Equal(t, "disconnected", ojson.Get(diagnostic, "admin_info.image_delivery.write").Str)
+			} else if tc.format == "url" {
+				assert.Equal(t, body, rec.Body.String())
+			} else {
+				assert.Equal(t, encoded, ojson.Get(rec.Body.String(), "data.0.b64_json").Str)
+			}
+			taskID := "img_" + tc.id
+			row, found, err := model.GetByTaskId(userID, taskID)
+			require.NoError(t, err)
+			if tc.noStore {
+				assert.False(t, found)
+				assert.False(t, ojson.Get(diagnostic, "image_task_id").Exists())
+				return
+			}
+			require.True(t, found)
+			assert.Equal(t, taskID, ojson.Get(diagnostic, "image_task_id").Str)
+			assert.Equal(t, 90000, row.Quota)
+			assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), row.Status)
+			assert.True(t, row.ResultRetrievable())
+			if tc.disconnect {
+				assert.Equal(t, taskID, common.GetContextKeyString(c, constant.ContextKeyRecoveredTaskId))
+				assert.Zero(t, row.PrivateData.ImageResultExpiresAt)
+				var recovered model.MediaRelayObject
+				require.NoError(t, model.DB.Where("file_name = ?", ojson.GetBytesNoCopy(row.Data, "images.0.local_file").Str).First(&recovered).Error)
+				assert.InDelta(t, time.Now().Add(2*time.Hour).Unix(), recovered.ExpiresAt, 3)
+				return
+			}
+			assert.NotContains(t, string(row.Data), "private-")
+			assert.Empty(t, row.PrivateData.StoredArtifacts)
+			wantTTL := 30 * time.Minute
+			if tc.shortBatch || tc.itemError {
+				wantTTL = 6 * time.Hour
+			}
+			assert.InDelta(t, time.Now().Add(wantTTL).Unix(), row.PrivateData.ImageResultExpiresAt, 3)
+			file := ojson.GetBytesNoCopy(row.Data, "images.0.local_file").Str
+			var object model.MediaRelayObject
+			require.NoError(t, model.DB.Where("file_name = ?", file).First(&object).Error)
+			assert.Equal(t, row.PrivateData.ImageResultExpiresAt, object.ExpiresAt)
+			assert.Equal(t, int64(len(raw)), object.SizeBytes)
+			assert.Equal(t, row.PrivateData.ImageResultExpiresAt, ojson.Get(diagnostic, "admin_info.image_delivery.expires_at").Int())
+			get := func(user, token int) *httptest.ResponseRecorder {
+				r := httptest.NewRecorder()
+				query, _ := gin.CreateTestContext(r)
+				query.Request = httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+taskID+"?response_format=b64_json", nil)
+				query.Params = gin.Params{{Key: "task_id", Value: taskID}}
+				query.Set("id", user)
+				query.Set("token_id", token)
+				GetOpenAIImageTask(query)
+				return r
+			}
+			assert.Equal(t, http.StatusNotFound, get(userID+1, tokenID).Code)
+			assert.Equal(t, http.StatusNotFound, get(userID, tokenID+1).Code)
+			got := get(userID, tokenID)
+			require.Equal(t, http.StatusOK, got.Code)
+			assert.Equal(t, encoded, ojson.Get(got.Body.String(), "data.0.b64_json").Str)
+			if tc.fromURL {
+				assert.Equal(t, int32(1), reads.Load()-before, "retrieval reuses the verified download")
+			} else {
+				assert.Equal(t, before, reads.Load())
+			}
+			// Changing file times must not apply the old two-hour TTL to a sync copy.
+			path := filepath.Join(service.ResolveImageArtifactDir(), file)
+			old := time.Now().Add(-3 * time.Hour)
+			require.NoError(t, os.Chtimes(path, old, old))
+			assert.Equal(t, http.StatusOK, get(userID, tokenID).Code)
+			row.PrivateData.ImageResultExpiresAt = time.Now().Unix()
+			require.NoError(t, row.Update())
+			assert.Equal(t, http.StatusNotFound, get(userID, tokenID).Code)
+			artifacts, err := projectTaskArtifacts(row)
+			require.NoError(t, err)
+			assert.Empty(t, artifacts)
+		})
+	}
+}
+
+func TestSyncImageLocalStorageWindows(t *testing.T) {
+	owner := setupGenericTaskTest(t)
+	allowPrivateTaskMediaTest(t)
+	t.Setenv("IMAGE_ARTIFACT_DIR", t.TempDir())
+	t.Setenv("SYNC_IMAGE_RETENTION_ENABLED", "true")
+	t.Setenv("SYNC_IMAGE_RETENTION_MINUTES", "5")
+	t.Setenv("SYNC_IMAGE_EXCEPTION_RETENTION_MINUTES", "40")
+	_, objects := startMockMediaRelayOSS(t)
+	previous := service.PersistTaskArtifactsFunc
+	t.Cleanup(func() { service.PersistTaskArtifactsFunc = previous })
+	var scheduled []string
+	service.PersistTaskArtifactsFunc = func(task *model.Task) { scheduled = append(scheduled, task.TaskID) }
+	service.ScheduleTaskArtifactPersistence(owner)
+	require.Equal(t, []string{owner.TaskID}, scheduled, "the configured object store must accept ordinary tasks")
+
+	raw := probePNG(t)
+	var reads atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		switch r.URL.Path {
+		case "/lost":
+			w.WriteHeader(http.StatusGone)
+		case "/truncated":
+			_, _ = w.Write(raw[:35])
+		default:
+			_, _ = w.Write(raw)
+		}
+	}))
+	defer cdn.Close()
+	good := `{"url":"` + cdn.URL + `/good"}`
+	bad := `{"url":"` + cdn.URL + `/lost"}`
+	var deadlines []int64
+	for _, tc := range []struct {
+		id, items string
+		ttl       time.Duration
+	}{
+		{"normal", good, 5 * time.Minute},
+		{"partial", good + "," + bad, 40 * time.Minute},
+		{"failed-first", bad + "," + good, 40 * time.Minute},
+		{"invalid-first", `{"url":"` + cdn.URL + `/truncated"},` + good, 40 * time.Minute},
+		{"missing", bad, 0},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+		c.Set(common.RequestIdKey, tc.id)
+		info := &relaycommon.RelayInfo{UserId: owner.UserId, TokenId: 17, OriginModelName: "gpt-image-2", Request: &dto.ImageRequest{}, ChannelMeta: &relaycommon.ChannelMeta{}}
+		finish := service.TrackImageRequest(c, info)
+		body := `{"created":1,"data":[` + tc.items + `]}`
+		_, apiErr := openai.OpenaiImageHandler(c, info, &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))})
+		finish(apiErr)
+		require.Nil(t, apiErr)
+		if tc.id != "normal" {
+			assert.Equal(t, body, rec.Body.String(), "fall back to the complete provider reply")
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			delivery := ojson.Get(other.JSONString(), "admin_info.image_delivery")
+			if tc.id == "invalid-first" {
+				assert.Equal(t, "decode_failed", delivery.Get("fetch").Str)
+				assert.EqualValues(t, len(raw)+35, delivery.Get("fetch_bytes").Int())
+			} else {
+				assert.Equal(t, "fetch_status", delivery.Get("fetch").Str)
+				assert.EqualValues(t, http.StatusGone, delivery.Get("fetch_status").Int())
+			}
+		}
+		row, found, err := model.GetByTaskId(owner.UserId, "img_"+tc.id)
+		require.NoError(t, err)
+		if tc.ttl == 0 {
+			assert.False(t, found, "no copy if all downloads failed")
+			continue
+		}
+		require.True(t, found)
+		assert.NotContains(t, string(row.Data), cdn.URL)
+		result, err := service.ParseOpenAIImageTaskResult(row)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Len(t, result.Images, 1)
+		stored, err := service.ReadLocalImageArtifact(result.Images[0].LocalFile)
+		require.NoError(t, err)
+		assert.Equal(t, raw, stored)
+		assert.InDelta(t, time.Now().Add(tc.ttl).Unix(), row.PrivateData.ImageResultExpiresAt, 3)
+		deadlines = append(deadlines, row.PrivateData.ImageResultExpiresAt)
+	}
+	assert.Equal(t, int32(8), reads.Load(), "one fetch per URL regardless of failure order")
+	assert.Equal(t, []string{owner.TaskID}, scheduled)
+	assert.Empty(t, objects())
+	check := func(at int64, copies int) {
+		t.Helper()
+		quota, err := model.GetUserMediaTrafficQuota(owner.UserId, time.Unix(at, 0))
+		require.NoError(t, err)
+		assert.Equal(t, int64(copies*len(raw)), quota.StorageUsedBytes)
+	}
+	check(deadlines[0]-1, 4)
+	check(deadlines[0], 3)
+	check(deadlines[1]-1, 3)
+	check(deadlines[3], 0)
 }
 
 func TestRecoveredImageTaskLifecycle_Base64AndURL(t *testing.T) {

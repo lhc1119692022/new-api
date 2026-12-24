@@ -1221,6 +1221,181 @@ test('model discovery reports failures inline and allows an empty result to fall
   expect(screen.getByRole('button', { name: 'custom-model' })).toBeVisible()
 })
 
+test('user parameter passthrough reflects individual changes and preserves privacy choices on save', async () => {
+  editingChannel.settings = JSON.stringify({
+    allow_service_tier: true,
+    allow_safety_identifier: true,
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const parameters = { name: 'User parameter passthrough' }
+  expect(screen.getByRole('checkbox', parameters)).toBePartiallyChecked()
+  await user.click(screen.getByRole('checkbox', parameters))
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const fields = within(
+    screen.getByRole('group', { name: 'Field passthrough controls' })
+  )
+  expect(fields.getByRole('checkbox', parameters)).toBeChecked()
+  await user.click(
+    fields.getByRole('switch', { name: 'Allow service_tier passthrough' })
+  )
+  expect(fields.getByRole('checkbox', parameters)).toBePartiallyChecked()
+  const privacy = within(fields.getByRole('group', { name: 'Privacy' }))
+  expect(
+    privacy.getByRole('switch', { name: 'Allow safety_identifier passthrough' })
+  ).toBeChecked()
+  await user.click(
+    privacy.getByRole('switch', { name: 'Disable store passthrough' })
+  )
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  expect(screen.getByRole('checkbox', parameters)).toBePartiallyChecked()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const payload = put.mock.calls[0][1] as Channel
+  expect(JSON.parse(payload.settings ?? '{}')).not.toHaveProperty(
+    'allow_inference_geo'
+  )
+  expect(JSON.parse(payload.settings ?? '{}')).toMatchObject({
+    allow_service_tier: false,
+    allow_include_obfuscation: true,
+    allow_safety_identifier: true,
+    disable_store: true,
+  })
+  expect(JSON.parse(payload.setting ?? '{}').pass_through_body_enabled).toBe(
+    false
+  )
+})
+
+test.each([
+  { type: 1, claude: false },
+  { type: 57, claude: false },
+  { type: 14, claude: true },
+  { type: 60, claude: true },
+])(
+  'type $type exposes inference_geo and marks the request tab only for Claude protocols',
+  async ({ type, claude }) => {
+    editingChannel.type = type
+    editingChannel.settings = JSON.stringify({ allow_inference_geo: true })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const request = screen.getByRole('tab', { name: /Request & Response/ })
+    await user.click(request)
+    const fields = within(
+      screen.getByRole('group', { name: 'Field passthrough controls' })
+    )
+    const geo = fields.queryByRole('switch', { name: /inference[_ ]geo/i })
+    const speed = fields.queryByRole('switch', {
+      name: 'Allow speed passthrough',
+    })
+    if (claude) {
+      expect(request).toHaveAccessibleName(/Configured/)
+      expect(geo).toBeChecked()
+      expect(speed).toBeVisible()
+    } else {
+      expect(request).not.toHaveAccessibleName(/Configured/)
+      expect(geo).not.toBeInTheDocument()
+      expect(speed).not.toBeInTheDocument()
+    }
+  }
+)
+
+test('existing model mapping prevents enabling raw body passthrough in either control', async () => {
+  editingChannel.model_mapping = '{"custom-model":"upstream-model"}'
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const body = { name: 'Pass Through Body' }
+  const quick = screen.getByRole('switch', body)
+  expect(quick).toHaveAttribute('aria-disabled', 'true')
+  expect(quick).toHaveAccessibleDescription(/model mapping/i)
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const detailed = screen.getByRole('switch', body)
+  expect(detailed).toHaveAttribute('aria-disabled', 'true')
+  expect(detailed).toHaveAccessibleDescription(/model mapping/i)
+  await user.click(detailed)
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+})
+
+test('the advanced route editor reports a conflicting raw JSON route and lets the user resolve it', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 58,
+    model_mapping: '{"custom-model":"upstream-model"}',
+    settings: JSON.stringify({
+      advanced_custom: {
+        advanced_routes: [
+          {
+            incoming_path: '/v1/messages',
+            upstream_path: '/v1/messages',
+            pass_through_body_enabled: true,
+          },
+        ],
+      },
+    }),
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Configure routes' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Advanced Custom Routes' })
+  )
+  expect(dialog.getByRole('alert')).toHaveTextContent(/model mapping/i)
+  await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+  expect(dialog.getByRole('alert')).toBeVisible()
+  const raw = dialog.getByRole('switch', { name: 'Pass-through' })
+  expect(raw).toBeChecked()
+  await user.click(raw)
+  expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
+  await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Advanced Custom Routes' })
+    ).not.toBeInTheDocument()
+  )
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+test('adding a prompt to a raw channel blocks saving until raw passthrough is disabled', async () => {
+  editingChannel.setting = JSON.stringify({
+    pass_through_body_enabled: true,
+    upstream_group_ratio: 1,
+  })
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.type(
+    screen.getByRole('textbox', { name: 'System Prompt' }),
+    'prompt'
+  )
+  expect(screen.getByRole('alert')).toHaveTextContent(/system prompt/i)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() =>
+    expect(
+      screen.getByRole('switch', { name: 'Pass Through Body' })
+    ).toHaveAttribute('aria-invalid', 'true')
+  )
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('switch', { name: 'Pass Through Body' }))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const payload = put.mock.calls[0][1] as Channel
+  expect(JSON.parse(payload.setting ?? '{}')).toMatchObject({
+    pass_through_body_enabled: false,
+    system_prompt: 'prompt',
+  })
+})
+
 test('quick options and detailed settings share changes across tabs and save the same configuration', async () => {
   editingChannel.setting = JSON.stringify({
     pass_through_body_enabled: true,
@@ -4186,12 +4361,17 @@ test.each([true, false])(
     const passthrough = screen.queryByRole('group', {
       name: 'Field passthrough controls',
     })
+    const parameters = screen.queryByRole('checkbox', {
+      name: 'User parameter passthrough',
+    })
     if (relays) {
+      expect(parameters).toBePartiallyChecked()
       expect(websocket).toBeChecked()
       expect(passthrough).toBeVisible()
     } else {
       expect(websocket).not.toBeInTheDocument()
       expect(passthrough).not.toBeInTheDocument()
+      expect(parameters).not.toBeInTheDocument()
     }
   }
 )

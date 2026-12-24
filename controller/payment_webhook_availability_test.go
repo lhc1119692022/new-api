@@ -82,6 +82,26 @@ func TestCreemWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	require.False(t, isCreemWebhookEnabled())
 }
 
+func TestCreemPreviewNeverSendsCheckout(t *testing.T) {
+	key, testMode, transport := setting.CreemApiKey, setting.CreemTestMode, http.DefaultTransport
+	t.Cleanup(func() { setting.CreemApiKey, setting.CreemTestMode, http.DefaultTransport = key, testMode, transport })
+	requests := 0
+	http.DefaultTransport = emailHTTPTransport(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, http.ErrNotSupported
+	})
+	for _, mode := range []bool{false, true} {
+		setting.CreemTestMode = mode
+		setting.CreemApiKey = "local-preview-disabled"
+		_, err := genCreemLink(t.Context(), "preview", &CreemProduct{}, "", "")
+		require.Error(t, err)
+	}
+	require.Zero(t, requests)
+	setting.CreemApiKey = "configured-for-test"
+	_, _ = genCreemLink(t.Context(), "control", &CreemProduct{}, "", "")
+	require.Equal(t, 1, requests)
+}
+
 func TestWaffoWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	originalEnabled := setting.WaffoEnabled

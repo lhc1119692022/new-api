@@ -39,7 +39,6 @@ import (
 
 const (
 	asyncImageTaskTimeout        = 12 * time.Minute
-	asyncImageDownloadTimeout    = 30 * time.Second
 	maxAsyncImageDownloadBytes   = 32 << 20
 	asyncImageShutdownCancelWait = 4 * time.Second
 )
@@ -797,34 +796,6 @@ func buildOpenAIImageArtifactURL(taskID, artifactKey string) (string, error) {
 	), nil
 }
 
-func downloadOpenAIImage(ctx context.Context, rawURL string) ([]byte, error) {
-	if err := service.ValidateSSRFProtectedFetchURL(rawURL); err != nil {
-		return nil, err
-	}
-	fetchCtx, cancel := context.WithTimeout(ctx, asyncImageDownloadTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := service.GetSSRFProtectedHTTPClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("upstream image download returned HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAsyncImageDownloadBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxAsyncImageDownloadBytes {
-		return nil, errors.New("image exceeds maximum size")
-	}
-	return data, nil
-}
-
 func reserveImageDownload(ctx *gin.Context, userID int, size int64, startedAt time.Time) bool {
 	if err := model.ReserveMediaDownload(userID, size, startedAt); err != nil {
 		if errors.Is(err, model.ErrMediaDailyTrafficExceeded) {
@@ -838,7 +809,7 @@ func reserveImageDownload(ctx *gin.Context, userID int, size int64, startedAt ti
 }
 
 // GetOpenAIImageTask returns the status and completed image payload for an
-// asynchronous or disconnect-recovered OpenAI Images task.
+// asynchronous, retained or disconnect-recovered OpenAI Images task.
 func GetOpenAIImageTask(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	taskID := c.Param("task_id")
@@ -948,8 +919,8 @@ func GetOpenAIImageTask(c *gin.Context) {
 					unstoredBytes += int64(len(raw))
 					encoded = base64.StdEncoding.EncodeToString(raw)
 				} else if img.URL != "" {
-					downloaded, dlErr := downloadOpenAIImage(c.Request.Context(), img.URL)
-					if dlErr != nil {
+					downloaded, _, reason := service.DownloadOpenAIImage(c.Request.Context(), img.URL, maxAsyncImageDownloadBytes)
+					if reason != "" {
 						videoProxyError(c, http.StatusBadGateway, "upstream_error", "Failed to fetch generated image")
 						return
 					}

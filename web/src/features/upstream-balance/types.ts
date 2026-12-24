@@ -33,12 +33,36 @@ export interface UpstreamBalanceWindow {
   remaining_percent?: number
 }
 
+export interface ManualEvent {
+  at: number
+  channel_id: number
+  model?: string
+  delta_cny: number
+  kind: 'debit' | 'refund' | 'pending'
+  reason?: 'price' | 'usage' | 'credit' | 'group' | 'invalid'
+  source?: 'credit' | 'reference' | 'procurement'
+}
+
+export interface ManualUsage {
+  version: string
+  /** Net spend, including any balance carried forward from the old ledger. */
+  spent_cny: number
+  refunded_cny: number
+  last_debit_at?: number
+  pending_count: number
+  last_pending?: ManualEvent
+  recent?: ManualEvent[]
+  calibrated_at?: number
+  legacy_spent_cny?: number
+}
+
 export interface UpstreamBalanceSiteConfig {
   name: string
   provider_type: UpstreamProviderType
   cny_rate?: number | null
   manual_balance_cny?: number | null
   reset_manual_spent?: boolean
+  expected_manual_version?: string
   reference_total_cny?: number | null
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
@@ -52,8 +76,10 @@ export interface UpstreamBalanceSiteConfig {
 
 export interface UpstreamBalanceChannelConfig {
   provider_override?: UpstreamChannelProviderOverride
+  credit_per_request_cny?: number | null
   manual_balance_cny?: number | null
   reset_manual_spent?: boolean
+  expected_manual_version?: string
   alert_enabled?: boolean | null
   min_balance_cny?: number | null
   min_percent?: number | null
@@ -140,6 +166,7 @@ export interface UpstreamBalanceChannelView {
   budget_stopped?: boolean
   effective_provider: string
   config: UpstreamBalanceChannelConfig
+  manual_usage?: ManualUsage
   effective_alert_enabled: boolean
   effective_min_balance_cny?: number
   effective_min_percent?: number
@@ -156,6 +183,7 @@ export interface UpstreamBalanceSiteView {
   effective_cny_rate: number
   custom_cny_rate: boolean
   config: UpstreamBalanceSiteConfig
+  manual_usage?: ManualUsage
   effective_alert_enabled: boolean
   effective_min_balance_cny?: number
   effective_min_percent?: number

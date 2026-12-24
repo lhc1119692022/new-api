@@ -46,7 +46,9 @@
 
 .model-analytics .analytics-stat-cell {
   margin-inline-start: -1px;
+  margin-block-start: -1px;
   border-inline-start: var(--flat-rule);
+  border-block-start: var(--flat-rule);
   padding: 18px clamp(12px, 1.5vw, 22px);
   display: flex;
   flex-direction: column;

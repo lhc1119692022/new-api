@@ -20,6 +20,7 @@ import { ChevronDown } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -31,7 +32,10 @@ import { cn } from '@/lib/utils'
 type DataTableMobileFilterPanelProps = {
   children: ReactNode
   actions: ReactNode
-  compact?: boolean
+  /** Filters in effect, shown on the toggle while the panel hides them. */
+  activeCount?: number
+  /** Stretch the labelled actions across the row instead of right-aligning them. */
+  fillActions?: boolean
   className?: string
 }
 
@@ -40,43 +44,41 @@ export function DataTableMobileFilterPanel(
 ) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(true)
+  const label = open ? t('Collapse') : t('Expand')
+  const hiddenCount = open ? 0 : (props.activeCount ?? 0)
 
   return (
     <Collapsible
       open={open}
       onOpenChange={setOpen}
       className={cn(
-        'flex min-w-0 flex-col',
-        open && (props.compact ? 'gap-2.5' : 'gap-2'),
+        'table-toolbar-mobile flex min-w-0 flex-col',
+        open && 'gap-2.5',
         props.className
       )}
     >
       <CollapsibleContent>{props.children}</CollapsibleContent>
-      <div
-        className={cn(
-          props.compact
-            ? 'grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-2'
-            : 'flex items-center justify-end gap-1.5'
-        )}
-      >
+      <div className='table-toolbar-row grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-1.5'>
         <CollapsibleTrigger
-          aria-label={open ? t('Collapse') : t('Expand')}
+          aria-label={label}
           render={
             <Button
-              variant='ghost'
-              size='icon'
-              className={cn(
-                'text-muted-foreground hover:text-foreground',
-                props.compact ? 'size-9' : 'mr-auto size-7'
-              )}
+              variant='outline'
+              size={props.fillActions ? 'icon' : 'default'}
+              className={props.fillActions ? undefined : 'gap-1.5 px-3'}
             />
           }
         >
+          {!props.fillActions && label}
+          {hiddenCount > 0 && (
+            <Badge className='size-5 justify-center p-0 text-[11px] tabular-nums'>
+              {hiddenCount}
+            </Badge>
+          )}
           <ChevronDown
             aria-hidden='true'
             className={cn(
-              'transition-transform duration-200',
-              props.compact ? 'size-4' : 'size-3.5',
+              'size-4 transition-transform duration-200',
               open && 'rotate-180'
             )}
           />
@@ -85,9 +87,9 @@ export function DataTableMobileFilterPanel(
           role='group'
           aria-label={t('Actions')}
           className={cn(
-            'flex items-center justify-end gap-1.5',
-            props.compact &&
-              'min-w-0 flex-wrap [&>button]:h-auto [&>button]:min-h-9 [&>button]:max-w-full [&>button]:[overflow-wrap:anywhere] [&>button]:whitespace-normal'
+            'flex min-w-0 flex-wrap items-center justify-end gap-1.5',
+            props.fillActions &&
+              '[&>button:not(.btn-icon)]:flex-auto [&>button:not(.btn-icon)]:px-2'
           )}
         >
           {props.actions}

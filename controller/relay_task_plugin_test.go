@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	channelrouting "github.com/QuantumNous/new-api/pkg/channel_routing"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -219,15 +221,20 @@ func TestExecuteTaskSubmission504SoftDemotesAndRoutesNextRequestToBackupTier(t *
 		service.ResetAllChannelFailureCountsForTest()
 	})
 
-	previousDB := model.DB
-	previousMemoryCache := common.MemoryCacheEnabled
+	database, dialect := openTaskDialectDatabase(t, &model.Channel{}, &model.Ability{}, &model.Task{}, &model.User{}, &model.Log{})
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousMemoryCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
+	previousBatch, previousExport := common.BatchUpdateEnabled, common.DataExportEnabled
 	previousAutoDisable := common.AutomaticDisableChannelEnabled
 	previousRetryTimes := common.RetryTimes
 	previousErrorLog := constant.ErrorLogEnabled
 	previousLogConsume := common.LogConsumeEnabled
 	t.Cleanup(func() {
-		model.DB = previousDB
-		common.MemoryCacheEnabled = previousMemoryCache
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.MemoryCacheEnabled, common.RedisEnabled = previousMemoryCache, previousRedis
+		common.BatchUpdateEnabled, common.DataExportEnabled = previousBatch, previousExport
 		common.AutomaticDisableChannelEnabled = previousAutoDisable
 		common.RetryTimes = previousRetryTimes
 		constant.ErrorLogEnabled = previousErrorLog
@@ -237,23 +244,47 @@ func TestExecuteTaskSubmission504SoftDemotesAndRoutesNextRequestToBackupTier(t *
 		}
 	})
 
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
-	database, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Task{}))
-	model.DB = database
-	common.MemoryCacheEnabled = true
+	model.DB, model.LOG_DB = database, database
+	common.SetDatabaseTypes(dialect, dialect)
+	common.MemoryCacheEnabled, common.RedisEnabled = true, false
+	common.BatchUpdateEnabled, common.DataExportEnabled = false, false
 	common.AutomaticDisableChannelEnabled = false
-	common.RetryTimes = 2
 	constant.ErrorLogEnabled = false
-	common.LogConsumeEnabled = false
+	common.LogConsumeEnabled = true
+
+	// Exercise the real adaptor: it refreshes channel metadata from the request
+	// context on each attempt, including the switch to a different base URL.
+	var primaryCalls, backupCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryCalls.Add(1)
+		http.Error(w, "upstream gateway timeout", http.StatusGatewayTimeout)
+	}))
+	defer primary.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"id":"%s","status":"SUCCESS"}`, model.GenerateTaskID())
+	}))
+	defer backup.Close()
+	plugin, err := pluginruntime.CompilePlugin(`
+export const meta={apiVersion:1,key:"image-failover",name:"Image failover",version:"1.0.0",author:{name:"Test"},models:["seedream-5-5"],fetchMode:"per_task",usageSchema:{units:{type:"number",unit:"count"}}};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/generate",body:ctx.requestBody};}
+export function parseSubmitResponse(ctx,resp){return {taskId:resp.body.id,taskData:resp.body,immediate:{status:resp.body.status}};}
+export function extractUsage(){return {units:1};}
+export function parseTaskResult(){throw new Error("unexpected poll");}
+export function buildQueryRequest(){throw new Error("unexpected poll");}
+`, pluginruntime.Options{})
+	require.NoError(t, err)
+	withTieredBillingConfig(t, map[string]string{"seedream-5-5": "tiered_expr"}, map[string]string{"seedream-5-5": `tier("image", u("units") * 0.01)`})
+	user := model.User{Username: "image_failover", Quota: int(20 * common.QuotaPerUnit)}
+	require.NoError(t, database.Create(&user).Error)
 
 	primaryPriority := int64(100)
 	backupPriority := int64(50)
 	weight := uint(100)
 	channels := []model.Channel{
-		{Id: 851, Name: "primary-504", Type: constant.ChannelTypeOpenAI, Key: "sk-1", Status: common.ChannelStatusEnabled, Models: "seedream-5-5", Group: "default", Priority: &primaryPriority, Weight: &weight},
-		{Id: 852, Name: "backup-healthy", Type: constant.ChannelTypeOpenAI, Key: "sk-2", Status: common.ChannelStatusEnabled, Models: "seedream-5-5", Group: "default", Priority: &backupPriority, Weight: &weight},
+		{Id: 851, Name: "primary-504", BaseURL: &primary.URL, Type: constant.ChannelTypeOpenAI, Key: "sk-1", Status: common.ChannelStatusEnabled, Models: "seedream-5-5", Group: "default", Priority: &primaryPriority, Weight: &weight},
+		{Id: 852, Name: "backup-healthy", BaseURL: &backup.URL, Type: constant.ChannelTypeOpenAI, Key: "sk-2", Status: common.ChannelStatusEnabled, Models: "seedream-5-5", Group: "default", Priority: &backupPriority, Weight: &weight},
 	}
 	for i := range channels {
 		require.NoError(t, database.Create(&channels[i]).Error)
@@ -261,7 +292,8 @@ func TestExecuteTaskSubmission504SoftDemotesAndRoutesNextRequestToBackupTier(t *
 	}
 	model.InitChannelCache()
 
-	runAttempt := func() (int, *dto.TaskError) {
+	runRequest := func(t *testing.T) (*taskSubmissionOutcome, *dto.TaskError) {
+		t.Helper()
 		c := taskSubmissionTestContext()
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"seedream-5-5"}`))
 		c.Request.Header.Set("Content-Type", "application/json")
@@ -276,53 +308,70 @@ func TestExecuteTaskSubmission504SoftDemotesAndRoutesNextRequestToBackupTier(t *
 		})
 		require.Nil(t, selectErr)
 		require.NotNil(t, selected)
-		common.SetContextKey(c, constant.ContextKeyChannelId, selected.Id)
-		common.SetContextKey(c, constant.ContextKeyChannelName, selected.Name)
-		common.SetContextKey(c, constant.ContextKeyChannelType, selected.Type)
-		common.SetContextKey(c, constant.ContextKeyChannelKey, selected.Key)
-		common.SetContextKey(c, constant.ContextKeyChannelAutoBan, selected.GetAutoBan())
+		require.Nil(t, middleware.SetupContextForSelectedChannel(c, selected, "seedream-5-5"))
+		c.Set("group", "default")
+		c.Set("username", user.Username)
+		c.Set("task_request", map[string]any{"model": "seedream-5-5"})
+		c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Plugin: plugin})
 
 		info := &relaycommon.RelayInfo{
+			UserId:          user.Id,
+			UserGroup:       "default",
+			IsPlayground:    true,
 			OriginModelName: "seedream-5-5",
 			TokenGroup:      "default",
 			UsingGroup:      "default",
 			TaskRelayInfo: &relaycommon.TaskRelayInfo{
-				PublicTaskID: fmt.Sprintf("task_%d", time.Now().UnixNano()),
-			},
-			ChannelMeta: &relaycommon.ChannelMeta{
-				ChannelId:   selected.Id,
-				ChannelType: selected.Type,
+				PublicTaskID: model.GenerateTaskID(),
 			},
 		}
-		var attemptedID int
-		_, taskErr := executeTaskSubmissionWith(c, info, func(_ *gin.Context, relayInfo *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
-			attemptedID = relayInfo.ChannelId
-			if relayInfo.ChannelId == 851 {
-				return nil, &dto.TaskError{
-					StatusCode: http.StatusGatewayTimeout,
-					Code:       "gateway_timeout",
-					Message:    "upstream gateway timeout",
-				}
-			}
-			return &relay.TaskSubmitResult{
-				UpstreamTaskID: "upstream_ok",
-				Platform:       constant.TaskPlatform("plugin"),
-				Immediate:      &relaycommon.TaskInfo{Status: "SUCCESS"},
-			}, nil
-		})
-		return attemptedID, taskErr
+		info.UserSetting.BillingPreference = "wallet_only"
+		outcome, taskErr := executeTaskSubmission(c, info)
+		if taskErr != nil {
+			// Finish the asynchronous refund before checking the wallet or restoring the test DB.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			require.NoError(t, service.WaitPendingBillingRefunds(ctx))
+		}
+		return outcome, taskErr
 	}
 
-	firstID, firstErr := runAttempt()
-	assert.Equal(t, 851, firstID)
-	require.NotNil(t, firstErr)
-	assert.Equal(t, http.StatusGatewayTimeout, firstErr.StatusCode)
-	assert.True(t, channelrouting.IsSoftDemoted(851, "seedream-5-5"))
-
-	// Even with auto-disable off and 504 excluded from retry, the next request routes to backup tier #852.
-	secondID, secondErr := runAttempt()
-	assert.Equal(t, 852, secondID)
-	assert.Nil(t, secondErr)
+	var successes int
+	for _, retries := range []int{0, 2} {
+		t.Run(fmt.Sprintf("retries=%d", retries), func(t *testing.T) {
+			channelrouting.ResetForTest()
+			common.RetryTimes = retries
+			primaryCalls.Store(0)
+			backupCalls.Store(0)
+			for request := 1; request <= 2; request++ {
+				outcome, taskErr := runRequest(t)
+				require.Equal(t, int32(1), primaryCalls.Load())
+				require.True(t, channelrouting.IsSoftDemoted(851, "seedream-5-5"))
+				require.False(t, channelrouting.IsSoftDemoted(852, "seedream-5-5"))
+				if retries == 0 && request == 1 {
+					require.NotNil(t, taskErr)
+					require.Equal(t, http.StatusGatewayTimeout, taskErr.StatusCode)
+					require.Zero(t, backupCalls.Load())
+					continue
+				}
+				require.Nil(t, taskErr)
+				require.Equal(t, 852, outcome.RelayInfo.ChannelId)
+				var stored model.Task
+				require.NoError(t, database.Where("task_id = ?", outcome.Task.TaskID).First(&stored).Error)
+				require.Equal(t, 852, stored.ChannelId)
+				successes++
+			}
+			var wallet model.User
+			require.NoError(t, database.First(&wallet, user.Id).Error)
+			require.Equal(t, user.Quota-successes*common.QuotaRound(0.01*common.QuotaPerUnit), wallet.Quota)
+			require.Equal(t, successes, wallet.RequestCount)
+			want := int32(2)
+			if retries == 0 {
+				want = 1
+			}
+			require.Equal(t, want, backupCalls.Load())
+		})
+	}
 }
 
 func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *testing.T) {
@@ -348,6 +397,62 @@ func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *t
 	require.NoError(t, database.Model(&model.Task{}).Where("task_id = ?", "task_public").Count(&count).Error)
 	assert.Equal(t, int64(1), count)
 	assert.False(t, c.Writer.Written())
+}
+
+func TestExecuteTaskSubmissionTerminalBeforeLog(t *testing.T) {
+	for _, status := range []model.TaskStatus{model.TaskStatusFailure, model.TaskStatusSuccess} {
+		t.Run(string(status), func(t *testing.T) {
+			setupUpstreamBalanceControllerTest(t)
+			require.NoError(t, model.DB.AutoMigrate(&model.Task{}, &model.Log{}))
+			previous, display, cached := operation_setting.GetProfitAnalyticsSettingSnapshot(), operation_setting.GetQuotaDisplayType(), common.MemoryCacheEnabled
+			operation_setting.GetGeneralSetting().QuotaDisplayType, common.MemoryCacheEnabled = operation_setting.QuotaDisplayTypeCNY, false
+			t.Cleanup(func() {
+				operation_setting.GetGeneralSetting().QuotaDisplayType, common.MemoryCacheEnabled = display, cached
+				values, err := previous.ToOptionMap()
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateOptionsBulk(values))
+				model.ClearManualSpentCache()
+			})
+			require.NoError(t, model.DB.Create(&model.Channel{Id: 1, Name: "plugin", Type: constant.ChannelTypeTaskPlugin, Group: "default"}).Error)
+			require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+				"upstream_balance_setting.channels":    `{"1":{"provider_override":"manual","manual_balance_cny":20}}`,
+				"profit_analytics_setting.route_costs": `[{"channel_id":1,"model_name":"plugin-model","pricing_mode":"per_second","upstream_value":0.2}]`,
+			}))
+			var events []string
+			billing := &taskSubmissionTestBilling{events: &events}
+			info := taskSubmissionRelayInfo(billing)
+			info.PriceData.Quota = 50
+			require.True(t, info.PriceData.ReplaceOtherRatios(map[string]float64{"seconds": 5}))
+			billing.onSettle = func() {
+				var polled model.Task
+				require.NoError(t, model.DB.First(&polled).Error)
+				from := polled.Status
+				polled.Status = status
+				won, err := polled.UpdateWithStatus(from)
+				require.NoError(t, err)
+				require.True(t, won)
+				model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{
+					ChannelID: polled.ChannelId, TaskID: polled.TaskID, ModelName: info.OriginModelName,
+					IsRefund: status == model.TaskStatusFailure, OtherJSON: map[model.TaskStatus]string{
+						model.TaskStatusSuccess: `{"actual_quota":50,"pre_consumed_quota":50,"video_seconds":8}`,
+					}[status],
+				})
+			}
+			_, taskErr := executeTaskSubmissionWith(taskSubmissionTestContext(), info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				return &relay.TaskSubmitResult{UpstreamTaskID: "provider", Platform: constant.TaskPlatform("plugin"), Quota: 50}, nil
+			})
+			require.Nil(t, taskErr)
+			require.Contains(t, events, "settle")
+			cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+			_, spent, err := model.ApplyManualBudgetUsage(&cfg)
+			require.NoError(t, err)
+			want := map[model.TaskStatus]float64{model.TaskStatusSuccess: 1.6, model.TaskStatusFailure: 0}
+			require.InDelta(t, want[status], spent["1"], 1e-6)
+			var receipts int64
+			require.NoError(t, model.DB.Model(&model.Option{}).Where("value LIKE ?", `%"amount":%`).Count(&receipts).Error)
+			require.Zero(t, receipts)
+		})
+	}
 }
 
 func TestExecuteTaskSubmissionPersistsPinnedPluginProvenance(t *testing.T) {

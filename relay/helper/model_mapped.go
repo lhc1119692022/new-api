@@ -59,6 +59,15 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 		}
 		if info.IsModelMapped {
 			info.UpstreamModelName = currentModel
+			// Native Gemini generation is path-only, but embedding requests also
+			// carry the model in the JSON body (once per item for a batch).
+			switch request.(type) {
+			case *dto.GeneralOpenAIRequest, *dto.ClaudeRequest, *dto.OpenAIResponsesRequest,
+				*dto.EmbeddingRequest, *dto.RerankRequest, *dto.GeminiEmbeddingRequest, *dto.GeminiBatchEmbeddingRequest:
+				if info.PassThroughBody() {
+					info.RequireBodyRewrite()
+				}
+			}
 		}
 	}
 

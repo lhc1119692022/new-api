@@ -149,6 +149,7 @@ type UpstreamBalanceSummary struct {
 }
 
 type UpstreamBalanceChannelView struct {
+	ManualUsage            *model.ManualBalanceUsage                      `json:"manual_usage,omitempty"`
 	BudgetStopped          bool                                           `json:"budget_stopped,omitempty"`
 	ChannelID              int                                            `json:"channel_id"`
 	ChannelName            string                                         `json:"channel_name"`
@@ -172,6 +173,7 @@ type UpstreamBalanceChannelView struct {
 }
 
 type UpstreamBalanceSiteView struct {
+	ManualUsage            *model.ManualBalanceUsage                   `json:"manual_usage,omitempty"`
 	BudgetStopped          bool                                        `json:"budget_stopped,omitempty"`
 	SiteKey                string                                      `json:"site_key"`
 	OfficialProvider       string                                      `json:"official_provider,omitempty"`
@@ -806,14 +808,14 @@ func probeNewAPIToken(ctx context.Context, siteKey string, apiKey string, quotaP
 		Code    bool   `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			TotalGranted   float64 `json:"total_granted"`
-			TotalUsed      float64 `json:"total_used"`
+			TotalGranted   float64  `json:"total_granted"`
+			TotalUsed      float64  `json:"total_used"`
 			TotalAvailable *float64 `json:"total_available"`
-			UnlimitedQuota bool    `json:"unlimited_quota"`
-			ExpiresAt      int64   `json:"expires_at"`
+			UnlimitedQuota bool     `json:"unlimited_quota"`
+			ExpiresAt      int64    `json:"expires_at"`
 			UserQuota      *struct {
 				TotalAvailable *float64 `json:"total_available"`
-				TotalUsed      float64 `json:"total_used"`
+				TotalUsed      float64  `json:"total_used"`
 			} `json:"user_quota"`
 		} `json:"data"`
 	}
@@ -2093,7 +2095,8 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 	}
 	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
 	configured := cfg.Redacted()
-	siteSpentCNY, channelSpentCNY, err := model.ApplyManualBudgetUsage(&cfg)
+	siteDetails, channelDetails := make(map[string]*model.ManualBalanceUsage), make(map[string]*model.ManualBalanceUsage)
+	siteSpentCNY, channelSpentCNY, err := model.ApplyManualBudgetOverview(&cfg, siteDetails, channelDetails)
 	if err != nil {
 		return UpstreamBalanceOverview{}, err
 	}
@@ -2197,6 +2200,7 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 		}
 
 		siteView := UpstreamBalanceSiteView{
+			ManualUsage:            siteDetails[siteKey],
 			BudgetStopped:          stopped(operation_setting.IsSiteManualBalanceActive(configured.Sites[siteKey]), siteCfg.ManualBalanceCNY),
 			SiteKey:                siteKey,
 			OfficialProvider:       group.officialProvider,
@@ -2337,6 +2341,9 @@ func BuildUpstreamBalanceOverview() (UpstreamBalanceOverview, error) {
 				EffectiveMinPercent:    chMinPct,
 				Snapshot:               chSnap,
 			}
+			// Ignoring a site pauses metering, not the independent ledger. Its
+			// version is still required to edit or remove the saved balance.
+			chView.ManualUsage = channelDetails[idKey]
 			siteView.Channels = append(siteView.Channels, chView)
 			overview.Summary.TotalChannels++
 			if ch.Status == common.ChannelStatusEnabled && !chView.BudgetStopped {

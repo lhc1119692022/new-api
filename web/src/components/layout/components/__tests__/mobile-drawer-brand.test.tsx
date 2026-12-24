@@ -131,6 +131,31 @@ test('MobileDrawer keeps rendering an icon logo alongside an explicit site name 
   expect(within(brandLink).getAllByText('Custom Gateway')).toHaveLength(1)
 })
 
+test('MobileDrawer gives sign in and sign up an equal half of the row so neither leaves the screen', async () => {
+  await renderWithRouter(() => (
+    <MobileDrawer
+      isOpen
+      onClose={vi.fn()}
+      homeUrl='/'
+      displayLogo={null}
+      loading={false}
+      logoLoaded
+      mobileLinksList={[]}
+      showAuthButtons
+      user={null}
+    />
+  ))
+
+  const drawer = within(await screen.findByRole('dialog'))
+  const signIn = drawer.getByRole('button', { name: 'Sign in' })
+  const signUp = drawer.getByRole('button', { name: 'Sign up' })
+  expect(signIn.parentElement).toBe(signUp.parentElement)
+  expect(signIn.parentElement).toHaveClass('grid', 'grid-cols-2')
+  for (const action of [signIn, signUp]) {
+    expect(action).toHaveClass('w-full', 'min-w-0')
+  }
+})
+
 test('MobileDrawer replaces a full brand lockup with a loading skeleton while brand config is loading', async () => {
   await renderWithRouter(() => (
     <MobileDrawer

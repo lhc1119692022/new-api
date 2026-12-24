@@ -8,13 +8,19 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { ChannelCostInput } from '@/features/channels/components/drawers/channel-cost-rule'
 
+import { useManualCalibration } from '../hooks/use-manual-calibration'
 import { formatEditableNumber, parseOptionalNumber } from '../lib/format'
 import type {
   UpstreamBalanceChannelConfig,
   UpstreamBalanceChannelView,
   UpstreamChannelProviderOverride,
 } from '../types'
+import {
+  ManualCalibrationConfirm,
+  ManualCalibrationOptions,
+} from './manual-calibration'
 
 interface ChannelConfigDialogProps {
   open: boolean
@@ -25,18 +31,25 @@ interface ChannelConfigDialogProps {
   officialProvider?: string
   onConfigureSiteBalance?: () => void
   isSaving: boolean
-  onSave: (
-    channelId: number,
-    config: UpstreamBalanceChannelConfig
-  ) => Promise<void>
+  onSave: (channelId: number, config: UpstreamBalanceChannelConfig) => void
 }
 
 export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
   const { t } = useTranslation()
   const [providerOverride, setProviderOverride] =
     useState<UpstreamChannelProviderOverride>('')
-  const [manualBalanceCNY, setManualBalanceCNY] = useState('')
-  const [initialManualBalance, setInitialManualBalance] = useState('')
+  const calibration = useManualCalibration(
+    props.open,
+    props.channel,
+    providerOverride === 'manual'
+  )
+  const hasManualBalance = calibration.current != null
+  const [creditPrice, setCreditPrice] = useState<number>()
+  const invalidCredit =
+    creditPrice != null &&
+    (!Number.isFinite(creditPrice) ||
+      creditPrice < 0.000001 ||
+      creditPrice > 100000000)
   const [referenceTotalCNY, setReferenceTotalCNY] = useState('')
   const [alertEnabled, setAlertEnabled] = useState(true)
   const [minBalanceCNY, setMinBalanceCNY] = useState('')
@@ -46,58 +59,27 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
   useEffect(() => {
     if (!props.open || !props.channel) return
     const cfg = props.channel.config
-    const override = cfg.provider_override || ''
+    const override = hasManualBalance ? 'manual' : cfg.provider_override || ''
     setProviderOverride(
       props.officialProvider &&
         (override === 'new_api' || override === 'sub2api')
         ? ''
         : override
     )
-    const isManualActive =
-      props.channel.effective_provider === 'manual' &&
-      cfg.manual_balance_cny != null
-    const liveBalance =
-      isManualActive && props.channel.snapshot.balance_cny != null
-        ? props.channel.snapshot.balance_cny
-        : cfg.manual_balance_cny
-    const formattedBalance = formatEditableNumber(liveBalance)
-    setManualBalanceCNY(formattedBalance)
-    setInitialManualBalance(formattedBalance)
+    setCreditPrice(cfg.credit_per_request_cny ?? undefined)
     setReferenceTotalCNY(formatEditableNumber(cfg.reference_total_cny))
     setAlertEnabled(cfg.alert_enabled ?? true)
     setMinBalanceCNY(formatEditableNumber(cfg.min_balance_cny))
     setMinPercent(formatEditableNumber(cfg.min_percent))
     setNote(cfg.note || '')
-  }, [props.open, props.channel, props.officialProvider])
+  }, [props.open, props.channel, props.officialProvider, hasManualBalance])
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!props.channel) return
-    const parsedManualBalance = parseOptionalNumber(manualBalanceCNY)
-    const resolvedOverride: UpstreamChannelProviderOverride =
-      parsedManualBalance !== null && providerOverride !== 'ignore'
-        ? 'manual'
-        : providerOverride
-    const cfg = props.channel.config
-    const wasManualActive =
-      props.channel.effective_provider === 'manual' &&
-      cfg.manual_balance_cny != null
-    const balanceEdited =
-      manualBalanceCNY.trim() !== initialManualBalance.trim()
-    let nextManualBalance: number | null = null
-    let resetManualSpent = false
-    if (resolvedOverride === 'manual') {
-      if (wasManualActive && !balanceEdited) {
-        nextManualBalance = cfg.manual_balance_cny ?? null
-      } else {
-        nextManualBalance = parsedManualBalance
-        resetManualSpent = parsedManualBalance !== null
-      }
-    }
-    await props.onSave(props.channel.channel_id, {
-      provider_override: resolvedOverride,
-      manual_balance_cny: nextManualBalance,
-      reset_manual_spent: resetManualSpent,
+  const save = () => {
+    if (!props.channel || props.isSaving || invalidCredit) return
+    props.onSave(props.channel.channel_id, {
+      provider_override: providerOverride,
+      credit_per_request_cny: creditPrice ?? null,
+      ...calibration.fields,
       reference_total_cny: parseOptionalNumber(referenceTotalCNY),
       alert_enabled: alertEnabled,
       min_balance_cny: parseOptionalNumber(minBalanceCNY),
@@ -111,6 +93,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={t('Configure Channel Balance Rules')}
+      descriptionClassName='wrap-anywhere'
       description={
         props.channel
           ? `${props.siteName} / ${props.channel.channel_name} (#${props.channel.channel_id})`
@@ -129,7 +112,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
           <Button
             type='submit'
             form='upstream-balance-channel-config-form'
-            disabled={props.isSaving}
+            disabled={props.isSaving || invalidCredit}
           >
             {props.isSaving ? t('Saving...') : t('Save')}
           </Button>
@@ -139,7 +122,12 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
       <form
         id='upstream-balance-channel-config-form'
         className='space-y-4'
-        onSubmit={handleSubmit}
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (invalidCredit) return
+          if (calibration.needsConfirmation) calibration.setConfirming(true)
+          else save()
+        }}
       >
         {props.onConfigureSiteBalance && props.siteKey ? (
           <div className='flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs'>
@@ -147,7 +135,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
               <span className='text-muted-foreground'>
                 {t('Upstream source')}:{' '}
               </span>
-              <span className='font-mono font-medium'>
+              <span className='font-mono font-medium wrap-anywhere'>
                 {props.officialProvider || props.siteKey}
               </span>
             </div>
@@ -172,7 +160,11 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
                 const next = event.target
                   .value as UpstreamChannelProviderOverride
                 setProviderOverride(next)
-                if (next !== 'manual') setManualBalanceCNY('')
+                calibration.setValue(
+                  next === 'manual'
+                    ? formatEditableNumber(calibration.current)
+                    : ''
+                )
               }}
             >
               <NativeSelectOption value=''>
@@ -229,6 +221,7 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
               id='ub-ch-manual-balance'
               type='number'
               min={0}
+              max={100000000}
               step='any'
               required={providerOverride === 'manual'}
               placeholder={
@@ -236,10 +229,10 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
                   ? t('e.g. 100.00')
                   : t('Leave blank to follow site or auto query')
               }
-              value={manualBalanceCNY}
+              value={calibration.value}
               onChange={(event) => {
                 const nextValue = event.target.value
-                setManualBalanceCNY(nextValue)
+                calibration.setValue(nextValue)
                 if (nextValue.trim() && providerOverride !== 'manual') {
                   setProviderOverride('manual')
                 }
@@ -250,8 +243,39 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
                 'For channels whose balance cannot be queried automatically. Deducts automatically by channel procurement cost rules, pauses routing at zero, and recalibrates when edited. Leave blank if this channel shares its upstream site balance.'
               )}
             </p>
+            <ManualCalibrationOptions calibration={calibration} />
           </div>
         ) : null}
+
+        <div className='flat-section space-y-1.5'>
+          <Label className='grid gap-1.5'>
+            {t('Gift credit per request (CNY ¥)')}
+            <ChannelCostInput
+              label={t('Gift credit per request (CNY ¥)')}
+              max={100000000}
+              value={creditPrice ?? ''}
+              invalid={invalidCredit}
+              onChange={setCreditPrice}
+            />
+          </Label>
+          {invalidCredit ? (
+            <p className='text-destructive text-xs' role='alert'>
+              {t(
+                'Credit per request must be greater than 0 and no more than 100000000'
+              )}
+            </p>
+          ) : null}
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Only applies when procurement is marked free, including shared site balances. Enter the actual credit used per request (minimum ¥0.000001).'
+            )}
+          </p>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'If blank, direct official channels try to estimate credit from the official reference price and actual usage, never the selling price.'
+            )}
+          </p>
+        </div>
 
         <div className='flat-section flex items-center justify-between'>
           <div className='space-y-0.5 pe-4'>
@@ -314,6 +338,16 @@ export function ChannelConfigDialog(props: ChannelConfigDialogProps) {
           />
         </div>
       </form>
+      <ManualCalibrationConfirm
+        calibration={calibration}
+        targetName={
+          props.channel
+            ? `${props.channel.channel_name} (#${props.channel.channel_id})`
+            : ''
+        }
+        isSaving={props.isSaving}
+        onConfirm={save}
+      />
     </Dialog>
   )
 }

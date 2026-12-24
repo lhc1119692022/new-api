@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -43,6 +44,20 @@ func TestImagePurchaseTierUsesOutboundFields(t *testing.T) {
 		{"seedream-5.5-高速", `{"resolution":"4K"}`, "4k"},
 		{"seedream-5.5-高速", `{"resolution":"1.5k"}`, "standard"},
 		{"seedream-5.5-高速", `{"size":"4096x2048"}`, ""},
+		{"seedream-5.5-高速", `{"size":"2K"}`, "standard"},
+		{"seedream-5.5-高速", `{"size":"1024x1024"}`, "standard"},
+		{"seedream-5.5-高速", `{}`, ""},
+		{"seedream-5.5-高速", `{"size":"auto"}`, ""},
+		{"seedream-5.5-高速", `{"size":"16:9"}`, ""},
+		{"seedream-5.5-高速", `{"resolution":768}`, "768"},
+		{"seedream-5-5", `{"resolution":768}`, ""},
+		{"seedream-5-5", `{"size":"2K"}`, "standard"},
+		{"seedream-5-5", `{"resolution":"4K"}`, "4k"},
+		{"seedream-5.5", `{"size":"4K"}`, "4k"},
+		{"seedream-5-5", `{"size":"2816x1584"}`, "standard"},
+		{"seedream-5-5", `{"size":"4096x2048"}`, ""},
+		{"seedream-5-5", `{"size":"4K","resolution":"unknown"}`, ""},
+		{"seedream-5-5", `{}`, ""},
 		{"flux-3-image", `{"resolution":"4K"}`, "4k"},
 		{"flux-3-image", `{"resolution":768}`, "768"},
 		{"flux-3-image", `{}`, "1k"},
@@ -68,7 +83,9 @@ func TestImageSizeConsumeLog(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Log{}, &model.QuotaData{}))
 	previousDB, previousLogDB, previousLogConsume := model.DB, model.LOG_DB, common.LogConsumeEnabled
 	model.DB, model.LOG_DB, common.LogConsumeEnabled = db, db, false
-	t.Cleanup(func() { model.DB, model.LOG_DB, common.LogConsumeEnabled = previousDB, previousLogDB, previousLogConsume })
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.LogConsumeEnabled = previousDB, previousLogDB, previousLogConsume
+	})
 
 	var pngBody bytes.Buffer
 	require.NoError(t, png.Encode(&pngBody, image.NewGray(image.Rect(0, 0, 1254, 1254))))
@@ -77,11 +94,17 @@ func TestImageSizeConsumeLog(t *testing.T) {
 	inline := `{"b64_json":"data:image/png;base64,` + encoded + `","size":"1024x1024"}`
 	for _, tc := range []struct {
 		name, requested, override, sent, payload string
-		passThrough, async, removeSize          bool
-		actual                                  []string
-		unknown                                 int
-		mismatch, upstreamMismatch              any
+		model, costTier                          string
+		passThrough, async, removeSize           bool
+		actual                                   []string
+		unknown                                  int
+		mismatch, upstreamMismatch               any
 	}{
+		{name: "request pricing uses standard seedream preset", model: "seedream-5-5", costTier: "standard", requested: "2816x1584", sent: "2816x1584", payload: imageURL, unknown: 1},
+		{name: "request pricing uses final seedream tier", model: "seedream-5-5", costTier: "4k", requested: "2K", override: "4K", sent: "4K", payload: imageURL, unknown: 1},
+		{name: "request pricing cannot infer a custom seedream tier", model: "seedream-5-5", requested: "4096x2048", sent: "4096x2048", payload: imageURL, unknown: 1},
+		{name: "request pricing counts only saved outputs", model: "gpt-image-2", requested: "1K", sent: "1K", async: true, payload: inline + `,` + inline, actual: []string{"1254x1254", "1254x1254"}},
+		{name: "request pricing counts independent outputs once", model: "gpt-image-2", requested: "1K", sent: "1K", payload: imageURL + `,` + imageURL + `,{"revised_prompt":"unused"}`, unknown: 2},
 		{name: "unchanged synchronous request", requested: "1024x1024", sent: "1024x1024", payload: inline, actual: []string{"1254x1254"}, mismatch: true, upstreamMismatch: true},
 		{name: "asynchronous channel override", requested: "1024x1024", override: "1254x1254", sent: "1254x1254", async: true, payload: inline, actual: []string{"1254x1254"}, mismatch: true, upstreamMismatch: false},
 		{name: "deleted size does not inherit request", requested: "1024x1024", removeSize: true, payload: inline, actual: []string{"1254x1254"}, mismatch: true},
@@ -108,13 +131,14 @@ func TestImageSizeConsumeLog(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			t.Cleanup(func() { common.CleanupBodyStorage(c) })
-			request := `{"model":"gpt-image-2","prompt":"a cat","n":1,"quality":"low","size":"` + tc.requested + `"}`
+			name := cmp.Or(tc.model, "gpt-image-2")
+			request := `{"model":"` + name + `","prompt":"a cat","n":1,"quality":"low","size":"` + tc.requested + `"}`
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(request))
 			c.Request.Header.Set("Content-Type", "application/json")
 			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
-			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-image-2")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, name)
 			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough})
 			if tc.override != "" || tc.removeSize {
 				op := map[string]any{"path": "size", "mode": "delete"}
@@ -131,6 +155,11 @@ func TestImageSizeConsumeLog(t *testing.T) {
 				PriceData:  hosttypes.PriceData{UsePrice: true, ModelPrice: 0.04, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
 				ImageSizes: relaycommon.ImageSizes{Upstream: "512x512", Actual: []string{"512x512"}, Unknown: 2},
 			}
+			if tc.model != "" {
+				const expr = `tier("request", fixed(0.04))`
+				info.PriceData.UsePrice = false
+				info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: 1, QuotaPerUnit: common.QuotaPerUnit}
+			}
 			if tc.async {
 				common.SetContextKey(c, constant.ContextKeyAsyncImageTaskId, "img_test")
 				require.Nil(t, ImageHelperWithDelivery(c, info, func() (int, error) {
@@ -144,8 +173,20 @@ func TestImageSizeConsumeLog(t *testing.T) {
 			log, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](c, constant.ContextKeyConsumeLog)
 			require.True(t, ok)
 			require.NotNil(t, log)
-			assert.Equal(t, 20000*(len(tc.actual)+tc.unknown), log.Quota)
 			other := log.Other.Snapshot()
+			count := len(tc.actual) + tc.unknown
+			if tc.async {
+				count = 1 // Only one artifact reached storage.
+			}
+			assert.Equal(t, count, other["image_count"])
+			if tc.model == "" {
+				assert.Equal(t, 20000*count, log.Quota)
+			} else {
+				assert.Equal(t, 20000, log.Quota)
+				assert.Equal(t, "request", other["matched_tier"])
+			}
+			assert.Equal(t, tc.costTier, ojson.Get(log.Other.JSONString(), "admin_info.image_cost_tier").Str)
+			assert.NotContains(t, other, "image_cost_tier")
 			if tc.requested == "not-a-size" {
 				assert.NotContains(t, other, "image_requested_size")
 				assert.NotContains(t, other, "image_upstream_size")

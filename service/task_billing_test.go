@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -235,6 +237,8 @@ func TestTaskBillingOtherFiltersHistoricalOtherRatios(t *testing.T) {
 	other := taskBillingOther(task).Snapshot()
 
 	assert.Equal(t, 2.0, other["seconds"])
+	assert.Equal(t, 2.0, other["video_seconds"])
+	assert.NotContains(t, other, "image_count")
 	assert.Equal(t, 1.0, other["identity"])
 	assert.NotContains(t, other, "zero")
 	assert.NotContains(t, other, "negative")
@@ -244,6 +248,15 @@ func TestTaskBillingOtherFiltersHistoricalOtherRatios(t *testing.T) {
 	assert.NotContains(t, other, "expr_b64")
 	assert.NotContains(t, other, "matched_tier")
 	assert.NotContains(t, other, "usage_facts")
+
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"image_count": 1.5, "video_seconds": billingexpr.MaxVideoSeconds + 1}
+	other = taskBillingOther(task).Snapshot()
+	assert.NotContains(t, other, "image_count")
+	assert.NotContains(t, other, "video_seconds")
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"image_count": 2, "video_seconds": 1}
+	other = taskBillingOther(task).Snapshot()
+	assert.Equal(t, 2, other["image_count"])
+	assert.Equal(t, 1.0, other["video_seconds"])
 }
 
 func TestTaskBillingOtherIncludesTieredSnapshotAndKeepsUsageFactsNested(t *testing.T) {
@@ -343,6 +356,7 @@ func TestLogTaskConsumptionIncludesTieredSnapshotUsageFacts(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "720P", facts["resolution"])
 	assert.Equal(t, float64(5), facts["seconds"])
+	assert.Equal(t, float64(5), other["video_seconds"])
 	assert.NotContains(t, other, "resolution")
 	assert.NotContains(t, other, "seconds")
 	assert.Contains(t, log.Content, "Billing parameters: ")
@@ -410,6 +424,8 @@ func TestLogTaskConsumptionWithoutSnapshotKeepsRatioMode(t *testing.T) {
 	assert.NotContains(t, other, "expr_b64")
 	assert.NotContains(t, other, "matched_tier")
 	assert.NotContains(t, other, "usage_facts")
+	assert.NotContains(t, other, "image_count")
+	assert.NotContains(t, other, "video_seconds")
 	assert.Equal(t, "Action GENERATE, Billing parameters: size: 2.00", log.Content)
 	// The web console renders content_parts in the viewer's language; content
 	// keeps the English text.
@@ -905,6 +921,87 @@ func TestRefundMidjourneyQuotaUsesLegacyChannelFallbackWithoutTokenAdjustment(t 
 // ===========================================================================
 // RefundTaskQuota tests
 // ===========================================================================
+
+func TestRefundTaskQuota_ManualBalanceOnlyRestoresSettledPurchases(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Task{}, &model.Log{}))
+	previousLog, previous := model.LOG_DB, operation_setting.GetProfitAnalyticsSettingSnapshot()
+	model.LOG_DB = model.DB
+	t.Cleanup(func() {
+		model.LOG_DB = previousLog
+		values, err := previous.ToOptionMap()
+		require.NoError(t, err)
+		require.NoError(t, model.UpdateOptionsBulk(values))
+		model.ClearManualSpentCache()
+	})
+	const userID, channelID = 45, 45
+	seedUser(t, userID, 10_000)
+	seedChannel(t, channelID)
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"upstream_balance_setting.channels":    `{"45":{"provider_override":"manual","manual_balance_cny":10,"credit_per_request_cny":0.25}}`,
+		"profit_analytics_setting.route_costs": `[{"channel_id":45,"model_name":"test-model","pricing_mode":"free"}]`,
+	}))
+	// A prior successful request must not be refunded by an unrelated reservation.
+	model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{ChannelID: channelID, ModelName: "test-model", Quota: 50})
+	for i, platform := range []constant.TaskPlatform{constant.TaskPlatformOpenAIImage, constant.TaskPlatformSuno} {
+		task := makeTask(userID, channelID, 50, 0, BillingSourceWallet, 0)
+		task.TaskID, task.Platform = "refund_"+string(platform), platform
+		require.NoError(t, task.Insert())
+		if platform == constant.TaskPlatformSuno {
+			// Only the submitted job has a procurement receipt to reverse.
+			model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{TaskID: task.TaskID, ChannelID: channelID, ModelName: taskModelName(task), Quota: 50, OtherJSON: taskBillingOther(task).JSONString()})
+		}
+		require.True(t, RefundTaskQuota(t.Context(), task, "failed"))
+		assert.Equal(t, 10_000+50*(i+1), getUserQuota(t, userID))
+		assert.Equal(t, model.LogTypeRefund, getLastLog(t).Type)
+		cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+		_, spent, err := model.ApplyManualBudgetUsage(&cfg)
+		require.NoError(t, err)
+		assert.Equal(t, 0.25, spent["45"], platform)
+	}
+}
+
+func TestManualTaskRefundUsesOriginalDebit(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Task{}, &model.Log{}))
+	previousLog, previous := model.LOG_DB, operation_setting.GetProfitAnalyticsSettingSnapshot()
+	model.LOG_DB = model.DB
+	t.Cleanup(func() {
+		model.LOG_DB = previousLog
+		values, err := previous.ToOptionMap()
+		require.NoError(t, err)
+		require.NoError(t, model.UpdateOptionsBulk(values))
+		model.ClearManualSpentCache()
+	})
+	const id = 46
+	seedUser(t, id, 10000)
+	seedChannel(t, id)
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"upstream_balance_setting.channels":    `{"46":{"provider_override":"manual","manual_balance_cny":10,"credit_per_request_cny":0.25}}`,
+		"profit_analytics_setting.route_costs": `[{"channel_id":46,"model_name":"test-model","pricing_mode":"free"}]`,
+	}))
+	model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{ChannelID: id, ModelName: "test-model", Quota: 50})
+	task := makeTask(id, id, 50, 0, BillingSourceWallet, 0)
+	require.NoError(t, task.Insert())
+	info := &relaycommon.RelayInfo{
+		UserId: id, UsingGroup: task.Group, OriginModelName: taskModelName(task),
+		ChannelMeta:   &relaycommon.ChannelMeta{ChannelId: id},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{Action: "GENERATE"},
+		PriceData:     types.PriceData{Quota: task.Quota},
+	}
+	callLogTaskConsumption(t, info, task)
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"upstream_balance_setting.channels": `{"46":{"provider_override":"manual","manual_balance_cny":10,"credit_per_request_cny":0.9}}`,
+	}))
+	require.True(t, RefundTaskQuota(t.Context(), task, "failed"))
+	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+	details := map[string]*model.ManualBalanceUsage{}
+	_, _, err := model.ApplyManualBudgetOverview(&cfg, nil, details)
+	require.NoError(t, err)
+	assert.Equal(t, 0.25, details["46"].SpentCNY)
+	assert.Equal(t, 0.25, details["46"].RefundedCNY)
+	assert.Equal(t, 10050, getUserQuota(t, id))
+}
 
 func TestRefundTaskQuota_Wallet(t *testing.T) {
 	truncate(t)
@@ -1646,6 +1743,9 @@ func TestSettle_TieredSuccessStillRecomputes(t *testing.T) {
 	facts, ok := other["usage_facts"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, map[string]any{"seconds": float64(8), "clips": float64(2)}, facts)
+	assert.Equal(t, float64(8), other["video_seconds"])
+	assert.EqualValues(t, preConsumed, other["pre_consumed_quota"])
+	assert.EqualValues(t, 28, other["actual_quota"])
 }
 
 func TestSettle_TieredUsageFactsMergeCompletionOverSubmission(t *testing.T) {
@@ -1838,6 +1938,101 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 	}
 }
 
+func TestManualVideoAdjustmentWithUnchangedUserPrice(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Task{}))
+	const userID, channelID = 44, 44
+	seedUser(t, userID, 10_000)
+	seedChannel(t, channelID)
+	previous, display := operation_setting.GetProfitAnalyticsSettingSnapshot(), operation_setting.GetGeneralSetting().QuotaDisplayType
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
+	t.Cleanup(func() {
+		operation_setting.GetGeneralSetting().QuotaDisplayType = display
+		values, err := previous.ToOptionMap()
+		require.NoError(t, err)
+		require.NoError(t, model.UpdateOptionsBulk(values))
+		model.ClearManualSpentCache()
+	})
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{
+		"upstream_balance_setting.channels":    `{"44":{"provider_override":"manual","manual_balance_cny":20}}`,
+		"profit_analytics_setting.route_costs": `[{"channel_id":44,"model_name":"test-model","pricing_mode":"per_second","upstream_value":0.2}]`,
+	}))
+	const expr = `tier("request", fixed(1))`
+	task := makeTask(userID, channelID, 50, 0, BillingSourceWallet, 0)
+	task.Status = model.TaskStatusSuccess
+	task.PrivateData.BillingContext.TieredSnapshot = &billingexpr.BillingSnapshot{
+		ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), ExprVersion: 1,
+		GroupRatio: 1, QuotaPerUnit: 50, UsageFacts: map[string]any{"seconds": 5.0},
+	}
+	require.NoError(t, task.Insert())
+	model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{TaskID: task.TaskID, ChannelID: channelID, ModelName: taskModelName(task), Quota: 50, OtherJSON: taskBillingOther(task).JSONString()})
+	logs := countLogs(t)
+	require.True(t, settleTaskBillingOnComplete(t.Context(), &mockAdaptor{}, task, &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, UsageFacts: map[string]any{"duration": 8.0}}))
+	assert.Equal(t, 50, task.Quota)
+	assert.Equal(t, 10_000, getUserQuota(t, userID))
+	assert.Equal(t, logs, countLogs(t))
+	cfg := operation_setting.GetUpstreamBalanceSettingSnapshot()
+	_, spent, err := model.ApplyManualBudgetUsage(&cfg)
+	require.NoError(t, err)
+	assert.Equal(t, 1.6, spent["44"])
+
+	// The supplier discloses the duration only after the second job completes.
+	task = makeTask(userID, channelID, 50, 0, BillingSourceWallet, 0)
+	task.TaskID = "completion-only"
+	task.PrivateData.BillingContext.TieredSnapshot = &billingexpr.BillingSnapshot{
+		ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), ExprVersion: 1,
+		GroupRatio: 1, QuotaPerUnit: 50,
+	}
+	require.NoError(t, task.Insert())
+	model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{TaskID: task.TaskID, ChannelID: channelID, ModelName: taskModelName(task), Quota: 50, OtherJSON: taskBillingOther(task).JSONString()})
+	task.Status = model.TaskStatusSuccess
+	require.True(t, settleTaskBillingOnComplete(t.Context(), &mockAdaptor{}, task, &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, UsageFacts: map[string]any{"duration": 3.0}}))
+	cfg = operation_setting.GetUpstreamBalanceSettingSnapshot()
+	details := map[string]*model.ManualBalanceUsage{}
+	_, _, err = model.ApplyManualBudgetOverview(&cfg, nil, details)
+	require.NoError(t, err)
+	assert.Equal(t, 2.2, details["44"].SpentCNY)
+	assert.Zero(t, details["44"].PendingCount)
+	assert.Nil(t, details["44"].LastPending)
+	assert.Equal(t, 10_000, getUserQuota(t, userID))
+	assert.Equal(t, logs, countLogs(t))
+}
+
+func TestFixedVideoProcurementFactsDoNotChangeSaleOrLoseRefundTier(t *testing.T) {
+	truncate(t)
+	const userID, channelID, preConsumed = 43, 43, 50
+	seedUser(t, userID, 10_000)
+	seedChannel(t, channelID)
+	const expression = `tier("request", fixed(1)) * video_seconds`
+	task := makeTask(userID, channelID, preConsumed, 0, BillingSourceWallet, 0)
+	task.Status = model.TaskStatusSuccess
+	snap := &billingexpr.BillingSnapshot{
+		ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), ExprVersion: 1,
+		GroupRatio: 1, QuotaPerUnit: 10, EstimatedVideoSeconds: common.GetPointer(5.0),
+		UsageFacts: map[string]any{"seconds": 7.0, "resolution": "1080p"},
+	}
+	task.PrivateData.BillingContext.TieredSnapshot = snap
+	result, _, err := EvaluateTaskCompletionUsage(snap, nil)
+	require.NoError(t, err)
+	assert.Equal(t, preConsumed, result.ActualQuotaAfterGroup, "procurement facts cannot reprice a frozen sale")
+	_, updated, err := EvaluateTaskCompletionUsage(snap, map[string]any{"duration": 3.5})
+	require.NoError(t, err)
+	assert.Equal(t, 3.5, updated["seconds"], "the actual duration must replace the reservation regardless of alias")
+	assert.Equal(t, 7.0, snap.UsageFacts["seconds"])
+	require.NoError(t, task.Insert())
+	require.True(t, settleTaskBillingOnComplete(context.Background(), &mockAdaptor{}, task, &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, UsageFacts: map[string]any{"seconds": 3.5}}))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Equal(t, model.LogTypeRefund, log.Type)
+	assert.Equal(t, 15, log.Quota)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	assert.Equal(t, map[string]any{"seconds": 3.5, "resolution": "1080p"}, other["usage_facts"])
+	assert.Equal(t, 3.5, other["video_seconds"])
+	assert.EqualValues(t, preConsumed, other["pre_consumed_quota"])
+	assert.EqualValues(t, 35, other["actual_quota"])
+}
+
 func TestEvaluateTaskCompletionUsage_FixedVideoSecondsAndParamRules(t *testing.T) {
 	expr := `tier("video", fixed(0.5)) * video_seconds * (param("resolution") == "1080p" || param("metadata.resolution") == "1080p" ? 1.5 : 1)`
 	initialSeconds := 1.0
@@ -1862,6 +2057,13 @@ func TestEvaluateTaskCompletionUsage_FixedVideoSecondsAndParamRules(t *testing.T
 	// 0.5 * 8 * 1.5 = 6 USD -> 3,000,000 quota
 	assert.Equal(t, 3_000_000, result.ActualQuotaAfterGroup)
 	assert.Equal(t, "video", result.MatchedTier)
+
+	snap.EstimatedVideoSeconds = nil
+	result, facts, err := EvaluateTaskCompletionUsage(snap, map[string]any{"resolution": "1080p"})
+	require.NoError(t, err)
+	assert.Equal(t, 375_000, result.ActualQuotaAfterGroup)
+	assert.Nil(t, result.VideoSeconds)
+	assert.NotContains(t, facts, "seconds")
 }
 
 func TestWaitPendingBillingRefundsDrainsAsyncRefundBeforeBatchFlush(t *testing.T) {

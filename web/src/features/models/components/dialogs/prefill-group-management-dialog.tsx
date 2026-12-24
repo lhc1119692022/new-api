@@ -416,7 +416,7 @@ export function PrefillGroupManagementDialog({
             </Button>
             <Button
               size='sm'
-              variant='ghost'
+              variant='outline'
               onClick={() => refetchGroups()}
               disabled={isFetching}
             >

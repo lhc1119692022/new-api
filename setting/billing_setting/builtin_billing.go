@@ -13,7 +13,7 @@ const deepSeekPeak = `weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") 
 
 const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 + c * 1.2) : tier("off_peak", p * 0.15 + cr * 0.003 + c * 0.6)`
 
-// Reference prices for the personal report only. Keep these independent of
+// Reference prices for reports and manual credit estimates. Keep these independent of
 // the active tariff, including any per-group or per-channel overrides.
 const (
 	astraStandard = `len <= 272000 ? tier("standard", p * 8 + cr * 0.4 + cc * 10 + cc12h * 20 + c * 40) : tier("long", p * 16 + cr * 0.8 + cc * 20 + cc12h * 40 + c * 60)`
@@ -54,6 +54,11 @@ func GetReferenceExpr(name string, createdAt int64) string {
 	case "glm-5.3-flash":
 		return `tier("standard", p * 0.15 + cr * 0.03 + c * 0.5)`
 	// https://ai.google.dev/gemini-api/docs/pricing
+	// Standard, not batch. Image output and thinking have different rates.
+	// https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-3
+	// https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1
+	case "gemini-nano-banana-3", "gemini-nano-banana-2.1":
+		return `tier("standard", p * 1.5 + c * 7.5 + img_o * 30)`
 	case "gemini-4-carbon", "gemini-4-argon":
 		return `tier("standard", p * 4 + cr * 0.2 + c * 20)`
 	case "gemini-4-neon":

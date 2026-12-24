@@ -2,13 +2,14 @@ import type { TFunction } from 'i18next'
 
 export function formatCNY(
   value: number | null | undefined,
-  locale: string | undefined
+  locale: string | undefined,
+  maximumFractionDigits: 2 | 6 = 2
 ): string {
   if (value == null || !Number.isFinite(value)) return '-'
   const absVal = Math.abs(value)
   const formatted = new Intl.NumberFormat(locale, {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits,
   }).format(absVal)
   return value < 0 ? `-¥${formatted}` : `¥${formatted}`
 }

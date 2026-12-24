@@ -109,7 +109,7 @@ export function ChannelStatusOrderEditor(props: ChannelStatusOrderEditorProps) {
           <Button
             type='button'
             size='sm'
-            variant='ghost'
+            variant='outline'
             disabled={props.saving}
             onClick={props.onCancel}
           >

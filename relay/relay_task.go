@@ -189,6 +189,40 @@ func ApplyOriginTaskAffinity(c *gin.Context, info *relaycommon.RelayInfo) *dto.T
 	return ApplyChannelPin(c, info)
 }
 
+// fixedTaskPurchaseFacts records only declared, validated procurement dimensions.
+// A later JSON override can still change the wire request; image-protocol overrides
+// are already applied before the plugin validates its input.
+func fixedTaskPurchaseFacts(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.TaskAdaptor, pinned jsplugin.PinnedPlugin) map[string]any {
+	provider, ok := adaptor.(channel.TaskValidatedUsageFactsProvider)
+	if !ok || pinned.Plugin == nil {
+		return nil
+	}
+	if effective, _ := c.Get(jsplugin.ContextKeyEffectiveImageRequest); len(info.ParamOverride) > 0 && effective == nil {
+		return nil
+	}
+	schema, _ := pinned.Plugin.Meta.UsageForModels(info.UpstreamModelName, info.OriginModelName)
+	if len(schema) == 0 {
+		return nil
+	}
+	facts, err := provider.ExtractUsageFactsValidated(c, info)
+	if err != nil {
+		// An unavailable purchase meter must not reject an otherwise valid sale.
+		logger.LogWarn(c, common.LogText("task plugin %s purchase usage unavailable", pinned.Plugin.Meta.Key))
+		return nil
+	}
+	var usage map[string]any
+	for _, key := range []string{"seconds", "duration", "video_seconds", "resolution", "duration_tier", "has_reference_video", "input_video_seconds", "extra_reference_images", "upload_gb", "calls", "image_count", "output_count", "video_count"} {
+		if _, declared := schema[key]; !declared || facts[key] == nil {
+			continue
+		}
+		if usage == nil {
+			usage = make(map[string]any)
+		}
+		usage[key] = facts[key]
+	}
+	return usage
+}
+
 // RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：
 // 刷新渠道元数据 → 确定 platform/adaptor → 验证请求 →
 // 估算计费(EstimateBilling) → 计算价格 → 预扣费（重试时补足差额）→
@@ -310,7 +344,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			if usedVars["header"] && len(requestInput.Headers) > 0 {
 				savedHeaders = requestInput.Headers
 			}
+			// Smart duration reserves the expression's default second, not a
+			// measured second. A nil input replays the same default at settlement.
+			if requestInput.VideoSeconds == nil {
+				trace.VideoSeconds = nil
+			}
 			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+				UsageFacts:                fixedTaskPurchaseFacts(c, info, adaptor, pinnedPlugin),
 				EstimatedImageCount:       trace.ImageCount,
 				EstimatedVideoSeconds:     trace.VideoSeconds,
 				BillingMode:               billing_setting.BillingModeTieredExpr,

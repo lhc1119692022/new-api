@@ -42,6 +42,7 @@ import type {
   UpstreamBalanceStatus,
   UpstreamProviderType,
 } from '../types'
+import { ManualUsageDetails } from './manual-usage-details'
 
 interface SiteCardProps {
   site: UpstreamBalanceSiteView
@@ -241,7 +242,11 @@ function SiteChannelItem(props: SiteChannelItemProps) {
             )}
           >
             {t('Channel quota: {{cny}}', {
-              cny: formatCNY(chSnap.balance_cny, props.locale),
+              cny: formatCNY(
+                chSnap.balance_cny,
+                props.locale,
+                channel.effective_provider === 'manual' ? 6 : 2
+              ),
             })}
             {chSnap.balance_usd != null
               ? ` (${formatUSD(chSnap.balance_usd, props.locale)})`
@@ -275,6 +280,16 @@ function SiteChannelItem(props: SiteChannelItemProps) {
             </span>
           ) : null}
         </div>
+      ) : null}
+
+      {channel.effective_provider === 'manual' &&
+      channel.config.manual_balance_cny != null &&
+      !chSnap.follows_site_balance ? (
+        <ManualUsageDetails
+          principal={channel.config.manual_balance_cny}
+          balance={chSnap.balance_cny}
+          usage={channel.manual_usage}
+        />
       ) : null}
 
       {!chSnap.has_independent_limit &&
@@ -346,6 +361,13 @@ export function SiteCard(props: SiteCardProps) {
     (snap.unlimited || snap.balance_cny != null || snap.balance_usd != null)
   const constituentSites = props.constituentSites ?? [site]
   const isMergedOrigin = constituentSites.length > 1
+  const primarySite =
+    constituentSites.find((item) => item.site_key === site.site_key) ?? site
+  const manualSites = constituentSites.filter(
+    (item) =>
+      item.effective_provider === 'manual' &&
+      item.config.manual_balance_cny != null
+  )
   const pendingManualSites = isMergedOrigin
     ? constituentSites.filter(
         (item) =>
@@ -431,7 +453,7 @@ export function SiteCard(props: SiteCardProps) {
                     type='button'
                     size='xs'
                     variant='outline'
-                    onClick={() => props.onManualBalance?.(site)}
+                    onClick={() => props.onManualBalance?.(primarySite)}
                   >
                     {t('Manual balance')}
                   </Button>
@@ -482,7 +504,7 @@ export function SiteCard(props: SiteCardProps) {
     }
 
     const usedText =
-      snap.used_usd != null
+      snap.used_usd != null && manualSites.length === 0
         ? `${t('Used: {{amount}}', {
             amount: formatCNY(
               snap.used_usd * site.effective_cny_rate,
@@ -523,7 +545,11 @@ export function SiteCard(props: SiteCardProps) {
             >
               {snap.unlimited
                 ? t('Unlimited')
-                : formatCNY(snap.balance_cny, props.locale)}
+                : formatCNY(
+                    snap.balance_cny,
+                    props.locale,
+                    manualSites.length > 0 ? 6 : 2
+                  )}
             </span>
             {snap.balance_usd != null ? (
               <span className='text-muted-foreground shrink-0 text-xs tabular-nums'>
@@ -560,7 +586,7 @@ export function SiteCard(props: SiteCardProps) {
                       type='button'
                       size='xs'
                       variant='secondary'
-                      onClick={() => props.onManualBalance?.(site)}
+                      onClick={() => props.onManualBalance?.(primarySite)}
                     >
                       {t('Manual balance')}
                     </Button>
@@ -569,7 +595,7 @@ export function SiteCard(props: SiteCardProps) {
                     type='button'
                     size='xs'
                     variant='outline'
-                    onClick={() => props.onEditSite(site)}
+                    onClick={() => props.onEditSite(primarySite)}
                   >
                     {t('Check site settings')}
                   </Button>
@@ -715,7 +741,7 @@ export function SiteCard(props: SiteCardProps) {
                   type='button'
                   size='icon-sm'
                   variant='outline'
-                  onClick={() => props.onEditSite(site)}
+                  onClick={() => props.onEditSite(primarySite)}
                   aria-label={t('Configure')}
                   title={t('Configure')}
                 >
@@ -829,6 +855,20 @@ export function SiteCard(props: SiteCardProps) {
         </div>
       </div>
 
+      {manualSites.length > 0 ? (
+        <div className='space-y-3 px-4 pb-2'>
+          {manualSites.map((endpoint) => (
+            <ManualUsageDetails
+              key={endpoint.site_key}
+              endpoint={isMergedOrigin ? endpoint.site_key : undefined}
+              principal={endpoint.config.manual_balance_cny}
+              balance={endpoint.snapshot.balance_cny}
+              usage={endpoint.manual_usage}
+            />
+          ))}
+        </div>
+      ) : null}
+
       <div className='px-4 pb-3'>
         <Collapsible open={expanded} onOpenChange={setExpanded}>
           <CollapsibleTrigger
@@ -872,7 +912,7 @@ export function SiteCard(props: SiteCardProps) {
                     type='button'
                     size='xs'
                     variant='outline'
-                    className='h-6 gap-1 font-mono text-[11px]'
+                    className='h-auto min-h-6 max-w-full flex-wrap gap-1 font-mono text-[11px] wrap-anywhere whitespace-normal'
                     onClick={() => props.onEditSite(item)}
                   >
                     <span>{item.display_name}</span>
@@ -884,7 +924,8 @@ export function SiteCard(props: SiteCardProps) {
                     {item.effective_provider === 'manual' &&
                     item.snapshot.balance_cny != null ? (
                       <span className='font-sans text-[10px] tabular-nums opacity-80'>
-                        ({formatCNY(item.snapshot.balance_cny, props.locale)})
+                        ({formatCNY(item.snapshot.balance_cny, props.locale, 6)}
+                        )
                       </span>
                     ) : null}
                     <Settings2 className='h-3 w-3' aria-hidden='true' />

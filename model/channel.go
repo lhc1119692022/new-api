@@ -840,6 +840,11 @@ func GetChannelById(id int, selectAll bool) (*Channel, error) {
 }
 
 func BatchInsertChannels(channels []Channel) error {
+	for i := range channels {
+		if err := channels[i].ValidateSettings(); err != nil {
+			return err
+		}
+	}
 	if len(channels) == 0 {
 		return nil
 	}
@@ -954,8 +959,10 @@ func (channel *Channel) GetStatusCodeMapping() string {
 }
 
 func (channel *Channel) Insert() error {
-	var err error
-	err = DB.Create(channel).Error
+	if err := channel.ValidateSettings(); err != nil {
+		return err
+	}
+	err := DB.Create(channel).Error
 	if err != nil {
 		return err
 	}
@@ -1002,6 +1009,15 @@ func (channel *Channel) Update() error {
 		}
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if channel.Setting != nil || channel.ModelMapping != nil || channel.ParamOverride != nil || channel.OtherSettings != "" || channel.Type != 0 {
+			var stored Channel
+			if err := lockForUpdate(tx).Select(channelForwardingColumns).First(&stored, channel.Id).Error; err != nil {
+				return err
+			}
+			if err := channel.ValidateForwardingUpdate(&stored); err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(channel).Omit("key").Updates(channel).Error; err != nil {
 			return err
 		}
@@ -1464,7 +1480,25 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		query := tx.Model(&Channel{}).Where("tag = ?", tag)
+		if modelMapping != nil || paramOverride != nil {
+			var stored []Channel
+			if err := lockForUpdate(tx).Select(channelForwardingColumns).Where("tag = ?", tag).Order("id").Find(&stored).Error; err != nil {
+				return err
+			}
+			ids := make([]int, 0, len(stored))
+			for i := range stored {
+				if err := updateData.ValidateForwardingUpdate(&stored[i]); err != nil {
+					return fmt.Errorf("channel #%d: %w", stored[i].Id, err)
+				}
+				ids = append(ids, stored[i].Id)
+			}
+			// A concurrently tagged channel was not part of the validated set.
+			query = query.Where("id IN ?", ids)
+		}
+		return query.Updates(updateData).Error
+	})
 	if err != nil {
 		return err
 	}
@@ -1621,7 +1655,11 @@ func (channel *Channel) ValidateSettings() error {
 			return fmt.Errorf("advanced custom channels require a %s route when upstream model update checks are enabled", dto.AdvancedCustomModelListPath)
 		}
 	}
-	return nil
+	routes := channelOtherSettings.AdvancedCustom
+	if channel.Type == constant.ChannelTypeTaskPlugin {
+		routes = channelRelayConfig(channel)
+	}
+	return channel.validateBodyPassThrough(*channelParams, routes)
 }
 
 func (channel *Channel) GetSetting() dto.ChannelSettings {

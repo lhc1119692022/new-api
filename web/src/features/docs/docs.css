@@ -1447,11 +1447,22 @@
 
 @media (max-width: 860px) {
   .docs-mobile-nav-toggle {
+    --btn-plate: var(--btn-white-bg);
+    --btn-plate-line: var(--ring-strong);
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
     width: 100%;
+    height: 44px;
     margin-top: 14px;
+    padding-inline: 14px;
+  }
+  .docs-nav-btn,
+  .docs-nav-btn.is-model-item,
+  .docs-subset-children .docs-nav-btn {
+    min-height: 40px;
+    padding-block: 9px;
+    font-size: 14px;
   }
   .docs-shell {
     grid-template-columns: minmax(0, 1fr);

@@ -21,7 +21,7 @@ import {
   useReactTable,
   type ColumnFiltersState,
 } from '@tanstack/react-table'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -124,6 +124,12 @@ it('retains mobile search and filter values after expanding and resets them whil
   await user.type(screen.getByPlaceholderText('Search channels'), 'production')
   await user.type(screen.getByRole('textbox', { name: 'Model' }), 'gpt')
   await user.click(screen.getByRole('button', { name: 'Collapse' }))
+  // Search, model and status keep filtering while the panel hides them.
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Expand' })).toHaveTextContent(
+      '3'
+    )
+  )
   await user.click(screen.getByRole('button', { name: 'Expand' }))
 
   expect(screen.getByPlaceholderText('Search channels')).toHaveValue(

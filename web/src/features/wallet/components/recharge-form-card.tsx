@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   AlertCircle,
   ExternalLink,
-  FileText,
   Info,
   Loader2,
   Mail,
@@ -247,25 +246,6 @@ export function RechargeFormCard({
         ) : null}
       </div>
 
-      <div
-        role='note'
-        aria-label={t('Invoicing notice')}
-        className='billing-invoice-banner'
-      >
-        <FileText className='size-4' />
-        <div className='min-w-0'>
-          <span className='font-semibold'>
-            {t('Invoicing Not Yet Supported')}
-          </span>
-          {' · '}
-          <span>
-            {t(
-              'Our platform has just launched and does not support issuing invoices yet. Please follow site announcements for future updates.'
-            )}
-          </span>
-        </div>
-      </div>
-
       {/* Online Topup Section */}
       {hasAnyTopup ? (
         <div className='space-y-4 sm:space-y-6'>
@@ -331,10 +311,10 @@ export function RechargeFormCard({
                     <span className='min-w-0'>
                       {isWeChatContact
                         ? t(
-                            'During our early launch stage, online top-ups are capped daily to protect payment channel stability and cashflow security. For larger top-ups or whitelist access, please contact us via WeChat.'
+                            'To protect payment channel stability and cashflow security, online top-ups are capped daily. For larger top-ups or whitelist access, please contact us via WeChat.'
                           )
                         : t(
-                            'During our early launch stage, online top-ups are capped daily to protect payment channel stability and cashflow security. For larger top-ups or whitelist access, please contact us via email.'
+                            'To protect payment channel stability and cashflow security, online top-ups are capped daily. For larger top-ups or whitelist access, please contact us via email.'
                           )}
                     </span>
                   </div>

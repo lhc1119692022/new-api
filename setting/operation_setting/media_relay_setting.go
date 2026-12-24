@@ -38,13 +38,26 @@ const (
 
 var mediaRelayTrafficLocation = loadMediaRelayLocation()
 
-// ImageArtifactRetentionHours is shared by local image cleanup, capacity accounting and the quota UI.
-func ImageArtifactRetentionHours() int {
-	hours, err := strconv.Atoi(strings.TrimSpace(os.Getenv("IMAGE_ARTIFACT_TTL_HOURS")))
-	if err != nil || hours <= 0 || int64(hours) > math.MaxInt64/int64(time.Hour) {
-		return 72
+func imageRetentionUnits(key string, fallback int, unit time.Duration) int {
+	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+	if err != nil || value <= 0 || int64(value) > math.MaxInt64/int64(unit) {
+		return fallback
 	}
-	return hours
+	return value
+}
+
+// ImageArtifactRetentionHours applies to asynchronous and disconnect-recovered local files.
+func ImageArtifactRetentionHours() int {
+	return imageRetentionUnits("IMAGE_ARTIFACT_TTL_HOURS", 72, time.Hour)
+}
+
+// SyncImageRetention is the recovery window for completed synchronous deliveries.
+// A partial result needs more time for manual recovery than a normal write.
+func SyncImageRetention(abnormal bool) time.Duration {
+	if abnormal {
+		return time.Duration(imageRetentionUnits("SYNC_IMAGE_EXCEPTION_RETENTION_MINUTES", 360, time.Minute)) * time.Minute
+	}
+	return time.Duration(imageRetentionUnits("SYNC_IMAGE_RETENTION_MINUTES", 30, time.Minute)) * time.Minute
 }
 
 func loadMediaRelayLocation() *time.Location {

@@ -90,7 +90,7 @@ export function Channels(props: { initialChannelId?: number }) {
 
   return (
     <ChannelsProvider>
-      <SectionPageLayout fixedContent wideContent>
+      <SectionPageLayout fixedContent wideContent stackActionsOnMobile>
         <SectionPageLayout.Title>
           <span className='flex min-w-0 items-center gap-2'>
             <span className='truncate'>{t('Channels')}</span>

@@ -1,13 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import type { ReactNode } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -257,6 +261,63 @@ function buildOfficialOverview() {
   return fixture
 }
 
+function buildManualOverview(): UpstreamBalanceOverview {
+  const fixture = buildOverviewFixture()
+  const site = fixture.sites[0]
+  site.effective_provider = 'manual'
+  site.config = {
+    name: 'Relay A',
+    provider_type: 'manual',
+    manual_balance_cny: 100,
+  }
+  fixture.settings.sites[site.site_key] = site.config
+  site.snapshot = {
+    site_key: site.site_key,
+    provider_type: 'manual',
+    status: 'ok',
+    balance_source: 'manual',
+    balance_cny: 62.5,
+    currency_rate: 2,
+  }
+  const pending = {
+    kind: 'pending' as const,
+    at: 1795669427,
+    channel_id: 1,
+    model: 'text-mini',
+    delta_cny: 0,
+    reason: 'usage' as const,
+  }
+  site.manual_usage = {
+    version: 'site-v1',
+    spent_cny: 37.5,
+    refunded_cny: 0.000002,
+    last_debit_at: 1795669367,
+    pending_count: 2,
+    last_pending: pending,
+    recent: [
+      pending,
+      { ...pending, kind: 'refund', delta_cny: -0.000002, source: 'credit' },
+      { ...pending, kind: 'debit', delta_cny: 0.012345, source: 'reference' },
+    ],
+  }
+  const shared = site.channels[0]
+  shared.effective_provider = 'manual'
+  shared.snapshot.provider_type = 'manual'
+  const channel = site.channels[1]
+  channel.effective_provider = 'manual'
+  channel.config = { provider_override: 'manual', manual_balance_cny: 20 }
+  fixture.settings.channels[channel.channel_id] = channel.config
+  channel.snapshot.provider_type = 'manual'
+  channel.manual_usage = {
+    version: 'channel-v1',
+    spent_cny: 10,
+    legacy_spent_cny: 8,
+    refunded_cny: 0.25,
+    pending_count: 1,
+  }
+  return fixture
+}
+
 beforeEach(() => {
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -267,10 +328,399 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
 describe('UpstreamBalance page', () => {
+  it('shows site and independent channel usage once, with pending details and signed recent changes', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByText('Relay A OpenAI')
+    expect(screen.getByText('3 pending price checks')).toBeVisible()
+    expect(screen.getAllByText('Net spend')).toHaveLength(2)
+    expect(screen.getByText('¥37.500002')).toBeVisible()
+    expect(screen.getByText('¥0.000002')).toBeVisible()
+    expect(screen.getByText('¥37.50')).toBeVisible()
+    expect(screen.getByText(/Last debit:/)).toBeVisible()
+    expect(screen.getByText(/Earlier net spend: ¥8.00/)).toBeVisible()
+    expect(screen.getByText('¥2.25')).toBeVisible()
+    expect(screen.getByText(/Latest pending:/).parentElement).toHaveTextContent(
+      'text-mini'
+    )
+    const trigger = screen.getByRole('button', {
+      name: 'Recent balance changes',
+    })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('+¥0.000002')).toBeVisible()
+    expect(screen.getByText('-¥0.012345')).toBeVisible()
+    expect(screen.getByText('Official price estimate')).toBeVisible()
+    expect(screen.getByText('Gift credit')).toBeVisible()
+    expect(screen.getAllByText(/Missing usage/).length).toBeGreaterThan(0)
+  })
+
+  it('keeps merged endpoints separate for pending counts and opens the actual primary balance, not the combined total', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    const other = fixture.sites[1]
+    other.site_key = 'https://relay-b.example.com'
+    other.effective_provider = 'manual'
+    other.config = { name: '', provider_type: 'manual', manual_balance_cny: 60 }
+    other.snapshot = {
+      ...fixture.sites[0].snapshot,
+      site_key: other.site_key,
+      balance_cny: 50,
+    }
+    other.manual_usage = {
+      version: 'site-v2',
+      spent_cny: 10,
+      refunded_cny: 0,
+      pending_count: 4,
+    }
+    fixture.settings.sites[other.site_key] = other.config
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByText('Merged (2)')
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    expect(
+      await screen.findByLabelText('Manual upstream balance (CNY ¥)')
+    ).toHaveValue(62.5)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('7 pending price checks')).toBeVisible()
+    expect(screen.getAllByText('Net spend')).toHaveLength(3)
+    expect(screen.getByText('¥112.50')).toBeVisible()
+    await user.click(screen.getByRole('switch', { name: 'Merge same origin' }))
+    expect(screen.getByText('7 pending price checks')).toBeVisible()
+    expect(screen.getAllByText('Net spend')).toHaveLength(3)
+  })
+
+  it('polls only the local overview every 30 seconds without resetting edits', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const fixture = buildManualOverview()
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/upstream_balance') {
+        return { data: { success: true, data: structuredClone(fixture) } }
+      }
+      if (url === '/api/pricing') {
+        return { data: { success: true, data: [], vendors: [] } }
+      }
+      return { data: { success: true } }
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} })
+    renderWithQuery(<UpstreamBalance />)
+    await screen.findByText('Relay A OpenAI')
+    const count = (path: string) =>
+      get.mock.calls.filter(([url]) => url === path).length
+    // The topology loads its first channel ratios after the chart theme resolves.
+    await waitFor(() => expect(count('/api/channel')).toBe(1))
+    fixture.sites[0].snapshot.balance_cny = 60.123456
+    await act(() => vi.advanceTimersByTimeAsync(29_999))
+    expect(count('/api/upstream_balance')).toBe(1)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(count('/api/upstream_balance')).toBe(2)
+    await waitFor(() =>
+      expect(screen.getAllByText('¥60.123456').length).toBeGreaterThan(0)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Alert Settings' }))
+    const draft = await screen.findByLabelText(
+      'Default low-balance amount (CNY ¥)'
+    )
+    fireEvent.change(draft, { target: { value: '88' } })
+    fixture.settings.default_min_balance_cny = 70
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(draft).toHaveValue(88)
+    expect(count('/api/channel')).toBe(1)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('preserves the principal for numerically identical input and does not send version guards for other settings', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      (await screen.findAllByRole('button', { name: 'Configure' }))[0]
+    )
+    const input = await screen.findByLabelText(
+      'Manual upstream balance (CNY ¥)'
+    )
+    fireEvent.change(input, { target: { value: '62.50' } })
+    await user.type(screen.getByLabelText('Note'), 'audit')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put).toHaveBeenCalledOnce()
+    const saved = (put.mock.calls[0][1] as UpstreamBalanceOverview['settings'])
+      .sites[fixture.sites[0].site_key]
+    expect(saved).toMatchObject({
+      manual_balance_cny: 100,
+      reset_manual_spent: false,
+      note: 'audit',
+    })
+    expect(saved).not.toHaveProperty('expected_manual_version')
+  })
+
+  it('previews a supplier correction, allows cancel and saves the confirmed amount with the original version', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      (await screen.findAllByRole('button', { name: 'Configure' }))[0]
+    )
+    const input = await screen.findByLabelText(
+      'Manual upstream balance (CNY ¥)'
+    )
+    fireEvent.change(input, { target: { value: '52.499999' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put).not.toHaveBeenCalled()
+    const preview = within(screen.getByRole('alertdialog'))
+    expect(preview.getByText('¥62.50')).toBeVisible()
+    expect(preview.getByText('¥52.499999')).toBeVisible()
+    expect(preview.getByText('-¥10.000001')).toBeVisible()
+    expect(preview.getByText(/2 pending price checks/)).toBeVisible()
+    await user.click(preview.getByRole('button', { name: 'Cancel' }))
+    expect(put).not.toHaveBeenCalled()
+    expect(input).toHaveValue(52.499999)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Confirm calibration' })
+    )
+    expect(put).toHaveBeenCalledOnce()
+    const saved = (put.mock.calls[0][1] as UpstreamBalanceOverview['settings'])
+      .sites[fixture.sites[0].site_key]
+    expect(saved).toMatchObject({
+      manual_balance_cny: 52.499999,
+      reset_manual_spent: true,
+      expected_manual_version: 'site-v1',
+    })
+  })
+
+  it('requires confirmation even at the same channel balance when clearing pending checks', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Configure channel Relay A Claude Limited',
+      })
+    )
+    await user.click(
+      screen.getByRole('switch', { name: 'Clear pending price checks' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put).not.toHaveBeenCalled()
+    await user.click(
+      screen.getByRole('button', { name: 'Confirm calibration' })
+    )
+    const saved = (put.mock.calls[0][1] as UpstreamBalanceOverview['settings'])
+      .channels[2]
+    expect(saved).toMatchObject({
+      manual_balance_cny: 10,
+      reset_manual_spent: true,
+      expected_manual_version: 'channel-v1',
+    })
+  })
+
+  it('calibrates a paused independent channel from its net balance with its original version', async () => {
+    const user = userEvent.setup()
+    const fixture = buildOfficialOverview()
+    const site = fixture.sites[1]
+    site.effective_provider = 'ignore'
+    site.config = { name: site.display_name, provider_type: 'ignore' }
+    site.snapshot.status = 'ignored'
+    site.snapshot.provider_type = 'ignore'
+    fixture.settings.sites[site.site_key] = site.config
+    const channel = site.channels[0]
+    channel.effective_provider = 'ignore'
+    channel.snapshot.status = 'ignored'
+    channel.snapshot.provider_type = 'ignore'
+    channel.config = { provider_override: 'manual', manual_balance_cny: 20 }
+    channel.manual_usage = {
+      version: 'paused-v1',
+      spent_cny: 4.5,
+      refunded_cny: 0,
+      pending_count: 0,
+    }
+    fixture.settings.channels[channel.channel_id] = channel.config
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Configure channel Vertex AI nano',
+      })
+    )
+    const input = screen.getByLabelText('Manual channel balance (CNY ¥)')
+    expect(input).toHaveValue(15.5)
+    fireEvent.change(input, { target: { value: '12' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put).not.toHaveBeenCalled()
+    await user.click(
+      screen.getByRole('button', { name: 'Confirm calibration' })
+    )
+    const saved = (put.mock.calls[0][1] as UpstreamBalanceOverview['settings'])
+      .channels[channel.channel_id]
+    expect(saved).toMatchObject({
+      manual_balance_cny: 12,
+      reset_manual_spent: true,
+      expected_manual_version: 'paused-v1',
+    })
+  })
+
+  it('guards removal when an independent channel switches to the shared site balance', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Configure channel Relay A Claude Limited',
+      })
+    )
+    await user.selectOptions(screen.getByLabelText('Query method override'), '')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(put).not.toHaveBeenCalled()
+    await user.click(
+      screen.getByRole('button', { name: 'Remove manual balance' })
+    )
+    const saved = (put.mock.calls[0][1] as UpstreamBalanceOverview['settings'])
+      .channels[2]
+    expect(saved).toMatchObject({
+      provider_override: '',
+      manual_balance_cny: null,
+      expected_manual_version: 'channel-v1',
+    })
+  })
+
+  it('validates a gift credit price without converting a shared balance to an independent balance', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true, data: fixture } })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Configure channel Relay A OpenAI',
+      })
+    )
+    const input = screen.getByLabelText('Gift credit per request (CNY ¥)')
+    for (const value of ['0', '-1', '0.0000001', '100000001']) {
+      fireEvent.change(input, { target: { value } })
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(put).not.toHaveBeenCalled()
+    }
+    fireEvent.change(input, { target: { value: '0.000003' } })
+    expect(input).not.toBeInvalid()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const saved = (put.mock.calls[0][1] as UpstreamBalanceOverview['settings'])
+      .channels[1]
+    expect(saved).toMatchObject({
+      provider_override: '',
+      manual_balance_cny: null,
+      credit_per_request_cny: 0.000003,
+      reset_manual_spent: false,
+    })
+  })
+
+  it('keeps edits after a calibration conflict and uses the refreshed balance when reopened', async () => {
+    const user = userEvent.setup()
+    const fixture = buildManualOverview()
+    const changed = structuredClone(fixture)
+    changed.sites[0].snapshot.balance_cny = 58.55
+    const message =
+      'Manual balance changed. Reload and confirm the current balance.'
+    const error = vi.spyOn(toast, 'error')
+    let attempted = false
+    vi.spyOn(api, 'get').mockImplementation(async () => ({
+      data: { success: true, data: attempted ? changed : fixture },
+    }))
+    const put = vi.spyOn(api, 'put').mockImplementation(async () => {
+      attempted = true
+      throw { response: { status: 409, data: { message } } }
+    })
+    renderWithQuery(<UpstreamBalance />)
+    await user.click(
+      (await screen.findAllByRole('button', { name: 'Configure' }))[0]
+    )
+    const input = screen.getByLabelText('Manual upstream balance (CNY ¥)')
+    fireEvent.change(input, { target: { value: '59.25' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Confirm calibration' })
+    )
+    await waitFor(() => expect(error).toHaveBeenCalledWith(message))
+    await screen.findAllByText('¥58.55')
+    expect(input).toHaveValue(59.25)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getAllByRole('button', { name: 'Configure' })[0])
+    expect(
+      screen.getByLabelText('Manual upstream balance (CNY ¥)')
+    ).toHaveValue(58.55)
+    expect(put).toHaveBeenCalledOnce()
+  })
+
+  it('updates small manual amounts when the interface language changes', async () => {
+    const fixture = buildManualOverview()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: fixture },
+    })
+    renderWithQuery(<UpstreamBalance />)
+    expect(await screen.findByText('¥0.000002')).toBeVisible()
+    const original = i18next.language
+    i18next.addResourceBundle('fr', 'translation', {
+      'Net spend': 'Dépenses nettes',
+    })
+    try {
+      await act(async () => {
+        await i18next.changeLanguage('fr')
+      })
+      expect(screen.getByText('¥0,000002')).toBeVisible()
+    } finally {
+      await act(async () => {
+        await i18next.changeLanguage(original)
+      })
+      i18next.removeResourceBundle('fr', 'translation')
+    }
+  })
+
   it('shows exhausted manual balance as routing paused without legacy monitoring badge', async () => {
     const fixture = buildOfficialOverview()
     const site = fixture.sites[1]

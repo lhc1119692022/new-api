@@ -709,44 +709,6 @@ body:is([data-theme-preset], [data-theme-radius]) {
     flex-direction: column;
   }
 
-  .console-shell .console-inline-sidebar {
-    width: 100%;
-    min-width: 0;
-    max-height: clamp(10rem, 26svh, 15rem);
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--ring-strong) transparent;
-    background: var(--bg-subtle);
-    border-bottom: var(--hairline) solid var(--divider-color);
-  }
-
-  .console-shell .console-inline-sidebar[hidden] {
-    display: none;
-  }
-
-  .console-inline-sidebar .console-sidebar-groups,
-  .console-inline-sidebar [data-sidebar='menu'] {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-
-  .console-inline-sidebar .console-sidebar-groups {
-    gap: 10px 18px;
-  }
-
-  .console-inline-sidebar [data-sidebar='group'] {
-    width: auto;
-    max-width: 100%;
-  }
-
-  .console-inline-sidebar [data-sidebar='menu-item'] {
-    max-width: 100%;
-  }
-
-  .console-shell .console-inline-sidebar [data-sidebar='rail'] {
-    display: none;
-  }
-
   .console-workspace-shell > [data-slot='sidebar-inset'] {
     width: 100%;
     height: auto;
@@ -821,6 +783,88 @@ body:is([data-theme-preset], [data-theme-radius]) {
   border-radius: 9px;
   font-size: 13px;
   color: var(--ink-muted);
+}
+
+/* Narrow screens: the navigation opens as a drawer with touch-height rows. */
+.console-sidebar-drawer {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--sidebar);
+  color: var(--sidebar-foreground);
+}
+
+.console-sidebar-drawer-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 53px;
+  padding: 4px 8px 4px 20px;
+  border-bottom: var(--hairline) solid var(--divider-color);
+}
+
+.console-sidebar-drawer [data-sidebar='rail'] {
+  display: none;
+}
+
+.console-sidebar-drawer .console-sidebar-groups {
+  gap: 16px;
+}
+
+.console-sidebar-drawer [data-sidebar='group-label'] {
+  padding: 0 12px 4px;
+}
+
+.console-sidebar-drawer
+  :is([data-sidebar='menu-button'], .console-sidebar-more > summary) {
+  min-height: 44px;
+  padding-inline: 12px;
+  gap: 12px;
+  font-size: 15px;
+}
+
+.console-sidebar-drawer [data-sidebar='menu-button'] svg {
+  width: 18px;
+  height: 18px;
+}
+
+.console-sidebar-drawer [data-sidebar='menu-sub-button'] {
+  min-height: 40px;
+  font-size: 14px;
+}
+
+.console-sidebar-drawer .console-sidebar-more > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+}
+
+.console-sidebar-drawer
+  .console-sidebar-more
+  > summary::-webkit-details-marker {
+  display: none;
+}
+
+.console-sidebar-drawer .console-sidebar-more > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 4px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 150ms var(--ease-default);
+}
+
+.console-sidebar-drawer .console-sidebar-more[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.console-sidebar-drawer .sidebar-footer:last-child {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
 
 /* Tables: the design system's .el-table metrics — 13.5px body text,
@@ -899,6 +943,97 @@ body:is([data-theme-preset], [data-theme-radius]) {
 .console-head-right
   :is([data-slot='button'], [data-slot='dropdown-menu-trigger']) {
   min-height: 32px;
+}
+
+/* Phones: table toolbars share one control height, and labelled actions keep a
+   visible plate because there is no hover to reveal them. */
+@media (max-width: 640px) {
+  .table-toolbar-mobile
+    :is(
+      [data-slot='input'],
+      [data-slot='select-trigger'],
+      .magi-search-pill,
+      .magi-filter-pill,
+      .btn-quiet,
+      .btn-solid
+    ) {
+    min-height: 36px;
+  }
+
+  .table-toolbar-mobile .magi-filter-pill {
+    flex: 1 1 auto;
+    max-width: calc(50% - 4px);
+  }
+
+  .table-toolbar-mobile,
+  .console-head-stack {
+    --btn-plate: var(--btn-white-bg);
+    --btn-plate-line: var(--ring-strong);
+  }
+
+  .table-toolbar-row > .btn-icon,
+  .table-toolbar-row > div > .btn-icon,
+  .console-head-stack .btn-icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  /* Card / table switch. */
+  .table-toolbar-row > div > [role='group']:not([data-slot]) {
+    height: 36px;
+  }
+
+  .table-toolbar-row > div > [data-slot='button-group'],
+  .table-toolbar-row
+    > div
+    > [data-slot='button-group']
+    > [data-slot='select-trigger'] {
+    flex: 1 1 auto;
+  }
+
+  /* Page actions that do not fit beside the title fill their own rows. */
+  .console-head-stack {
+    flex: 1 0 100%;
+  }
+
+  .console-head-stack,
+  .console-head-stack > .flex {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .console-head-stack > :not(.btn-icon),
+  .console-head-stack > .flex > :not(.btn-icon, [aria-haspopup='menu']) {
+    flex-grow: 1;
+    justify-content: center;
+  }
+
+  .console-head-stack
+    [data-slot='button-group']
+    > [data-slot='select-trigger'] {
+    flex: 1;
+  }
+
+  .console-head-stack > :is(button, a),
+  .console-head-stack > .flex > :is(button, a, .inline-flex),
+  .console-head-stack
+    :is([data-slot='select-trigger'], .btn-quiet, .btn-solid) {
+    min-height: 36px;
+  }
+
+  .console-head-stack [data-slot='tabs'],
+  .console-head-stack .console-subtabs {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  .console-head-stack [data-slot='tabs-list'] {
+    width: 100%;
+  }
+
+  .console-head-stack .console-subtab-btn {
+    flex: 1;
+  }
 }
 
 /* Portals mount outside the sidebar wrapper. Keep the same menu treatment. */

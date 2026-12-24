@@ -1253,7 +1253,13 @@ func executeTaskSubmissionWith(
 		}
 	}
 	diagnostics.insertStart(task)
-	if insertErr := task.InsertWithContext(c.Request.Context(), insertOmits...); insertErr != nil {
+	var insertErr error
+	if immediateTerminal {
+		insertErr = task.InsertWithContext(c.Request.Context(), insertOmits...)
+	} else {
+		insertErr = service.InsertPendingTask(c.Request.Context(), relayInfo, task, insertOmits...)
+	}
+	if insertErr != nil {
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
 		diagnostics.failed("insert", "database_error", taskErr, false)
@@ -1264,6 +1270,8 @@ func executeTaskSubmissionWith(
 				common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 				return nil, taskErr
 			}
+			// A rolled-back INSERT can leave an auto-generated ID in memory.
+			task.ID = 0
 			service.LogTaskConsumption(c, relayInfo, task)
 		}
 		return nil, taskErr
@@ -1290,7 +1298,7 @@ func executeTaskSubmissionWith(
 	} else {
 		policy.AddEvent(service.PolicyEvent{Decision: service.PolicyDecision{Action: "stop", Reason: "task_failed", Source: "upstream"}})
 	}
-	service.LogTaskConsumption(c, relayInfo, task)
+	service.LogInsertedTaskConsumption(c, relayInfo, task)
 	if task.Status == model.TaskStatusSuccess {
 		service.ScheduleTaskArtifactPersistence(task)
 	}

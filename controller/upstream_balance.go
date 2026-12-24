@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -72,20 +74,19 @@ func UpdateUpstreamBalanceSettings(c *gin.Context) {
 		return
 	}
 	merged := req.MergeSecrets(existing).Normalized()
-	resetSites, resetChannels := collectManualBalanceResets(existing, req, merged)
+	resetSites, resetChannels, expected := collectManualBalanceResets(existing, req, merged)
 	optionMap, err := merged.ToOptionMap()
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to save configuration"))
 		return
 	}
-	if err := model.UpdateOptionsBulk(optionMap); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if len(resetSites) > 0 || len(resetChannels) > 0 {
-		if err := model.ResetManualBudgetSpent(resetSites, resetChannels); err != nil {
-			common.SysError(common.LogText("failed to reset manual upstream balance counters: %s", err.Error()))
+	if err := model.UpdateUpstreamBalanceOptions(existing, optionMap, resetSites, resetChannels, expected); err != nil {
+		if errors.Is(err, model.ErrManualVersion) {
+			common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Manual balance changed. Reload and confirm the current balance."))
+		} else {
+			common.ApiError(c, err)
 		}
+		return
 	}
 	model.ClearManualSpentCache()
 	model.ReconcileManualBalances()
@@ -95,6 +96,8 @@ func UpdateUpstreamBalanceSettings(c *gin.Context) {
 		"alert_cooldown_minutes": merged.AlertCooldownMinutes,
 		"site_configs":           len(merged.Sites),
 		"channel_configs":        len(merged.Channels),
+		"manual_site_resets":     len(resetSites),
+		"manual_channel_resets":  resetChannels,
 	})
 	overview, err := service.BuildUpstreamBalanceOverview()
 	if err != nil {
@@ -140,12 +143,11 @@ func collectManualBalanceResets(
 	existing operation_setting.UpstreamBalanceSetting,
 	req operation_setting.UpstreamBalanceSetting,
 	merged operation_setting.UpstreamBalanceSetting,
-) (resetSites []string, resetChannels []string) {
-	reqResetSites := make(map[string]bool, len(req.Sites))
+) (resetSites []string, resetChannels []string, expected map[string]string) {
+	expected = make(map[string]string)
+	reqSites := make(map[string]operation_setting.UpstreamBalanceSiteConfig, len(req.Sites))
 	for rawKey, site := range req.Sites {
-		if site.ResetManualSpent {
-			reqResetSites[operation_setting.NormalizeUpstreamSiteKey(rawKey)] = true
-		}
+		reqSites[operation_setting.NormalizeUpstreamSiteKey(rawKey)] = site
 	}
 	seenSites := make(map[string]struct{}, len(existing.Sites)+len(merged.Sites))
 	for key := range existing.Sites {
@@ -159,18 +161,20 @@ func collectManualBalanceResets(
 		nextSite := merged.Sites[key]
 		prevActive := operation_setting.IsSiteManualBalanceActive(prevSite)
 		nextActive := operation_setting.IsSiteManualBalanceActive(nextSite)
-		if reqResetSites[key] ||
+		if reqSites[key].ResetManualSpent ||
 			!sameOptionalFloat(prevSite.ManualBalanceCNY, nextSite.ManualBalanceCNY) ||
 			(prevActive && !nextActive) {
 			resetSites = append(resetSites, key)
+			if prevActive || reqSites[key].ExpectedManualVersion != "" {
+				expected["site:"+key] = reqSites[key].ExpectedManualVersion
+			}
 		}
 	}
 
-	reqResetChannels := make(map[string]bool, len(req.Channels))
+	reqChannels := make(map[string]operation_setting.UpstreamBalanceChannelConfig, len(req.Channels))
 	for rawID, ch := range req.Channels {
-		if ch.ResetManualSpent {
-			reqResetChannels[strings.TrimSpace(rawID)] = true
-		}
+		id, _ := strconv.Atoi(strings.TrimSpace(rawID))
+		reqChannels[strconv.Itoa(id)] = ch
 	}
 	seenChannels := make(map[string]struct{}, len(existing.Channels)+len(merged.Channels))
 	for id := range existing.Channels {
@@ -182,19 +186,16 @@ func collectManualBalanceResets(
 	for id := range seenChannels {
 		prevCh := existing.Channels[id]
 		nextCh := merged.Channels[id]
-		prevActive := prevCh.ManualBalanceCNY != nil &&
-			prevCh.ProviderOverride != operation_setting.UpstreamBalanceProviderIgnore &&
-			prevCh.ProviderOverride != operation_setting.UpstreamBalanceProviderNewAPI &&
-			prevCh.ProviderOverride != operation_setting.UpstreamBalanceProviderSub2API
-		nextActive := nextCh.ManualBalanceCNY != nil &&
-			nextCh.ProviderOverride != operation_setting.UpstreamBalanceProviderIgnore &&
-			nextCh.ProviderOverride != operation_setting.UpstreamBalanceProviderNewAPI &&
-			nextCh.ProviderOverride != operation_setting.UpstreamBalanceProviderSub2API
-		if reqResetChannels[id] ||
+		prevActive := operation_setting.IsChannelManualBalanceActive(operation_setting.UpstreamBalanceSiteConfig{}, prevCh)
+		nextActive := operation_setting.IsChannelManualBalanceActive(operation_setting.UpstreamBalanceSiteConfig{}, nextCh)
+		if reqChannels[id].ResetManualSpent ||
 			!sameOptionalFloat(prevCh.ManualBalanceCNY, nextCh.ManualBalanceCNY) ||
 			(prevActive && !nextActive) {
 			resetChannels = append(resetChannels, id)
+			if prevActive || reqChannels[id].ExpectedManualVersion != "" {
+				expected["channel:"+id] = reqChannels[id].ExpectedManualVersion
+			}
 		}
 	}
-	return resetSites, resetChannels
+	return resetSites, resetChannels, expected
 }

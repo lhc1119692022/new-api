@@ -365,6 +365,10 @@ func UpdateOption(key string, value string) error {
 // is touched — safe for callers that must commit a set of related options
 // atomically (e.g. payment gateway binding).
 func UpdateOptionsBulk(values map[string]string) error {
+	return updateOptionsBulk(values, nil)
+}
+
+func updateOptionsBulk(values map[string]string, beforeWrite func(*gorm.DB) error) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -411,6 +415,11 @@ func UpdateOptionsBulk(values map[string]string) error {
 
 	persistedValues := maps.Clone(values)
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if beforeWrite != nil {
+			if err := beforeWrite(tx); err != nil {
+				return err
+			}
+		}
 		if groupMembershipUpdate {
 			prevGroups, nextGroups, err := computeEffectiveBillingGroupSets(tx, values)
 			if err != nil {

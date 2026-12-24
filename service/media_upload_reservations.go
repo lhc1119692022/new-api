@@ -64,14 +64,18 @@ func ReconcileUserMediaUploads(ctx context.Context, userID int, now time.Time) {
 // Closed tabs cannot send abort. Advance through the backlog even when an
 // individual object cannot be checked, then retry it on the next sweep.
 func StartMediaUploadReconciliation() {
-	if !common.IsMasterNode {
-		return
-	}
 	go func() {
+		// Each node owns its local copies. Only the master reconciles OSS.
+		dir := ResolveImageArtifactDir()
+		cleanupExpiredImageArtifacts(dir, time.Now())
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		cursor, moveCursor := 0, 0
 		for now := range ticker.C {
+			cleanupExpiredImageArtifacts(dir, now)
+			if !common.IsMasterNode {
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			cursor = reconcileMediaUploads(ctx, 0, cursor, 100, now)
 			cancel()

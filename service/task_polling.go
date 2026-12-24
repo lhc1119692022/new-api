@@ -16,6 +16,7 @@ import (
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -214,7 +215,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 			continue
 		}
 		timedOutCount++
-		if !isLegacy && task.Quota != 0 {
+		if !isLegacy {
 			RefundTaskQuota(ctx, task, reason)
 		}
 		reportFinalTask(task)
@@ -524,6 +525,17 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 
 		isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		terminalTransition := isDone && snap.Status != task.Status
+		var completion *taskCompletion
+		if terminalTransition && task.Status == model.TaskStatusSuccess {
+			if task.FinishTime == 0 {
+				task.FinishTime = common.GetTimestamp()
+			}
+			completion = prepareTaskCompletion(task, &responseItem.TaskInfo)
+			if err := task.SetProcurementUsage(completion.other); err != nil {
+				logger.LogError(ctx, common.LogText("invalid procurement usage for task row %d: %s", task.ID, err.Error()))
+				continue
+			}
+		}
 		won, updateErr := task.UpdateWithStatus(snap.Status)
 		if updateErr != nil {
 			common.SysLog(common.LogText("UpdateSunoTask task error: %s", updateErr.Error()))
@@ -534,7 +546,7 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 			continue
 		}
 		if terminalTransition {
-			finalizeTerminalTask(ctx, adaptor, task, &responseItem.TaskInfo)
+			finalizeTerminalTask(ctx, adaptor, task, &responseItem.TaskInfo, completion)
 		}
 	}
 	return nil
@@ -651,6 +663,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogError(ctx, common.LogText("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
+	// 已经终态的本地任务不能再次进入收尾；并发读到旧状态的轮询仍由 CAS 仲裁。
+	if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		return nil
+	}
 	key := ch.Key
 
 	privateData := task.PrivateData
@@ -762,7 +778,14 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
+	var completion *taskCompletion
 	if isDone && snap.Status != task.Status {
+		if task.Status == model.TaskStatusSuccess {
+			completion = prepareTaskCompletion(task, taskResult)
+			if err := task.SetProcurementUsage(completion.other); err != nil {
+				return err
+			}
+		}
 		won, err := task.UpdateWithStatus(snap.Status)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
@@ -781,17 +804,17 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	if shouldFinalizeBilling {
-		finalizeTerminalTask(ctx, adaptor, task, taskResult)
+		finalizeTerminalTask(ctx, adaptor, task, taskResult, completion)
 	}
 
 	return nil
 }
 
 // finalizeTerminalTask 终态统一收尾（状态 CAS 赢家调用，恰好一次）：采样 + 结算 + 失败兜底退款。
-func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
+func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo, completion *taskCompletion) {
 	perfmetrics.RecordTaskResult(task, taskResult)
-	billingSettled := settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
-	if task.Status == model.TaskStatusFailure && !billingSettled && task.Quota != 0 {
+	billingSettled := settlePreparedTask(ctx, adaptor, task, taskResult, completion)
+	if task.Status == model.TaskStatusFailure && !billingSettled {
 		RefundTaskQuota(ctx, task, task.FailReason)
 	}
 	if task.Status == model.TaskStatusSuccess {
@@ -852,18 +875,78 @@ func truncateBase64(s string) string {
 	return s[:maxKeep] + "..."
 }
 
+type taskCompletion struct {
+	other    string
+	result   billingexpr.TieredResult
+	snapshot *billingexpr.BillingSnapshot
+	err      error
+}
+
+// 在终态 CAS 前只计算用量，不动资金。快照副本用于生成报表事实；只有 CAS 赢家
+// 才能把结算结果应用到内存任务，数据库中的原始预扣快照仍可供差额核算。
+func prepareTaskCompletion(task *model.Task, info *relaycommon.TaskInfo) *taskCompletion {
+	completion := &taskCompletion{}
+	priced := *task
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
+		result, facts, err := EvaluateTaskCompletionUsage(bc.TieredSnapshot, info.UsageFacts)
+		completion.result, completion.err = result, err
+		if err == nil {
+			snapshot := *bc.TieredSnapshot
+			snapshot.UsageFacts, snapshot.EstimatedTier = facts, result.MatchedTier
+			if result.VideoSeconds != nil {
+				snapshot.EstimatedVideoSeconds = result.VideoSeconds
+			}
+			if len(result.RequestRules) > 0 {
+				snapshot.EstimatedRequestRules = result.RequestRules
+			}
+			contextCopy := *bc
+			contextCopy.TieredSnapshot = &snapshot
+			priced.PrivateData.BillingContext = &contextCopy
+			completion.snapshot = &snapshot
+		}
+	}
+	other := taskAdjustmentOther(&priced, task.Quota, task.Quota)
+	if bc := priced.PrivateData.BillingContext; (bc == nil || bc.TieredSnapshot == nil) && len(info.UsageFacts) > 0 {
+		setTaskUsage(other, &billingexpr.BillingSnapshot{UsageFacts: info.UsageFacts})
+	}
+	completion.other = other.JSONString()
+	return completion
+}
+
 // settleTaskBillingOnComplete 任务完成时的统一计费调整。
 // 返回 true 表示用量结算路径已接管最终计费；失败任务仅在返回 false 时补做全额退款。
 // 优先级：1. tiered snapshot → 2. adaptor 调整 → 3. token 重算。
 //
 // 表达式求值失败会保留预扣额度，因此也视为已接管，避免错误全退。
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) bool {
+	var completion *taskCompletion
+	if task.Status != model.TaskStatusFailure {
+		completion = prepareTaskCompletion(task, taskResult)
+	}
+	return settlePreparedTask(ctx, adaptor, task, taskResult, completion)
+}
+
+func settlePreparedTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo, completion *taskCompletion) bool {
+	// 终态 CAS 胜者收尾。用户价格没有变化时不会生成差额日志，但仍需按
+	// 实际用量结清原采购，不能把按次收费误当成上游也按次收费。
+	if task.Status == model.TaskStatusSuccess && task.TaskID != "" {
+		before := task.Quota
+		defer func() {
+			if task.Quota != before {
+				return // 差额日志已经结清采购。
+			}
+			model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{
+				TaskID: task.TaskID, ChannelID: task.ChannelId, ModelName: taskModelName(task), UseGroup: task.Group,
+				OtherJSON: completion.other,
+			})
+		}()
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
 		// 用量表达式结算只适用于成功任务；失败任务由调用方全额退款。
 		if task.Status == model.TaskStatusFailure {
 			return false
 		}
-		result, usageFacts, err := EvaluateTaskCompletionUsage(bc.TieredSnapshot, taskResult.UsageFacts)
+		result, err := completion.result, completion.err
 		if err != nil {
 			logger.LogWarn(ctx, common.LogText("task %s expression settlement failed, keeping the pre-consumed quota: %v", task.TaskID, err))
 			return true
@@ -871,14 +954,7 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		if result.Clamp != nil {
 			logger.LogWarn(ctx, common.LogText("task %s expression settlement quota was clamped: %+v", task.TaskID, result.Clamp))
 		}
-		bc.TieredSnapshot.UsageFacts = usageFacts
-		bc.TieredSnapshot.EstimatedTier = result.MatchedTier
-		if result.VideoSeconds != nil {
-			bc.TieredSnapshot.EstimatedVideoSeconds = result.VideoSeconds
-		}
-		if len(result.RequestRules) > 0 {
-			bc.TieredSnapshot.EstimatedRequestRules = result.RequestRules
-		}
+		bc.TieredSnapshot = completion.snapshot
 		RecalculateTaskQuota(ctx, task, result.ActualQuotaAfterGroup, common.NewMessage("Settled by the task usage expression"), result.Clamp)
 		return true
 	}
@@ -1002,7 +1078,7 @@ func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *mod
 	if !won {
 		return nil
 	}
-	finalizeTerminalTask(ctx, adaptor, task, relaycommon.FailTaskInfo(reason))
+	finalizeTerminalTask(ctx, adaptor, task, relaycommon.FailTaskInfo(reason), nil)
 	return nil
 }
 

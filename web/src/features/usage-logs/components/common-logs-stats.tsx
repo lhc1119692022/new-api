@@ -71,8 +71,13 @@ function StatBadge(props: {
   accent: string
 }) {
   return (
-    <span className='border-border/60 bg-muted/25 inline-flex h-7 items-center gap-2 rounded-md border px-2.5 text-xs shadow-xs'>
-      <span className={cn('h-3.5 w-0.5 rounded-full', props.accent)} />
+    <span className='border-border/60 bg-muted/25 inline-flex h-7 items-center gap-2 rounded-md border px-2.5 text-xs shadow-xs max-sm:grid max-sm:h-auto max-sm:flex-1 max-sm:grid-cols-[auto_1fr] max-sm:gap-y-0.5 max-sm:rounded-lg max-sm:px-2 max-sm:py-1.5 max-sm:whitespace-nowrap'>
+      <span
+        className={cn(
+          'h-3.5 w-0.5 rounded-full max-sm:row-span-2 max-sm:h-full',
+          props.accent
+        )}
+      />
       <span className='text-muted-foreground'>{props.label}</span>
       <span className='text-foreground/85 font-mono font-semibold tabular-nums'>
         {props.value}
@@ -229,7 +234,7 @@ export function CommonLogsStats(props: CommonLogsStatsProps = {}) {
   }
 
   return (
-    <div className='flex flex-wrap items-center gap-2'>
+    <div className='flex flex-wrap items-center gap-2 max-sm:gap-1.5'>
       <StatBadge
         label={t('Usage')}
         value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}

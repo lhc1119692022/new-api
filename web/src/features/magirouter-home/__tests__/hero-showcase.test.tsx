@@ -369,3 +369,29 @@ test('applies slow zoom animation only to static image backgrounds on the image 
     'showcaseImageZoom'
   )
 })
+
+test('hero pricing CTA renders with a visible resting button plate and hover feedback', async () => {
+  const css = readFileSync('src/styles/elevenlabs-spec.css', 'utf8')
+  await renderHero()
+  render(<style>{css}</style>)
+
+  const pricingLink = await screen.findByRole('link', {
+    name: '浏览价格列表',
+  })
+  expect(pricingLink).toHaveAttribute('href', '/pricing')
+  expect(pricingLink.closest('.hero-cta-row')).not.toBeNull()
+  expect(pricingLink).toHaveClass('hero-pricing-btn')
+
+  const styles = getComputedStyle(pricingLink)
+  expect(styles.backgroundColor).toBe('var(--btn-white-bg)')
+  expect(styles.backgroundColor).not.toBe('transparent')
+  expect(styles.backgroundColor).not.toBe('')
+  expect(styles.color).toBe('var(--btn-white-fg)')
+  expect(styles.boxShadow).toContain('var(--card-paper-edge)')
+  expect(styles.boxShadow).toContain('var(--shadow-sm)')
+  expect(styles.boxShadow).not.toBe('none')
+
+  expect(css).toMatch(
+    /\.hero-cta-row\s+\.hero-pricing-btn:hover\s*\{[^}]*background-color:\s*var\(--btn-white-hover\)/
+  )
+})

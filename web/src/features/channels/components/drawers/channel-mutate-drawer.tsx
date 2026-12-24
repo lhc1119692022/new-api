@@ -157,7 +157,6 @@ import {
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
-  FIELD_PASSTHROUGH_TYPES,
   FIELD_DESCRIPTIONS,
   FIELD_PLACEHOLDERS,
   MODEL_FETCHABLE_TYPES,
@@ -195,6 +194,7 @@ import {
   findMissingModelsInMapping,
   validateModelMappingJson,
 } from '../../lib'
+import { getBodyPassthroughState } from '../../lib/body-passthrough'
 import {
   getChannelConfigurationSection,
   getChannelConfigurationState,
@@ -250,6 +250,7 @@ import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
+import { UserParameterPassthrough } from '../user-parameter-passthrough'
 import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
@@ -1013,6 +1014,19 @@ export function ChannelMutateDrawer({
     isEditing || pluginLogin,
     boundTaskPlugin
   )
+
+  const { bodyPassthrough, userParameterFields } = configuration
+
+  // A conflicting rule may be cleared on another tab after a failed save.
+  // Revalidate only existing errors so unrelated route checks stay intact.
+  useEffect(() => {
+    for (const field of [
+      'pass_through_body_enabled',
+      'advanced_custom',
+    ] as const) {
+      if (form.getFieldState(field).error) void form.trigger(field)
+    }
+  }, [form, bodyPassthrough.conflict?.field, bodyPassthrough.conflict?.message])
 
   // Extract redirect models from model_mapping (target values)
   const redirectModelList = useMemo(
@@ -2190,14 +2204,20 @@ export function ChannelMutateDrawer({
           <div className='space-y-0.5'>
             <FormLabel>{t('Pass Through Body')}</FormLabel>
             <FormDescription>
-              {t(
-                'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
-              )}
+              {bodyPassthrough.blocker
+                ? t(bodyPassthrough.blocker)
+                : t(
+                    'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+                  )}
             </FormDescription>
           </div>
           <FormControl>
             <Switch
-              disabled={sensitiveLocked}
+              disabled={
+                sensitiveLocked ||
+                isSubmitting ||
+                (!field.value && !!bodyPassthrough.blocker)
+              }
               checked={field.value}
               onCheckedChange={(value) => {
                 if (!value) {
@@ -3482,12 +3502,7 @@ export function ChannelMutateDrawer({
     </div>
   )
 
-  // A plugin channel without relay routes relays no client fields.
-  const fieldPassthroughSupported =
-    FIELD_PASSTHROUGH_TYPES.has(currentType) &&
-    (currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
-      boundTaskPlugin?.provider === true)
-  const fieldPassthroughFields = fieldPassthroughSupported && (
+  const fieldPassthroughFields = userParameterFields.length > 0 && (
     <div
       role='group'
       aria-label={t('Field passthrough controls')}
@@ -3504,6 +3519,12 @@ export function ChannelMutateDrawer({
       />
       <fieldset disabled={sensitiveLocked} className='disabled:opacity-60'>
         <div className='divide-border space-y-0 divide-y border-y'>
+          <UserParameterPassthrough
+            form={form}
+            fields={userParameterFields}
+            disabled={sensitiveLocked || isSubmitting}
+            className='px-4 py-3'
+          />
           <FormField
             control={form.control}
             name='allow_service_tier'
@@ -3529,81 +3550,35 @@ export function ChannelMutateDrawer({
           />
 
           {OPENAI_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
+            <FormField
+              control={form.control}
+              name='allow_include_obfuscation'
+              render={({ field }) => (
+                <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                  <div className='space-y-0.5'>
+                    <FormLabel className='text-sm'>
+                      {t('Allow include usage obfuscation passthrough')}
+                    </FormLabel>
+                    <FormDescription>
+                      {t(
+                        'Pass through the include field for usage obfuscation'
+                      )}
+                    </FormDescription>
+                  </div>
+                  <FormControl>
+                    <Switch
+                      disabled={sensitiveLocked}
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          )}
+
+          {CLAUDE_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
             <>
-              <FormField
-                control={form.control}
-                name='disable_store'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Disable store passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t('When enabled, the store field will be blocked')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='allow_safety_identifier'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Allow safety_identifier passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t('Pass through the safety_identifier field')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='allow_include_obfuscation'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Allow include usage obfuscation passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Pass through the include field for usage obfuscation'
-                        )}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
               <FormField
                 control={form.control}
                 name='allow_inference_geo'
@@ -3611,11 +3586,11 @@ export function ChannelMutateDrawer({
                   <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
                     <div className='space-y-0.5'>
                       <FormLabel className='text-sm'>
-                        {t('Allow inference geography passthrough')}
+                        {t('Allow inference_geo passthrough')}
                       </FormLabel>
                       <FormDescription>
                         {t(
-                          'Pass through the inference_geo field for geographic routing'
+                          'Pass through the inference_geo field for Claude data residency region control'
                         )}
                       </FormDescription>
                     </div>
@@ -3629,38 +3604,6 @@ export function ChannelMutateDrawer({
                   </FormItem>
                 )}
               />
-            </>
-          )}
-
-          {CLAUDE_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
-            <>
-              {currentType === 14 && (
-                <FormField
-                  control={form.control}
-                  name='allow_inference_geo'
-                  render={({ field }) => (
-                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                      <div className='space-y-0.5'>
-                        <FormLabel className='text-sm'>
-                          {t('Allow inference_geo passthrough')}
-                        </FormLabel>
-                        <FormDescription>
-                          {t(
-                            'Pass through the inference_geo field for Claude data residency region control'
-                          )}
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          disabled={sensitiveLocked}
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-              )}
 
               <FormField
                 control={form.control}
@@ -3716,6 +3659,64 @@ export function ChannelMutateDrawer({
                 />
               )}
             </>
+          )}
+          {OPENAI_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
+            <div
+              role='group'
+              aria-label={t('Privacy')}
+              className='divide-border divide-y'
+            >
+              <h4 className='text-muted-foreground px-4 py-2 text-xs font-medium'>
+                {t('Privacy')}
+              </h4>
+              <FormField
+                control={form.control}
+                name='disable_store'
+                render={({ field }) => (
+                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                    <div className='space-y-0.5'>
+                      <FormLabel className='text-sm'>
+                        {t('Disable store passthrough')}
+                      </FormLabel>
+                      <FormDescription>
+                        {t('When enabled, the store field will be blocked')}
+                      </FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        disabled={sensitiveLocked}
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='allow_safety_identifier'
+                render={({ field }) => (
+                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                    <div className='space-y-0.5'>
+                      <FormLabel className='text-sm'>
+                        {t('Allow safety_identifier passthrough')}
+                      </FormLabel>
+                      <FormDescription>
+                        {t('Pass through the safety_identifier field')}
+                      </FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        disabled={sensitiveLocked}
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+            </div>
           )}
         </div>
       </fieldset>
@@ -4233,6 +4234,7 @@ export function ChannelMutateDrawer({
                                 type='button'
                                 size='sm'
                                 variant={selected ? 'default' : 'outline'}
+                                aria-pressed={selected}
                                 className='h-7 text-xs'
                                 disabled={sensitiveLocked || isSubmitting}
                                 onClick={() =>
@@ -5576,6 +5578,8 @@ export function ChannelMutateDrawer({
               channelType={currentType}
               modelFetchable={modelFetchable}
               responsesWebsocket={responsesWebsocketSupported}
+              pluginProvider={boundTaskPlugin?.provider}
+              bodyPassthroughBlocker={bodyPassthrough.blocker}
               sensitiveLocked={sensitiveLocked}
               disabled={isSubmitting}
               confirmEnablePassthrough={confirmEnablePassthrough}
@@ -5794,6 +5798,8 @@ export function ChannelMutateDrawer({
                       channelType={currentType}
                       modelFetchable={modelFetchable}
                       responsesWebsocket={responsesWebsocketSupported}
+                      pluginProvider={boundTaskPlugin?.provider}
+                      bodyPassthroughBlocker={bodyPassthrough.blocker}
                       sensitiveLocked={sensitiveLocked}
                       disabled={isSubmitting}
                       className='sm:justify-end'
@@ -5848,7 +5854,7 @@ export function ChannelMutateDrawer({
                   </Button>
                   <Button
                     type='button'
-                    variant='ghost'
+                    variant='outline'
                     size='sm'
                     onClick={() => setClipboardConnectionInfo(null)}
                   >
@@ -5859,6 +5865,13 @@ export function ChannelMutateDrawer({
             </Alert>
           )}
 
+          {!showProviderPicker && bodyPassthrough.conflict && (
+            <Alert variant='destructive'>
+              <AlertDescription>
+                {t(bodyPassthrough.conflict.message)}
+              </AlertDescription>
+            </Alert>
+          )}
           <Form {...form}>
             <form
               id='channel-form'
@@ -5988,6 +6001,9 @@ export function ChannelMutateDrawer({
           open={advancedCustomEditorOpen}
           value={formValues.advanced_custom || ''}
           onOpenChange={setAdvancedCustomEditorOpen}
+          passthroughConflict={(config) =>
+            getBodyPassthroughState(formValues, config).conflict?.message
+          }
           onSave={(nextValue) => {
             form.setValue('advanced_custom', nextValue, {
               shouldDirty: true,

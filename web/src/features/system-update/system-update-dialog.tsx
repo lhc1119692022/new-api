@@ -88,7 +88,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           {(canIgnore || update.isIgnored) && (
             <Button
               type='button'
-              variant='ghost'
+              variant='outline'
               className='sm:me-auto'
               onClick={() => update.setIgnored(!update.isIgnored)}
             >

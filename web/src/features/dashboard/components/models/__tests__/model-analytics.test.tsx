@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -513,4 +515,27 @@ it('keeps a rejected report distinct from zero usage and permits retry', async (
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByRole('link', { name: 'large-paid' })).toBeVisible()
+})
+
+it('separates both rows and columns inside the clipped top stat strip on model analytics', async () => {
+  const css = readFileSync(
+    'src/features/dashboard/components/models/model-analytics.css',
+    'utf8'
+  )
+  await openModels()
+  await screen.findByRole('table', { name: 'Model usage details' })
+  render(<style>{css}</style>)
+
+  const strip = screen.getByRole('group', { name: 'Model Call Analytics' })
+  const cells = strip.querySelectorAll('.analytics-stat-cell')
+  expect(cells).toHaveLength(8)
+
+  const stripStyles = getComputedStyle(strip)
+  expect(stripStyles.overflow).toBe('clip')
+
+  const cellStyles = getComputedStyle(cells[0])
+  expect(cellStyles.marginInlineStart).toBe('-1px')
+  expect(cellStyles.borderInlineStart).toBe('var(--flat-rule)')
+  expect(cellStyles.marginBlockStart).toBe('-1px')
+  expect(cellStyles.borderBlockStart).toBe('var(--flat-rule)')
 })

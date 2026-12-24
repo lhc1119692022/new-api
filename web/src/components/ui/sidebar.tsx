@@ -23,11 +23,19 @@ import { useRender } from '@base-ui/react/use-render'
 import { SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { cva, type VariantProps } from 'class-variance-authority'
+import { X } from 'lucide-react'
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetTitle,
+} from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Tooltip,
@@ -43,6 +51,8 @@ const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
 const SIDEBAR_WIDTH = '14.5rem'
 const SIDEBAR_WIDTH_ICON = '4rem'
 const SIDEBAR_KEYBOARD_SHORTCUT = 'b'
+/** Below this width the sidebar opens as a drawer instead of a side rail. */
+const SIDEBAR_DRAWER_BREAKPOINT = 1024
 
 type SidebarContextProps = {
   state: 'expanded' | 'collapsed'
@@ -70,6 +80,8 @@ function SidebarProvider({
   keyboardShortcut = true,
   open: openProp,
   onOpenChange: setOpenProp,
+  openMobile: openMobileProp,
+  onOpenMobileChange: setOpenMobileProp,
   className,
   style,
   children,
@@ -79,9 +91,13 @@ function SidebarProvider({
   keyboardShortcut?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  openMobile?: boolean
+  onOpenMobileChange?: (open: boolean) => void
 }) {
-  const isMobile = useIsMobile(1024)
-  const [openMobile, setOpenMobile] = React.useState(true)
+  const isMobile = useIsMobile(SIDEBAR_DRAWER_BREAKPOINT)
+  const [_openMobile, _setOpenMobile] = React.useState(false)
+  const openMobile = openMobileProp ?? _openMobile
+  const setOpenMobile = setOpenMobileProp ?? _setOpenMobile
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -104,8 +120,8 @@ function SidebarProvider({
 
   // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
-    return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
-  }, [isMobile, setOpen, setOpenMobile])
+    return isMobile ? setOpenMobile(!openMobile) : setOpen((open) => !open)
+  }, [isMobile, openMobile, setOpen, setOpenMobile])
 
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
@@ -164,6 +180,74 @@ function SidebarProvider({
   )
 }
 
+/**
+ * The sidebar on narrow screens: a drawer that keeps the page at full width
+ * until it is asked for. The sheet mounts outside the provider, so the inner
+ * wrapper carries the slot the sidebar styles are scoped to.
+ */
+function SidebarDrawer({
+  side,
+  className,
+  children,
+  onClick,
+  ...props
+}: React.ComponentProps<'aside'> & { side: 'left' | 'right' }) {
+  const { t } = useTranslation()
+  const { openMobile, setOpenMobile } = useSidebar()
+  const closeRef = React.useRef<HTMLButtonElement>(null)
+  // Long navigation lists open at the current page instead of at the top.
+  const revealCurrentPage = React.useCallback((node: HTMLElement | null) => {
+    node
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView?.({ block: 'center' })
+  }, [])
+
+  return (
+    <Sheet open={openMobile} onOpenChange={setOpenMobile}>
+      <SheetContent
+        side={side}
+        showCloseButton={false}
+        initialFocus={closeRef}
+        className='w-[min(19rem,86vw)] gap-0 sm:max-w-none'
+      >
+        <div data-slot='sidebar-wrapper' className='console-sidebar-drawer'>
+          <div className='console-sidebar-drawer-head'>
+            <SheetTitle>{t('Navigation')}</SheetTitle>
+            <SheetClose
+              render={
+                <Button
+                  ref={closeRef}
+                  variant='ghost'
+                  size='icon'
+                  className='size-10'
+                  aria-label={t('Close menu')}
+                />
+              }
+            >
+              <X className='size-5' aria-hidden='true' />
+            </SheetClose>
+          </div>
+          <aside
+            ref={revealCurrentPage}
+            data-sidebar='sidebar'
+            data-slot='sidebar'
+            data-mobile='true'
+            className={cn('flex min-h-0 flex-1 flex-col', className)}
+            onClick={(event) => {
+              onClick?.(event)
+              const link = (event.target as Element).closest('a[href]')
+              if (link) setOpenMobile(false)
+            }}
+            {...props}
+          >
+            {children}
+          </aside>
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
 function Sidebar({
   side = 'left',
   variant = 'sidebar',
@@ -177,7 +261,7 @@ function Sidebar({
   variant?: 'sidebar' | 'floating' | 'inset'
   collapsible?: 'offcanvas' | 'icon' | 'none'
 }) {
-  const { isMobile, state, openMobile } = useSidebar()
+  const { isMobile, state } = useSidebar()
 
   if (collapsible === 'none' && !isMobile) {
     return (
@@ -196,18 +280,9 @@ function Sidebar({
 
   if (isMobile) {
     return (
-      <aside
-        dir={dir}
-        data-sidebar='sidebar'
-        data-slot='sidebar'
-        data-mobile='true'
-        data-state={openMobile ? 'expanded' : 'collapsed'}
-        className={cn('console-inline-sidebar', className)}
-        hidden={!openMobile}
-        {...props}
-      >
+      <SidebarDrawer side={side} dir={dir} className={className} {...props}>
         {children}
-      </aside>
+      </SidebarDrawer>
     )
   }
 
@@ -700,6 +775,7 @@ function SidebarMenuSubButton({
 }
 
 export {
+  SIDEBAR_DRAWER_BREAKPOINT,
   Sidebar,
   SidebarContent,
   SidebarFooter,

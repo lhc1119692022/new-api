@@ -9,6 +9,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export function CatalogNavigation(props: {
   collapsed: boolean
+  drawerOpen: boolean
+  onDrawerOpenChange: (open: boolean) => void
   loading: boolean
 }) {
   const { t } = useTranslation()
@@ -19,6 +21,8 @@ export function CatalogNavigation(props: {
     <SidebarProvider
       className='models-sidebar min-h-0 w-auto shrink-0'
       open={!props.collapsed}
+      openMobile={props.drawerOpen}
+      onOpenMobileChange={props.onDrawerOpenChange}
       keyboardShortcut={false}
     >
       <Sidebar

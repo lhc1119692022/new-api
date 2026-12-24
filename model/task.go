@@ -72,6 +72,8 @@ type Task struct {
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data        json.RawMessage `json:"data" gorm:"type:json"`
+	// 同价结算没有差额日志，单独保存实际采购用量，不覆盖原始计价快照。
+	ProcurementUsage *string `json:"-" gorm:"type:text"`
 }
 
 func (t *Task) SetData(data any) {
@@ -137,6 +139,9 @@ type TaskPrivateData struct {
 	// ResultDiscarded marks an immediate result delivered inline by openai_image
 	// or a route with retainResult: false. Retrieval treats the task as missing.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
+	// A temporary synchronous copy must stop being readable even before the
+	// file sweep runs. Zero leaves existing async and recovered tasks unchanged.
+	ImageResultExpiresAt int64 `json:"image_result_expires_at,omitempty"`
 	// CredentialAccount is the account of the plugin credential that
 	// submitted the task, which polls the task and fetches its content.
 	CredentialAccount string `json:"credential_account,omitempty"`
@@ -217,7 +222,8 @@ type TaskBillingContext struct {
 // ResultRetrievable reports whether retrieval surfaces (native query routes,
 // protocol retrieve endpoints, artifact projection) may serve this task.
 func (t *Task) ResultRetrievable() bool {
-	return !t.PrivateData.ResultDiscarded
+	expires := t.PrivateData.ImageResultExpiresAt
+	return !t.PrivateData.ResultDiscarded && (expires == 0 || time.Now().Unix() < expires)
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
@@ -299,7 +305,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil && len(p.StoredArtifacts) == 0 {
+		!p.ResultDiscarded && p.ImageResultExpiresAt == 0 && p.RequestPlugins == nil && len(p.StoredArtifacts) == 0 {
 		return nil, nil
 	}
 	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。
@@ -615,11 +621,23 @@ func (Task *Task) Insert() error {
 // (for example "data" when the submit route discards the upstream snapshot)
 // while the in-memory task keeps its values for presentation.
 func (Task *Task) InsertWithContext(ctx context.Context, omitColumns ...string) error {
-	tx := DB.WithContext(ctx)
+	return Task.insertRow(DB.WithContext(ctx), omitColumns)
+}
+
+func (t *Task) insertRow(tx *gorm.DB, omitColumns []string) error {
 	if len(omitColumns) > 0 {
 		tx = tx.Omit(omitColumns...)
 	}
-	return tx.Create(Task).Error
+	return tx.Create(t).Error
+}
+
+// InsertWithProcurement makes the receipt visible at the same instant as
+// the pollable task. A terminal CAS must never overtake the original debit.
+func (t *Task) InsertWithProcurement(ctx context.Context, event UpstreamCostEvent, omitColumns ...string) error {
+	event.TaskID, event.ChannelID = t.TaskID, t.ChannelId
+	return recordUpstreamCost(DB.WithContext(ctx), event, func(tx *gorm.DB) error {
+		return t.insertRow(tx, omitColumns)
+	})
 }
 
 type taskSnapshot struct {
@@ -664,6 +682,21 @@ func (Task *Task) Update() error {
 	var err error
 	err = DB.Save(Task).Error
 	return err
+}
+
+// SetProcurementUsage stages only pricing dimensions for the terminal CAS.
+// This must not overwrite the original snapshot or issue a second UPDATE.
+func (t *Task) SetProcurementUsage(other string) error {
+	var entry procurementLog
+	if err := common.UnmarshalJsonStr(other, &entry); err != nil {
+		return err
+	}
+	if t.ID == 0 || (len(entry.Facts) == 0 && entry.VideoSeconds == nil && entry.ImageCount == nil) {
+		return nil
+	}
+	raw := entry.settledUsage()
+	t.ProcurementUsage = &raw
+	return nil
 }
 
 func (t *Task) UpdateQuota() error {

@@ -125,6 +125,7 @@ type AdvancedCustomEditorDialogProps = {
   value: string
   onOpenChange: (open: boolean) => void
   onSave: (value: string) => void
+  passthroughConflict?: (config: AdvancedCustomConfig) => string | undefined
 }
 
 type AdvancedCustomEditorTab = 'forwarding' | 'models' | 'balance' | 'json'
@@ -258,6 +259,7 @@ export function AdvancedCustomEditorDialog({
   value,
   onOpenChange,
   onSave,
+  passthroughConflict,
 }: AdvancedCustomEditorDialogProps) {
   const { t } = useTranslation()
   const routeKeyCounterRef = useRef(0)
@@ -329,10 +331,12 @@ export function AdvancedCustomEditorDialog({
       ),
     [usedIncomingPaths]
   )
-  const validationError = useMemo(
-    () => validateAdvancedCustomConfig(normalizedConfig),
-    [normalizedConfig]
-  )
+  const validationError = useMemo(() => {
+    const error = validateAdvancedCustomConfig(normalizedConfig)
+    if (error) return error
+    const message = passthroughConflict?.(normalizedConfig)
+    return message ? { message, routeIndex: undefined } : null
+  }, [normalizedConfig, passthroughConflict])
   const canFixCatchAllOrder =
     validationError?.message === catchAllOrderErrorMessage
   const modelListRoute = getAdvancedCustomManagementRoute(
@@ -589,9 +593,11 @@ export function AdvancedCustomEditorDialog({
       return null
     }
 
-    const error = validateAdvancedCustomConfig(parsed)
+    const error =
+      validateAdvancedCustomConfig(parsed)?.message ??
+      passthroughConflict?.(parsed)
     if (error) {
-      setJsonError(t(error.message))
+      setJsonError(t(error))
       return null
     }
 

@@ -277,7 +277,7 @@ export function MediaTraffic() {
   }
 
   return (
-    <SectionPageLayout>
+    <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>
         <div className='flex flex-wrap items-center gap-2'>
           <span>{t('Storage & Traffic')}</span>

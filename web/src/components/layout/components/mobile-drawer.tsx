@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { X, User, Wallet, LogOut, ShieldCheck } from 'lucide-react'
+import { Command, X, User, Wallet, LogOut, ShieldCheck } from 'lucide-react'
 import { useRef, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -29,6 +29,7 @@ import { UserAvatar } from '@/components/user-avatar'
 import useDialogState from '@/hooks/use-dialog'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
+import { cn } from '@/lib/utils'
 import type { AuthUser } from '@/stores/auth-store'
 
 import type { TopNavLink } from '../types'
@@ -98,6 +99,9 @@ function BrandLogo({
   )
 }
 
+const accountRowClass =
+  'text-foreground hover:bg-accent border-border flex min-h-12 items-center gap-3 border-b px-3.5 transition-colors [&_svg]:text-muted-foreground'
+
 /**
  * Mobile user profile section with navigation links
  */
@@ -119,7 +123,7 @@ function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
       {/* User info section - compact style matching navigation */}
       <div className='flex flex-col text-sm'>
         {/* User header - simplified */}
-        <div className='border-border flex items-center gap-2.5 border-b p-2.5'>
+        <div className='border-border flex items-center gap-3 border-b px-3.5 pb-3'>
           <UserAvatar name={displayName} size='mobile' />
           <div className='flex flex-1 flex-col gap-0.5 overflow-hidden'>
             <p className='text-foreground truncate font-medium'>
@@ -140,31 +144,19 @@ function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
         </div>
 
         {/* Navigation links - same style as top nav */}
-        <Link
-          to='/profile'
-          onClick={onNavigate}
-          className='text-primary/60 hover:text-primary/80 border-border flex items-center gap-2.5 border-b p-2.5 transition-colors'
-        >
+        <Link to='/profile' onClick={onNavigate} className={accountRowClass}>
           <User className='size-4' />
           {t('Profile')}
         </Link>
 
         {isSecurityVisible && (
-          <Link
-            to='/security'
-            onClick={onNavigate}
-            className='text-primary/60 hover:text-primary/80 border-border flex items-center gap-2.5 border-b p-2.5 transition-colors'
-          >
+          <Link to='/security' onClick={onNavigate} className={accountRowClass}>
             <ShieldCheck className='size-4' />
             {t('Security & Access')}
           </Link>
         )}
 
-        <Link
-          to='/wallet'
-          onClick={onNavigate}
-          className='text-primary/60 hover:text-primary/80 border-border flex items-center gap-2.5 border-b p-2.5 transition-colors'
-        >
+        <Link to='/wallet' onClick={onNavigate} className={accountRowClass}>
           <Wallet className='size-4' />
           {t('Wallet')}
         </Link>
@@ -173,7 +165,7 @@ function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
         <Button
           variant='ghost'
           onClick={() => setSignOutOpen(true)}
-          className='text-destructive hover:text-destructive/80 h-auto w-full justify-start gap-2.5 p-2.5 hover:bg-transparent'
+          className='text-destructive hover:text-destructive/80 h-12 w-full justify-start gap-3 px-3.5 font-normal hover:bg-transparent'
         >
           <LogOut className='size-4' />
           {t('Sign out')}
@@ -195,18 +187,16 @@ interface MobileSignInButtonProps {
 function MobileSignInButton({ onNavigate }: MobileSignInButtonProps) {
   const { t } = useTranslation()
   return (
-    <div className='flex gap-2'>
+    <div className='grid grid-cols-2 gap-2'>
       <Button
         variant='secondary'
-        size='sm'
-        className='h-10 w-full'
+        className='h-11 w-full min-w-0'
         render={<Link to='/sign-in' onClick={onNavigate} />}
       >
         {t('Sign in')}
       </Button>
       <Button
-        size='sm'
-        className='h-10 w-full'
+        className='h-11 w-full min-w-0'
         render={<Link to='/sign-up' onClick={onNavigate} />}
       >
         {t('Sign up')}
@@ -233,6 +223,8 @@ export interface MobileDrawerProps {
   user: AuthUser | null
   returnFocusRef?: RefObject<HTMLButtonElement | null>
   onOpenCommands?: () => void
+  /** Marks the entry of the section the visitor is in. */
+  isLinkActive?: (href: string) => boolean
 }
 
 /**
@@ -254,6 +246,7 @@ export function MobileDrawer({
   user,
   returnFocusRef,
   onOpenCommands,
+  isLinkActive,
 }: MobileDrawerProps) {
   const { t } = useTranslation()
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -267,7 +260,7 @@ export function MobileDrawer({
       <SheetContent
         side='bottom'
         showCloseButton={false}
-        className='max-h-[85dvh] overflow-y-auto rounded-t-xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))]'
+        className='max-h-[85dvh] overflow-y-auto rounded-t-2xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))]'
         initialFocus={closeRef}
         finalFocus={returnFocusRef}
       >
@@ -286,9 +279,9 @@ export function MobileDrawer({
             />
             <Button
               variant='ghost'
-              size='icon-sm'
+              size='icon'
               onClick={onClose}
-              className='hover:text-primary shrink-0 cursor-pointer'
+              className='hover:text-primary -my-1 -mr-1.5 size-10 shrink-0 cursor-pointer'
               aria-label={t('Close menu')}
               ref={closeRef}
             >
@@ -299,7 +292,7 @@ export function MobileDrawer({
           {/* Navigation links */}
           <nav
             aria-label={t('Navigation')}
-            className='border-border mb-4 flex flex-col rounded-md border text-sm'
+            className='border-border flex flex-col overflow-hidden rounded-xl border text-sm'
           >
             {loading && mobileLinksList.length === 0 ? (
               <div className='flex flex-col gap-1 p-2'>
@@ -311,7 +304,7 @@ export function MobileDrawer({
               mobileLinksList.map((link) => (
                 <div
                   key={link.href}
-                  className='border-border border-b p-2.5 last:border-b-0'
+                  className='border-border border-b last:border-b-0'
                 >
                   {link.href === '/create' ? (
                     <CreationNavigation
@@ -326,7 +319,10 @@ export function MobileDrawer({
                   ) : (
                     <HeaderNavLink
                       link={link}
-                      className='text-foreground block py-1'
+                      className={cn(
+                        'text-foreground hover:bg-accent flex min-h-12 items-center px-3.5 transition-colors',
+                        isLinkActive?.(link.href) && 'bg-accent font-medium'
+                      )}
                       onNavigate={onClose}
                     />
                   )}
@@ -337,11 +333,13 @@ export function MobileDrawer({
           {onOpenCommands && (
             <Button
               variant='outline'
+              className='h-11 [--btn-plate-line:var(--ring-strong)] [--btn-plate:var(--btn-white-bg)]'
               onClick={() => {
                 onClose()
                 onOpenCommands()
               }}
             >
+              <Command className='size-4' aria-hidden='true' />
               {t('Command palette')}
             </Button>
           )}

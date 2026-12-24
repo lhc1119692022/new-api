@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Manual balance changed. Reload and confirm the current balance.',
   'Generic / Gemini',
   'GPT',
   'Cache reads',
@@ -47,6 +48,10 @@ export const STATIC_I18N_KEYS = [
   'No enabled channel key',
   'Invalid channel header override',
   'Invalid channel proxy',
+  'Raw body passthrough conflicts with model mapping. Disable passthrough or remove the mapping.',
+  'Raw body passthrough conflicts with request body overrides. Disable passthrough or remove the overrides.',
+  'Raw body passthrough conflicts with the system prompt. Disable passthrough or clear the prompt.',
+  'Raw body passthrough conflicts with protocol conversion. Disable channel passthrough or use native routes.',
   'For this channel, map the model name in client requests to the model name sent upstream.',
   // Channel provider labels, descriptions and presentation badges.
   'Zhipu GLM',
@@ -1034,4 +1039,16 @@ export const STATIC_I18N_KEYS = [
   'Sexual (minors)',
   'Violence',
   'Graphic violence',
+  // Model Square banner variables and templates
+  'Featured model',
+  'Video model',
+  'Lowest group ratio',
+  'Featured model pricing',
+  'Video generation workspace',
+  'Billing rules and docs',
+  'New model launch',
+  'Group ratio offer',
+  'Image background',
+  'Video background',
+  'Audio background',
 ] as const

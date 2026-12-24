@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
@@ -340,6 +341,10 @@ type procurementLog struct {
 	Facts        common.RawMessage `json:"usage_facts,omitempty"`
 	VideoSeconds *float64          `json:"video_seconds,omitempty"`
 	ImageCount   *int              `json:"image_count,omitempty"`
+	MatchedTier  string            `json:"matched_tier,omitempty"`
+	Admin        *struct {
+		ImageCostTier string `json:"image_cost_tier,omitempty"`
+	} `json:"admin_info,omitempty"`
 }
 
 func (entry procurementLog) adjustment() bool {
@@ -536,13 +541,7 @@ func videoPurchaseCost(rates operation_setting.VideoRates, mode, modelName, othe
 // A missing tier or text unit is not one default-priced request. Only the
 // delivered count, or one output on a fixed single-image route, is billable.
 func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64, other string) (float64, int64, bool) {
-	var detail struct {
-		procurementLog
-		Tier  string `json:"matched_tier"`
-		Admin struct {
-			Tier string `json:"image_cost_tier"`
-		} `json:"admin_info"`
-	}
+	var detail procurementLog
 	if common.UnmarshalJsonStr(other, &detail) != nil {
 		return 0, 0, false
 	}
@@ -559,11 +558,14 @@ func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64
 		}
 		return *perThousand * float64(facts.Units), facts.Units, true
 	}
-	tier := detail.Admin.Tier
-	if tier == "" && (detail.Tier == "1k" || detail.Tier == "2k" || detail.Tier == "4k" || detail.Tier == "8k" || detail.Tier == "768") {
+	tier := ""
+	if detail.Admin != nil {
+		tier = detail.Admin.ImageCostTier
+	}
+	if tier == "" && (detail.MatchedTier == "1k" || detail.MatchedTier == "2k" || detail.MatchedTier == "4k" || detail.MatchedTier == "8k" || detail.MatchedTier == "768") {
 		// Historical FLUX logs have explicit resolution tiers. A generic
 		// "image" label or an approximate pixel bucket cannot identify a rate.
-		tier = detail.Tier
+		tier = detail.MatchedTier
 	}
 	price, ok := images[tier]
 	if !ok && (tier == "1k" || tier == "2k" || tier == "4k") && images["8k"] > 0 {
@@ -672,6 +674,27 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 	if err := changes.Err(); err != nil {
 		return nil, err
 	}
+	// Same-price completions have no adjustment log. Join their measured
+	// quantities to the original request, never add another sale or request.
+	if len(detailed) > 0 && DB.Migrator().HasTable(&Task{}) {
+		var tasks []Task
+		if err := DB.Select("user_id", "channel_id", "group", "task_id", "properties", "procurement_usage").
+			Where("channel_id IN ? AND status = ? AND submit_time <= ? AND finish_time >= ?", detailed, TaskStatusSuccess, end, start).
+			Where("procurement_usage IS NOT NULL").Find(&tasks).Error; err != nil {
+			return nil, err
+		}
+		for _, task := range tasks {
+			key := taskKey{ProfitRoute{task.ChannelId, task.Properties.OriginModelName, task.Group}, task.UserId, task.TaskID}
+			if _, present := adjustments[key]; present {
+				continue
+			}
+			var entry procurementLog
+			if err := common.UnmarshalJsonStr(*task.ProcurementUsage, &entry); err != nil {
+				return nil, err
+			}
+			adjustments[key] = adjustment{entry: entry}
+		}
+	}
 	if len(byRequest) > 0 {
 		filter = filter.Or("channel_id IN ? AND other LIKE ?", byRequest, `%"task_id"%`)
 	}
@@ -759,15 +782,52 @@ func profitQuantities(book profitPriceBook, usage []profitUsageRow, start, end i
 	return quantities, logs.Err()
 }
 
+// ReferenceUSD reprices each request before grouping: a context threshold applies to one
+// request, and input/output/cache prices need not scale together.
+func ReferenceUSD(modelName string, createdAt int64, ref *console_setting.OfficialModelPrice, usage *dto.Usage, input int) (float64, bool) {
+	if ref != nil {
+		if ref.USDPerRequest != nil {
+			return *ref.USDPerRequest, true
+		}
+		if input > 0 && ref.InputUSDPerMillion == nil || usage.CompletionTokens > 0 && ref.OutputUSDPerMillion == nil {
+			return 0, false
+		}
+		var cost float64
+		if ref.InputUSDPerMillion != nil {
+			cost += float64(input) * *ref.InputUSDPerMillion
+		}
+		if ref.OutputUSDPerMillion != nil {
+			cost += float64(usage.CompletionTokens) * *ref.OutputUSDPerMillion
+		}
+		return cost / 1e6, input+usage.CompletionTokens > 0
+	}
+	expr := billing_setting.GetReferenceExpr(modelName, createdAt)
+	if expr == "" {
+		return 0, false
+	}
+	vars := billingexpr.UsedVars(expr)
+	params := billingexpr.BuildTieredTokenParams(usage, usage.UsageSemantic == "anthropic", vars)
+	raw, trace, err := billingexpr.RunExprWithRequest(expr, params, billingexpr.RequestInput{})
+	if err != nil || trace.BillingUnit == billingexpr.BillingUnitToken && input+usage.CompletionTokens == 0 {
+		return 0, false
+	}
+	return raw / 1e6, true
+}
+
 // UpstreamCostEvent describes a single settled consumption or refund event used to
 // deduct or restore a manually tracked upstream balance.
 type UpstreamCostEvent struct {
-	ChannelID int
-	ModelName string
-	UseGroup  string
-	Quota     int
-	OtherJSON string
-	IsRefund  bool
+	// TaskID is set only for a durable job with a separate settlement step.
+	// An image relay can also log a task_id, but is already settled on delivery.
+	TaskID           string
+	ChannelID        int
+	ModelName        string
+	UseGroup         string
+	Quota            int
+	OtherJSON        string
+	PromptTokens     int
+	CompletionTokens int
+	IsRefund         bool
 }
 
 // CalculateChannelUpstreamCostCNY computes the procurement cost delta in CNY for a
@@ -775,6 +835,87 @@ type UpstreamCostEvent struct {
 // Returns known=false when pricing is pending, invalid, or does not represent an
 // upstream bill (such as a local violation fee).
 func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (float64, bool) {
+	return calculateUpstreamCost(ch, event, nil, nil)
+}
+
+// A free cash purchase can still consume a finite grant. Only the manual
+// balance ledger may use this estimate; profit reporting always sees zero.
+func manualCreditCost(ch *Channel, event UpstreamCostEvent, info channelUpstreamRatioInfo, manual *ManualBalanceEvent) (float64, bool) {
+	manual.Reason = "credit"
+	site := ch.UpstreamSiteKey()
+	price, rate := operation_setting.ManualCreditPricing(site, ch.Id)
+	amount := 0.0
+	if price != nil {
+		manual.Source = "credit"
+		amount = *price
+	} else {
+		if !strings.HasPrefix(site, "official:") || rate <= 0 {
+			return 0, false
+		}
+		manual.Source = "reference"
+		name, cycle := FollowChannelModelMapping(info.Mapping, event.ModelName)
+		if cycle {
+			return 0, false
+		}
+		var detail struct {
+			LogUsageDetail
+			Admin struct {
+				Path        string `json:"usage_billing_path"`
+				ImageOutput int    `json:"image_output_tokens"`
+			} `json:"admin_info"`
+			Billing struct {
+				ImageOutput int `json:"img_o"`
+			} `json:"billing_tokens"`
+		}
+		if event.OtherJSON != "" && common.UnmarshalJsonStr(event.OtherJSON, &detail) != nil {
+			return 0, false
+		}
+		ref := console_setting.GetOfficialModelPrices()[name]
+		usage, input := detail.Tokens(&Log{PromptTokens: event.PromptTokens, CompletionTokens: event.CompletionTokens})
+		if ref == nil || ref.USDPerRequest == nil {
+			manual.Reason = "usage"
+			if detail.Admin.Path == "local" || strings.HasSuffix(detail.Admin.Path, "-estimated") || event.PromptTokens < 0 || event.CompletionTokens < 0 ||
+				(common.IsImageGenerationModel(name) && event.CompletionTokens == 0) {
+				return 0, false
+			}
+			if ref == nil {
+				expr := billing_setting.GetReferenceExpr(name, manual.At)
+				if expr == "" {
+					manual.Reason = "credit"
+					return 0, false
+				}
+				vars := billingexpr.UsedVars(expr)
+				if vars["video_seconds"] || vars["image_count"] {
+					return 0, false
+				}
+				if vars["img_o"] {
+					images := detail.Admin.ImageOutput
+					if images == 0 {
+						images = detail.Billing.ImageOutput
+					}
+					if images <= 0 || images > event.CompletionTokens {
+						return 0, false
+					}
+					usage.CompletionTokenDetails.ImageTokens = images
+				}
+			}
+		}
+		usd, known := ReferenceUSD(name, manual.At, ref, usage, input)
+		if !known {
+			return 0, false
+		}
+		amount = usd * rate
+	}
+	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return 0, false
+	}
+	if event.IsRefund {
+		amount = -amount
+	}
+	return amount, true
+}
+
+func calculateUpstreamCost(ch *Channel, event UpstreamCostEvent, manual *ManualBalanceEvent, task *manualTaskCharge) (float64, bool) {
 	if ch == nil || event.ChannelID <= 0 {
 		return 0, false
 	}
@@ -783,9 +924,13 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		ViolationFee bool `json:"violation_fee"`
 	}
 	isSettlementDelta := false
-	if strings.TrimSpace(event.OtherJSON) != "" && common.UnmarshalJsonStr(event.OtherJSON, &eventMeta) == nil {
-		if eventMeta.ViolationFee {
+	if strings.TrimSpace(event.OtherJSON) != "" {
+		if common.UnmarshalJsonStr(event.OtherJSON, &eventMeta) != nil {
 			return 0, false
+		}
+		if eventMeta.ViolationFee {
+			// Local fees have no upstream transaction or pending price.
+			return 0, manual != nil
 		}
 		if eventMeta.Failed {
 			return 0, true
@@ -799,6 +944,7 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		DefaultGroupRatio: defaultGroupRatio,
 	}
 	currency := profitCurrencyMeta()
+	currency.USDExchangeRate = operation_setting.EffectiveUSDExchangeRate()
 	cfg := operation_setting.GetProfitAnalyticsSettingSnapshot()
 	book := newProfitPriceBook(cfg, map[int]channelUpstreamRatioInfo{
 		ch.Id: parseChannelUpstreamRatio(ch),
@@ -810,16 +956,36 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		ModelName: strings.TrimSpace(event.ModelName),
 		UseGroup:  strings.TrimSpace(event.UseGroup),
 	})
+	unitSettlement := rule.VideoRates != nil || rule.PricingMode == operation_setting.ProfitPricingModeSecond || rule.PricingMode == operation_setting.ProfitPricingModeOutput
+	if isSettlementDelta && *eventMeta.Actual == *eventMeta.Pre && !unitSettlement {
+		// Fixed fees and quota multipliers have no delta for a same-price sale.
+		return 0, true
+	}
 	if source == ProfitCostSourcePending {
+		if manual != nil {
+			manual.Reason = "price"
+			if event.UseGroup != "" && groupRatios[event.UseGroup] <= 0 {
+				manual.Reason = "group"
+			}
+		}
 		return 0, false
 	}
 	if rule.PricingMode == operation_setting.ProfitPricingModeFree {
-		return 0, true
+		if manual == nil || isSettlementDelta {
+			return 0, true
+		}
+		return manualCreditCost(ch, event, book.upstream[ch.Id], manual)
+	}
+	if task != nil && (unitSettlement || rule.PricingMode != operation_setting.ProfitPricingModeRequest) {
+		// Freeze only procurement inputs. Provider prices and exchange rates
+		// can change between submission and the final measured quantity.
+		rule.Note = ""
+		task.Rule, task.Currency = &rule, &currency
 	}
 
 	// A final usage vector replaces the reservation. The task row still
 	// holds the original snapshot because polling only persists the new quota.
-	if isSettlementDelta && eventMeta.TaskID != "" && (rule.VideoRates != nil || rule.PricingMode == operation_setting.ProfitPricingModeSecond || rule.PricingMode == operation_setting.ProfitPricingModeOutput) {
+	if isSettlementDelta && eventMeta.TaskID != "" && unitSettlement {
 		if len(eventMeta.Facts) == 0 && eventMeta.VideoSeconds == nil && eventMeta.ImageCount == nil {
 			return 0, true
 		}
@@ -835,22 +1001,39 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 			return 0, false
 		}
 		snap := bc.TieredSnapshot
-		original, err := common.Marshal(map[string]any{"usage_facts": snap.UsageFacts, "video_seconds": snap.EstimatedVideoSeconds})
+		original, err := common.Marshal(map[string]any{
+			"usage_facts": snap.UsageFacts, "video_seconds": snap.EstimatedVideoSeconds,
+			"matched_tier": snap.EstimatedTier,
+		})
 		if err != nil {
 			return 0, false
 		}
 		event.IsRefund = false
 		event.OtherJSON = string(original)
-		before, known := CalculateChannelUpstreamCostCNY(ch, event)
+		before, known := calculateUpstreamCost(ch, event, manual, nil)
 		if !known {
 			return 0, false
 		}
 		event.OtherJSON = eventMeta.settledUsage()
-		after, known := CalculateChannelUpstreamCostCNY(ch, event)
+		after, known := calculateUpstreamCost(ch, event, manual, nil)
 		if !known {
 			return 0, false
 		}
 		return after - before, true
+	}
+	return priceProcurementUsage(rule, currency, event, isSettlementDelta, manual)
+}
+
+func priceProcurementUsage(rule operation_setting.ProfitChannelCostConfig, currency ProfitCurrencyMeta, event UpstreamCostEvent, isSettlementDelta bool, manual *ManualBalanceEvent) (float64, bool) {
+	if manual != nil {
+		manual.Reason = "usage"
+		// Historical analytics may use a single-output fallback. A live
+		// debit needs a measured quantity, not a reporting assumption.
+		if rule.PricingMode == operation_setting.ProfitPricingModeOutput && !isSettlementDelta {
+			if units, fallback := profitLogUnits(event.OtherJSON, true); fallback || units <= 0 {
+				return 0, false
+			}
+		}
 	}
 	var costLocal float64
 	switch {
@@ -900,6 +1083,9 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		if rule.CostRatio == nil {
 			return 0, false
 		}
+		if manual != nil && event.Quota <= 0 && *rule.CostRatio > 0 {
+			return 0, false
+		}
 		absQuota := int64(max(0, event.Quota))
 		_, billedLocal := quotaToUSDAndLocal(absQuota, currency)
 		costLocal = billedLocal * *rule.CostRatio
@@ -910,10 +1096,13 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (floa
 		if currency.USDToCurrencyRate <= 0 {
 			return 0, false
 		}
-		localToCNY = operation_setting.EffectiveUSDExchangeRate() / currency.USDToCurrencyRate
+		localToCNY = currency.USDExchangeRate / currency.USDToCurrencyRate
 	}
 	costCNY := costLocal * localToCNY
 	if math.IsNaN(costCNY) || math.IsInf(costCNY, 0) || costCNY < 0 {
+		if manual != nil {
+			manual.Reason = "invalid"
+		}
 		return 0, false
 	}
 	if event.IsRefund {

@@ -230,6 +230,24 @@ func TestInitChannelMetaRestoresRequestReasoningEffortForRetry(t *testing.T) {
 	assert.Equal(t, "max", info.ReasoningEffort)
 }
 
+func TestInitChannelMetaPassThroughDecisionIsPerAttempt(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+	info := GenRelayInfoResponses(ctx, &dto.OpenAIResponsesRequest{Reasoning: &dto.Reasoning{Effort: "high"}})
+	for _, channelType := range []int{constant.ChannelTypeGemini, constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic} {
+		common.SetContextKey(ctx, constant.ContextKeyChannelType, channelType)
+		info.InitChannelMeta(ctx)
+		if channelType == constant.ChannelTypeOpenAI {
+			require.True(t, info.PassThroughBody())
+			require.Empty(t, info.ReasoningEffort)
+		} else {
+			require.False(t, info.PassThroughBody())
+			require.Equal(t, "high", info.ReasoningEffort)
+		}
+	}
+}
+
 func TestInitChannelMetaAppliesAdvancedCustomRoutePassThrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	advancedCustom := &dto.AdvancedCustomConfig{
@@ -272,12 +290,12 @@ func TestInitChannelMetaAppliesAdvancedCustomRoutePassThrough(t *testing.T) {
 			wantEffort:      "high",
 		},
 		{
-			name:            "channel-level pass-through still applies to converter route",
+			name:            "converter route overrides channel-level pass-through",
 			channelType:     constant.ChannelTypeAdvancedCustom,
 			channelSetting:  dto.ChannelSettings{PassThroughBodyEnabled: true},
 			model:           "other-model",
-			wantPassThrough: true,
-			wantEffort:      "",
+			wantPassThrough: false,
+			wantEffort:      "high",
 		},
 		{
 			name:            "route flag is ignored for other channel types",
