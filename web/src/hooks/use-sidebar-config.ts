@@ -207,14 +207,36 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
   const filteredNavGroups = useMemo(
     () =>
       navGroups
-        .map((group) => ({
-          ...group,
-          items: filterNavItems(group.items, adminConfig, userConfig).filter(
-            (item) =>
-              (item.sidebarKey !== 'models' || headerModules.pricing.enabled) &&
-              (item.sidebarKey !== 'docs' || headerModules.docs)
-          ),
-        }))
+        .map((group) => {
+          const items = filterNavItems(
+            group.items,
+            adminConfig,
+            userConfig
+          ).filter((item) => {
+            if (item.sidebarKey === 'models') {
+              return headerModules.pricing.enabled
+            }
+            if (item.sidebarKey === 'docs') {
+              return headerModules.docs
+            }
+            if (
+              item.sidebarKey === 'creation-workspace' ||
+              item.sidebarKey === 'creation-canvas' ||
+              item.sidebarKey === 'creation-center'
+            ) {
+              return headerModules.creation
+            }
+            return true
+          })
+          return {
+            ...group,
+            title:
+              group.id === 'creation' && !headerModules.creation
+                ? ''
+                : group.title,
+            items,
+          }
+        })
         .filter((group) => group.items.length > 0), // Only show navigation groups with visible items
     [navGroups, adminConfig, userConfig, headerModules]
   )

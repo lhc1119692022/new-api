@@ -358,6 +358,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                       link={link}
                       pricingLink={pricingLink}
                       active={creationActive}
+                      glow
                     />
                   ) : (
                     <HeaderNavLink

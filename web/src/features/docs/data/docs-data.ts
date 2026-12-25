@@ -1481,7 +1481,7 @@ export function buildStaticDocs(
             `文生图统一调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations），带参考图或蒙版编辑调用 /v1/images/edits。`,
             '画一张高清图通常需要十几到几十秒。为兼顾画质与兼容性，图像接口默认输出无损 PNG，按需显式指定 output_format 才切换为压缩格式。',
             '请求数不等于计费张数。GPT Image 2 和 Grok Imagine Image 2.0 支持 n=1–10。n=4 时网关一次提交，不主动拆单；固定价按 4 张预扣，正常完成后只收实际成图费用。按 Token 的分组不另乘张数。',
-            'Seedream 5.0 Pro 连续出图用 sequential_image_generation="auto" 和 sequential_image_generation_options.max_images。FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。V8.2「生图」特惠不支持 U/V 续作。Niji 8、V9-单张和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
+            'Seedream 5.0 Pro / 5.5、FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。V8.2「生图」特惠不支持 U/V 续作。Niji 8、V9-单张和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
           ],
         },
         {
@@ -2669,7 +2669,7 @@ function buildModelParameterSection(
         paragraphs: [
           'n 固定为 1。独立成图按张计费；分层拆解得到的底图和各图层合计为 1 份，不是多张独立成图。',
           lower === 'seedream-5.0-pro'
-            ? '连续出图使用 sequential_image_generation="auto"，并用 sequential_image_generation_options.max_images 设置上限（1–15，参考图与生成图合计最多 15 张）。例如上限设为 4 时只提交 1 次，按可生成上限预扣，实际成功 2 张只收 2 份。不能与分层拆解同时使用。'
+            ? '不支持连续出图，需要 4 张请提交 4 次请求。分辨率可选 1K / 1.5K / 2K，最多 10 张参考图。'
             : '不支持连续出图，需要 4 张请提交 4 次请求。「生图」特惠仅开放 1K / 2K；4K 请使用「生图」专线。',
         ],
       }

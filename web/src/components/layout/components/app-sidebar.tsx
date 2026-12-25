@@ -24,7 +24,6 @@ import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
 
 import { NavGroup } from './nav-group'
-import { SidebarPlaygroundCard } from './sidebar-playground-card'
 import { SidebarViewHeader } from './sidebar-view-header'
 
 /**
@@ -61,13 +60,6 @@ export function AppSidebar() {
 export function SidebarNavigation() {
   const { key, view, navGroups } = useSidebarView()
   const shouldReduce = useReducedMotion()
-  const playground = !view
-    ? navGroups
-        .find((group) => group.id === 'workspace-footer')
-        ?.items.find(
-          (item) => item.url === '/playground' && !item.hidden && !item.disabled
-        )
-    : undefined
 
   return (
     <>
@@ -85,27 +77,19 @@ export function SidebarNavigation() {
             transition={MOTION_TRANSITION.fast}
             className='console-sidebar-groups flex flex-col'
           >
-            {navGroups
-              .filter((group) => group.id !== 'workspace-footer')
-              .map((group) =>
-                group.id === 'more' ? (
-                  <details className='console-sidebar-more' key={group.id}>
-                    <summary title={group.title}>{group.title}</summary>
-                    <NavGroup {...group} title='' />
-                  </details>
-                ) : (
-                  <NavGroup key={group.id || group.title} {...group} />
-                )
-              )}
+            {navGroups.map((group) =>
+              group.id === 'more' ? (
+                <details className='console-sidebar-more' key={group.id}>
+                  <summary title={group.title}>{group.title}</summary>
+                  <NavGroup {...group} title='' />
+                </details>
+              ) : (
+                <NavGroup key={group.id || group.title} {...group} />
+              )
+            )}
           </motion.div>
         </AnimatePresence>
       </SidebarContent>
-
-      {playground && (
-        <div className='sidebar-footer'>
-          <SidebarPlaygroundCard title={playground.title} />
-        </div>
-      )}
     </>
   )
 }

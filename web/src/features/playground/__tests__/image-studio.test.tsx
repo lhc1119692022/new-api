@@ -821,15 +821,32 @@ describe('Image Playground Studio', () => {
     ).toBeDisabled()
   })
 
-  it('exposes 3K tier, 14 references, web search, sequential group, and stream output for seedream-5.0-pro', async () => {
-    const user = await renderImagePlayground('seedream-5.0-pro')
+  it('limits seedream-5.0-pro to 1K/1.5K/2K, 10 references, and no group, web search, or stream controls', async () => {
+    await renderImagePlayground('seedream-5.0-pro')
+
+    expect(screen.getByText('0 / 10')).toBeVisible()
+    const tierGroup = screen.getByRole('group', { name: 'Resolution tier' })
+    expect(
+      within(tierGroup)
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    ).toEqual(['1K', '1.5K', '2K'])
+    expect(screen.queryByRole('button', { name: 'Auto group' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Web search' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Stream keepalive' })
+    ).toBeNull()
+  })
+
+  it('exposes 4K tier, 14 references, sequential group, and stream output for seedream-4-0', async () => {
+    const user = await renderImagePlayground('seedream-4-0')
     vi.spyOn(api, 'post').mockResolvedValue({
-      data: { success: true, data: { key: 'ark-50-pro-key' } },
+      data: { success: true, data: { key: 'ark-40-key' } },
     })
     const gateway = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          data: [{ url: 'https://cdn.example.test/seedream-50-pro.png' }],
+          data: [{ url: 'https://cdn.example.test/seedream-40.png' }],
         })
       )
     )
@@ -837,15 +854,14 @@ describe('Image Playground Studio', () => {
 
     expect(screen.getByText('0 / 14')).toBeVisible()
     const tierGroup = screen.getByRole('group', { name: 'Resolution tier' })
-    await user.click(within(tierGroup).getByRole('button', { name: '3K' }))
+    await user.click(within(tierGroup).getByRole('button', { name: '4K' }))
     await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
     await user.click(await screen.findByRole('option', { name: '16:9' }))
     expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
-      '4096 × 2304 px'
+      '5504 × 3040 px'
     )
 
     await user.click(screen.getByRole('button', { name: 'Auto group' }))
-    await user.click(screen.getByRole('switch', { name: 'Web search' }))
     const deliveryGroup = screen.getByRole('group', { name: 'Delivery mode' })
     expect(
       within(deliveryGroup).getByRole('button', { name: 'Standard sync' })
@@ -871,8 +887,7 @@ describe('Image Playground Studio', () => {
     const sentPayload = JSON.parse(
       String(gateway.mock.calls[0]?.[1]?.body ?? '{}')
     ) as Record<string, unknown>
-    expect(sentPayload.size).toBe('4096x2304')
-    expect(sentPayload.tools).toEqual([{ type: 'web_search' }])
+    expect(sentPayload.size).toBe('5504x3040')
     expect(sentPayload.sequential_image_generation).toBe('auto')
     expect(sentPayload.stream).toBe(true)
   })
@@ -976,7 +991,7 @@ describe('Image Playground Studio', () => {
     )
   })
 
-  it('supports Nano Banana 2.1 with 512px tier, panoramic aspect ratios, thinking level, and web+image search grounding', async () => {
+  it('supports Nano Banana 2.1 with 1K/2K/4K tiers, panoramic aspect ratios, thinking level, and web+image search grounding', async () => {
     const user = await renderImagePlayground('nano-banana-2.1', {
       supportedEndpointTypes: ['gemini'],
     })
@@ -1009,16 +1024,24 @@ describe('Image Playground Studio', () => {
       screen.getByText('POST /v1beta/models/nano-banana-2.1:generateContent')
     ).toBeVisible()
     const tierGroup = screen.getByRole('group', { name: 'Resolution tier' })
-    await user.click(within(tierGroup).getByRole('button', { name: '512px' }))
+    expect(
+      within(tierGroup).queryByRole('button', { name: '512px' })
+    ).toBeNull()
+    await user.click(within(tierGroup).getByRole('button', { name: '2K' }))
     await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
     await user.click(await screen.findByRole('option', { name: '8:1' }))
     expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
-      '1536 × 192 px'
+      '6144 × 768 px'
     )
 
     const thinkingGroup = screen.getByRole('group', { name: 'Thinking level' })
     expect(
-      within(thinkingGroup).getByRole('button', { name: 'Minimal' })
+      within(thinkingGroup)
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    ).toEqual(['Minimal', 'Medium', 'High'])
+    expect(
+      within(thinkingGroup).getByRole('button', { name: 'Medium' })
     ).toHaveClass('is-active')
     expect(
       screen.queryByRole('group', { name: 'Output modalities' })
@@ -1056,7 +1079,7 @@ describe('Image Playground Studio', () => {
       generationConfig: {
         responseModalities: ['IMAGE'],
         imageConfig: {
-          imageSize: '512px',
+          imageSize: '2K',
           aspectRatio: '8:1',
         },
         thinkingConfig: {

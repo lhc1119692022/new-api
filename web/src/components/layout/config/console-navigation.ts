@@ -1,7 +1,6 @@
 import type { TFunction } from 'i18next'
 import {
   CreditCard,
-  FlaskConical,
   MessagesSquare,
   PlugZap,
   ServerCog,
@@ -16,17 +15,25 @@ import type {
   SidebarBadges,
 } from '@/components/layout/types'
 import { ROLE } from '@/lib/roles'
+import type { StatusData } from '@/lib/status-query'
+import {
+  resolveCanvasDestination,
+  resolveWorkspaceDestination,
+} from '@/lib/workspace-handoff'
 
 import { sidebarIcons } from './sidebar-icons'
 
 export function buildConsoleNavigation(
   t: TFunction,
   role: number,
-  badges: SidebarBadges = {}
+  badges: SidebarBadges = {},
+  status?: StatusData | null
 ): NavGroup[] {
   const signedIn = role >= ROLE.USER
   const admin = role >= ROLE.ADMIN
   const root = role >= ROLE.SUPER_ADMIN
+  const workspaceTarget = resolveWorkspaceDestination(status)
+  const canvasTarget = resolveCanvasDestination(status)
   const entry = (
     sidebarKey: Exclude<keyof typeof sidebarIcons, 'home' | 'console'>,
     title: string,
@@ -76,53 +83,81 @@ export function buildConsoleNavigation(
               ),
             ]
           : []),
-        entry('models', t('Model Square'), '/pricing'),
+        ...(!signedIn ? [entry('models', t('Model Square'), '/pricing')] : []),
       ],
     },
-    {
-      id: 'config',
-      title: t('Configuration'),
-      items: [
-        entry('keys', t('API Keys'), '/keys'),
-        ...(signedIn
-          ? [entry('channels', t('Channel status'), '/channel-status')]
-          : []),
-      ],
-    },
-    {
-      id: 'general',
-      title: t('Account area'),
-      items: [
-        ...(signedIn
-          ? [
+    ...(signedIn
+      ? [
+          {
+            id: 'creation',
+            title: t('AI Studio'),
+            items: [
+              workspaceTarget
+                ? entry(
+                    'creation-workspace',
+                    t('Workspace'),
+                    workspaceTarget.href,
+                    {
+                      external: workspaceTarget.external,
+                      requiresAuth: false,
+                    }
+                  )
+                : {
+                    sidebarKey: 'creation-workspace',
+                    title: t('Workspace'),
+                    icon: sidebarIcons['creation-workspace'],
+                    disabled: true as const,
+                    hint: t('Under construction'),
+                  },
+              canvasTarget
+                ? entry('creation-canvas', t('Canvas'), canvasTarget.href, {
+                    external: canvasTarget.external,
+                    requiresAuth: false,
+                  })
+                : {
+                    sidebarKey: 'creation-canvas',
+                    title: t('Canvas'),
+                    icon: sidebarIcons['creation-canvas'],
+                    disabled: true as const,
+                    hint: t('Under construction'),
+                  },
+              entry('creation-center', t('AI Creation Center'), '/create'),
+              entry('models', t('Model Square'), '/pricing'),
+            ],
+          },
+          {
+            id: 'config',
+            title: t('Configuration'),
+            items: [
+              entry('keys', t('API Keys'), '/keys'),
+              entry('channels', t('Channel status'), '/channel-status'),
+            ],
+          },
+          {
+            id: 'general',
+            title: t('Account area'),
+            items: [
               entry('llm-logs', t('LLM Logs'), '/usage-logs/common'),
               entry('task-logs', t('Task Logs'), '/usage-logs/task', {
                 activeUrls: ['/usage-logs/drawing'],
                 configUrls: ['/usage-logs/task', '/usage-logs/drawing'],
               }),
               entry('audit', t('Audit Logs'), '/usage-logs/audit'),
-            ]
-          : []),
-        {
-          sidebarKey: 'chat',
-          title: t('External chat'),
-          icon: sidebarIcons.chat,
-          disabled: true,
-          hidden: true,
-        },
-        entry('billing', t('Top up & billing'), '/wallet'),
-        ...(admin
-          ? [
-              {
-                sidebarKey: 'activity',
-                title: t('Activity · unavailable'),
-                disabled: true as const,
-                icon: sidebarIcons.activity,
-              },
-            ]
-          : []),
-      ],
-    },
+              entry('billing', t('Top up & billing'), '/wallet'),
+              ...(admin
+                ? [
+                    {
+                      sidebarKey: 'activity',
+                      title: t('Activity · unavailable'),
+                      disabled: true as const,
+                      icon: sidebarIcons.activity,
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ]
+      : []),
     {
       id: 'personal',
       title: t('Settings'),
@@ -196,7 +231,7 @@ export function buildConsoleNavigation(
             title: t('More tools'),
             items: [
               {
-                title: t('Chat'),
+                title: t('External chat'),
                 type: 'chat-presets' as const,
                 icon: MessagesSquare,
               },
@@ -238,17 +273,6 @@ export function buildConsoleNavigation(
                     },
                   ]
                 : []),
-            ],
-          },
-          {
-            id: 'workspace-footer',
-            title: t('Sidebar footer'),
-            items: [
-              {
-                title: t('Canvas / Playground'),
-                url: '/playground',
-                icon: FlaskConical,
-              },
             ],
           },
         ]

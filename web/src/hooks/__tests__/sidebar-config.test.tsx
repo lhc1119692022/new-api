@@ -34,7 +34,10 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { NavGroup } from '@/components/layout/components/nav-group'
+import { buildConsoleNavigation } from '@/components/layout/config/console-navigation'
 import { checkIsActive } from '@/components/layout/lib/url-utils'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
 import {
   parseSidebarModulesAdmin,
@@ -100,30 +103,24 @@ function sidebarFor(
   return result
 }
 
-describe('creative workspace footer', () => {
+describe('external chat presets visibility', () => {
   it.each([
-    [undefined, undefined, false, true],
-    [{ chat: { playground: true } }, undefined, true, true],
-    [{ chat: { enabled: false, playground: true } }, undefined, false, false],
-    [
-      { chat: { playground: false } },
-      { chat: { playground: true } },
-      false,
-      true,
-    ],
-    [undefined, { chat: { enabled: false } }, false, false],
-    [undefined, { chat: { playground: false } }, false, true],
-    [{ chat: { chat: false } }, undefined, false, false],
+    [undefined, undefined, true],
+    [{ chat: { playground: true } }, undefined, true],
+    [{ chat: { enabled: false, playground: true } }, undefined, false],
+    [{ chat: { playground: false } }, { chat: { playground: true } }, true],
+    [undefined, { chat: { enabled: false } }, false],
+    [undefined, { chat: { playground: false } }, true],
+    [{ chat: { chat: false } }, undefined, false],
   ] as const)(
-    'honors site and personal visibility independently of chat presets (%j, %j)',
-    (site, personal, card, chat) => {
+    'never restores the legacy playground footer card and gates external chat links (%j, %j)',
+    (site, personal, chat) => {
       const { result } = sidebarFor(site, personal)
       const items = result.current.flatMap((group) => group.items)
       expect(
-        result.current
-          .find((group) => group.id === 'workspace-footer')
-          ?.items.some((item) => item.url === '/playground') ?? false
-      ).toBe(card)
+        result.current.some((group) => group.id === 'workspace-footer')
+      ).toBe(false)
+      expect(items.some((item) => item.url === '/playground')).toBe(false)
       expect(items.some((item) => item.type === 'chat-presets')).toBe(chat)
     }
   )
@@ -426,5 +423,180 @@ describe('model pricing badge', () => {
     ).toBeInTheDocument()
     expect(get).not.toHaveBeenCalledWith('/api/option/model_pricing/issues')
     expect(badgedEntries()).toHaveLength(0)
+  })
+})
+
+describe('AI Studio sidebar group', () => {
+  it('places AI Studio before Configuration with live destinations from status', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      creation: true,
+      workspaceUrl: '/workspace/',
+      canvasUrl: 'https://canvas.example.test/editor',
+    })
+    const creationIndex = result.current.findIndex(
+      (group) => group.id === 'creation'
+    )
+    const configIndex = result.current.findIndex(
+      (group) => group.id === 'config'
+    )
+    expect(creationIndex).toBeGreaterThanOrEqual(0)
+    expect(configIndex).toBe(creationIndex + 1)
+    expect(result.current[creationIndex]?.title).toBe('AI Studio')
+    expect(
+      result.current[creationIndex]?.items.map((item) => item.sidebarKey)
+    ).toEqual([
+      'creation-workspace',
+      'creation-canvas',
+      'creation-center',
+      'models',
+    ])
+    expect(result.current[creationIndex]?.items[0]).toMatchObject({
+      url: '/workspace/',
+      external: true,
+    })
+    expect(result.current[creationIndex]?.items[1]).toMatchObject({
+      url: 'https://canvas.example.test/editor',
+      external: true,
+    })
+  })
+
+  it('hides creation entries and clears the heading when creation is disabled while Model Square remains visible', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      creation: false,
+      pricing: { enabled: true },
+    })
+    const creation = result.current.find((group) => group.id === 'creation')
+    expect(creation?.title).toBe('')
+    expect(creation?.items.map((item) => item.sidebarKey)).toEqual(['models'])
+  })
+
+  it('removes the AI Studio group completely when both creation and pricing are disabled', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      creation: false,
+      pricing: { enabled: false },
+    })
+    expect(
+      result.current.find((group) => group.id === 'creation')
+    ).toBeUndefined()
+  })
+
+  it('hides AI Studio, Configuration, and Account area groups for signed-out guests', () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    client.setQueryData(['status'], {
+      SidebarModulesAdmin: '',
+      HeaderNavModules: JSON.stringify({
+        creation: true,
+        workspaceUrl: '/workspace/',
+        canvasUrl: '/canvas/',
+      }),
+    })
+    useAuthStore.getState().auth.setUser(null)
+    function Wrapper(props: { children: ReactNode }) {
+      return (
+        <QueryClientProvider client={client}>
+          {props.children}
+        </QueryClientProvider>
+      )
+    }
+    const { result } = renderHook(
+      () => useSidebarConfig(useSidebarData().navGroups),
+      { wrapper: Wrapper }
+    )
+    expect(result.current.map((group) => group.id)).toEqual([
+      'shell',
+      'personal',
+    ])
+    expect(result.current[0]?.items.map((item) => item.sidebarKey)).toEqual([
+      'home-console',
+      'models',
+    ])
+  })
+
+  it('renders external links, disabled placeholders, direct /create link, and active Model Square state', async () => {
+    const t = (key: string) => key
+    const configured = buildConsoleNavigation(
+      t as never,
+      ROLE.USER,
+      {},
+      {
+        HeaderNavModules: JSON.stringify({
+          workspaceUrl: '/workspace/',
+          canvasUrl: '',
+        }),
+      }
+    ).find((group) => group.id === 'creation')
+    if (!configured) throw new Error('Expected creation group')
+
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <SidebarProvider>
+            <NavGroup {...configured} />
+          </SidebarProvider>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ['/pricing'] }),
+    })
+    await router.load()
+    render(<RouterProvider router={router} />)
+
+    const workspace = await screen.findByRole('link', { name: 'Workspace' })
+    expect(workspace).toHaveAttribute('href', '/workspace/')
+    expect(workspace).toHaveAttribute('target', '_blank')
+    expect(workspace).toHaveAttribute('rel', 'noopener noreferrer')
+
+    const canvas = screen.getByRole('button', { name: /Canvas/ })
+    expect(canvas).toBeDisabled()
+    expect(canvas).toHaveAttribute('aria-disabled', 'true')
+    expect(canvas).toHaveTextContent('Under construction')
+
+    const center = screen.getByRole('link', { name: 'AI Creation Center' })
+    expect(center).toHaveAttribute('href', '/create')
+
+    const models = screen.getByRole('link', { name: 'Model Square' })
+    expect(models).toHaveAttribute('href', '/pricing')
+    expect(models).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('links signed-in users directly to /create without redirecting through sign-in', async () => {
+    const t = (key: string) => key
+    const configured = buildConsoleNavigation(
+      t as never,
+      ROLE.USER,
+      {},
+      {
+        HeaderNavModules: JSON.stringify({
+          workspaceUrl: '/workspace/',
+          canvasUrl: '/canvas/',
+        }),
+      }
+    ).find((group) => group.id === 'creation')
+    if (!configured) throw new Error('Expected creation group')
+
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <SidebarProvider>
+            <NavGroup {...configured} />
+          </SidebarProvider>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ['/dashboard/overview'] }),
+    })
+    await router.load()
+    render(<RouterProvider router={router} />)
+
+    expect(
+      await screen.findByRole('link', { name: 'AI Creation Center' })
+    ).toHaveAttribute('href', '/create')
+    expect(screen.getByRole('link', { name: 'Canvas' })).toHaveAttribute(
+      'href',
+      '/canvas/'
+    )
+    expect(
+      screen.getByRole('link', { name: 'Model Square' })
+    ).not.toHaveAttribute('aria-current')
   })
 })

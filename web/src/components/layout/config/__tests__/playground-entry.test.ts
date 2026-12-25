@@ -14,26 +14,33 @@ beforeAll(async () => {
   await language.init({ lng: 'en', resources: { en: { translation: {} } } })
 })
 
-it('does not offer the authenticated workspace card to visitors', () => {
-  expect(
-    buildConsoleNavigation(language.t, 0)
-      .flatMap((group) => group.items)
-      .some((item) => item.url === '/playground')
-  ).toBe(false)
-})
+it.each([ROLE.GUEST, ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+  'never exposes a direct /playground entry or legacy footer group for role %i',
+  (role) => {
+    const groups = buildConsoleNavigation(language.t, role)
+    expect(groups.some((group) => group.id === 'workspace-footer')).toBe(false)
+    expect(
+      groups
+        .flatMap((group) => group.items)
+        .some((item) => item.url === '/playground')
+    ).toBe(false)
+  }
+)
 
 it.each([1, 10, 100])(
-  'labels the actual creative workspace separately from chat for role %i',
+  'labels third-party chat links as External chat and drops the hidden placeholder for role %i',
   (role) => {
-    const items = buildConsoleNavigation(language.t, role).flatMap(
-      (group) => group.items
-    )
-    const workspace = items.filter((item) => item.url === '/playground')
+    const groups = buildConsoleNavigation(language.t, role)
+    const items = groups.flatMap((group) => group.items)
 
-    expect(workspace.map((item) => item.title)).toEqual(['Canvas / Playground'])
     expect(items.find((item) => item.type === 'chat-presets')?.title).toBe(
-      'Chat'
+      'External chat'
     )
+    expect(
+      groups
+        .find((group) => group.id === 'general')
+        ?.items.some((item) => item.sidebarKey === 'chat')
+    ).toBe(false)
   }
 )
 
@@ -138,7 +145,7 @@ it.each([1, 10, 100])(
 )
 
 it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
-  'puts the site reports together before Model Square for role %i',
+  'puts the site reports together in shell and moves Model Square into AI Studio for role %i',
   (role) => {
     const groups = buildConsoleNavigation(language.t, role)
     const shellItems = groups.find((group) => group.id === 'shell')?.items ?? []
@@ -149,7 +156,6 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
       'admin-upstream-balance',
       'admin-profit',
       'admin-media-traffic',
-      'models',
     ])
     expect(shellItems.slice(2, 6)).toMatchObject([
       { title: 'Site Overview', url: '/site-overview' },
@@ -164,3 +170,117 @@ it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
     expect(urls).not.toContain('/media-traffic')
   }
 )
+
+it.each([ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+  'places the AI Studio group immediately before Configuration with Model Square moved intact for role %i',
+  (role) => {
+    const groups = buildConsoleNavigation(language.t, role)
+    const creationIndex = groups.findIndex((group) => group.id === 'creation')
+    const configIndex = groups.findIndex((group) => group.id === 'config')
+
+    expect(creationIndex).toBeGreaterThanOrEqual(0)
+    expect(configIndex).toBe(creationIndex + 1)
+    expect(groups[creationIndex]?.title).toBe('AI Studio')
+    expect(groups[configIndex]?.title).toBe('Configuration')
+
+    const creationItems = groups[creationIndex]?.items ?? []
+    expect(creationItems.map((item) => item.sidebarKey)).toEqual([
+      'creation-workspace',
+      'creation-canvas',
+      'creation-center',
+      'models',
+    ])
+    expect(creationItems.map((item) => item.title)).toEqual([
+      'Workspace',
+      'Canvas',
+      'AI Creation Center',
+      'Model Square',
+    ])
+    expect(creationItems[2]).toMatchObject({ url: '/create' })
+    expect(creationItems[3]).toMatchObject({ url: '/pricing' })
+
+    const allModelEntries = groups
+      .flatMap((group) => group.items)
+      .filter((item) => item.url === '/pricing')
+    expect(allModelEntries).toHaveLength(1)
+    expect(allModelEntries[0]?.title).toBe('Model Square')
+  }
+)
+
+it('resolves Workspace and Canvas sidebar items from HeaderNavModules and rejects unsafe URLs', () => {
+  const configured = buildConsoleNavigation(
+    language.t,
+    ROLE.USER,
+    {},
+    {
+      HeaderNavModules: JSON.stringify({
+        workspaceUrl: 'https://workspace.example.test/app',
+        canvasUrl: '/canvas/',
+      }),
+    }
+  )
+  const configuredItems =
+    configured.find((group) => group.id === 'creation')?.items ?? []
+  expect(configuredItems[0]).toMatchObject({
+    sidebarKey: 'creation-workspace',
+    url: 'https://workspace.example.test/app',
+    external: true,
+    requiresAuth: false,
+  })
+  expect(configuredItems[1]).toMatchObject({
+    sidebarKey: 'creation-canvas',
+    url: '/canvas/',
+    external: true,
+    requiresAuth: false,
+  })
+
+  const unsafe = buildConsoleNavigation(
+    language.t,
+    ROLE.USER,
+    {},
+    {
+      HeaderNavModules: JSON.stringify({
+        workspaceUrl: 'javascript:void(0)',
+        canvasUrl: '',
+      }),
+    }
+  )
+  const unsafeItems =
+    unsafe.find((group) => group.id === 'creation')?.items ?? []
+  expect(unsafeItems[0]).toMatchObject({
+    sidebarKey: 'creation-workspace',
+    disabled: true,
+    hint: 'Under construction',
+  })
+  expect(unsafeItems[1]).toMatchObject({
+    sidebarKey: 'creation-canvas',
+    disabled: true,
+    hint: 'Under construction',
+  })
+})
+
+it('hides AI Studio, Configuration, and Account area groups for guests while keeping Model Square under Platform home', () => {
+  const groups = buildConsoleNavigation(
+    language.t,
+    ROLE.GUEST,
+    {},
+    {
+      HeaderNavModules: JSON.stringify({
+        workspaceUrl: '/workspace/',
+        canvasUrl: '/canvas/',
+      }),
+    }
+  )
+  expect(groups.map((group) => group.id)).toEqual(['shell', 'personal'])
+  expect(groups[0]?.items.map((item) => item.title)).toEqual([
+    'Platform home',
+    'Model Square',
+  ])
+  expect(groups[0]?.items[1]).toMatchObject({
+    sidebarKey: 'models',
+    url: '/pricing',
+  })
+  expect(groups[1]?.items.map((item) => item.title)).toEqual([
+    'Developer documentation',
+  ])
+})

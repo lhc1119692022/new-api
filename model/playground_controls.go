@@ -158,10 +158,13 @@ func documentedModelEfforts(name string) ([]string, string) {
 		return append([]string{"none"}, standard...), "none"
 	case "gpt-5.2", "gpt-5.4":
 		return append(append([]string{"none"}, standard...), "xhigh"), "none"
-	case "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra":
+	case "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna":
 		return append(append([]string{"none"}, standard...), "xhigh", "max"), "medium"
 	case "gpt-6-astra", "gpt-6.1-sol":
 		return append(standard, "xhigh", "max"), "medium"
+	case "gpt-6.3-astra":
+		// Chat Completions stops at xhigh; max is Responses-only.
+		return append(standard, "xhigh"), "medium"
 	case "gpt-6.2-sol", "gpt-6.2-astra":
 		return standard, ""
 	case "o1", "o3", "o3-mini", "o4-mini":
@@ -172,7 +175,7 @@ func documentedModelEfforts(name string) ([]string, string) {
 		return append(standard, "max"), "high"
 	case "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2":
 		return append(standard, "xhigh", "max"), "high"
-	case "claude-opus-5-5", "claude-haiku-5-5":
+	case "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5":
 		return append(standard, "xhigh", "max"), "medium"
 	case "gemini-4-neon", "gemini-4-hydrogen":
 		return append(standard, "xhigh"), "high"
@@ -190,6 +193,21 @@ func documentedModelEfforts(name string) ([]string, string) {
 		return append([]string{"minimal"}, standard...), "high"
 	case "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite":
 		return standard, ""
+	case "grok-4.6", "grok-4.7":
+		return append(standard, "xhigh"), "high"
+	case "deepseek-flash", "deepseek-v4-pro", "deepseek-v4-pro-0813",
+		"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214":
+		return []string{"low", "high", "max"}, "high"
+	case "glm-5.3", "glm-5.3-flash", "glm-5.4", "kimi-k3", "kimi-k3.1-pro":
+		return []string{"low", "high", "max"}, "max"
+	case "glm-5.2":
+		return []string{"none", "high", "max"}, "max"
+	case "minimax-m4":
+		return append(standard, "xhigh", "max"), "max"
+	case "qwen4-max":
+		return []string{"none", "low", "high", "xhigh"}, "high"
+	case "qwen3.8-max", "qwen3.8-flash":
+		return []string{"none", "low", "medium", "xhigh"}, "xhigh"
 	default:
 		return nil, ""
 	}
@@ -217,11 +235,15 @@ func documentedChatControls(kind int, name string, allowWebSearch bool, useRespo
 			if dto.GetOpenAIChatCapabilities(name, "none").SupportsTemperature {
 				controls.Sampling = "none_only"
 			}
-		case "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "o1", "o3", "o3-mini", "o4-mini":
+		case "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+			"gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "o1", "o3", "o3-mini", "o4-mini":
 		default:
 			return PlaygroundChatControls{}
 		}
 		controls.Efforts, controls.DefaultEffort = efforts, defaultEffort
+		if useResponses && name == "gpt-6.3-astra" {
+			controls.Efforts = append(controls.Efforts, "max")
+		}
 		if allowWebSearch && useResponses && name != "o1" && name != "o3-mini" {
 			controls.WebSearch = true
 		}
@@ -229,8 +251,8 @@ func documentedChatControls(kind int, name string, allowWebSearch bool, useRespo
 		switch name {
 		case "claude-3-7-sonnet", "claude-sonnet-4", "claude-opus-4", "claude-opus-4-1", "claude-haiku-4-5", "claude-sonnet-4-5",
 			"claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-mythos-preview",
-			"claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
-			"claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+			"claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6",
+			"claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5",
 			"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2",
 			"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2":
 		default:

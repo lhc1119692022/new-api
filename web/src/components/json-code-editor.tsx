@@ -55,6 +55,8 @@ export type JsonCodeEditorProps = Omit<
   heightClassName?: string
   placeholder?: string
   ariaLabel?: string
+  /** Wrap long lines instead of scrolling sideways. */
+  wrapLines?: boolean
   'data-form-root'?: string
 }
 
@@ -68,6 +70,7 @@ export function JsonCodeEditor({
   heightClassName = 'h-56 min-h-56 max-h-56',
   placeholder,
   ariaLabel,
+  wrapLines,
   className,
   id,
   'aria-describedby': ariaDescribedBy,
@@ -272,13 +275,13 @@ export function JsonCodeEditor({
       data-form-root={dataFormRoot}
       {...rootProps}
     >
-      <div className='bg-muted/30 flex h-8 items-center justify-between border-b px-2'>
+      <div className='bg-muted/30 @container flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b px-2'>
         <div className='text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs font-medium'>
           <Braces className='h-3.5 w-3.5' aria-hidden='true' />
           <span>{t('JSON')}</span>
           <span className='text-muted-foreground font-mono'>{cursorText}</span>
         </div>
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-x-2 @max-sm:gap-x-0.5'>
           <span
             className={cn(
               'flex items-center gap-1 text-xs',
@@ -296,22 +299,28 @@ export function JsonCodeEditor({
             type='button'
             variant='ghost'
             size='sm'
-            className='h-6 px-2 text-xs'
+            className='h-6 px-2 text-xs @max-sm:px-1'
             onClick={handleCopy}
             disabled={disabled || !value}
           >
-            <Copy className='mr-1 h-3.5 w-3.5' aria-hidden='true' />
+            <Copy
+              className='mr-1 h-3.5 w-3.5 @max-sm:mr-0'
+              aria-hidden='true'
+            />
             {t('Copy')}
           </Button>
           <Button
             type='button'
             variant='ghost'
             size='sm'
-            className='h-6 px-2 text-xs'
+            className='h-6 px-2 text-xs @max-sm:px-1'
             onClick={formatJson}
             disabled={disabled || !jsonStatus.isValid || !value.trim()}
           >
-            <Code2 className='mr-1 h-3.5 w-3.5' aria-hidden='true' />
+            <Code2
+              className='mr-1 h-3.5 w-3.5 @max-sm:mr-0'
+              aria-hidden='true'
+            />
             {t('Format JSON')}
           </Button>
         </div>
@@ -325,7 +334,10 @@ export function JsonCodeEditor({
       >
         <div
           ref={mountRef}
-          className='json-code-editor-yace text-foreground h-full font-mono text-xs leading-5'
+          className={cn(
+            'json-code-editor-yace text-foreground h-full font-mono text-xs leading-5',
+            wrapLines && 'json-code-editor-wrap'
+          )}
         />
       </div>
     </div>

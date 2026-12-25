@@ -40,59 +40,53 @@ export function SidebarModuleControls(props: SidebarModuleControlsProps) {
   const header = parseHeaderNavModulesFromStatus(
     status as Record<string, unknown> | null
   )
-  const groups = buildConsoleNavigation(t, props.role).flatMap((group) => {
-    const entries: EntryControl[] = group.items
-      .flatMap((entry): EntryControl[] => {
-        if (entry.hidden || entry.disabled) return []
-        if (entry.type === 'chat-presets') {
-          return [{ ref: CHAT_PRESETS_MODULE, title: entry.title }]
-        }
-        if (!entry.url) return []
-        const headerOff =
-          (entry.sidebarKey === 'docs' && !header.docs) ||
-          (entry.sidebarKey === 'models' && !header.pricing.enabled)
-        return (entry.configUrls ?? [entry.url]).flatMap((route) => {
-          if (!route) return []
-          const ref = sidebarModuleForRoute(route)
-          if (!ref) return []
-          const title =
-            route === '/usage-logs/drawing'
-              ? t('Task Logs · Drawing')
-              : entry.title
-          let detail: string = route
-          if (route === '/playground') {
-            detail = props.site
-              ? t('Show this shortcut in your console and model catalog.')
-              : t(
-                  'Hiding the Chat area hides this card. Turning off this switch also closes the workspace site-wide.'
-                )
+  const groups = buildConsoleNavigation(t, props.role, {}, status).flatMap(
+    (group) => {
+      const entries: EntryControl[] = group.items
+        .flatMap((entry): EntryControl[] => {
+          if (entry.hidden || entry.disabled) return []
+          if (entry.type === 'chat-presets') {
+            return [{ ref: CHAT_PRESETS_MODULE, title: entry.title }]
           }
-          return [{ ref, title, detail, headerOff }]
+          if (!entry.url) return []
+          const headerOff =
+            (entry.sidebarKey === 'docs' && !header.docs) ||
+            (entry.sidebarKey === 'models' && !header.pricing.enabled)
+          return (entry.configUrls ?? [entry.url]).flatMap((route) => {
+            if (!route) return []
+            const ref = sidebarModuleForRoute(route)
+            if (!ref) return []
+            const title =
+              route === '/usage-logs/drawing'
+                ? t('Task Logs · Drawing')
+                : entry.title
+            return [{ ref, title, detail: route, headerOff }]
+          })
         })
-      })
-      .filter(
-        ({ ref: [section, module], headerOff }) =>
-          !props.site ||
-          (!headerOff &&
-            props.site[section]?.enabled &&
-            props.site[section][module])
-      )
-    return entries.length
-      ? [
-          {
-            id: group.id ?? group.title,
-            title: group.title || t('Sidebar entries'),
-            entries,
-          },
-        ]
-      : []
-  })
+        .filter(
+          ({ ref: [section, module], headerOff }) =>
+            !props.site ||
+            (!headerOff &&
+              props.site[section]?.enabled &&
+              props.site[section][module])
+        )
+      return entries.length
+        ? [
+            {
+              id: group.id ?? group.title,
+              title: group.title || t('Sidebar entries'),
+              entries,
+            },
+          ]
+        : []
+    }
+  )
   const visibleEntries = groups.flatMap((group) => group.entries)
   const gates = [
     ['console', t('Console area')],
     ['personal', t('Personal area')],
     ['admin', t('Admin area')],
-    ['chat', t('Chat area')],
+    ['chat', t('External chat')],
   ].filter(([section]) =>
     visibleEntries.some((entry) => entry.ref[0] === section)
   )
@@ -124,11 +118,7 @@ export function SidebarModuleControls(props: SidebarModuleControlsProps) {
                   }
                   checked={props.value[section]?.[module] !== false}
                   disabled={
-                    props.disabled ||
-                    (props.value[section]?.enabled === false &&
-                      (props.site !== null ||
-                        section !== 'chat' ||
-                        module !== 'playground'))
+                    props.disabled || props.value[section]?.enabled === false
                   }
                   onCheckedChange={(checked) =>
                     props.onChange(section, module, checked)

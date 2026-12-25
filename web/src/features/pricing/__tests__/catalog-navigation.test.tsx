@@ -161,6 +161,17 @@ test('a narrow guest catalog opens its navigation as a drawer with the login act
   expect(sidebar).toHaveAttribute('data-mobile', 'true')
   const nav = within(sidebar)
   expect(nav.getByRole('link', { name: 'Platform home' })).toBeVisible()
+  expect(
+    nav.getByRole('link', { name: 'Model Square', current: 'page' })
+  ).toBeVisible()
+  expect(
+    nav.getByRole('link', { name: 'Developer documentation' })
+  ).toBeVisible()
   expect(nav.getByRole('button', { name: 'Log in / Register' })).toBeVisible()
+  expect(nav.queryByText('AI Studio')).toBeNull()
+  expect(nav.queryByText('Configuration')).toBeNull()
+  expect(nav.queryByText('Account area')).toBeNull()
+  expect(nav.queryByRole('link', { name: 'API Keys' })).toBeNull()
+  expect(nav.queryByRole('link', { name: 'Top up & billing' })).toBeNull()
   expect(nav.queryByRole('link', { name: /Model management/ })).toBeNull()
 })

@@ -1197,7 +1197,7 @@ it('uses integer duration in async video docs and renders accurate model docs fo
   expect(JSON.stringify(nb3Doc.sections)).toContain('不支持 n')
   expect(JSON.stringify(nb3Doc.sections)).toContain('按 Token')
   for (const [id, hint] of [
-    ['seedream-5.0-pro', 'sequential_image_generation_options.max_images'],
+    ['seedream-5.0-pro', '不支持连续出图'],
     ['seedream-5-5', '不支持连续出图'],
     ['flux-2-pro', '4 次请求'],
     ['gpt-image-2.6-flare', 'n=4'],

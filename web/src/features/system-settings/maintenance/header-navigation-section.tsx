@@ -188,7 +188,7 @@ export function HeaderNavigationSection({
     {
       key: 'creation',
       title: t('AI Studio'),
-      description: t('AI Creation Center'),
+      description: `${t('Workspace')} · ${t('Canvas')} · ${t('AI Creation Center')}`,
     },
     {
       key: 'docs',

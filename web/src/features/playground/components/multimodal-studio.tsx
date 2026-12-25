@@ -2932,6 +2932,7 @@ function MediaSession(
         ariaLabel={t('Request body JSON')}
         heightClassName='pg-json-code-editor-area'
         className='pg-json-code-editor'
+        wrapLines
       />
 
       {!parsedJson.ok && (
@@ -3425,7 +3426,7 @@ function MediaSession(
                   size={15}
                   style={{ color: '#FA4028', flexShrink: 0 }}
                 />
-                <span>{errorMessage}</span>
+                <span className='pg-stage-message'>{errorMessage}</span>
               </span>
               {!selectedKey && (
                 <Link to='/keys' className='el-btn el-btn-xs el-btn-white'>

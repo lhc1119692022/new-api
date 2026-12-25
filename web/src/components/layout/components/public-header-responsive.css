@@ -109,6 +109,11 @@
   #site-header .nav-link-item {
     padding-inline: 5px;
   }
+
+  #site-header .creation-nav-trigger.creation-nav-glow {
+    padding-inline: 8px;
+    margin-inline: 2px;
+  }
 }
 
 @media (max-width: 767px) {

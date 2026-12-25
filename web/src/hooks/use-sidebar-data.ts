@@ -20,11 +20,13 @@ import { useTranslation } from 'react-i18next'
 
 import { buildConsoleNavigation } from '@/components/layout/config/console-navigation'
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  return { navGroups: buildConsoleNavigation(t, role, badges) }
+  return { navGroups: buildConsoleNavigation(t, role, badges, status) }
 }

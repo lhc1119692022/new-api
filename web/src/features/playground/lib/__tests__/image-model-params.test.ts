@@ -123,12 +123,9 @@ describe('resolveSizeFromSpec', () => {
     )
 
     const seedream50Pro = resolveImageModelProfile('seedream-5.0-pro')
-    expect(seedream50Pro.resolutionTiers).toEqual(['1K', '1.5K', '2K', '3K'])
-    expect(resolveSizeFromSpec(seedream50Pro.sizeSpec, '3K', '1:1')).toBe(
-      '3072x3072'
-    )
-    expect(resolveSizeFromSpec(seedream50Pro.sizeSpec, '3K', '16:9')).toBe(
-      '4096x2304'
+    expect(seedream50Pro.resolutionTiers).toEqual(['1K', '1.5K', '2K'])
+    expect(resolveSizeFromSpec(seedream50Pro.sizeSpec, '2K', '16:9')).toBe(
+      '2816x1584'
     )
 
     const nanoBananaPro = resolveImageModelProfile('nano-banana-pro')
@@ -141,13 +138,41 @@ describe('resolveSizeFromSpec', () => {
     )
 
     const nanoBanana21 = resolveImageModelProfile('nano-banana-2.1')
-    expect(nanoBanana21.resolutionTiers).toEqual(['512px', '1K', '2K', '4K'])
-    expect(resolveSizeFromSpec(nanoBanana21.sizeSpec, '512px', '1:4')).toBe(
+    expect(nanoBanana21.resolutionTiers).toEqual(['1K', '2K', '4K'])
+    expect(nanoBanana21.thinkingLevelOptions).toEqual([
+      'minimal',
+      'medium',
+      'high',
+    ])
+    expect(nanoBanana21.defaultThinkingLevel).toBe('medium')
+    const nanoBanana2 = resolveImageModelProfile('nano-banana-2')
+    expect(nanoBanana2.resolutionTiers).toEqual(['512px', '1K', '2K', '4K'])
+    expect(nanoBanana2.thinkingLevelOptions).toEqual(['minimal', 'high'])
+    expect(resolveSizeFromSpec(nanoBanana2.sizeSpec, '512px', '1:4')).toBe(
       '256x1024'
     )
     expect(resolveSizeFromSpec(nanoBanana21.sizeSpec, '4K', '8:1')).toBe(
       '12288x1536'
     )
+  })
+
+  it('limits the 1K-only GPT Image web routes to 1K', () => {
+    for (const model of [
+      'gpt-image-2.6-sunburst',
+      'gpt-image-2.6-flare',
+      'gpt-image-2.5-sunburst',
+      'gpt-image-2.5-flare',
+    ]) {
+      const web = resolveImageModelProfile(`${model}-web`)
+      expect(web.resolutionTiers).toEqual(['auto', '1K'])
+      expect(web.sizeSpec.supportsCustomPixels).toBe(false)
+      expect(resolveImageModelProfile(model).resolutionTiers).toEqual([
+        'auto',
+        '1K',
+        '2K',
+        '4K',
+      ])
+    }
   })
 
   it('maps OpenAI gpt-image and dall-e-3 ratios cleanly and supports formula fallback for models without a table', () => {
@@ -296,9 +321,9 @@ describe('buildImageRequestPayload', () => {
     expect(payload).not.toHaveProperty('prompt')
   })
 
-  it('builds Seedream 5.0 Pro payloads with 3K resolution, web search tools, sequential group, stream, and guards layer mode', () => {
+  it('builds Seedream 5.0 Pro payloads without the group, stream, and web search fields it does not support', () => {
     const profile = resolveImageModelProfile('seedream-5.0-pro')
-    expect(profile.maxReferences).toBe(14)
+    expect(profile.maxReferences).toBe(10)
     const defaults = createDefaultImageParams(profile)
 
     const payload = buildImageRequestPayload({
@@ -308,7 +333,7 @@ describe('buildImageRequestPayload', () => {
       profile,
       params: {
         ...defaults,
-        sizeTier: '3K',
+        sizeTier: '2K',
         aspectRatio: '16:9',
         outputFormat: 'png',
         background: 'transparent',
@@ -323,15 +348,11 @@ describe('buildImageRequestPayload', () => {
       model: 'seedream-5.0-pro',
       prompt: 'Live weather poster for Shanghai today',
       image: 'https://example.com/style.png',
-      size: '4096x2304',
+      size: '2816x1584',
       output_format: 'png',
       background: 'transparent',
       optimize_prompt_options: { mode: 'fast' },
       response_format: 'url',
-      sequential_image_generation: 'auto',
-      sequential_image_generation_options: { max_images: 6 },
-      stream: true,
-      tools: [{ type: 'web_search' }],
       watermark: false,
     })
 
@@ -427,9 +448,9 @@ describe('buildImageRequestPayload', () => {
       profile: nb21,
       params: {
         ...createDefaultImageParams(nb21),
-        sizeTier: '512px',
+        sizeTier: '1K',
         aspectRatio: '8:1',
-        thinkingLevel: 'high',
+        thinkingLevel: 'medium',
         includeThoughts: true,
         webSearch: true,
         imageSearch: true,
@@ -446,11 +467,11 @@ describe('buildImageRequestPayload', () => {
       generationConfig: {
         responseModalities: ['IMAGE'],
         imageConfig: {
-          imageSize: '512px',
+          imageSize: '1K',
           aspectRatio: '8:1',
         },
         thinkingConfig: {
-          thinkingLevel: 'high',
+          thinkingLevel: 'medium',
         },
       },
       tools: [
@@ -856,23 +877,20 @@ describe('JSON payload parsing and form sync', () => {
     expect(synced.partialImages).toBe(3)
   })
 
-  it('syncs Seedream 5.0 Pro web_search tools and Nano Banana Gemini native JSON back into form params', () => {
-    const seedream50Pro = resolveImageModelProfile('seedream-5.0-pro')
+  it('syncs Seedream 4 group and stream fields and Nano Banana Gemini native JSON back into form params', () => {
+    const seedream4 = resolveImageModelProfile('seedream-4-0')
     const syncedSeedream = syncImageParamsFromJson(
       {
-        model: 'seedream-5.0-pro',
-        size: '4096x2304',
-        tools: [{ type: 'web_search' }],
+        model: 'seedream-4-0',
+        size: '4K',
         sequential_image_generation: 'auto',
         sequential_image_generation_options: { max_images: 8 },
         stream: true,
       },
-      seedream50Pro,
-      createDefaultImageParams(seedream50Pro)
+      seedream4,
+      createDefaultImageParams(seedream4)
     )
-    expect(syncedSeedream.sizeTier).toBe('3K')
-    expect(syncedSeedream.aspectRatio).toBe('16:9')
-    expect(syncedSeedream.webSearch).toBe(true)
+    expect(syncedSeedream.sizeTier).toBe('4K')
     expect(syncedSeedream.sequentialGeneration).toBe('auto')
     expect(syncedSeedream.sequentialMaxImages).toBe(8)
     expect(syncedSeedream.stream).toBe(true)
@@ -1086,12 +1104,12 @@ describe('lossless PNG defaults and image delivery mode', () => {
   })
 
   it('omits stream from Seedream payloads unless streaming is explicitly selected', () => {
-    const profile = resolveImageModelProfile('seedream-5.0-pro')
+    const profile = resolveImageModelProfile('seedream-4-0')
     const defaults = createDefaultImageParams(profile)
     expect(defaults.stream).toBe(false)
 
     const syncPayload = buildImageRequestPayload({
-      model: 'seedream-5.0-pro',
+      model: 'seedream-4-0',
       prompt: 'Quiet mountain lake',
       references: [],
       profile,
@@ -1100,7 +1118,7 @@ describe('lossless PNG defaults and image delivery mode', () => {
     expect(syncPayload).not.toHaveProperty('stream')
 
     const streamPayload = buildImageRequestPayload({
-      model: 'seedream-5.0-pro',
+      model: 'seedream-4-0',
       prompt: 'Quiet mountain lake',
       references: [],
       profile,

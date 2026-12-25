@@ -52,6 +52,22 @@ export const sidebarIcons = {
       <path d='M12 3a14.5 14.5 0 0 1 0 18' />
     </>
   ),
+  'creation-workspace': glyph(
+    <>
+      <rect x='3' y='4' width='18' height='16' rx='2.5' />
+      <path d='M3 10h18M9 10v10' />
+    </>
+  ),
+  'creation-canvas': glyph(
+    <>
+      <rect x='3' y='3' width='7' height='7' rx='1.5' />
+      <rect x='14' y='14' width='7' height='7' rx='1.5' />
+      <path d='M10 6.5h4.5A2.5 2.5 0 0 1 17 9v5' />
+    </>
+  ),
+  'creation-center': glyph(
+    <path d='m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z' />
+  ),
   models: glyph(
     <>
       <rect x='3' y='3' width='7' height='7' rx='1.5' />
@@ -90,9 +106,6 @@ export const sidebarIcons = {
       <path d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' />
       <path d='m9 12 2 2 4-4' />
     </>
-  ),
-  chat: glyph(
-    <path d='M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' />
   ),
   billing: glyph(
     <>

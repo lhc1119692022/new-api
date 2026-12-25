@@ -8,15 +8,19 @@ export interface WorkspaceHandoffTarget {
   requiresAuth: boolean
 }
 
-export function resolveWorkspaceDestination(
-  status: StatusData | null | undefined
-): WorkspaceHandoffTarget | undefined {
-  const localSnapshot =
+function isLocalSnapshotOrigin(status: StatusData | null | undefined): boolean {
+  return (
     /-local-\d{8}-\d{6}$/.test(String(status?.version ?? '')) &&
     typeof window !== 'undefined' &&
     (window.location.origin === 'http://127.0.0.1:18081' ||
       window.location.origin === 'http://127.0.0.1:33232')
-  if (localSnapshot) {
+  )
+}
+
+export function resolveWorkspaceDestination(
+  status: StatusData | null | undefined
+): WorkspaceHandoffTarget | undefined {
+  if (isLocalSnapshotOrigin(status)) {
     return {
       href: 'http://127.0.0.1:5174/',
       external: true,
@@ -29,6 +33,26 @@ export function resolveWorkspaceDestination(
   return {
     href: workspaceUrl,
     external: workspaceUrl.startsWith('https://') || standalone,
+    requiresAuth: !standalone,
+  }
+}
+
+export function resolveCanvasDestination(
+  status: StatusData | null | undefined
+): WorkspaceHandoffTarget | undefined {
+  if (isLocalSnapshotOrigin(status)) {
+    return {
+      href: 'http://127.0.0.1:5173/',
+      external: true,
+      requiresAuth: false,
+    }
+  }
+  const { canvasUrl } = parseHeaderNavModulesFromStatus(status ?? null)
+  if (!canvasUrl) return undefined
+  const standalone = isStandaloneAppRedirect(canvasUrl)
+  return {
+    href: canvasUrl,
+    external: canvasUrl.startsWith('https://') || standalone,
     requiresAuth: !standalone,
   }
 }

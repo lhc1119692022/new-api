@@ -19,10 +19,12 @@ import { api } from '@/lib/api'
 
 import { CreationCenter } from '..'
 import {
+  buildUnifiedCreationScenes,
   BUILTIN_CREATION_PRESETS,
   CREATION_SCENE_CATEGORIES,
   CREATION_TOOL_PRESETS,
   STUDIO_WORKSPACE_TOOLS,
+  WORKSPACE_ONLY_SCENE_TOOLS,
 } from '../builtin-presets'
 import { PresetWorkspace } from '../preset-workspace'
 
@@ -165,7 +167,15 @@ it('renders hero search, 4 creation tool cards, sticky filters below tools, and 
   expect(toolArticles).toHaveLength(4)
   expect(
     toolArticles.map((card) => within(card).getByRole('heading').textContent)
-  ).toEqual(['文档问答', '图片编辑', '首帧生成视频', '语音合成'])
+  ).toEqual(['文本推理', '图片生成', '视频生成', '音频生成'])
+  for (const card of toolArticles) {
+    expect(card.querySelector('.creation-scene-badge')).not.toBeNull()
+    expect(card.querySelector('.creation-tool-desc')).toBeNull()
+    expect(card.querySelector('.creation-tool-footer')).toBeNull()
+  }
+
+  expect(document.querySelector('.creation-section-subtitle')).toBeNull()
+  expect(document.querySelector('.creation-scene-subheader')).toBeNull()
 
   const scenesRegion = screen.getByRole('region', {
     name: 'Creation scenarios',
@@ -266,20 +276,35 @@ it('excludes chat and audio admin presets from Creation scenarios', async () => 
   expect(within(scenesRegion).queryByText('Admin audio scene')).toBeNull()
 })
 
-it('paginates scenarios at 20 cards per page and expands via Show more', async () => {
+it('paginates unified scenarios at 20 cards per page and expands via Show more', async () => {
   const user = userEvent.setup()
   await renderPage(CreationCenter, [], true)
+  const expectedTotal =
+    BUILTIN_CREATION_PRESETS.length + WORKSPACE_ONLY_SCENE_TOOLS.length
   const scenesRegion = screen.getByRole('region', {
     name: 'Creation scenarios',
   })
   expect(within(scenesRegion).getAllByRole('article')).toHaveLength(20)
+  // Flagship workspace-only cards appear on page 1 with only Open in Workspace.
+  for (const title of ['详情页长图', '表情包编辑', '短漫剧创作工坊']) {
+    const card = within(scenesRegion)
+      .getByRole('heading', { name: title })
+      .closest('article')
+    if (!card) throw new Error(`Expected workspace-only scene card: ${title}`)
+    expect(
+      within(card).queryByRole('link', { name: /Try in Playground/ })
+    ).toBeNull()
+    expect(
+      within(card).getByRole('link', { name: `Open in Workspace: ${title}` })
+    ).toBeVisible()
+  }
   const loadMore = within(scenesRegion).getByRole('button', {
     name: /Show more/,
   })
-  expect(loadMore).toHaveTextContent(`20 / ${BUILTIN_CREATION_PRESETS.length}`)
+  expect(loadMore).toHaveTextContent(`20 / ${expectedTotal}`)
 
   await user.click(loadMore)
-  const afterFirstClick = Math.min(40, BUILTIN_CREATION_PRESETS.length)
+  const afterFirstClick = Math.min(40, expectedTotal)
   expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
     afterFirstClick
   )
@@ -293,7 +318,7 @@ it('paginates scenarios at 20 cards per page and expands via Show more', async (
     })
   }
   expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
-    BUILTIN_CREATION_PRESETS.length
+    expectedTotal
   )
   expect(
     within(scenesRegion).queryByRole('button', { name: /Show more/ })
@@ -345,8 +370,10 @@ it('resets pagination when switching filters after loading more cards', async ()
   await user.click(
     within(scenesRegion).getByRole('button', { name: /Show more/ })
   )
+  const expectedTotal =
+    BUILTIN_CREATION_PRESETS.length + WORKSPACE_ONLY_SCENE_TOOLS.length
   expect(within(scenesRegion).getAllByRole('article')).toHaveLength(
-    Math.min(40, BUILTIN_CREATION_PRESETS.length)
+    Math.min(40, expectedTotal)
   )
 
   const modeGroup = within(scenesRegion).getByRole('group', { name: 'Mode' })
@@ -560,9 +587,11 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
       ?.category
   ).toBe('游戏与动漫')
 
-  // Verify zero duplicate covers in scenes and workspace tools
-  const sceneCovers = BUILTIN_CREATION_PRESETS.map((p) => p.cover_url)
-  expect(new Set(sceneCovers).size).toBe(sceneCovers.length)
+  // Verify zero duplicate covers across unified scenes and workspace tools
+  const unifiedCovers = buildUnifiedCreationScenes([]).map(
+    (entry) => entry.item.cover_url
+  )
+  expect(new Set(unifiedCovers).size).toBe(unifiedCovers.length)
   const toolCovers = STUDIO_WORKSPACE_TOOLS.map((p) => p.cover_url)
   expect(new Set(toolCovers).size).toBe(toolCovers.length)
   expect(
@@ -604,6 +633,19 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
   const workspaceRegion = screen.getByRole('region', {
     name: 'Workspace tools',
   })
+  // Mode segment stays in the top row and both tabs share .creation-grid
+  const toolsModeGroup = screen.getByRole('group', { name: 'Mode' })
+  expect(topRow).toContainElement(toolsModeGroup)
+  expect(
+    within(toolsModeGroup)
+      .getAllByRole('button')
+      .map((btn) => btn.textContent?.trim())
+  ).toEqual(['All', 'Image', 'Video'])
+  expect(workspaceRegion.querySelector('.creation-grid')).not.toBeNull()
+  expect(
+    workspaceRegion.querySelector('.creation-workspace-tools-grid')
+  ).toBeNull()
+  expect(document.querySelector('.creation-section-subtitle')).toBeNull()
   expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(32)
   const detailLink = within(workspaceRegion).getByRole('link', {
     name: 'Open in Workspace: 详情页长图',
@@ -643,4 +685,19 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     within(workspaceRegion).getByRole('button', { name: /^电商/ })
   )
   expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(10)
+
+  // Video mode filter narrows workspace tools and disables empty categories
+  await user.click(
+    within(toolsModeGroup).getByRole('button', { name: 'Video' })
+  )
+  expect(
+    within(workspaceRegion)
+      .getAllByRole('article')
+      .map((card) => within(card).getByRole('heading').textContent)
+  ).toEqual(['表情包编辑', '分镜草稿参考', '短漫剧创作工坊'])
+  for (const emptyCat of [/^电商/, /^社媒/, /^品牌网页/]) {
+    expect(
+      within(workspaceRegion).getByRole('button', { name: emptyCat })
+    ).toBeDisabled()
+  }
 })

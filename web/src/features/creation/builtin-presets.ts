@@ -62,6 +62,10 @@ export interface StudioWorkspaceToolItem {
   description: string
   cover_url: string
   workspaceToolPath: string
+  mode: 'image' | 'video'
+  modes?: readonly ('image' | 'video')[]
+  sceneCategory: string
+  workspaceOnlyInScenes?: boolean
 }
 
 export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
@@ -74,6 +78,9 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '用实拍和卖点编排详情页，逐屏改图改字，导出完整长图。',
     cover_url: siteMediaUrl('samples/photo-1542291026-7eec264c27ff.webp'),
     workspaceToolPath: '/ecommerce/detail',
+    mode: 'image',
+    sceneCategory: '电商产品',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-suite',
@@ -81,8 +88,11 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     tag: '多场景套图',
     title: '多场景套图',
     description: '选择实拍图，一次生成主图、卖点细节和使用场景套图。',
-    cover_url: siteMediaUrl('samples/commerce-skin.webp'),
+    cover_url: siteMediaUrl('commerce-suite/photography.webp'),
     workspaceToolPath: '/ecommerce/suite',
+    mode: 'image',
+    sceneCategory: '电商产品',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-hero',
@@ -92,6 +102,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '支持逐张生成或多图合一，统一干净背景与自然侧光质感。',
     cover_url: siteMediaUrl('samples/commerce-headphones.webp'),
     workspaceToolPath: '/ecommerce',
+    mode: 'image',
+    sceneCategory: '电商产品',
   },
   {
     id: 'studio-tool-sku',
@@ -99,8 +111,11 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     tag: 'SKU 变体',
     title: 'SKU 规格换图',
     description: '锁定同一版式与产品轮廓，按颜色、规格批量输出多款变体。',
-    cover_url: siteMediaUrl('samples/commerce-bottle.webp'),
+    cover_url: siteMediaUrl('commerce-suite/specs.webp'),
     workspaceToolPath: '/ecommerce/sku',
+    mode: 'image',
+    sceneCategory: '电商产品',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-tryon',
@@ -110,6 +125,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '严格锁定服装面料剪裁与印花，一键生成模特穿搭实拍图。',
     cover_url: siteMediaUrl('tools/tryon.webp'),
     workspaceToolPath: '/ecommerce/tryon',
+    mode: 'image',
+    sceneCategory: '人像时尚',
   },
   {
     id: 'studio-tool-flat-to-3d',
@@ -119,6 +136,9 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '将平铺服饰还原为自然垂坠与隐形人台立体棚拍主图。',
     cover_url: siteMediaUrl('tools/flat-to-3d.webp'),
     workspaceToolPath: '/ecommerce/flat-to-3d',
+    mode: 'image',
+    sceneCategory: '电商产品',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-texture-swap',
@@ -128,6 +148,9 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '双图参考锁定轮廓与光影，精准更换面料或涂层纹理。',
     cover_url: siteMediaUrl('tools/texture-swap.webp'),
     workspaceToolPath: '/ecommerce/texture-swap',
+    mode: 'image',
+    sceneCategory: '电商产品',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-crossborder',
@@ -137,6 +160,9 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '按美/日/欧/东南亚市场审美批量生成本地化出海场景图。',
     cover_url: siteMediaUrl('tools/crossborder.webp'),
     workspaceToolPath: '/ecommerce/crossborder',
+    mode: 'image',
+    sceneCategory: '电商产品',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-viral',
@@ -146,6 +172,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '参考爆款构图与商业光影氛围，无缝替换为你的产品实拍。',
     cover_url: siteMediaUrl('tools/viral.webp'),
     workspaceToolPath: '/ecommerce/viral',
+    mode: 'image',
+    sceneCategory: '图片编辑',
   },
   {
     id: 'studio-tool-scene',
@@ -155,6 +183,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '保持外观不变，真实融入厨房、露营、桌面等转化场景。',
     cover_url: siteMediaUrl('tools/scene.webp'),
     workspaceToolPath: '/ecommerce/scene',
+    mode: 'image',
+    sceneCategory: '电商产品',
   },
   // 社媒 (5)
   {
@@ -165,6 +195,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '把干货长文与要点转为结构清晰、高可读性的视觉信息图。',
     cover_url: siteMediaUrl('tools/infographic.webp'),
     workspaceToolPath: '/tools/infographic',
+    mode: 'image',
+    sceneCategory: '社媒图文',
   },
   {
     id: 'studio-tool-social-cover',
@@ -174,6 +206,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '匹配小红书/抖音/B站/公众号安全区的高点击封面工作台。',
     cover_url: siteMediaUrl('tools/social-cover.webp'),
     workspaceToolPath: '/tools/social-cover',
+    mode: 'image',
+    sceneCategory: '社媒图文',
   },
   {
     id: 'studio-tool-xhs-carousel',
@@ -183,6 +217,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '按封面钩子到清单尾页节奏，批量生成统一风格多页图文。',
     cover_url: siteMediaUrl('tools/xhs-carousel.webp'),
     workspaceToolPath: '/tools/xhs-carousel',
+    mode: 'image',
+    sceneCategory: '社媒图文',
   },
   {
     id: 'studio-tool-street-sketch',
@@ -192,6 +228,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '100% 保留真实摄影环境，只将人物替换为极简线稿或彩色小人。',
     cover_url: siteMediaUrl('drama-styles/dir-yuasa.webp'),
     workspaceToolPath: '/tools/street-sketch',
+    mode: 'image',
+    sceneCategory: '社媒图文',
   },
   {
     id: 'studio-tool-window-scenery',
@@ -201,6 +239,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '以火车/汽车/轮渡/飞机/缆车窗框为前景的独立旅途摄影。',
     cover_url: siteMediaUrl('drama-styles/dir-hou-hsiao-hsien.webp'),
     workspaceToolPath: '/tools/window-scenery',
+    mode: 'image',
+    sceneCategory: '人像时尚',
   },
   // 创作 (12)
   {
@@ -211,6 +251,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '提取参考海报视觉层级与色彩结构，一键替换主体和文案。',
     cover_url: siteMediaUrl('tools/poster.webp'),
     workspaceToolPath: '/tools/poster',
+    mode: 'image',
+    sceneCategory: '品牌与广告',
   },
   {
     id: 'studio-tool-multi-size',
@@ -220,6 +262,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '一张好图一键扩展 1:1、3:4、9:16、16:9 等多平台海报尺寸。',
     cover_url: siteMediaUrl('tools/multi-size.webp'),
     workspaceToolPath: '/tools/multi-size',
+    mode: 'image',
+    sceneCategory: '图片编辑',
   },
   {
     id: 'studio-tool-multi-angle',
@@ -229,6 +273,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '多选方位角与俯仰角，批量生成视角与受光一致的多机位图。',
     cover_url: siteMediaUrl('tools/multi-angle.webp'),
     workspaceToolPath: '/tools/multi-angle',
+    mode: 'image',
+    sceneCategory: '图片编辑',
   },
   {
     id: 'studio-tool-deai-refiner',
@@ -238,6 +284,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '消除塑料磨皮与假反光，还原真实镜头颗粒与自然肌理。',
     cover_url: siteMediaUrl('tools/deai-refiner.webp'),
     workspaceToolPath: '/tools/deai-refiner',
+    mode: 'image',
+    sceneCategory: '图片编辑',
   },
   {
     id: 'studio-tool-character-sheet',
@@ -247,6 +295,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '支持五种工业级拼合版式与写实肤质锁定的多视图角色卡。',
     cover_url: siteMediaUrl('tools/character-sheet.webp'),
     workspaceToolPath: '/tools/character-sheet',
+    mode: 'image',
+    sceneCategory: '游戏与动漫',
   },
   {
     id: 'studio-tool-character-casting',
@@ -256,6 +306,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '原创造人、参考气质换脸与同人保脸微调，一键转做角色卡。',
     cover_url: siteMediaUrl('drama-styles/dir-koreeda.webp'),
     workspaceToolPath: '/tools/character-casting',
+    mode: 'image',
+    sceneCategory: '人像时尚',
   },
   {
     id: 'studio-tool-photo-revival',
@@ -265,6 +317,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '生活照重绘为高留白纯净白纸与微型焦点诗意手绘页。',
     cover_url: siteMediaUrl('drama-styles/japanese-healing-slice.webp'),
     workspaceToolPath: '/tools/photo-revival',
+    mode: 'image',
+    sceneCategory: '游戏与动漫',
   },
   {
     id: 'studio-tool-life-force-portrait',
@@ -274,6 +328,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '生活照保脸光影升级、氛围换景与原创鲜活电影感人像。',
     cover_url: siteMediaUrl('drama-styles/dir-iwai.webp'),
     workspaceToolPath: '/tools/life-force-portrait',
+    mode: 'image',
+    sceneCategory: '人像时尚',
   },
   {
     id: 'studio-tool-meme',
@@ -283,6 +339,10 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '替换角色，复刻静态与动态表情包。',
     cover_url: siteMediaUrl('tools/meme-editor.webp'),
     workspaceToolPath: '/tools/meme-editor',
+    mode: 'image',
+    modes: ['image', 'video'],
+    sceneCategory: '社媒图文',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-ip-avatar-builder',
@@ -291,8 +351,11 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     title: '几何吉祥物工坊',
     description:
       '实时调节 12 基础形、眼部 6 状态与 24px 检验，默认平面·精致并支持 3D/结合渲染与 SVG 角色卡导出。',
-    cover_url: siteMediaUrl('drama-styles/pixar-stylized-3d.webp'),
+    cover_url: siteMediaUrl('drama-styles/low-poly-isometric.webp'),
     workspaceToolPath: '/tools/ip-avatar-builder',
+    mode: 'image',
+    sceneCategory: '游戏与动漫',
+    workspaceOnlyInScenes: true,
   },
   {
     id: 'studio-tool-ip-blindbox',
@@ -303,6 +366,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
       '默认平面·精致等 5 种商业画法，稳·变·野多选配批次抽卡，支持剪影自检、换画法与跨图混搭。',
     cover_url: siteMediaUrl('drama-styles/anime-cel.webp'),
     workspaceToolPath: '/tools/ip-blindbox',
+    mode: 'image',
+    sceneCategory: '游戏与动漫',
   },
   {
     id: 'studio-tool-ip-extension',
@@ -313,6 +378,9 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
       '默认一版横图排 8 个身体驱动表情动作，支持平面↔3D 画法互转、建模三视图、家族系列与工艺打样。',
     cover_url: siteMediaUrl('drama-styles/guofeng-3d-manju.webp'),
     workspaceToolPath: '/tools/ip-extension',
+    mode: 'image',
+    sceneCategory: '游戏与动漫',
+    workspaceOnlyInScenes: true,
   },
   // 品牌网页 (3)
   {
@@ -323,6 +391,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '定制盒型瓶型与特种印刷工艺的真实棚拍提案效果图。',
     cover_url: siteMediaUrl('tools/packaging-mockup.webp'),
     workspaceToolPath: '/tools/packaging-mockup',
+    mode: 'image',
+    sceneCategory: '品牌与广告',
   },
   {
     id: 'studio-tool-web-hero',
@@ -332,6 +402,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '预留 H1 标题与按钮安全区的官网首屏与横幅图片资产。',
     cover_url: siteMediaUrl('tools/web-hero.webp'),
     workspaceToolPath: '/tools/web-hero',
+    mode: 'image',
+    sceneCategory: '品牌与广告',
   },
   {
     id: 'studio-tool-cultural-poster',
@@ -341,6 +413,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '东方物证极简、地域大字造字、中文电影海报与极简杂志。',
     cover_url: siteMediaUrl('drama-styles/shanghai-ink-gongbi.webp'),
     workspaceToolPath: '/tools/cultural-poster',
+    mode: 'image',
+    sceneCategory: '品牌与广告',
   },
   // 影视短剧 (2)
   {
@@ -351,6 +425,8 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     description: '生成镜头走位线稿与运镜箭头示意图，直连视频生成参考引用。',
     cover_url: siteMediaUrl('tools/storyboard-draft.webp'),
     workspaceToolPath: '/tools/storyboard-draft',
+    mode: 'video',
+    sceneCategory: '影视与视频',
   },
   {
     id: 'studio-tool-drama',
@@ -358,10 +434,37 @@ export const STUDIO_WORKSPACE_TOOLS: readonly StudioWorkspaceToolItem[] = [
     tag: '剧本分镜',
     title: '短漫剧创作工坊',
     description: '从故事梗概拆解剧本分镜，锁定角色形象并生成关键帧与短片。',
-    cover_url: siteMediaUrl('samples/photo-1519608487953-e999c86e7455.webp'),
+    cover_url: siteMediaUrl('drama-styles/suspense-film.webp'),
     workspaceToolPath: '/drama',
+    mode: 'video',
+    sceneCategory: '影视与视频',
+    workspaceOnlyInScenes: true,
   },
 ]
+
+export const WORKSPACE_ONLY_SCENE_TOOLS: readonly StudioWorkspaceToolItem[] =
+  STUDIO_WORKSPACE_TOOLS.filter((item) => item.workspaceOnlyInScenes)
+
+const FLAGSHIP_WORKSPACE_SCENE_IDS = new Set([
+  'studio-tool-detail',
+  'studio-tool-suite',
+  'studio-tool-meme',
+  'studio-tool-ip-avatar-builder',
+  'studio-tool-drama',
+])
+
+export function matchesWorkspaceToolMode(
+  tool: StudioWorkspaceToolItem,
+  mode: 'image' | 'video' | null
+): boolean {
+  if (!mode) return true
+  const supported = tool.modes ?? [tool.mode]
+  return supported.includes(mode)
+}
+
+export type UnifiedSceneEntry =
+  | { kind: 'preset'; item: CreationCatalogItem }
+  | { kind: 'workspace-tool'; item: StudioWorkspaceToolItem }
 
 export const CREATION_TOOL_PRESETS: CreationCatalogItem[] = [
   {
@@ -370,7 +473,7 @@ export const CREATION_TOOL_PRESETS: CreationCatalogItem[] = [
     published: true,
     mode: 'chat',
     category: '文本推理',
-    title: '文档问答',
+    title: '文本推理',
     description: '围绕文件与资料提炼要点、精准追问',
     model: 'gpt-6.2-sol',
     recommendedModels: [
@@ -393,7 +496,7 @@ export const CREATION_TOOL_PRESETS: CreationCatalogItem[] = [
     published: true,
     mode: 'image',
     category: '图片编辑',
-    title: '图片编辑',
+    title: '图片生成',
     description: '更改背景、局部修饰与画面细节精修',
     model: 'nano-banana-2',
     recommendedModels: [
@@ -418,7 +521,7 @@ export const CREATION_TOOL_PRESETS: CreationCatalogItem[] = [
     published: true,
     mode: 'video',
     category: '影视创作',
-    title: '首帧生成视频',
+    title: '视频生成',
     description: '从你的参考图片开始生成动态视频',
     model: 'seedance-2.5',
     recommendedModels: ['kling-4.0', 'veo-3.1', 'minimax-h3'],
@@ -440,7 +543,7 @@ export const CREATION_TOOL_PRESETS: CreationCatalogItem[] = [
     published: true,
     mode: 'audio',
     category: '语音配音',
-    title: '语音合成',
+    title: '音频生成',
     description: '输入文本与音色指令，生成自然人声',
     model: 'gpt-4o-mini-tts',
     recommendedModels: ['gpt-audio-1.5', 'tts-1-hd', 'tts-1'],
@@ -1588,5 +1691,33 @@ export function mergeCreationCatalog(
       builtin: false,
     })),
     ...BUILTIN_CREATION_PRESETS.filter((item) => !seenIds.has(item.id)),
+  ]
+}
+
+export function buildUnifiedCreationScenes(
+  published: CreationPreset[]
+): UnifiedSceneEntry[] {
+  const presets = mergeCreationCatalog(published).filter(
+    (item) => item.mode === 'image' || item.mode === 'video'
+  )
+  const publishedEntries: UnifiedSceneEntry[] = presets
+    .filter((item) => !item.builtin)
+    .map((item) => ({ kind: 'preset', item }))
+  const builtinEntries: UnifiedSceneEntry[] = presets
+    .filter((item) => item.builtin)
+    .map((item) => ({ kind: 'preset', item }))
+  const flagshipTools: UnifiedSceneEntry[] = WORKSPACE_ONLY_SCENE_TOOLS.filter(
+    (item) => FLAGSHIP_WORKSPACE_SCENE_IDS.has(item.id)
+  ).map((item) => ({ kind: 'workspace-tool', item }))
+  const remainingTools: UnifiedSceneEntry[] = WORKSPACE_ONLY_SCENE_TOOLS.filter(
+    (item) => !FLAGSHIP_WORKSPACE_SCENE_IDS.has(item.id)
+  ).map((item) => ({ kind: 'workspace-tool', item }))
+
+  return [
+    ...publishedEntries,
+    ...builtinEntries.slice(0, 15),
+    ...flagshipTools,
+    ...builtinEntries.slice(15),
+    ...remainingTools,
   ]
 }

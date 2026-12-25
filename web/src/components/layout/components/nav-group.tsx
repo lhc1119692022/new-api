@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
-import { type ReactNode, useState, useEffect } from 'react'
+import { type ReactElement, type ReactNode, useState, useEffect } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import {
@@ -86,17 +86,28 @@ export function NavGroup({ title, items }: NavGroupProps) {
             )
           }
           if (item.disabled) {
+            const label = item.hint
+              ? `${item.title} · ${item.hint}`
+              : item.title
             return (
               <SidebarMenuItem key={key}>
                 <SidebarMenuButton
                   disabled
                   aria-disabled='true'
-                  title={item.title}
+                  title={label}
                   data-sidebar-key={item.sidebarKey}
-                  tooltip={item.title}
+                  tooltip={label}
                 >
                   {item.icon && <item.icon className='shrink-0' />}
                   <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+                  {(item.badge || item.hint) && (
+                    <Badge
+                      variant='secondary'
+                      className='text-muted-foreground shrink-0 px-1.5 py-0 text-[11px] font-normal group-data-[collapsible=icon]:hidden'
+                    >
+                      {item.badge || item.hint}
+                    </Badge>
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             )
@@ -143,7 +154,11 @@ export function NavGroup({ title, items }: NavGroupProps) {
  * Navigation badge component
  */
 function NavBadge({ children }: { children: ReactNode }) {
-  return <Badge className='shrink-0 px-1 py-0 text-xs'>{children}</Badge>
+  return (
+    <Badge className='shrink-0 px-1 py-0 text-xs group-data-[collapsible=icon]:hidden'>
+      {children}
+    </Badge>
+  )
 }
 
 /**
@@ -152,23 +167,51 @@ function NavBadge({ children }: { children: ReactNode }) {
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { isMobile } = useSidebar()
   const [path, hash] = href.split('#')
-  const active = checkIsActive(path, item) && (!item.hash || item.hash === hash)
+  const active =
+    !item.external &&
+    !item.requiresAuth &&
+    checkIsActive(path, item) &&
+    (!item.hash || item.hash === hash)
+
+  let renderLink: ReactElement<Record<string, unknown>>
+  if (item.external) {
+    renderLink = (
+      <a
+        href={String(item.url)}
+        target='_blank'
+        rel='noopener noreferrer'
+        title={item.title}
+      />
+    )
+  } else if (item.requiresAuth) {
+    renderLink = (
+      <Link
+        to='/sign-in'
+        search={{ redirect: String(item.url) }}
+        title={item.title}
+        preload={isMobile ? false : undefined}
+      />
+    )
+  } else {
+    renderLink = (
+      <Link
+        to={item.url}
+        hash={item.hash}
+        activeOptions={{ includeHash: Boolean(item.hash) }}
+        aria-current={active ? 'page' : undefined}
+        title={item.title}
+        preload={isMobile ? false : undefined}
+      />
+    )
+  }
+
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={active}
         data-sidebar-key={item.sidebarKey}
         tooltip={item.title}
-        render={
-          <Link
-            to={item.url}
-            hash={item.hash}
-            activeOptions={{ includeHash: Boolean(item.hash) }}
-            aria-current={active ? 'page' : undefined}
-            title={item.title}
-            preload={isMobile ? false : undefined}
-          />
-        }
+        render={renderLink}
       >
         {item.icon && <item.icon className='shrink-0' />}
         <span className='min-w-0 flex-1 truncate'>{item.title}</span>

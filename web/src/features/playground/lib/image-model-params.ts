@@ -286,20 +286,6 @@ const SEEDREAM_5_PIXEL_TABLE: ImagePixelLookupTable = {
   },
 }
 
-const SEEDREAM_50_PRO_PIXEL_TABLE: ImagePixelLookupTable = {
-  ...SEEDREAM_5_PIXEL_TABLE,
-  '3K': {
-    '1:1': '3072x3072',
-    '4:3': '3456x2592',
-    '3:4': '2592x3456',
-    '16:9': '4096x2304',
-    '9:16': '2304x4096',
-    '3:2': '3648x2432',
-    '2:3': '2432x3648',
-    '21:9': '4704x2016',
-  },
-}
-
 const NANO_BANANA_PRO_ASPECT_RATIOS: readonly ImageAspectRatio[] = [
   'auto',
   '1:1',
@@ -602,15 +588,6 @@ const SEEDREAM_50_PRESETS: readonly ImageSizePreset[] = [
   { value: '2496x1664', ratioLabel: '3:2' },
 ]
 
-const SEEDREAM_50_PRO_PRESETS: readonly ImageSizePreset[] = [
-  { value: '2048x2048', ratioLabel: '1:1' },
-  { value: '2816x1584', ratioLabel: '16:9' },
-  { value: '1584x2816', ratioLabel: '9:16' },
-  { value: '2368x1776', ratioLabel: '4:3' },
-  { value: '3072x3072', ratioLabel: '3K 1:1' },
-  { value: '4096x2304', ratioLabel: '3K 16:9' },
-]
-
 const NANO_BANANA_PRESETS: readonly ImageSizePreset[] = [
   { value: '1024x1024', ratioLabel: '1:1' },
   { value: '1376x768', ratioLabel: '16:9' },
@@ -680,13 +657,6 @@ const SEEDREAM_50_PIXEL_RANGE: ImagePixelRange = {
   maxRatio: 16,
 }
 
-const SEEDREAM_50_PRO_PIXEL_RANGE: ImagePixelRange = {
-  minPixels: 1280 * 720,
-  maxPixels: 10404496,
-  minRatio: 1 / 16,
-  maxRatio: 16,
-}
-
 const SEEDREAM_40_PIXEL_RANGE: ImagePixelRange = {
   minPixels: 1280 * 720,
   maxPixels: 4096 * 4096,
@@ -732,18 +702,6 @@ const SEEDREAM_50_SIZE_SPEC: ImageSizeSpec = {
   supportsCustomPixels: true,
 }
 
-const SEEDREAM_50_PRO_SIZE_SPEC: ImageSizeSpec = {
-  strategy: 'lookup_table',
-  resolutionTiers: ['1K', '1.5K', '2K', '3K'],
-  defaultTier: '2K',
-  aspectRatios: SEEDREAM_ASPECT_RATIOS,
-  defaultAspectRatio: '1:1',
-  pixelTable: SEEDREAM_50_PRO_PIXEL_TABLE,
-  pixelRange: SEEDREAM_50_PRO_PIXEL_RANGE,
-  sizePresets: SEEDREAM_50_PRO_PRESETS,
-  supportsCustomPixels: true,
-}
-
 const NANO_BANANA_PRO_SIZE_SPEC: ImageSizeSpec = {
   strategy: 'lookup_table',
   resolutionTiers: ['1K', '2K', '4K'],
@@ -764,6 +722,17 @@ const NANO_BANANA_2_SIZE_SPEC: ImageSizeSpec = {
   pixelTable: NANO_BANANA_PIXEL_TABLE,
   sizePresets: NANO_BANANA_PRESETS,
   supportsCustomPixels: false,
+}
+
+// Nano Banana 2.1 drops the 512px tier that Nano Banana 2 offers.
+const NANO_BANANA_21_SIZE_SPEC: ImageSizeSpec = {
+  ...NANO_BANANA_2_SIZE_SPEC,
+  resolutionTiers: ['1K', '2K', '4K'],
+  pixelTable: {
+    '1K': NANO_BANANA_PIXEL_TABLE['1K'],
+    '2K': NANO_BANANA_PIXEL_TABLE['2K'],
+    '4K': NANO_BANANA_PIXEL_TABLE['4K'],
+  },
 }
 
 const NANO_BANANA_3_SIZE_SPEC: ImageSizeSpec = {
@@ -1225,21 +1194,21 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     isSeedream: true,
     isGptImage: false,
     maxPromptLength: 2000,
-    maxReferences: 14,
+    maxReferences: 10,
     referenceRoutingMode: 'auto',
     supportsLayerDecomposition: true,
     maxLayers: 16,
     supportsLayerDecompositionOptions: false,
-    sizeSpec: SEEDREAM_50_PRO_SIZE_SPEC,
-    resolutionTiers: SEEDREAM_50_PRO_SIZE_SPEC.resolutionTiers,
+    sizeSpec: SEEDREAM_50_SIZE_SPEC,
+    resolutionTiers: SEEDREAM_50_SIZE_SPEC.resolutionTiers,
     layerResolutionTiers: ['auto', '1K', '1.5K', '2K'],
     defaultSizeMode: 'tier',
-    defaultSizeTier: SEEDREAM_50_PRO_SIZE_SPEC.defaultTier,
-    defaultAspectRatio: SEEDREAM_50_PRO_SIZE_SPEC.defaultAspectRatio,
+    defaultSizeTier: SEEDREAM_50_SIZE_SPEC.defaultTier,
+    defaultAspectRatio: SEEDREAM_50_SIZE_SPEC.defaultAspectRatio,
     defaultPixelSize: '2048x2048',
     defaultLayerSizeTier: 'auto',
-    sizePresets: SEEDREAM_50_PRO_SIZE_SPEC.sizePresets,
-    pixelRange: SEEDREAM_50_PRO_PIXEL_RANGE,
+    sizePresets: SEEDREAM_50_SIZE_SPEC.sizePresets,
+    pixelRange: SEEDREAM_50_PIXEL_RANGE,
     qualityOptions: [],
     defaultQuality: 'auto',
     maxImageCount: 1,
@@ -1259,14 +1228,13 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     defaultStyle: 'vivid',
     optimizePromptModes: ['standard', 'fast'],
     supportsResponseFormat: true,
-    supportsSequentialGeneration: true,
-    supportsStream: true,
+    supportsSequentialGeneration: false,
+    supportsStream: false,
     maxPartialImages: 0,
     supportsGifOptions: false,
     supportsSvgOutput: false,
     supportsWatermark: true,
     supportsSafetyIdentifier: false,
-    supportsWebSearch: true,
   },
   'seedream-5.0-flash': {
     ...DEFAULT_EXTENDED_CAPABILITIES,
@@ -1491,15 +1459,15 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     supportsLayerDecomposition: false,
     maxLayers: 0,
     supportsLayerDecompositionOptions: false,
-    sizeSpec: NANO_BANANA_2_SIZE_SPEC,
-    resolutionTiers: NANO_BANANA_2_SIZE_SPEC.resolutionTiers,
+    sizeSpec: NANO_BANANA_21_SIZE_SPEC,
+    resolutionTiers: NANO_BANANA_21_SIZE_SPEC.resolutionTiers,
     layerResolutionTiers: [],
     defaultSizeMode: 'tier',
-    defaultSizeTier: NANO_BANANA_2_SIZE_SPEC.defaultTier,
-    defaultAspectRatio: NANO_BANANA_2_SIZE_SPEC.defaultAspectRatio,
+    defaultSizeTier: NANO_BANANA_21_SIZE_SPEC.defaultTier,
+    defaultAspectRatio: NANO_BANANA_21_SIZE_SPEC.defaultAspectRatio,
     defaultPixelSize: '1024x1024',
     defaultLayerSizeTier: '',
-    sizePresets: NANO_BANANA_2_SIZE_SPEC.sizePresets,
+    sizePresets: NANO_BANANA_21_SIZE_SPEC.sizePresets,
     qualityOptions: [],
     defaultQuality: 'auto',
     maxImageCount: 1,
@@ -1530,8 +1498,8 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     supportsImageSearch: true,
     supportsGeminiResponseModalities: false,
     defaultGeminiResponseModalities: 'image-only',
-    thinkingLevelOptions: ['minimal', 'high'],
-    defaultThinkingLevel: 'minimal',
+    thinkingLevelOptions: ['minimal', 'medium', 'high'],
+    defaultThinkingLevel: 'medium',
     supportsIncludeThoughts: false,
   },
   'nano-banana-3': {
@@ -2428,6 +2396,30 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
   },
 }
 
+// The -web GPT Image routes are declared 1K-only in the model catalog.
+const GPT_IMAGE_WEB_SIZE_SPEC: ImageSizeSpec = {
+  ...GPT_IMAGE_2_SIZE_SPEC,
+  resolutionTiers: ['auto', '1K'],
+  pixelTable: { '1K': GPT_IMAGE_2_PIXEL_TABLE['1K'] },
+  sizePresets: GPT_IMAGE_1_PRESETS,
+  supportsCustomPixels: false,
+}
+
+const GPT_IMAGE_WEB_PROFILES = {
+  'gpt-image-2.6': webImageProfile(PROFILES['gpt-image-2.6']),
+  'gpt-image-2.5': webImageProfile(PROFILES['gpt-image-2.5']),
+}
+
+function webImageProfile(profile: ImageModelProfile): ImageModelProfile {
+  return {
+    ...profile,
+    sizeSpec: GPT_IMAGE_WEB_SIZE_SPEC,
+    resolutionTiers: GPT_IMAGE_WEB_SIZE_SPEC.resolutionTiers,
+    sizePresets: GPT_IMAGE_WEB_SIZE_SPEC.sizePresets,
+    pixelRange: undefined,
+  }
+}
+
 export const DISCOUNT_IMAGE_GROUP = '「生图」特惠'
 
 export function resolveImageModelProfile(
@@ -2471,11 +2463,16 @@ export function resolveImageModelProfile(
   ) {
     return PROFILES['nano-banana-pro']
   }
+  const isWebRoute = normalized.endsWith('-web')
   if (/gpt[-_.\s]*image[-_.\s]*2[._-][6-9]/.test(normalized)) {
-    return PROFILES['gpt-image-2.6']
+    return isWebRoute
+      ? GPT_IMAGE_WEB_PROFILES['gpt-image-2.6']
+      : PROFILES['gpt-image-2.6']
   }
   if (/gpt[-_.\s]*image[-_.\s]*2[._-]5/.test(normalized)) {
-    return PROFILES['gpt-image-2.5']
+    return isWebRoute
+      ? GPT_IMAGE_WEB_PROFILES['gpt-image-2.5']
+      : PROFILES['gpt-image-2.5']
   }
   if (/gpt[-_.\s]*image[-_.\s]*2(?:$|[-_.\s])/.test(normalized)) {
     return PROFILES['gpt-image-2']

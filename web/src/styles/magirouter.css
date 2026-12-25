@@ -114,6 +114,33 @@ body[data-theme-preset='default'] {
   --mr-code-muted: #9e9ea8;
 }
 
+/* Creation nav glow tokens */
+:root,
+body:not([data-theme-preset]),
+body[data-theme-preset='default'],
+body[data-theme-preset='simple-large'] {
+  --creation-glow-primary: var(--mr-orange);
+  --creation-glow-secondary: #ff9a3c;
+  --creation-glow-tint: color-mix(
+    in srgb,
+    var(--creation-glow-primary) 5%,
+    var(--card)
+  );
+}
+
+.dark,
+.dark body:not([data-theme-preset]),
+.dark body[data-theme-preset='default'],
+.dark body[data-theme-preset='simple-large'] {
+  --creation-glow-primary: #ff6b4a;
+  --creation-glow-secondary: #ffb35c;
+  --creation-glow-tint: color-mix(
+    in srgb,
+    var(--creation-glow-primary) 9%,
+    var(--card)
+  );
+}
+
 /* Resolve aliases on the element that owns the palette, including portal content. */
 body,
 .dark {
@@ -143,6 +170,33 @@ body,
 body[data-theme-preset]:not([data-theme-preset='default']) {
   --ink-body: color-mix(in srgb, var(--foreground) 84%, var(--background));
   --bg-subtle: color-mix(in srgb, var(--muted) 60%, var(--background));
+}
+
+body[data-theme-preset]:not([data-theme-preset='default']):not(
+    [data-theme-preset='simple-large']
+  ) {
+  --creation-glow-primary: var(--primary);
+  --creation-glow-secondary: color-mix(
+    in oklch,
+    var(--primary) 65%,
+    var(--chart-2, white)
+  );
+  --creation-glow-tint: color-mix(
+    in srgb,
+    var(--creation-glow-primary) 5%,
+    var(--card)
+  );
+}
+
+.dark
+  body[data-theme-preset]:not([data-theme-preset='default']):not(
+    [data-theme-preset='simple-large']
+  ) {
+  --creation-glow-tint: color-mix(
+    in srgb,
+    var(--creation-glow-primary) 9%,
+    var(--card)
+  );
 }
 
 html:not(.dark)
@@ -543,6 +597,121 @@ body:is([data-theme-preset], [data-theme-radius]) {
   border-radius: var(--radius);
 }
 
+@property --creation-nav-glow-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes creation-nav-glow-spin {
+  to {
+    --creation-nav-glow-angle: 360deg;
+  }
+}
+
+.site-header .creation-nav-trigger.creation-nav-glow {
+  position: relative;
+  margin-inline: 3px;
+  padding-inline: 12px;
+  color: var(--ink-strong);
+  font-weight: 500;
+  background: var(--creation-glow-tint);
+  box-shadow:
+    0 0 12px -2px
+      color-mix(in srgb, var(--creation-glow-primary) 34%, transparent),
+    0 0 22px -6px
+      color-mix(in srgb, var(--creation-glow-secondary) 28%, transparent);
+}
+
+.dark .site-header .creation-nav-trigger.creation-nav-glow {
+  box-shadow:
+    0 0 14px -2px
+      color-mix(in srgb, var(--creation-glow-primary) 42%, transparent),
+    0 0 24px -5px
+      color-mix(in srgb, var(--creation-glow-secondary) 32%, transparent);
+}
+
+.site-header
+  .creation-nav-trigger.creation-nav-glow:is(
+    :hover,
+    .is-active,
+    [aria-expanded='true']
+  ) {
+  background: color-mix(in srgb, var(--creation-glow-primary) 10%, var(--card));
+  color: var(--ink-strong);
+  box-shadow:
+    0 0 16px -2px
+      color-mix(in srgb, var(--creation-glow-primary) 46%, transparent),
+    0 0 28px -5px
+      color-mix(in srgb, var(--creation-glow-secondary) 36%, transparent);
+}
+
+.site-header .creation-nav-trigger.creation-nav-glow::before,
+.site-header .creation-nav-trigger.creation-nav-glow::after {
+  content: '';
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.site-header .creation-nav-trigger.creation-nav-glow::before {
+  inset: -1px;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--creation-nav-glow-angle),
+    color-mix(in srgb, var(--creation-glow-primary) 34%, transparent) 0deg,
+    color-mix(in srgb, var(--creation-glow-primary) 26%, transparent) 200deg,
+    color-mix(in srgb, var(--creation-glow-secondary) 78%, transparent) 278deg,
+    var(--creation-glow-primary) 324deg,
+    color-mix(in srgb, var(--creation-glow-secondary) 88%, white) 346deg,
+    color-mix(in srgb, var(--creation-glow-primary) 34%, transparent) 360deg
+  );
+  animation: creation-nav-glow-spin 4s linear infinite;
+}
+
+.site-header .creation-nav-trigger.creation-nav-glow::after {
+  inset: -2px;
+  padding: 2.5px;
+  background: conic-gradient(
+    from var(--creation-nav-glow-angle),
+    transparent 0deg 255deg,
+    color-mix(in srgb, var(--creation-glow-secondary) 72%, transparent) 300deg,
+    var(--creation-glow-primary) 338deg,
+    transparent 360deg
+  );
+  filter: blur(4px);
+  opacity: 0.72;
+  animation: creation-nav-glow-spin 4s linear infinite;
+}
+
+.site-header .creation-nav-trigger.creation-nav-glow:focus-visible {
+  outline: 2px solid var(--ink-strong);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-header .creation-nav-trigger.creation-nav-glow::before {
+    animation: none;
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--creation-glow-primary) 78%, transparent),
+      color-mix(in srgb, var(--creation-glow-secondary) 72%, transparent)
+    );
+  }
+
+  .site-header .creation-nav-trigger.creation-nav-glow::after {
+    display: none;
+  }
+}
+
 .site-header .nav-balance-tag {
   border-radius: min(6px, var(--radius));
 }
@@ -624,33 +793,10 @@ body:is([data-theme-preset], [data-theme-radius]) {
   font-size: 14px;
 }
 
-[data-slot='sidebar-wrapper']
-  [data-collapsible='icon']
-  .sidebar-playground-text,
-[data-slot='sidebar-wrapper']
-  [data-collapsible='icon']
-  .sidebar-playground-arrow {
-  display: none;
-}
-
 [data-slot='sidebar-wrapper'] [data-collapsible='icon'] .sidebar-footer {
   display: flex;
   justify-content: center;
   padding: 10px 0;
-}
-
-[data-slot='sidebar-wrapper']
-  [data-collapsible='icon']
-  .sidebar-playground-card {
-  width: min(42px, 100%);
-  height: 42px;
-  justify-content: center;
-  padding: 0;
-}
-
-.sidebar-playground-card:focus-visible {
-  outline: 2px solid var(--ink-strong);
-  outline-offset: 2px;
 }
 
 .console-shell {

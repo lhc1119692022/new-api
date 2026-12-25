@@ -103,6 +103,23 @@ test('a long unbroken model identifier wraps inside the showcase and keeps its f
   ).toBe(name)
 })
 
+test('featured model links keep a solid plate with its matching text color on every tab', async () => {
+  const user = userEvent.setup()
+  await renderHero()
+  render(
+    <style>{readFileSync('src/styles/elevenlabs-spec.css', 'utf8')}</style>
+  )
+  for (const [tab, model] of [
+    ['语言模型', /gpt-6\.2-sol/],
+    ['图片生成', /gpt-image-2\.5/],
+  ] as const) {
+    await user.click(await screen.findByRole('tab', { name: tab }))
+    const style = getComputedStyle(screen.getByRole('link', { name: model }))
+    expect(style.background, tab).toBe('var(--btn-white-bg)')
+    expect(style.color, tab).toBe('var(--btn-white-fg)')
+  }
+})
+
 test('links featured models directly to Playground and appends inline explore-all link', async () => {
   await renderHero({
     text: {

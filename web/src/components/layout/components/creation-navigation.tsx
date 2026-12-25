@@ -2,11 +2,13 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { isStandaloneAppRedirect } from '@/features/auth/lib/auth-redirect'
 import { useStatus } from '@/hooks/use-status'
-import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { cn } from '@/lib/utils'
-import { resolveWorkspaceDestination } from '@/lib/workspace-handoff'
+import {
+  resolveCanvasDestination,
+  resolveWorkspaceDestination,
+  type WorkspaceHandoffTarget,
+} from '@/lib/workspace-handoff'
 
 import type { TopNavLink } from '../types'
 import { HeaderNavLink } from './header-nav-link'
@@ -54,40 +56,28 @@ export function CreationNavigation({
   pricingLink,
   mobile,
   active,
+  glow,
   onNavigate,
 }: {
   link: TopNavLink
   pricingLink?: TopNavLink
   mobile?: boolean
   active?: boolean
+  glow?: boolean
   onNavigate?: () => void
 }) {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { canvasUrl } = parseHeaderNavModulesFromStatus(status ?? null)
-  const localSnapshot =
-    /-local-\d{8}-\d{6}$/.test(status?.version ?? '') &&
-    (window.location.origin === 'http://127.0.0.1:18081' ||
-      window.location.origin === 'http://127.0.0.1:33232')
-  const destination = (
-    href: string | undefined,
-    previewPort: 5173 | 5174
+  const showGlow = Boolean(glow && !mobile && !link.disabled)
+  const toNavLink = (
+    target: WorkspaceHandoffTarget | undefined
   ): TopNavLink | undefined => {
-    if (localSnapshot) {
-      return {
-        ...link,
-        href: `http://127.0.0.1:${previewPort}/`,
-        requiresAuth: false,
-        external: true,
-      }
-    }
-    if (!href) return undefined
-    const standalone = isStandaloneAppRedirect(href)
+    if (!target) return undefined
     return {
       ...link,
-      href,
-      requiresAuth: standalone ? false : link.requiresAuth,
-      external: href.startsWith('https://') || standalone,
+      href: target.href,
+      requiresAuth: target.requiresAuth ? link.requiresAuth : false,
+      external: target.external,
     }
   }
   const [open, setOpen] = useState(false)
@@ -131,22 +121,13 @@ export function CreationNavigation({
       id: 'workspace',
       title: t('Workspace'),
       description: t('Chat, product art & short dramas'),
-      link: (() => {
-        const target = resolveWorkspaceDestination(status)
-        if (!target) return undefined
-        return {
-          ...link,
-          href: target.href,
-          requiresAuth: target.requiresAuth ? link.requiresAuth : false,
-          external: target.external,
-        }
-      })(),
+      link: toNavLink(resolveWorkspaceDestination(status)),
     },
     {
       id: 'canvas',
       title: t('Canvas'),
       description: t('Link media and models in a flow'),
-      link: destination(canvasUrl, 5173),
+      link: toNavLink(resolveCanvasDestination(status)),
     },
     {
       id: 'center',
@@ -214,8 +195,10 @@ export function CreationNavigation({
         ref={trigger}
         type='button'
         variant='ghost'
+        data-creation-glow={showGlow ? 'true' : undefined}
         className={cn(
           'nav-link-item creation-nav-trigger',
+          showGlow && 'creation-nav-glow',
           (active || open) && 'is-active'
         )}
         aria-current={active ? 'location' : undefined}

@@ -490,3 +490,34 @@ test('an explicit creation switch overrides its legacy console fallback without 
     navigation.queryByRole('link', { name: 'Console' })
   ).not.toBeInTheDocument()
 })
+
+test('desktop AI Studio trigger enables the glow effect while the mobile drawer trigger does not', async ({
+  onTestFinished,
+}) => {
+  const css = readFileSync('src/styles/magirouter.css', 'utf8')
+  const stylesheet = document.createElement('style')
+  stylesheet.textContent = css
+  document.head.appendChild(stylesheet)
+  onTestFinished(() => stylesheet.remove())
+
+  const user = userEvent.setup()
+  await renderHeader({ canvasUrl: '/canvas/', workspaceUrl: '/workspace/' })
+
+  const navigation = within(
+    screen.getByRole('navigation', { name: 'Navigation links' })
+  )
+  const desktopTrigger = navigation.getByRole('button', { name: 'AI Studio' })
+  expect(desktopTrigger).toHaveAttribute('data-creation-glow', 'true')
+  expect(desktopTrigger).toHaveClass('creation-nav-glow')
+  expect(getComputedStyle(desktopTrigger).boxShadow).not.toBe('')
+  expect(css).toContain('@keyframes creation-nav-glow-spin')
+  expect(css).toContain('prefers-reduced-motion: reduce')
+
+  await user.click(screen.getByRole('button', { name: /Open menu/ }))
+  const drawer = within(
+    await screen.findByRole('dialog', { name: /Navigation/ })
+  )
+  const mobileTrigger = drawer.getByRole('button', { name: 'AI Studio' })
+  expect(mobileTrigger).not.toHaveAttribute('data-creation-glow')
+  expect(mobileTrigger).not.toHaveClass('creation-nav-glow')
+})

@@ -727,6 +727,42 @@ export function parseTaskResult() { return {}; }
 				assert.False(t, passThroughProfiles["legacy"].WebSearch)
 			})
 
+			t.Run("playground_documented_efforts", func(t *testing.T) {
+				const group = "studio-effort-test"
+				full := []string{"low", "medium", "high", "xhigh", "max"}
+				expected := []struct {
+					models        []string
+					efforts       []string
+					defaultEffort string
+				}{
+					{[]string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}, append([]string{"none"}, full...), "medium"},
+					{[]string{"gpt-6.3-astra"}, []string{"low", "medium", "high", "xhigh"}, "medium"},
+					{[]string{"claude-opus-5-6", "claude-sonnet-5-6"}, full, "medium"},
+					{[]string{"grok-4.6", "grok-4.7"}, []string{"low", "medium", "high", "xhigh"}, "high"},
+					{[]string{"deepseek-flash", "deepseek-v4-pro", "deepseek-v4.1-flash"}, []string{"low", "high", "max"}, "high"},
+					{[]string{"glm-5.3", "glm-5.3-flash", "glm-5.4", "kimi-k3", "kimi-k3.1-pro"}, []string{"low", "high", "max"}, "max"},
+					{[]string{"glm-5.2"}, []string{"none", "high", "max"}, "max"},
+					{[]string{"minimax-m4"}, full, "max"},
+					{[]string{"qwen4-max"}, []string{"none", "low", "high", "xhigh"}, "high"},
+					{[]string{"qwen3.8-max", "qwen3.8-flash"}, []string{"none", "low", "medium", "xhigh"}, "xhigh"},
+				}
+				var names []string
+				for _, item := range expected {
+					names = append(names, item.models...)
+				}
+				channel := model.Channel{Name: "efforts", Group: group, Models: strings.Join(names, ","), Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled}
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				profiles, err := model.GetPlaygroundChatControls([]string{group})
+				require.NoError(t, err)
+				for _, item := range expected {
+					for _, name := range item.models {
+						assert.Equal(t, item.efforts, profiles[name].Efforts, name)
+						assert.Equal(t, item.defaultEffort, profiles[name].DefaultEffort, name)
+					}
+				}
+			})
+
 			t.Run("catalog_task_metadata", func(t *testing.T) {
 				const name = "capability-test-only"
 				channel := model.Channel{Name: name, Group: "default", Models: name, Type: 1, Status: common.ChannelStatusEnabled}

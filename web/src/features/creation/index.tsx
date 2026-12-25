@@ -14,10 +14,13 @@ import { useStatus } from '@/hooks/use-status'
 import { resolveWorkspaceBaseUrl } from '@/lib/workspace-handoff'
 
 import {
+  buildUnifiedCreationScenes,
   CREATION_SCENE_CATEGORIES,
   CREATION_TOOL_PRESETS,
-  mergeCreationCatalog,
+  matchesWorkspaceToolMode,
   STUDIO_WORKSPACE_TOOLS,
+  type StudioWorkspaceToolItem,
+  type UnifiedSceneEntry,
 } from './builtin-presets'
 import {
   CreationSceneCard,
@@ -35,15 +38,18 @@ import {
 
 import './creation.css'
 
-const SCENE_MODES: StudioMode[] = ['image', 'video']
-const WORKSPACE_TOOL_CATEGORIES = ['电商', '社媒', '创作', '品牌网页', '影视短剧'] as const
+const SCENE_MODES: readonly ('image' | 'video')[] = ['image', 'video']
+const WORKSPACE_TOOL_CATEGORIES = [
+  '电商',
+  '社媒',
+  '创作',
+  '品牌网页',
+  '影视短剧',
+] as const
 const SCENES_PAGE_SIZE = 20
 
 type CatalogTab = 'scenes' | 'tools'
-
-const CATEGORY_META_MAP = new Map(
-  CREATION_SCENE_CATEGORIES.map((meta) => [meta.key, meta])
-)
+type SceneModeFilter = 'image' | 'video' | null
 
 function matchesSearch(
   item: CreationCatalogItem,
@@ -64,15 +70,62 @@ function matchesSearch(
   ].some((value) => value?.toLowerCase().includes(search))
 }
 
-function sortCategories(items: CreationCatalogItem[]): string[] {
+function matchesWorkspaceToolSearch(
+  item: StudioWorkspaceToolItem,
+  search: string,
+  t: (key: string) => string
+): boolean {
+  if (!search) return true
+  const supportedModes = item.modes ?? [item.mode]
+  return [
+    item.title,
+    item.description,
+    item.badge,
+    item.tag,
+    item.sceneCategory,
+    ...supportedModes,
+    ...supportedModes.map((value) => t(mediaLabels[value])),
+  ].some((value) => value.toLowerCase().includes(search))
+}
+
+function matchesUnifiedEntrySearch(
+  entry: UnifiedSceneEntry,
+  search: string,
+  t: (key: string) => string
+): boolean {
+  if (entry.kind === 'preset') {
+    return matchesSearch(entry.item, search, t)
+  }
+  return matchesWorkspaceToolSearch(entry.item, search, t)
+}
+
+function matchesEntryMode(
+  entry: UnifiedSceneEntry,
+  mode: SceneModeFilter
+): boolean {
+  if (!mode) return true
+  if (entry.kind === 'preset') {
+    return entry.item.mode === mode
+  }
+  return matchesWorkspaceToolMode(entry.item, mode)
+}
+
+function getEntryCategory(entry: UnifiedSceneEntry): string {
+  if (entry.kind === 'preset') {
+    return entry.item.category || ''
+  }
+  return entry.item.sceneCategory
+}
+
+function sortCategories(items: readonly UnifiedSceneEntry[]): string[] {
   const seen = new Set<string>()
   for (const meta of CREATION_SCENE_CATEGORIES) {
-    if (items.some((item) => (item.category || '') === meta.key)) {
+    if (items.some((entry) => getEntryCategory(entry) === meta.key)) {
       seen.add(meta.key)
     }
   }
-  for (const item of items) {
-    const key = item.category || ''
+  for (const entry of items) {
+    const key = getEntryCategory(entry)
     if (!seen.has(key)) {
       seen.add(key)
     }
@@ -86,16 +139,14 @@ export function CreationCenter() {
   const workspaceBaseUrl = resolveWorkspaceBaseUrl(status ?? null)
   const published = useCreationPresets()
   const adminPresets = published.data ?? []
-  const presets = mergeCreationCatalog(adminPresets).filter(
-    (item) => item.mode === 'image' || item.mode === 'video'
-  )
+  const unifiedScenes = buildUnifiedCreationScenes(adminPresets)
   const models = useCreationModels(
-    presets.length > 0 || CREATION_TOOL_PRESETS.length > 0
+    unifiedScenes.length > 0 || CREATION_TOOL_PRESETS.length > 0
   )
 
   const [catalogTab, setCatalogTab] = useState<CatalogTab>('scenes')
   const [query, setQuery] = useState('')
-  const [mode, setMode] = useState<StudioMode | null>(null)
+  const [mode, setMode] = useState<SceneModeFilter>(null)
   const [category, setCategory] = useState<string | null>(null)
   const [toolCategory, setToolCategory] = useState<string | null>(null)
   const [visibleCount, setVisibleCount] = useState(SCENES_PAGE_SIZE)
@@ -104,49 +155,83 @@ export function CreationCenter() {
   const matchingTools = CREATION_TOOL_PRESETS.filter((item) =>
     matchesSearch(item, search, t)
   )
-  const matchingWorkspaceBySearch = STUDIO_WORKSPACE_TOOLS.filter((item) => {
-    if (!search) return true
-    return [item.title, item.description, item.badge, item.tag].some((val) =>
-      val.toLowerCase().includes(search)
-    )
-  })
-  const filteredWorkspaceTools = matchingWorkspaceBySearch.filter(
+
+  const matchingWorkspaceBySearch = STUDIO_WORKSPACE_TOOLS.filter((item) =>
+    matchesWorkspaceToolSearch(item, search, t)
+  )
+  const matchingWorkspaceByMode = matchingWorkspaceBySearch.filter((item) =>
+    matchesWorkspaceToolMode(item, mode)
+  )
+  const filteredWorkspaceTools = matchingWorkspaceByMode.filter(
     (item) => toolCategory === null || item.badge === toolCategory
   )
-  const matchingBySearch = presets.filter((item) =>
-    matchesSearch(item, search, t)
-  )
-  const matchingByMode = mode
-    ? matchingBySearch.filter((item) => item.mode === mode)
-    : matchingBySearch
 
-  const categories = sortCategories(presets)
-  const filtered = matchingByMode.filter(
-    (item) => category === null || (item.category || '') === category
+  const matchingScenesBySearch = unifiedScenes.filter((entry) =>
+    matchesUnifiedEntrySearch(entry, search, t)
   )
-  const visibleItems = filtered.slice(0, visibleCount)
+  const matchingScenesByMode = matchingScenesBySearch.filter((entry) =>
+    matchesEntryMode(entry, mode)
+  )
 
-  const activeCategoryMeta =
-    category === null ? undefined : CATEGORY_META_MAP.get(category)
-  let subheaderTitle = t('All scenes')
-  if (category !== null) {
-    subheaderTitle =
-      activeCategoryMeta?.heading ?? (category || t('Scene presets'))
+  const categories = sortCategories(unifiedScenes)
+  const filteredScenes = matchingScenesByMode.filter(
+    (entry) => category === null || getEntryCategory(entry) === category
+  )
+  const visibleItems = filteredScenes.slice(0, visibleCount)
+
+  const countMode = (value: Exclude<StudioMode, 'chat' | 'audio'>) => {
+    if (catalogTab === 'scenes') {
+      return unifiedScenes.filter((entry) => matchesEntryMode(entry, value))
+        .length
+    }
+    return STUDIO_WORKSPACE_TOOLS.filter((item) =>
+      matchesWorkspaceToolMode(item, value)
+    ).length
   }
-  const sceneCountLabel = t('{{count}} scenes', { count: filtered.length })
-  const subheaderDesc = activeCategoryMeta?.subtitle
-    ? `${activeCategoryMeta.subtitle} · ${sceneCountLabel}`
-    : sceneCountLabel
 
-  const handleModeChange = (nextMode: StudioMode | null) => {
+  const handleModeChange = (nextMode: SceneModeFilter) => {
     setMode(nextMode)
     setVisibleCount(SCENES_PAGE_SIZE)
     if (nextMode !== null && category !== null) {
-      const hasMatches = matchingBySearch.some(
-        (item) => item.mode === nextMode && (item.category || '') === category
+      const hasSceneMatches = matchingScenesBySearch.some(
+        (entry) =>
+          matchesEntryMode(entry, nextMode) &&
+          getEntryCategory(entry) === category
       )
-      if (!hasMatches) {
+      if (!hasSceneMatches) {
         setCategory(null)
+      }
+    }
+    if (nextMode !== null && toolCategory !== null) {
+      const hasToolMatches = matchingWorkspaceBySearch.some(
+        (item) =>
+          matchesWorkspaceToolMode(item, nextMode) &&
+          item.badge === toolCategory
+      )
+      if (!hasToolMatches) {
+        setToolCategory(null)
+      }
+    }
+  }
+
+  const handleCatalogTabChange = (nextTab: CatalogTab) => {
+    setCatalogTab(nextTab)
+    if (nextTab === 'scenes' && mode !== null && category !== null) {
+      const hasSceneMatches = matchingScenesBySearch.some(
+        (entry) =>
+          matchesEntryMode(entry, mode) && getEntryCategory(entry) === category
+      )
+      if (!hasSceneMatches) {
+        setCategory(null)
+      }
+    }
+    if (nextTab === 'tools' && mode !== null && toolCategory !== null) {
+      const hasToolMatches = matchingWorkspaceBySearch.some(
+        (item) =>
+          matchesWorkspaceToolMode(item, mode) && item.badge === toolCategory
+      )
+      if (!hasToolMatches) {
+        setToolCategory(null)
       }
     }
   }
@@ -241,7 +326,7 @@ export function CreationCenter() {
                     role='tab'
                     aria-selected={catalogTab === 'scenes'}
                     className='creation-catalog-tab'
-                    onClick={() => setCatalogTab('scenes')}
+                    onClick={() => handleCatalogTabChange('scenes')}
                   >
                     {t('Creation scenarios')}
                   </button>
@@ -250,234 +335,234 @@ export function CreationCenter() {
                     role='tab'
                     aria-selected={catalogTab === 'tools'}
                     className='creation-catalog-tab'
-                    onClick={() => setCatalogTab('tools')}
+                    onClick={() => handleCatalogTabChange('tools')}
                   >
                     {t('Workspace tools')}
                   </button>
                 </div>
 
-                {catalogTab === 'scenes' && (
-                  <div
-                    className='creation-mode-segment'
-                    role='group'
-                    aria-label={t('Mode')}
+                <div
+                  className='creation-mode-segment'
+                  role='group'
+                  aria-label={t('Mode')}
+                >
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    aria-pressed={mode === null}
+                    onClick={() => handleModeChange(null)}
                   >
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      aria-pressed={mode === null}
-                      onClick={() => handleModeChange(null)}
-                    >
-                      {t('All')}
-                    </Button>
-                    {SCENE_MODES.map((value) => {
-                      const count = presets.filter(
-                        (item) => item.mode === value
-                      ).length
-                      return (
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          key={value}
-                          aria-pressed={mode === value}
-                          disabled={count === 0}
-                          onClick={() => handleModeChange(value)}
-                        >
-                          {t(mediaLabels[value])}
-                        </Button>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <p className='creation-section-subtitle'>
-                {catalogTab === 'scenes'
-                  ? t(
-                      'Explore curated examples by scenario. Hover any card to launch in Playground or Workspace.'
+                    {t('All')}
+                  </Button>
+                  {SCENE_MODES.map((value) => {
+                    const count = countMode(value)
+                    return (
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        key={value}
+                        aria-pressed={mode === value}
+                        disabled={count === 0}
+                        onClick={() => handleModeChange(value)}
+                      >
+                        {t(mediaLabels[value])}
+                      </Button>
                     )
-                  : t(
-                      'Dedicated creative & e-commerce tools in MagiStudio Workspace.'
-                    )}
-              </p>
+                  })}
+                </div>
+              </div>
             </div>
 
-            {catalogTab === 'scenes' ? (
-              <>
-                <div className='creation-scene-toolbar'>
-                  <div
-                    className='creation-category-tabs'
-                    role='group'
-                    aria-label={t('All categories')}
-                  >
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      aria-pressed={category === null}
-                      onClick={() => handleCategoryChange(null)}
+            <div className='creation-catalog-panel'>
+              {catalogTab === 'scenes' ? (
+                <>
+                  <div className='creation-scene-toolbar'>
+                    <div
+                      className='creation-category-tabs'
+                      role='group'
+                      aria-label={t('All categories')}
                     >
-                      {t('All scenes')}
-                      <span>{matchingByMode.length}</span>
-                    </Button>
-                    {categories.map((value) => {
-                      const count = matchingByMode.filter(
-                        (item) => (item.category || '') === value
-                      ).length
-                      return (
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          key={value}
-                          aria-pressed={category === value}
-                          disabled={count === 0 && category !== value}
-                          onClick={() => handleCategoryChange(value)}
-                        >
-                          {value || t('Scene presets')}
-                          <span>{count}</span>
-                        </Button>
-                      )
-                    })}
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        aria-pressed={category === null}
+                        onClick={() => handleCategoryChange(null)}
+                      >
+                        {t('All scenes')}
+                        <span>{matchingScenesByMode.length}</span>
+                      </Button>
+                      {categories.map((value) => {
+                        const count = matchingScenesByMode.filter(
+                          (entry) => getEntryCategory(entry) === value
+                        ).length
+                        return (
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            key={value}
+                            aria-pressed={category === value}
+                            disabled={count === 0 && category !== value}
+                            onClick={() => handleCategoryChange(value)}
+                          >
+                            {value || t('Scene presets')}
+                            <span>{count}</span>
+                          </Button>
+                        )
+                      })}
+                    </div>
                   </div>
-                </div>
 
-                <div className='creation-scene-subheader'>
-                  <h3>{subheaderTitle}</h3>
-                  <p>{subheaderDesc}</p>
-                </div>
-
-                {published.isError && (
-                  <div className='creation-state mb-4'>
-                    <p>{t(getCreationPresetsErrorMessage(published.error))}</p>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      onClick={() => void published.refetch()}
-                    >
-                      {t('Retry')}
-                    </Button>
-                  </div>
-                )}
-
-                {presets.length > 0 && filtered.length === 0 && (
-                  <EmptyState
-                    className='creation-state'
-                    icon={Search}
-                    title={t('No results found')}
-                    action={
+                  {published.isError && (
+                    <div className='creation-state mb-4'>
+                      <p>
+                        {t(getCreationPresetsErrorMessage(published.error))}
+                      </p>
                       <Button
                         type='button'
                         variant='outline'
                         size='sm'
-                        onClick={resetFilters}
+                        onClick={() => void published.refetch()}
                       >
-                        {t('Clear filters')}
+                        {t('Retry')}
                       </Button>
-                    }
-                  />
-                )}
-
-                {visibleItems.length > 0 && (
-                  <>
-                    <div className='creation-grid'>
-                      {visibleItems.map((item) => (
-                        <CreationSceneCard
-                          key={item.id}
-                          preset={item}
-                          models={models}
-                          workspaceBaseUrl={workspaceBaseUrl}
-                          showTags={!item.builtin || Boolean(search)}
-                        />
-                      ))}
                     </div>
+                  )}
 
-                    {filtered.length > visibleCount && (
-                      <div className='creation-load-more-wrap'>
+                  {unifiedScenes.length > 0 && filteredScenes.length === 0 && (
+                    <EmptyState
+                      className='creation-state'
+                      icon={Search}
+                      title={t('No results found')}
+                      action={
                         <Button
                           type='button'
                           variant='outline'
-                          className='creation-load-more'
-                          onClick={() =>
-                            setVisibleCount((prev) => prev + SCENES_PAGE_SIZE)
-                          }
+                          size='sm'
+                          onClick={resetFilters}
                         >
-                          {t('Show more')}
-                          <span className='tabular-nums'>
-                            {visibleItems.length} / {filtered.length}
-                          </span>
+                          {t('Clear filters')}
                         </Button>
-                      </div>
-                    )}
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <div className='creation-scene-toolbar'>
-                  <div
-                    className='creation-category-tabs'
-                    role='group'
-                    aria-label={t('All categories')}
-                  >
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      aria-pressed={toolCategory === null}
-                      onClick={() => setToolCategory(null)}
-                    >
-                      {t('All')}
-                      <span>{matchingWorkspaceBySearch.length}</span>
-                    </Button>
-                    {WORKSPACE_TOOL_CATEGORIES.map((value) => {
-                      const count = matchingWorkspaceBySearch.filter(
-                        (item) => item.badge === value
-                      ).length
-                      return (
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          key={value}
-                          aria-pressed={toolCategory === value}
-                          disabled={count === 0 && toolCategory !== value}
-                          onClick={() => setToolCategory(value)}
-                        >
-                          {value}
-                          <span>{count}</span>
-                        </Button>
-                      )
-                    })}
-                  </div>
-                </div>
+                      }
+                    />
+                  )}
 
-                {filteredWorkspaceTools.length > 0 ? (
-                  <div className='creation-workspace-tools-grid'>
-                    {filteredWorkspaceTools.map((tool) => (
-                      <StudioWorkspaceToolCard
-                        key={tool.id}
-                        tool={tool}
-                        workspaceBaseUrl={workspaceBaseUrl}
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <EmptyState
-                    className='creation-state'
-                    icon={Search}
-                    title={t('No matching tools found.')}
-                    action={
+                  {visibleItems.length > 0 && (
+                    <>
+                      <div className='creation-grid'>
+                        {visibleItems.map((entry) => {
+                          if (entry.kind === 'preset') {
+                            return (
+                              <CreationSceneCard
+                                key={entry.item.id}
+                                preset={entry.item}
+                                models={models}
+                                workspaceBaseUrl={workspaceBaseUrl}
+                                showTags={
+                                  !entry.item.builtin || Boolean(search)
+                                }
+                              />
+                            )
+                          }
+                          return (
+                            <StudioWorkspaceToolCard
+                              key={entry.item.id}
+                              tool={entry.item}
+                              workspaceBaseUrl={workspaceBaseUrl}
+                              variant='scene'
+                            />
+                          )
+                        })}
+                      </div>
+
+                      {filteredScenes.length > visibleCount && (
+                        <div className='creation-load-more-wrap'>
+                          <Button
+                            type='button'
+                            variant='outline'
+                            className='creation-load-more'
+                            onClick={() =>
+                              setVisibleCount((prev) => prev + SCENES_PAGE_SIZE)
+                            }
+                          >
+                            {t('Show more')}
+                            <span className='tabular-nums'>
+                              {visibleItems.length} / {filteredScenes.length}
+                            </span>
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className='creation-scene-toolbar'>
+                    <div
+                      className='creation-category-tabs'
+                      role='group'
+                      aria-label={t('All categories')}
+                    >
                       <Button
                         type='button'
-                        variant='outline'
-                        size='sm'
-                        onClick={resetFilters}
+                        variant='ghost'
+                        aria-pressed={toolCategory === null}
+                        onClick={() => setToolCategory(null)}
                       >
-                        {t('Clear filters')}
+                        {t('All')}
+                        <span>{matchingWorkspaceByMode.length}</span>
                       </Button>
-                    }
-                  />
-                )}
-              </>
-            )}
+                      {WORKSPACE_TOOL_CATEGORIES.map((value) => {
+                        const count = matchingWorkspaceByMode.filter(
+                          (item) => item.badge === value
+                        ).length
+                        return (
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            key={value}
+                            aria-pressed={toolCategory === value}
+                            disabled={count === 0 && toolCategory !== value}
+                            onClick={() => setToolCategory(value)}
+                          >
+                            {value}
+                            <span>{count}</span>
+                          </Button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {filteredWorkspaceTools.length > 0 ? (
+                    <div className='creation-grid'>
+                      {filteredWorkspaceTools.map((tool) => (
+                        <StudioWorkspaceToolCard
+                          key={tool.id}
+                          tool={tool}
+                          workspaceBaseUrl={workspaceBaseUrl}
+                          variant='tool'
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      className='creation-state'
+                      icon={Search}
+                      title={t('No matching tools found.')}
+                      action={
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          onClick={resetFilters}
+                        >
+                          {t('Clear filters')}
+                        </Button>
+                      }
+                    />
+                  )}
+                </>
+              )}
+            </div>
           </section>
         </div>
       </main>

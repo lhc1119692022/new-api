@@ -70,7 +70,7 @@ function renderSession(children: ReactNode) {
   )
 }
 
-it('lets the owner disable the workspace while its sidebar group is already hidden without changing chat presets', async () => {
+it('hides the legacy playground footer switch and preserves legacy chat.playground when saving External chat visibility', async () => {
   let saved = JSON.stringify({
     chat: { enabled: false, playground: true, chat: true },
   })
@@ -91,21 +91,29 @@ it('lets the owner disable the workspace while its sidebar group is already hidd
     .getState()
     .auth.setUser({ id: 7, username: 'owner', role: ROLE.SUPER_ADMIN })
   renderSession(<SavedSettings raw={saved} />)
-  const footer = screen.getByRole('group', { name: 'Sidebar footer' })
-  const workspace = within(footer).getByRole('switch', {
-    name: 'Canvas / Playground',
-  })
-  expect(workspace).not.toHaveAttribute('aria-disabled', 'true')
-  expect(screen.getByRole('switch', { name: /^Chat$/ })).toHaveAttribute(
-    'aria-disabled',
-    'true'
+  expect(screen.queryByRole('group', { name: 'Sidebar footer' })).toBeNull()
+  expect(
+    screen.queryByRole('switch', { name: 'Canvas / Playground' })
+  ).toBeNull()
+  const moreTools = within(screen.getByRole('group', { name: 'More tools' }))
+  const visibilityGroups = within(
+    screen.getByRole('group', { name: 'Visibility groups' })
   )
-  fireEvent.click(workspace)
+  const externalChatItem = moreTools.getByRole('switch', {
+    name: 'External chat',
+  })
+  expect(externalChatItem).toHaveAttribute('aria-disabled', 'true')
+  const externalChatGate = visibilityGroups.getByRole('switch', {
+    name: 'External chat',
+  })
+  expect(externalChatGate).not.toBeChecked()
+  fireEvent.click(externalChatGate)
+  expect(externalChatItem).not.toHaveAttribute('aria-disabled', 'true')
   fireEvent.click(screen.getByRole('button', { name: 'Save sidebar modules' }))
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
   expect(JSON.parse(saved).chat).toEqual({
-    enabled: false,
-    playground: false,
+    enabled: true,
+    playground: true,
     chat: true,
   })
 })

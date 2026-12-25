@@ -83,6 +83,31 @@ For commercial licensing, please contact support@quantumnous.com
     white-space: pre !important;
   }
 
+  /* All three layers must wrap at the same width, so the highlight and line
+     number layers reserve the textarea's scrollbar gutter as well. */
+  .json-code-editor-wrap
+    :is(
+      .json-code-editor-textarea,
+      .json-code-editor-highlight,
+      .json-code-editor-lines
+    ) {
+    overflow-wrap: anywhere !important;
+    white-space: pre-wrap !important;
+    word-break: normal !important;
+  }
+
+  .json-code-editor-wrap
+    :is(.json-code-editor-highlight, .json-code-editor-lines) {
+    height: auto !important;
+    overflow: hidden;
+    scrollbar-gutter: stable;
+
+    /* Phones raise the textarea to 16px, so the visible text follows it. */
+    @media screen and (max-width: 767px) {
+      font-size: 16px;
+    }
+  }
+
   .json-code-editor-highlight .yace-tok--str {
     color: var(--chart-5);
   }

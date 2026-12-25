@@ -71,9 +71,26 @@ export function CommandMenu() {
                         key={`${navItem.title}-${navItem.url}`}
                         value={navItem.title}
                         onSelect={() => {
-                          runCommand(() =>
-                            navigate({ to: navItem.url, hash: navItem.hash })
-                          )
+                          if (navItem.external) {
+                            runCommand(() =>
+                              window.open(
+                                String(navItem.url),
+                                '_blank',
+                                'noopener,noreferrer'
+                              )
+                            )
+                          } else if (navItem.requiresAuth) {
+                            runCommand(() =>
+                              navigate({
+                                to: '/sign-in',
+                                search: { redirect: String(navItem.url) },
+                              })
+                            )
+                          } else {
+                            runCommand(() =>
+                              navigate({ to: navItem.url, hash: navItem.hash })
+                            )
+                          }
                         }}
                       >
                         <div className='flex size-4 items-center justify-center'>

@@ -57,6 +57,28 @@ describe('JsonCodeEditor component', () => {
     expect(textareaRef).toHaveBeenLastCalledWith(null)
   })
 
+  test('wraps the toolbar actions when the editor is too narrow for one row', () => {
+    render(<JsonCodeEditor value='{}' onChange={() => undefined} />)
+
+    const actions = screen.getByRole('button', { name: 'Copy' }).parentElement
+    expect(actions).toHaveClass('flex-wrap')
+    expect(actions?.parentElement).toHaveClass('flex-wrap', 'min-h-8')
+  })
+
+  test('scrolls long lines by default and wraps them only when asked', () => {
+    const { container, rerender } = render(
+      <JsonCodeEditor value='{}' onChange={() => undefined} />
+    )
+    expect(container.querySelector('.json-code-editor-wrap')).toBeNull()
+
+    rerender(<JsonCodeEditor value='{}' onChange={() => undefined} wrapLines />)
+    expect(
+      container.querySelector(
+        '.json-code-editor-wrap .json-code-editor-textarea'
+      )
+    ).not.toBeNull()
+  })
+
   test('calls onBlur when focus leaves the editor', () => {
     const onBlur = vi.fn()
     render(
