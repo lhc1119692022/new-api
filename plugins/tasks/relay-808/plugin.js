@@ -118,7 +118,27 @@ const SCHEMA_SEC_RES_KIVO_EXTEND = {
   input_video_seconds: INPUT_VIDEO_SECONDS_FIELD,
 };
 
+const FLASH_26 = "seedance-2-6-flash-特惠";
+const FLAT_26 = "seedance-2-6-720p-按条-特惠";
+const KLING_PROMO_RESOLUTIONS = ["480p", "1080p"];
+const KLING_PROMO = {
+  resolutions: KLING_PROMO_RESOLUTIONS,
+  defaultResolution: "1080p",
+  minDuration: 10,
+  maxDuration: 45,
+  smartDuration: false,
+  maxRefImages: 2,
+  maxRefVideos: 0,
+  maxRefAudios: 0,
+  maxRefVideoTotalSec: 0,
+  billsRefVideo: false,
+  // These lines accept image_urls, not explicit first/last frame controls.
+  supportsFirstFrame: false,
+  supportsLastFrame: false,
+};
 const MODEL_PROFILES = {
+  "kling-4.5-轻享": { ...KLING_PROMO, route: { id: "kling-4.5-轻享", ratios: WIDE_RATIOS } },
+  "kling-4.5-优选": { ...KLING_PROMO, route: { id: "kling-4.5-优选", ratios: WIDE_RATIOS } },
   "wan-3.0": {
     route: { id: "wan3.0-官key", ratios: WAN_OFFICIAL_RATIOS },
     resolutions: RESOLUTIONS_WAN,
@@ -238,6 +258,18 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: true,
   },
+  [FLASH_26]: {
+    route: { id: "kivo-seedance-2.6-flash", ratios: WIDE_RATIOS },
+    resolutions: RESOLUTIONS_WAN, defaultResolution: "720p", minDuration: 4, maxDuration: 30,
+    maxRefImages: 10, maxRefVideos: 5, maxRefAudios: 5, maxRefVideoTotalSec: 30,
+    billsRefVideo: true, supportsFirstFrame: true, supportsLastFrame: true,
+  },
+  [FLAT_26]: {
+    route: { id: "nono-seedance-2.6-特惠-720p-按次", ratios: ["16:9", "9:16", "1:1"] },
+    resolutions: ["720p"], defaultResolution: "720p", minDuration: 4, maxDuration: 30,
+    maxRefImages: 30, maxRefVideos: 0, maxRefAudios: 10, maxRefVideoTotalSec: 0,
+    perCall: true,
+  },
   "erase-subtitles": {
     isKivoTool: true,
     upstreamModel: "kivo-erase-subtitles",
@@ -318,7 +350,10 @@ export const meta = {
     en: "Unified video adapter for 808relay endpoints with flat request normalization and short-clip routing",
     zh: "808 中转视频统一适配插件，规范扁平参数并自动路由 happywan 短视频端点",
   },
-  version: "1.8.0",
+  version: "1.10.0",
+  channelConfig: { type: "object", properties: {
+    seedanceTextOnly: { type: "boolean", title: { en: "Limit Seedance to text input", zh: "Seedance 仅开放文生视频" }, default: true },
+  } },
   author: { name: "MagiRouter" },
   baseUrl: "https://va.808relay.com",
   models: Object.keys(MODEL_PROFILES),
@@ -340,7 +375,15 @@ export const meta = {
   ],
   usageProfiles: [
     {
-      models: ["wan-3.0", "wan-3.0-prime", "happywan", "happywan-prime"],
+      models: [FLAT_26],
+      schema: {
+        calls: { type: "number", unit: "count", unitLabel: { en: "video", zh: "条", "zh-TW": "條" }, description: { en: "Video generation unit price", zh: "视频生成单价" } },
+        resolution: { enum: ["720p"], description: { en: "Output video resolution", zh: "输出视频分辨率" } },
+      },
+      examples: [{ label: "720p", facts: { calls: 1, resolution: "720p" } }],
+    },
+    {
+      models: ["wan-3.0", "wan-3.0-prime", "happywan", "happywan-prime", FLASH_26],
       schema: SCHEMA_SEC_RES_REF,
       examples: [
         { label: "720p 5秒", facts: { seconds: 5, resolution: "720p", input_video_seconds: 0 } },
@@ -363,6 +406,14 @@ export const meta = {
         { label: "720p 5秒", facts: { seconds: 5, resolution: "720p", input_video_seconds: 0 } },
         { label: "2k 5秒 · 含参考视频", facts: { seconds: 5, resolution: "2k", input_video_seconds: 5 } },
       ],
+    },
+    {
+      models: ["kling-4.5-轻享", "kling-4.5-优选"],
+      schema: {
+        seconds: SECONDS_FIELD,
+        resolution: { enum: KLING_PROMO_RESOLUTIONS, description: RESOLUTION_DESCRIPTION },
+      },
+      examples: KLING_PROMO_RESOLUTIONS.map(resolution => ({ label: resolution + " 10秒", facts: { seconds: 10, resolution } })),
     },
     {
       models: ["kling-4.5-样片-受限"],
@@ -772,9 +823,45 @@ function normalizeClientRequest(req, modelName, upstreamModel) {
 
   const totalReferences = refImages.length + refVideos.length + refAudios.length;
   const route = profile.route;
+  if (profile.resolutions === KLING_PROMO_RESOLUTIONS) {
+    if (modelName !== route.id || (upstreamModel && upstreamModel !== route.id) || (req.model && req.model !== modelName)) {
+      throw new Error("Conflicting Kling model mapping");
+    }
+    if (typeof req.prompt !== "string" || !prompt) throw new Error("prompt is required");
+    if ([req.duration, req.seconds, req.duration_seconds].filter(v => v !== undefined).length > 1 ||
+        (req.aspect_ratio !== undefined && req.ratio !== undefined)) throw new Error("Conflicting Kling fields");
+    if (req.generate_audio != null || req.generateAudio != null || req.audio != null || req.seed != null ||
+        req.watermark || req.return_last_frame || req.media_inputs || req.request || req.draft_id || req.draft_task_id) {
+      throw new Error("Unsupported Kling parameter");
+    }
+    for (const url of refImages) {
+      if (!/^https:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/i.test(url)) throw new Error("Kling images require HTTPS URLs");
+    }
+  }
   // The free-reference HappyWan line has a different media contract. Check
   // the selected upstream ID rather than inferring it from a public suffix.
-  if (route && route.id === upstreamModel) {
+  const seedance = profile === MODEL_PROFILES[FLASH_26] || profile === MODEL_PROFILES[FLAT_26];
+  if (seedance) {
+    if (upstreamModel && upstreamModel !== modelName && upstreamModel !== route.id) throw new Error("Conflicting Seedance model mapping");
+    if (typeof req.prompt !== "string" || !prompt) throw new Error("prompt is required");
+    if (!profile.perCall && Array.from(prompt).length > 15000) throw new Error("prompt exceeds 15000 characters");
+    if ([req.duration, req.seconds, req.duration_seconds].filter(v => v !== undefined).length > 1 ||
+        (req.aspect_ratio !== undefined && req.ratio !== undefined) || (req.model && req.model !== modelName)) {
+      throw new Error("Conflicting Seedance fields");
+    }
+    if (req.seed != null || req.size != null || req.audio != null || req.generateAudio != null ||
+        (req.generate_audio !== undefined && typeof req.generate_audio !== "boolean") ||
+        req.omni_reference_task_type || req.return_last_frame || req.watermark || req.media_inputs || req.content || req.request) {
+      throw new Error("Unsupported Seedance parameter");
+    }
+    if (profile.perCall && req.generate_audio !== undefined) {
+      throw new Error("generate_audio is not supported by " + modelName);
+    }
+    for (const url of [firstFrameUrl, lastFrameUrl].concat(refImages, refVideos, refAudios)) {
+      if (url && !/^https:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/i.test(url)) throw new Error("Seedance media requires HTTPS URLs");
+    }
+  }
+  if (route && (seedance || profile.resolutions === KLING_PROMO_RESOLUTIONS || route.id === upstreamModel)) {
     if (aspectRatio && route.ratios.indexOf(aspectRatio) === -1) {
       throw new Error("aspect_ratio for " + modelName + " must be one of " + route.ratios.join(", "));
     }
@@ -1026,11 +1113,18 @@ export function buildSubmitRequest(ctx) {
     };
   }
 
+  const seedance = profile === MODEL_PROFILES[FLASH_26] || profile === MODEL_PROFILES[FLAT_26];
+  if (seedance && norm.action !== "text_to_video") {
+    if (!ctx.config || ctx.config.seedanceTextOnly !== false) throw new Error("Only text-to-video is enabled on this route");
+    if (req.reference_videos && !(rawReq.input_video_seconds > 0 && rawReq.input_video_seconds <= 30)) {
+      throw new Error("Verified reference video durations are required");
+    }
+  }
   const isHappywanShort = targetModel === "happywan" && req.duration >= 2 && req.duration <= 3;
   const submitPath = isHappywanShort ? "/v1/video/generations" : "/v1/videos";
 
   const body = {
-    model: targetModel,
+    model: seedance ? profile.route.id : targetModel,
     seconds: req.duration,
     resolution: req.resolution,
   };
@@ -1063,6 +1157,16 @@ export function parseSubmitResponse(ctx, resp) {
   if (!taskId) throw new Error("task_id is empty");
   const mappedStatus = mapStatus(body.status || data.status);
   const result = { taskId: taskId, taskData: body };
+  if (ctx.model === FLASH_26 || ctx.model === FLAT_26) {
+    if (!/^[A-Za-z0-9_-]{1,160}$/.test(taskId) || (body.task_id && body.task_id !== taskId) ||
+        (body.model && body.model !== MODEL_PROFILES[ctx.model].route.id)) throw new Error("Invalid video task ID or model");
+  }
+  if (ctx.model === FLASH_26) {
+    const req = normalizeClientRequest(ctx.requestBody, ctx.model, ctx.upstreamModel).requestBody;
+    result.state = { requestedSeconds: req.duration, hasVideo: Boolean(req.reference_videos) };
+  }
+  // An accepted Flash job needs its normal query context for the final bill.
+  if (mappedStatus === "SUCCESS" && (ctx.model === FLASH_26 || (ctx.model === FLAT_26 && !extractResultUrl(body)))) return result;
   if (mappedStatus === "SUCCESS" || mappedStatus === "FAILURE") {
     const immediate = {
       taskId: taskId,
@@ -1117,12 +1221,20 @@ export function extractUsage(ctx) {
       input_video_seconds: req.input_video_seconds,
     };
   }
+  if (profile.perCall) return { calls: 1, resolution: req.resolution };
   const reservedSeconds = req.duration === -1 ? profile.maxDuration : req.duration;
   const facts = {
     seconds: reservedSeconds,
     resolution: req.resolution,
   };
-  if (profile.billsRefVideo) {
+  if (profile === MODEL_PROFILES[FLASH_26]) {
+    // Input metering belongs to the host, never to client-supplied duration hints.
+    const seconds = rawReq.input_video_seconds;
+    if (req.reference_videos && (!Number.isFinite(seconds) || seconds <= 0 || seconds > 30)) {
+      throw new Error("Verified reference video durations are required");
+    }
+    facts.input_video_seconds = req.reference_videos ? seconds : 0;
+  } else if (profile.billsRefVideo) {
     facts.input_video_seconds = computeInputVideoSeconds(req, profile);
   }
   return facts;
@@ -1143,7 +1255,13 @@ export function extractUsageOnComplete(task, taskResult, body) {
   }
   // The Kivo purchase is fixed at submission. Neither the returned clip nor
   // metadata from an older in-flight job may replace the input quantities.
-  if (profile.isKivoTool) return null;
+  if (profile.isKivoTool || profile.perCall) return null;
+  if (profile === MODEL_PROFILES[FLASH_26]) {
+    const state = taskResult && taskResult.plugin_state;
+    const seconds = state && state.billedSeconds;
+    if (!taskResult || taskResult.status !== "SUCCESS" || !validFlashSeconds(task, seconds)) return null;
+    return { seconds: seconds };
+  }
   const facts = {};
   const secCandidates = [root.seconds, root.duration, data.seconds, data.duration, usage.video_seconds, usage.seconds, usage.duration, metadata.seconds, metadata.duration];
   for (let i = 0; i < secCandidates.length; i++) {
@@ -1184,12 +1302,50 @@ export function buildQueryRequest(ctx) {
   };
 }
 
+// A completed Flash response normally contains only a URL. Match the vendor's
+// final ledger row by task ID, not by amount, prompt or concurrent submit time.
+function validFlashSeconds(task, seconds) {
+  const requested = task.state && task.state.requestedSeconds;
+  return Number.isInteger(requested) && requested >= 4 && requested <= 30 &&
+    Number.isFinite(seconds) && seconds >= requested && seconds < requested + 1;
+}
+
+function flashBillableSeconds(ctx) {
+  if (ctx.baseUrl !== meta.baseUrl || !ctx.apiKey || !ctx.taskId || !ctx.state || ctx.state.hasVideo !== false) return null;
+  try {
+    const response = utils.fetch({
+      url: ctx.baseUrl + "/api/log/token", headers: { Authorization: "Bearer " + ctx.apiKey }, timeoutMs: 3000,
+    });
+    if (response.status !== 200 || !response.body || response.body.success !== true || !Array.isArray(response.body.data)) return null;
+    let found = null;
+    for (const row of response.body.data) {
+      if (!row || row.type !== 2 || row.model_name !== MODEL_PROFILES[FLASH_26].route.id || !(row.quota > 0)) continue;
+      const detail = typeof row.other === "string" ? JSON.parse(row.other) : row.other;
+      if (!detail || detail.task_id !== ctx.taskId) continue;
+      if (found !== null || !validFlashSeconds(ctx, detail.seconds)) return null;
+      found = detail.seconds;
+    }
+    return found;
+  } catch (e) {
+    // A missing ledger entry must not discard a delivered video or trigger a resubmit.
+    return null;
+  }
+}
+
 export function parseTaskResult(ctx, body) {
   const root = plainObject(body) || {};
   const data = plainObject(root.data) || {};
   const rawStatus = root.status !== undefined ? root.status : data.status;
   const mapped = mapStatus(rawStatus);
   const result = { status: mapped || "UNKNOWN" };
+  if (ctx.model === FLASH_26 || ctx.model === FLAT_26) {
+    if (root.id !== ctx.taskId || (root.task_id && root.task_id !== ctx.taskId) || (root.model && root.model !== MODEL_PROFILES[ctx.model].route.id)) return { status: "UNKNOWN" };
+    if (mapped === "SUCCESS" && !extractResultUrl(root)) return { status: "UNKNOWN" };
+    if (mapped === "SUCCESS" && ctx.model === FLASH_26) {
+      const seconds = flashBillableSeconds(ctx);
+      if (seconds !== null) result.state = { billedSeconds: seconds };
+    }
+  }
   if (!mapped) {
     result.reason = "unrecognized status: " + String(rawStatus || "");
   }

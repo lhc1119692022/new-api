@@ -137,6 +137,7 @@ export interface VideoMediaItem {
   role: VideoMediaRole
   url: string
   name?: string
+  sizeBytes?: number
   durationSeconds?: number
 }
 
@@ -224,6 +225,10 @@ export interface VideoModelProfile {
   firstFrameOnly?: boolean
   maxRefVideoTotalSec?: number
   maxRefAudioTotalSec?: number
+  maxImageSizeMB?: number
+  maxVideoSizeMB?: number
+  referenceVideoBilling?: 'per_second' | 'free'
+  promoModelId?: string
   orbisModelId?: string
   audioRequired?: boolean
   refCapMode?: 'output_duration' | 'min_15_output'
@@ -1674,6 +1679,154 @@ function orbisVideoProfile(
   }
 }
 
+// These public routes share a family name, not the native or older relay limits.
+function promotionalVideoProfile(model: string): BaseVideoProfile | undefined {
+  const common = {
+    promoModelId: model,
+    imageUploadFormat: 'url' as const,
+    supportsSeed: false,
+    promptOptionalWithMedia: false,
+  }
+  switch (model) {
+    case 'seedance-2-6-flash-特惠':
+      return {
+        ...createRelayVideoBase('seedance-2.6-flash', 'Seedance 2.6 Flash', {
+          resolutions: ['480p', '720p', '1080p'],
+          minDuration: 4,
+          maxDuration: 30,
+          supportsAudio: true,
+          limits: {
+            exclusiveFrames: true,
+            maxPromptLength: 15000,
+            maxRefVideoTotalSec: 30,
+          },
+          mediaCaps: {
+            firstFrame: 1,
+            lastFrame: 1,
+            refImages: 10,
+            refVideos: 5,
+            refAudios: 5,
+          },
+        }),
+        ...common,
+        referenceVideoBilling: 'per_second',
+        maxImageSizeMB: 30,
+        maxVideoSizeMB: 200,
+      }
+    case 'seedance-2-6-720p-按条-特惠':
+      return {
+        ...createRelayVideoBase('seedance-2.6', 'Seedance 2.6', {
+          modes: ['t2v', 'ref2v'],
+          resolutions: ['720p'],
+          ratios: [...THREE_RATIOS],
+          minDuration: 4,
+          maxDuration: 30,
+          supportsAudio: false,
+          mediaCaps: {
+            firstFrame: 0,
+            lastFrame: 0,
+            refImages: 30,
+            refVideos: 0,
+            refAudios: 10,
+          },
+        }),
+        ...common,
+      }
+    case 'seedance-2-0-mini-特惠':
+    case 'seedance-2-5-flash-特惠': {
+      const mini = model === 'seedance-2-0-mini-特惠'
+      return {
+        ...createRelayVideoBase(
+          mini ? 'seedance-2.0-mini' : 'seedance-2.5-flash',
+          mini ? 'Seedance 2.0 Mini' : 'Seedance 2.5 Flash',
+          {
+            modes: ['t2v', 'ref2v'],
+            resolutions: ['480p', '720p'],
+            minDuration: 4,
+            maxDuration: mini ? 15 : 30,
+            supportsAudio: false,
+            mediaCaps: {
+              firstFrame: 0,
+              lastFrame: 0,
+              refImages: mini ? 9 : 10,
+              refVideos: mini ? 3 : 5,
+              refAudios: mini ? 3 : 5,
+            },
+          }
+        ),
+        ...common,
+        referenceVideoBilling: 'free',
+      }
+    }
+    case 'kling-4.5-轻享':
+    case 'kling-4.5-优选':
+      return {
+        ...createRelayVideoBase('kling-4.5', 'Kling 4.5', {
+          modes: ['t2v', 'ref2v'],
+          resolutions: ['480p', '1080p'],
+          defaultResolution: '1080p',
+          minDuration: 10,
+          maxDuration: 45,
+          supportsAudio: false,
+          mediaCaps: {
+            firstFrame: 0,
+            lastFrame: 0,
+            refImages: 2,
+            refVideos: 0,
+            refAudios: 0,
+          },
+        }),
+        ...common,
+      }
+    case 'kling-4.5-样片-16s-按条':
+      return {
+        ...createRelayVideoBase('kling-4.5-draft', 'Kling 4.5', {
+          modes: ['t2v', 'i2v'],
+          resolutions: ['480p'],
+          minDuration: 16,
+          maxDuration: 16,
+          ratios: [...THREE_RATIOS],
+          supportsAudio: false,
+          limits: { firstFrameOnly: true, exclusiveFrames: true },
+          mediaCaps: {
+            firstFrame: 1,
+            lastFrame: 0,
+            refImages: 0,
+            refVideos: 0,
+            refAudios: 0,
+          },
+        }),
+        ...common,
+      }
+    case 'kling-4.5-1080p-按条':
+      return {
+        ...createRelayVideoBase('kling-4.5', 'Kling 4.5', {
+          modes: ['t2v', 'i2v'],
+          resolutions: ['1080p'],
+          minDuration: 10,
+          maxDuration: 45,
+          supportsAudio: false,
+          limits: { exclusiveFrames: true, maxPromptLength: 20000 },
+          mediaCaps: {
+            firstFrame: 1,
+            lastFrame: 1,
+            refImages: 0,
+            refVideos: 0,
+            refAudios: 0,
+          },
+        }),
+        ...common,
+      }
+  }
+}
+
+/** URL-only routes use exact public IDs and never forward duration hints. */
+export function getUrlOnlyRelayModelId(
+  profile: VideoModelProfile
+): string | undefined {
+  return profile.orbisModelId ?? profile.promoModelId
+}
+
 function matchBaseProfile(
   rawName?: string,
   pricingModel?: PricingModel
@@ -1685,7 +1838,10 @@ function matchBaseProfile(
     )
   }
 
-  const orbis = orbisVideoProfile(rawName?.trim() ?? '', pricingModel)
+  const publicId = rawName?.trim() ?? ''
+  const promotional = promotionalVideoProfile(publicId)
+  if (promotional) return promotional
+  const orbis = orbisVideoProfile(publicId, pricingModel)
   if (orbis) return orbis
   const useRelayVideo = isUnifiedRelayVideoModel(normalized, pricingModel)
 
@@ -4228,7 +4384,7 @@ export function buildVideoRequestPayload(input: {
       payload.reasoning_effort = params.reasoningEffort
     }
     if (
-      !profile.orbisModelId &&
+      !getUrlOnlyRelayModelId(profile) &&
       refVideos.length &&
       params.referenceVideoDurations?.length
     ) {
@@ -4938,7 +5094,7 @@ export function extractVideoMediaFromPayload(
         }
         if (
           typeof url !== 'string' ||
-          (!profile.orbisModelId && seen.has(url.trim()))
+          (!getUrlOnlyRelayModelId(profile) && seen.has(url.trim()))
         ) {
           continue
         }
@@ -5434,8 +5590,15 @@ export function orbisVideoParameterError(
   record: Record<string, unknown>,
   profile: VideoModelProfile
 ): string | undefined {
-  if (!profile.orbisModelId) return
-  if (record.model !== profile.orbisModelId) return 'model'
+  const expectedModel = getUrlOnlyRelayModelId(profile)
+  if (!expectedModel) return
+  if (record.model !== expectedModel) return 'model'
+  if (
+    profile.promoModelId &&
+    (typeof record.prompt !== 'string' || !record.prompt.trim())
+  ) {
+    return 'prompt'
+  }
   for (const [key, value] of Object.entries(record)) {
     switch (key) {
       case 'model':
@@ -5463,7 +5626,9 @@ export function orbisVideoParameterError(
         if (
           typeof value !== 'boolean' ||
           (profile.audioRequired && !value) ||
-          (!profile.supportsAudio && value && !profile.audioRequired)
+          (!profile.supportsAudio &&
+            (value || profile.promoModelId) &&
+            !profile.audioRequired)
         ) {
           return key
         }
@@ -5494,6 +5659,9 @@ export function orbisVideoParameterError(
     }
   }
   const media = extractVideoMediaFromPayload(record, profile)
+  if (profile.promoModelId && !media.length && !profile.modes.includes('t2v')) {
+    return `task: ${profile.modes.join(' / ')}`
+  }
   const params = syncVideoParamsFromJson(
     record,
     profile,
@@ -5634,8 +5802,9 @@ function validateRelayInput(
   if (profile.audioRequired && !params.nativeAudio) {
     return 'generate_audio: true'
   }
-  if (params.videoTask === 't2v' && !profile.orbisModelId) return undefined
-  if (profile.orbisModelId) {
+  const urlOnly = getUrlOnlyRelayModelId(profile)
+  if (params.videoTask === 't2v' && !urlOnly) return undefined
+  if (urlOnly) {
     const error = referenceDurationError(profile, media)
     if (error) return error
   }
@@ -5648,8 +5817,17 @@ function validateRelayInput(
   }
   for (const item of media) {
     if (!item.url.trim()) return item.role
-    if (profile.orbisModelId && !isPublicHttpsMediaUrl(item.url.trim())) {
+    if (urlOnly && !isPublicHttpsMediaUrl(item.url.trim())) {
       return `${item.role}: HTTPS URL`
+    }
+    if (item.role !== 'reference_audio' && item.sizeBytes !== undefined) {
+      const maxMB =
+        item.role === 'reference_video'
+          ? profile.maxVideoSizeMB
+          : profile.maxImageSizeMB
+      if (maxMB && item.sizeBytes > maxMB * 1024 * 1024) {
+        return `${item.role} ≤ ${maxMB} MB`
+      }
     }
     if (
       profile.requiresPublicVideoAudioUrls &&

@@ -245,6 +245,13 @@ func (req *fetchChannelUpstreamRatiosRequest) resolveSource(existing *model.Chan
 			source.groupID = *channelSettings.UpstreamGroupID
 			source.groupName = strings.TrimSpace(*req.UpstreamGroupName)
 		}
+	} else if req.IncludeModelPrices && source.endpoint == "https://api.yy2img.ai/api/pricing" && slices.ContainsFunc(req.Models, func(name string) bool {
+		upstream, cyclic := model.FollowChannelModelMapping(req.ModelMapping, strings.TrimSpace(name))
+		return !cyclic && isYY2VideoDeal(upstream)
+	}) {
+		// The video wallet has a separate catalogue; leave unrelated channels
+		// (including image-only channels at the same host) on their own path.
+		source.endpoint = videoCatalogYY2
 	} else if len(candidates) > 1 {
 		source.fallback = candidates[1]
 	}
@@ -268,6 +275,7 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 		candidates = append(candidates, source.fallback)
 	}
 	pinnedPlaza := strings.HasSuffix(source.endpoint, "/api/v1/model-plaza")
+	pinnedYY2 := source.endpoint == videoCatalogYY2
 	var client http.Client
 	if source.proxy != "" {
 		channelSettings := dto.ChannelSettings{HTTPProtocol: source.protocol, HTTP2ConnectionShards: source.shards, TLSInsecureSkipVerify: source.insecure}
@@ -280,7 +288,7 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 		client = *service.GetSSRFProtectedHTTPClient()
 	}
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if pinnedPlaza || len(via) >= 10 || next.URL.User != nil || !sameTaskMediaOrigin(via[0].URL, next.URL) {
+		if pinnedPlaza || pinnedYY2 || len(via) >= 10 || next.URL.User != nil || !sameTaskMediaOrigin(via[0].URL, next.URL) {
 			return http.ErrUseLastResponse
 		}
 		return service.ValidateSSRFProtectedFetchURL(next.URL.String())
@@ -288,7 +296,7 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(defaultTimeoutSeconds)*time.Second)
 	defer cancel()
 
-	if !pinnedPlaza {
+	if !pinnedPlaza && !pinnedYY2 {
 		for _, pricingURL := range candidates {
 			if fetchModels {
 				candidates = append(candidates, strings.TrimSuffix(pricingURL, "/pricing")+"/ratio_config")
@@ -326,6 +334,12 @@ func (source upstreamPricingSource) fetch(ctx context.Context, fetchModels bool)
 		}
 		if resp.StatusCode != http.StatusOK {
 			continue
+		}
+		if pinnedYY2 {
+			if result.indexYY2VideoPrices(bodyBytes) {
+				result.source = candidateURL
+			}
+			return result, nil
 		}
 		if strings.HasSuffix(candidateURL, "/v1/model-plaza") {
 			if result.indexModelPlaza(bodyBytes) {

@@ -7,6 +7,7 @@ import {
   getEffectiveVideoMediaCaps,
   getEffectiveVideoRatios,
   getEffectiveVideoResolutions,
+  getUrlOnlyRelayModelId,
   resolveVideoModelProfile,
   type VideoMediaItem,
   type VideoModelProfile,
@@ -482,8 +483,15 @@ export function buildVideoGuide(
       ['reference_videos', limit(vid), vid ? urls : '—'],
       ['reference_audios', limit(aud), aud ? format : '—']
     )
-    if (profile.orbisModelId) {
+    const urlOnly = getUrlOnlyRelayModelId(profile)
+    if (profile.orbisModelId || (urlOnly && (frames || refs))) {
       notes.push(t('Use public HTTPS URLs for all reference media.'))
+      if ((frames || img) && profile.maxImageSizeMB) {
+        notes.push(`${t('Image')}: ≤ ${profile.maxImageSizeMB} MB`)
+      }
+      if (vid && profile.maxVideoSizeMB) {
+        notes.push(`${t('Video')}: ≤ ${profile.maxVideoSizeMB} MB`)
+      }
       if (profile.audioRequired) notes.push(t('Per second'))
       if (aud && profile.maxRefAudioTotalSec) {
         notes.push(
@@ -492,14 +500,18 @@ export function buildVideoGuide(
       }
     }
     if (vid && protocol === 'relay-video') {
-      if (!profile.orbisModelId) {
+      if (!urlOnly) {
         rows.push([
           'reference_video_durations',
           'number[]',
           t('One positive duration in seconds per video, in the same order.'),
         ])
       }
-      if (
+      if (profile.referenceVideoBilling) {
+        const charge =
+          profile.referenceVideoBilling === 'free' ? t('Free') : t('Per second')
+        notes.push(`reference_videos: ${charge}`)
+      } else if (
         (family === 'seedance-2.6' || family === 'seedance-2.6-flash') &&
         profile.maxRefVideoTotalSec === 30
       ) {

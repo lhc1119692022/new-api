@@ -71,7 +71,6 @@ function spendingRows(rows: QuotaDataItem[]) {
 
 export function ModelSpendingPanel(props: {
   rows: QuotaDataItem[]
-  probes?: { count: number; quota: number }
   catalog: PricingCatalog
   isPending?: boolean
   isError?: boolean
@@ -175,14 +174,6 @@ export function ModelSpendingPanel(props: {
           </div>
         )}
       </div>
-      {props.probes && props.probes.count > 0 && (
-        <p className='console-head-meta mb-2 tabular-nums'>
-          {t('Probe consumption {{amount}} · {{requests}} requests', {
-            amount: formatQuota(props.probes.quota),
-            requests: formatNumber(props.probes.count, locale),
-          })}
-        </p>
-      )}
       {props.isPending && (
         <LoadingState size='sm' className='overview-report-state' />
       )}

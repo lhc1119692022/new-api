@@ -35,6 +35,10 @@ func kivoTool(info *relaycommon.RelayInfo) string {
 
 type measureInput func(context.Context, string, service.InputMediaProbe) (service.InputMediaInfo, error)
 
+func is808Flash(info *relaycommon.RelayInfo) bool {
+	return info.OriginModelName == "seedance-2-6-flash-特惠" || info.GetUpstreamModelName() == "kivo-seedance-2.6-flash"
+}
+
 func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.RelayInfo, measure measureInput) (map[string]any, error) {
 	request, _ := c.Get("task_request")
 	body, _ := request.(map[string]any)
@@ -42,7 +46,7 @@ func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.Rela
 	// Unlike native and host protocol routes, /v1/tasks/{key} stores raw
 	// JSON. Let the same decoder resolve URL aliases and engine limits so
 	// the usage hook cannot see fewer assets than the submission hook.
-	if _, decoded := c.Get(pluginruntime.ContextKeyRouteRequest); !decoded && a.plugin.Meta.Key == "relay-808" && kivoTool(info) != "" {
+	if _, decoded := c.Get(pluginruntime.ContextKeyRouteRequest); !decoded && a.plugin.Meta.Key == "relay-808" && (kivoTool(info) != "" || is808Flash(info)) {
 		intent, err := a.plugin.CallProtocolDecode(ctx, 0, "openai_video", pluginruntime.ProtocolRequestContext{
 			RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": body}},
 			Protocol:            "openai_video", Operation: "create", Model: info.OriginModelName, UpstreamModel: info.GetUpstreamModelName(),
@@ -58,7 +62,8 @@ func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.Rela
 // Both the vendor price cap and the frozen billing snapshot must use the
 // same verified inputs. Keep the decoded request untouched on retries.
 func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.RelayInfo, body map[string]any, measure measureInput) (map[string]any, error) {
-	seedance := plugin == "relay-kazang" && (info.OriginModelName == "seedance-2-6" || info.OriginModelName == "seedance-2-6-flash" || info.GetUpstreamModelName() == "S-2.6-官转" || info.GetUpstreamModelName() == "S-2.6-flash-官转")
+	flash := plugin == "relay-808" && is808Flash(info)
+	seedance := flash || plugin == "relay-kazang" && (info.OriginModelName == "seedance-2-6" || info.OriginModelName == "seedance-2-6-flash" || info.GetUpstreamModelName() == "S-2.6-官转" || info.GetUpstreamModelName() == "S-2.6-flash-官转")
 	tool := kivoTool(info)
 	if !seedance && (plugin != "relay-808" || tool == "") {
 		return body, nil
@@ -66,7 +71,7 @@ func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.Rel
 	resolution, _ := body["resolution"].(string)
 	resolution = strings.ToLower(strings.TrimSpace(resolution))
 	refs, _ := body["reference_videos"].([]any)
-	if seedance && (len(refs) == 0 || resolution != "" && resolution != "720p") {
+	if seedance && !flash && (len(refs) == 0 || resolution != "" && resolution != "720p") {
 		return body, nil
 	}
 	out := maps.Clone(body)
@@ -78,6 +83,22 @@ func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.Rel
 	var images, audios []any
 	var targetEdge int
 	switch {
+	case flash:
+		// Decode has already selected the transmitted slots. Replace every
+		// client duration, including for 480p and 1080p, before reservation.
+		limit = 30
+		delete(out, "input_video_seconds")
+		delete(out, "reference_video_durations")
+		refsImages, _ := body["reference_images"].([]any)
+		images = append(images, refsImages...)
+		for _, key := range []string{"first_frame_url", "last_frame_url"} {
+			if address, ok := body[key].(string); ok && address != "" {
+				images = append(images, address)
+			}
+		}
+		if len(refs) > 5 || len(images) > 10 {
+			return nil, errors.New("too many Seedance Flash inputs")
+		}
 	case seedance:
 		limit, probe = 30, service.InputVideoTimeline
 	case tool == "video-upscale":
@@ -116,6 +137,15 @@ func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.Rel
 				return err
 			}
 			measured[address] = media
+		}
+		if flash {
+			maxBytes := int64(200_000_000)
+			if kind == service.InputAssetSize {
+				maxBytes = 30_000_000
+			}
+			if media.Bytes <= 0 || media.Bytes > maxBytes {
+				return errors.New("Seedance Flash requires images up to 30 MB and videos up to 200 MB")
+			}
 		}
 		if !seedance {
 			if tool == "erase-subtitles" && media.Bytes > 256<<20 {
@@ -191,6 +221,15 @@ func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.Rel
 			videos = append(videos, clip)
 		}
 		if seedance {
+			if flash {
+				for _, image := range images {
+					address, _ := image.(string)
+					if err := add(address, service.InputAssetSize); err != nil {
+						return nil, err
+					}
+				}
+				out["input_video_seconds"] = total
+			}
 			out["reference_video_durations"] = durations
 			return out, nil
 		}

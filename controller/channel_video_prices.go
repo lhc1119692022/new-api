@@ -3,6 +3,7 @@ package controller
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,7 +36,99 @@ func videoFee(description string, pattern *regexp.Regexp) *float64 {
 const (
 	videoCatalog808    = "https://va.808relay.com/api/"
 	videoCatalogKazang = "https://newapi.prompt-hubs.com/api/"
+	videoCatalogYY2    = "https://api.yy2img.ai/v1/pricing"
+	yy2VideoGroup      = "【视频+图片】通用"
+	kivoFlash          = "kivo-seedance-2.6-flash"
+	nonoPerClip        = "nono-seedance-2.6-特惠-720p-按次"
+	yy2KlingPerClip    = "SM-kling4.5-1080P满参-按条"
 )
+
+func is808VideoDeal(name string) bool {
+	return name == kivoFlash || name == nonoPerClip
+}
+
+func isYY2VideoDeal(name string) bool {
+	return name == "官网GW-低价-seedance-2.0-mini" || name == "官网GW-低价-seedance-2.5-flash" || name == yy2KlingPerClip
+}
+
+// The video site's USD label denotes wallet units. One unit costs CNY 1
+// for these verified offers only. Omit unrelated rows rather than marking
+// their previously saved prices unsupported during a partial sync.
+func (catalog *upstreamPricingCatalog) indexYY2VideoPrices(body []byte) bool {
+	var payload struct {
+		Success  bool                `json:"success"`
+		Currency string              `json:"currency"`
+		Data     []common.RawMessage `json:"data"`
+	}
+	if common.Unmarshal(body, &payload) != nil || !payload.Success || payload.Currency != "USD" {
+		return false
+	}
+	catalog.rows = make(map[string][]common.RawMessage)
+	for _, raw := range payload.Data {
+		var key struct {
+			Name string `json:"model"`
+		}
+		if common.Unmarshal(raw, &key) == nil && isYY2VideoDeal(key.Name) {
+			catalog.rows[key.Name] = append(catalog.rows[key.Name], raw)
+		}
+	}
+	return len(catalog.rows) > 0
+}
+
+func (catalog upstreamPricingCatalog) yy2VideoQuote(name, group string) (operation_setting.UpstreamModelPrice, bool, bool) {
+	price := operation_setting.UpstreamModelPrice{UpstreamModel: name, Currency: "CNY"}
+	rows := catalog.rows[name]
+	if len(rows) == 0 {
+		return price, false, false
+	}
+	var offer struct {
+		Group     string              `json:"group"`
+		GroupName string              `json:"group_name"`
+		Type      string              `json:"type"`
+		Status    string              `json:"pricing_status"`
+		Billing   string              `json:"billing_type"`
+		Fees      []common.RawMessage `json:"additional_fees"`
+		Pricing   []struct {
+			Field      string  `json:"field"`
+			Unit       string  `json:"unit"`
+			Price      float64 `json:"price"`
+			Resolution string  `json:"resolution"`
+			Mode       string  `json:"mode"`
+			Operation  string  `json:"operation"`
+		} `json:"pricing"`
+	}
+	if group != yy2VideoGroup || len(rows) != 1 || common.Unmarshal(rows[0], &offer) != nil ||
+		offer.Group != "视频模型" || offer.GroupName != group || offer.Type != "video" || offer.Status != "ready" || offer.Fees == nil || len(offer.Fees) != 0 {
+		return price, true, false
+	}
+	if name == yy2KlingPerClip {
+		if offer.Billing != "per_request" || len(offer.Pricing) != 1 {
+			return price, true, false
+		}
+		tier := offer.Pricing[0]
+		if tier.Field != "request_count" || tier.Unit != "request" || tier.Price <= 0 || tier.Resolution != "" || tier.Mode != "" || tier.Operation != "" {
+			return price, true, false
+		}
+		price.PricingMode = operation_setting.ProfitPricingModeRequest
+		price.UpstreamValue = tier.Price
+	} else {
+		if offer.Billing != "per_second" || len(offer.Pricing) != 2 {
+			return price, true, false
+		}
+		price.PricingMode = operation_setting.ProfitPricingModeSecond
+		price.VideoRates = make(operation_setting.VideoRates, 2)
+		for _, tier := range offer.Pricing {
+			if tier.Field != "duration_seconds" || tier.Unit != "second" || tier.Mode != "" || tier.Operation != "" || (tier.Resolution != "480p" && tier.Resolution != "720p") {
+				return price, true, false
+			}
+			price.VideoRates[tier.Resolution] = operation_setting.VideoRate{Price: tier.Price}
+		}
+		if len(price.VideoRates) != 2 {
+			return price, true, false
+		}
+	}
+	return price, true, price.Validate() == nil
+}
 
 func requiresVideoSchedule(source string) bool {
 	return strings.HasPrefix(source, videoCatalog808) || strings.HasPrefix(source, videoCatalogKazang)
@@ -105,8 +198,24 @@ func (item upstreamPricingItem) videoQuote(source, group, publicName string) (op
 	}
 	switch source {
 	case videoCatalog808 + "pricing":
-		// 808 publishes CNY offers against a USD-labelled balance. Only at
-		// site parity do the two interpretations have the same local cost.
+		// Only these sd2.0 offers have verified wallet parity. A changed
+		// billing mode or group must not inherit the same interpretation.
+		verified := is808VideoDeal(item.ModelName)
+		if verified {
+			if group != "sd2.0" || !slices.Contains(item.EnableGroups, group) || item.QuotaType == nil || item.BillingMode != "" ||
+				item.Currency != "" || item.PriceCurrency != "" || item.CurrencyCode != "" || len(item.Price)+len(item.GroupPrices) != 0 {
+				return price, false
+			}
+			if item.ModelName == nonoPerClip {
+				if *item.QuotaType != 1 || item.ModelPrice == nil || *item.ModelPrice <= 0 || (item.PriceUnit != "" && item.PriceUnit != "request") || len(item.VideoPerSecond) != 0 {
+					return price, false
+				}
+				price.Currency = "CNY"
+				price.PricingMode = operation_setting.ProfitPricingModeRequest
+				price.UpstreamValue = *item.ModelPrice
+				return price, price.Validate() == nil
+			}
+		}
 		var schedule struct {
 			Prices    map[string]float64 `json:"prices"`
 			Input     map[string]float64 `json:"input_prices"`
@@ -116,8 +225,12 @@ func (item upstreamPricingItem) videoQuote(source, group, publicName string) (op
 			(len(schedule.Input) != 0 && len(schedule.Input) != len(schedule.Prices)) || (len(schedule.Reference) != 0 && !reflect.DeepEqual(schedule.Reference, schedule.Prices)) {
 			return price, false
 		}
+		if verified && (*item.QuotaType != 2 || len(schedule.Prices) != 3 || len(schedule.Input) != 3 || len(schedule.Reference) != 3 ||
+			schedule.Prices["480p"] <= 0 || schedule.Prices["720p"] <= 0 || schedule.Prices["1080p"] <= 0) {
+			return price, false
+		}
 		price.Currency = "unconfirmed"
-		if operation_setting.EffectiveUSDExchangeRate() == 1 {
+		if verified || operation_setting.EffectiveUSDExchangeRate() == 1 {
 			price.Currency = "CNY"
 		}
 		price.PricingMode = operation_setting.ProfitPricingModeSecond

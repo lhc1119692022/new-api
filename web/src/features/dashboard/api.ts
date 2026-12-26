@@ -54,21 +54,6 @@ export async function getUserQuotaDates(
   return res.data
 }
 
-export async function getProbeTotals(
-  start: number,
-  end: number,
-  signal: AbortSignal
-) {
-  const res = await api.get<{
-    success: boolean
-    data: { count: number; quota: number }
-  }>('/api/data', {
-    params: { section: 'probes', start_timestamp: start, end_timestamp: end },
-    signal,
-  })
-  return res.data
-}
-
 // ----------------------------------------------------------------------------
 // System Monitoring
 // ----------------------------------------------------------------------------

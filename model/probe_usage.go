@@ -36,19 +36,6 @@ func probeLogs(start, end int64, username string) *gorm.DB {
 	return query
 }
 
-// GetProbeTotals avoids loading the admin ledger for the personal dashboard.
-func GetProbeTotals(start, end int64, username string) (ProbeTotals, error) {
-	var total ProbeTotals
-	err := probeLogs(start, end, username).
-		Select("COUNT(*) AS count, COALESCE(SUM(quota), 0) AS quota").Scan(&total).Error
-	return total, err
-}
-
-type ProbeTotals struct {
-	Quota int64 `json:"quota"`
-	Count int64 `json:"count"`
-}
-
 func loadProbeReport(start, end int64, username string) (probeReport, error) {
 	var report probeReport
 	if LOG_DB == nil || (!common.UsingLogDatabase(common.DatabaseTypeClickHouse) && !LOG_DB.Migrator().HasTable(&Log{})) {

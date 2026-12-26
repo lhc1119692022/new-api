@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -377,6 +378,108 @@ func TestVideoQuotesSeparateSeedanceReferenceSecondsFromInclusiveTiers(t *testin
 		} else {
 			assert.NotContains(t, rates, "4k")
 		}
+	}
+}
+
+func TestVideoQuotes808SelectedGroupDeals(t *testing.T) {
+	previous := operation_setting.USDExchangeRate
+	t.Cleanup(func() { operation_setting.USDExchangeRate = previous })
+	operation_setting.USDExchangeRate = 7.3
+	catalog := upstreamPricingCatalog{source: "https://va.808relay.com/api/pricing"}
+	require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+		{"model_name":"kivo-seedance-2.6-flash","enable_groups":["sd2.0"],"quota_type":2,"model_price":0.14,"price_unit":"second","video_per_second_pricing":{
+			"prices":{"480p":0.06,"720p":0.14,"1080p":0.34},"input_prices":{"480p":0.06,"720p":0.14,"1080p":0.34},"reference_video_output_prices":{"480p":0.06,"720p":0.14,"1080p":0.34}}},
+		{"model_name":"nono-seedance-2.6-特惠-720p-按次","enable_groups":["sd2.0"],"quota_type":1,"model_price":4.79,"supported_endpoint_types":["openai-video"]}
+	]`)))
+	req := fetchChannelUpstreamRatiosRequest{
+		Models: []string{"seedance-2-6-flash-特惠", "seedance-2-6-720p-按条-特惠"}, UpstreamGroupName: common.GetPointer("sd2.0"),
+		ModelMapping: map[string]string{"seedance-2-6-flash-特惠": "alias", "alias": "kivo-seedance-2.6-flash", "seedance-2-6-720p-按条-特惠": "nono-seedance-2.6-特惠-720p-按次"},
+	}
+	list := catalog.discoverChannelPrices(req)
+	assert.Empty(t, list.UnsupportedModels)
+	assert.Equal(t, operation_setting.UpstreamModelPrice{Currency: "CNY", UpstreamModel: "kivo-seedance-2.6-flash", PricingMode: "per_second", VideoRates: operation_setting.VideoRates{
+		"480p": {Price: 0.06, InputSecond: common.GetPointer(0.06)}, "720p": {Price: 0.14, InputSecond: common.GetPointer(0.14)}, "1080p": {Price: 0.34, InputSecond: common.GetPointer(0.34)},
+	}}, list.UpstreamPrices[req.Models[0]])
+	assert.Equal(t, operation_setting.UpstreamModelPrice{Currency: "CNY", UpstreamModel: "nono-seedance-2.6-特惠-720p-按次", PricingMode: "per_request", UpstreamValue: 4.79}, list.UpstreamPrices[req.Models[1]])
+	for _, group := range []string{"", "wrong"} {
+		req.UpstreamGroupName, req.UpstreamGroupRatio = &group, common.GetPointer(1.0)
+		assert.Empty(t, catalog.discoverChannelPrices(req).UpstreamPrices)
+	}
+}
+
+func TestVideoQuotesYY2SelectedSource(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://api.yy2img.ai/v1/": "https://api.yy2img.ai/v1/pricing",
+		"https://yy2img.ai":         "https://yy2img.ai/api/pricing",
+	} {
+		req := fetchChannelUpstreamRatiosRequest{IncludeModelPrices: true, BaseURL: &base, Models: []string{"官网GW-低价-seedance-2.0-mini"}, UpstreamGroupName: common.GetPointer("【视频+图片】通用")}
+		source, err := req.resolveSource(nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, source.endpoint)
+	}
+}
+
+func TestVideoQuotesYY2SelectedGroupDeals(t *testing.T) {
+	catalog := upstreamPricingCatalog{source: "https://api.yy2img.ai/v1/pricing"}
+	const body = `{"success":true,"currency":"USD","data":[
+		{"model":"官网GW-低价-seedance-2.0-mini","type":"video","group":"视频模型","group_name":"【视频+图片】通用","pricing_status":"ready","additional_fees":[],"billing_type":"per_second","pricing":[{"field":"duration_seconds","price":0.044,"resolution":"480p","unit":"second"},{"field":"duration_seconds","price":0.0715,"resolution":"720p","unit":"second"}]},
+		{"model":"官网GW-低价-seedance-2.5-flash","type":"video","group":"视频模型","group_name":"【视频+图片】通用","pricing_status":"ready","additional_fees":[],"billing_type":"per_second","pricing":[{"field":"duration_seconds","price":0.154,"resolution":"720p","unit":"second"},{"field":"duration_seconds","price":0.088,"resolution":"480p","unit":"second"}]},
+		{"model":"SM-kling4.5-1080P满参-按条","type":"video","group":"视频模型","group_name":"【视频+图片】通用","pricing_status":"ready","additional_fees":[],"billing_type":"per_request","pricing":[{"field":"request_count","price":6.05,"unit":"request"}]},
+		{"model":"Midjourney-全系列","type":"image","group":"视频模型","group_name":"【视频+图片】通用","pricing_status":"ready","additional_fees":[],"billing_type":"per_request","pricing":[{"field":"request_count","price":0.385,"unit":"request"}]}
+	]}`
+	require.True(t, catalog.indexYY2VideoPrices([]byte(body)))
+	req := fetchChannelUpstreamRatiosRequest{
+		Models: []string{"seedance-2-0-mini-特惠", "seedance-2-5-flash-特惠", "kling-4.5-1080p-按条", "MJ"}, UpstreamGroupName: common.GetPointer("【视频+图片】通用"),
+		ModelMapping: map[string]string{
+			"seedance-2-0-mini-特惠": "官网GW-低价-seedance-2.0-mini", "seedance-2-5-flash-特惠": "官网GW-低价-seedance-2.5-flash",
+			"kling-4.5-1080p-按条": "SM-kling4.5-1080P满参-按条", "MJ": "Midjourney-全系列",
+		},
+	}
+	list := catalog.discoverChannelPrices(req)
+	assert.Empty(t, list.UnsupportedModels, "an unrelated MJ price must not be invalidated")
+	assert.Equal(t, map[string]operation_setting.UpstreamModelPrice{
+		"seedance-2-0-mini-特惠":  {UpstreamModel: "官网GW-低价-seedance-2.0-mini", Currency: "CNY", PricingMode: "per_second", VideoRates: operation_setting.VideoRates{"480p": {Price: 0.044}, "720p": {Price: 0.0715}}},
+		"seedance-2-5-flash-特惠": {UpstreamModel: "官网GW-低价-seedance-2.5-flash", Currency: "CNY", PricingMode: "per_second", VideoRates: operation_setting.VideoRates{"480p": {Price: 0.088}, "720p": {Price: 0.154}}},
+		"kling-4.5-1080p-按条":    {UpstreamModel: "SM-kling4.5-1080P满参-按条", Currency: "CNY", PricingMode: "per_request", UpstreamValue: 6.05},
+	}, list.UpstreamPrices)
+	for _, group := range []string{"", "视频模型", "wrong"} {
+		other := req
+		other.UpstreamGroupName, other.UpstreamGroupRatio = &group, common.GetPointer(1.0)
+		assert.Empty(t, catalog.discoverChannelPrices(other).UpstreamPrices)
+	}
+	for from, to := range map[string]string{
+		`"ready"`:              `"pending"`,
+		`"视频模型"`:               `"wrong"`,
+		`"additional_fees":[]`: `"additional_fees":[{"price":1}]`,
+		`"480p"`:               `"720p"`,
+		`"duration_seconds"`:   `"request_count"`,
+		`"unit":"second"`:      `"unit":"request"`,
+		`"per_second"`:         `"per_request"`,
+	} {
+		require.True(t, catalog.indexYY2VideoPrices([]byte(strings.Replace(body, from, to, 1))))
+		list = catalog.discoverChannelPrices(req)
+		assert.Equal(t, []string{req.Models[0]}, list.UnsupportedModels, from)
+		assert.Len(t, list.UpstreamPrices, 2, from)
+	}
+	assert.False(t, catalog.indexYY2VideoPrices([]byte(strings.Replace(body, "USD", "EUR", 1))))
+}
+
+func TestVideoQuotes808RejectIncompleteDeals(t *testing.T) {
+	catalog := upstreamPricingCatalog{source: "https://va.808relay.com/api/pricing"}
+	req := fetchChannelUpstreamRatiosRequest{Models: []string{"kivo-seedance-2.6-flash", "nono-seedance-2.6-特惠-720p-按次"}, UpstreamGroupName: common.GetPointer("sd2.0")}
+	for _, schedule := range []string{
+		`{"prices":{"480p":1,"720p":2,"1080p":3},"reference_video_output_prices":{"480p":1,"720p":2,"1080p":3}}`,
+		`{"prices":{"480p":1,"720p":2,"1080p":3},"input_prices":{"480p":1,"720p":2,"1080p":3}}`,
+		`{"prices":{"480p":1,"720p":2},"input_prices":{"480p":1,"720p":2},"reference_video_output_prices":{"480p":1,"720p":2}}`,
+		`{"prices":{"480p":1,"720p":2,"1080p":3},"input_prices":{"480p":1,"720p":2,"1080p":3},"reference_video_output_prices":{"480p":1,"720p":2,"1080p":4}}`,
+	} {
+		require.True(t, catalog.indexModelPrices(common.RawMessage(`[
+			{"model_name":"kivo-seedance-2.6-flash","enable_groups":["sd2.0"],"quota_type":2,"model_price":0.14,"price_unit":"second","video_per_second_pricing":`+schedule+`},
+			{"model_name":"nono-seedance-2.6-特惠-720p-按次","enable_groups":["sd2.0"],"quota_type":1,"model_price":4.79,"price_unit":"request","video_per_second_pricing":`+schedule+`}
+		]`)))
+		list := catalog.discoverChannelPrices(req)
+		assert.Empty(t, list.UpstreamPrices)
+		assert.ElementsMatch(t, req.Models, list.UnsupportedModels)
 	}
 }
 

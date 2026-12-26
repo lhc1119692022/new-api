@@ -1385,6 +1385,263 @@ describe('relay video protocol limits', () => {
   }
 
   it.each([
+    [
+      'seedance-2-6-flash-特惠',
+      4,
+      30,
+      ['480p', '720p', '1080p'],
+      true,
+      10,
+      5,
+      5,
+    ],
+    ['seedance-2-6-720p-按条-特惠', 4, 30, ['720p'], false, 30, 0, 10],
+    ['seedance-2-0-mini-特惠', 4, 15, ['480p', '720p'], false, 9, 3, 3],
+    ['seedance-2-5-flash-特惠', 4, 30, ['480p', '720p'], false, 10, 5, 5],
+    ['kling-4.5-1080p-按条', 10, 45, ['1080p'], true, 0, 0, 0],
+  ] as const)(
+    'uses the exact flat request contract for %s before matching its family',
+    (model, min, max, resolutions, frames, images, videos, audios) => {
+      const profile = resolveVideoModelProfile(makeModel(model))
+      const flash = model === 'seedance-2-6-flash-特惠'
+      expect(profile.protocol).toBe('relay-video')
+      expect(resolveVideoEndpointPath(model)).toBe('/v1/videos')
+      expect(profile.resolutions).toEqual(resolutions)
+      expect(profile.ratios).toEqual([
+        '16:9',
+        '9:16',
+        '1:1',
+        ...(model === 'seedance-2-6-720p-按条-特惠'
+          ? []
+          : ['4:3', '3:4', '21:9']),
+      ])
+      expect(profile.modes.includes('i2v')).toBe(frames)
+      expect(profile.modes.includes('ref2v')).toBe(images > 0)
+      expect(profile.supportsAudio).toBe(flash)
+      expect(profile.supportsSeed).toBe(false)
+      expect(profile.supportsSmartDuration).toBe(false)
+      expect(profile.mediaCaps).toEqual({
+        firstFrame: Number(frames),
+        lastFrame: Number(frames),
+        refImages: images,
+        refVideos: videos,
+        refAudios: audios,
+      })
+      const params = createDefaultVideoParams(profile, { videoTask: 't2v' })
+      const payload = buildVideoRequestPayload({
+        model,
+        profile,
+        params: {
+          ...params,
+          seed: '0',
+          watermark: true,
+          returnLastFrame: true,
+          omniReferenceTaskType: 'auto',
+        },
+        media: [],
+        prompt: '  Pan  ',
+      })
+      expect(payload).toEqual({
+        model,
+        prompt: 'Pan',
+        resolution: min === 10 ? '1080p' : '720p',
+        duration: min === 10 ? 10 : 5,
+        aspect_ratio: '16:9',
+        ...(flash && { generate_audio: true }),
+      })
+      for (const duration of [min, max]) {
+        expect(
+          orbisVideoParameterError({ ...payload, duration }, profile)
+        ).toBeUndefined()
+      }
+      for (const duration of [min - 1, min + 0.1, max + 1, -1]) {
+        expect(
+          orbisVideoParameterError({ ...payload, duration }, profile)
+        ).toContain('duration')
+      }
+      for (const invalid of [
+        { prompt: ' ' },
+        { seed: 0 },
+        { version: 'v1' },
+        { media_inputs: [] },
+      ]) {
+        expect(
+          orbisVideoParameterError({ ...payload, ...invalid }, profile)
+        ).toBeTruthy()
+      }
+      expect(
+        !orbisVideoParameterError(
+          { ...payload, generate_audio: false },
+          profile
+        )
+      ).toBe(flash)
+      const framed = {
+        ...payload,
+        first_frame_url: first.url,
+        last_frame_url: last.url,
+      }
+      expect(!orbisVideoParameterError(framed, profile)).toBe(frames)
+      expect(
+        orbisVideoParameterError(
+          { ...payload, last_frame_url: last.url },
+          profile
+        )
+      ).toBeTruthy()
+      expect(
+        orbisVideoParameterError(
+          { ...framed, reference_images: [image.url] },
+          profile
+        )
+      ).toBeTruthy()
+      for (const [field, item, count] of [
+        ['reference_images', image, images],
+        ['reference_videos', video, videos],
+        ['reference_audios', audio, audios],
+      ] as const) {
+        const urls = Array.from({ length: count }, () => item.url)
+        if (count) {
+          expect(
+            orbisVideoParameterError({ ...payload, [field]: urls }, profile)
+          ).toBeUndefined()
+        }
+        expect(
+          orbisVideoParameterError(
+            { ...payload, [field]: [...urls, item.url] },
+            profile
+          )
+        ).toBeTruthy()
+      }
+      const media = frames ? [first] : [image]
+      const input = {
+        profile,
+        params: createDefaultVideoParams(profile, {
+          videoTask: frames ? 'i2v' : 'ref2v',
+        }),
+        media,
+        prompt: 'Pan',
+      }
+      expect(validateVideoParams(input).valid).toBe(true)
+      expect(validateVideoParams({ ...input, prompt: '  ' }).valid).toBe(false)
+      for (const url of [
+        'http://example.com/image.jpg',
+        'https://127.0.0.1/image.jpg',
+      ]) {
+        expect(
+          validateVideoParams({ ...input, media: [{ ...media[0], url }] }).valid
+        ).toBe(false)
+      }
+    }
+  )
+
+  it('keeps Flash audio-only references and explicit false, enforcing only the declared per-file and video duration bounds', () => {
+    const model = 'seedance-2-6-flash-特惠'
+    const profile = resolveVideoModelProfile(model)
+    const params = createDefaultVideoParams(profile, {
+      videoTask: 'ref2v',
+      nativeAudio: false,
+    })
+    const input = { model, profile, params, prompt: 'Pan', media: [audio] }
+    expect(validateVideoParams(input).valid).toBe(true)
+    expect(buildVideoRequestPayload(input)).toMatchObject({
+      generate_audio: false,
+      reference_audios: [audio.url],
+    })
+    const clip = { ...video, durationSeconds: 30, sizeBytes: 200 * 1024 * 1024 }
+    const still = { ...image, sizeBytes: 30 * 1024 * 1024 }
+    const media = [still, clip, audio]
+    expect(validateVideoParams({ ...input, media }).valid).toBe(true)
+    expect(
+      buildVideoRequestPayload({
+        ...input,
+        media,
+        params: { ...params, referenceVideoDurations: [30] },
+      })
+    ).toEqual({
+      model,
+      prompt: 'Pan',
+      duration: 5,
+      resolution: '720p',
+      aspect_ratio: '16:9',
+      generate_audio: false,
+      reference_images: [image.url],
+      reference_videos: [video.url],
+      reference_audios: [audio.url],
+    })
+    for (const extra of [
+      { ...video, durationSeconds: 0.1 },
+      { ...video, sizeBytes: clip.sizeBytes + 1 },
+      { ...image, sizeBytes: still.sizeBytes + 1 },
+    ]) {
+      expect(
+        validateVideoParams({ ...input, media: [...media, extra] }).valid
+      ).toBe(false)
+    }
+  })
+
+  it.each([
+    ['seedance-2-6-flash-特惠', 15000],
+    ['kling-4.5-1080p-按条', 20000],
+  ] as const)(
+    'checks the prompt length with both frames on %s',
+    (model, limit) => {
+      const profile = resolveVideoModelProfile(model)
+      const params = createDefaultVideoParams(profile, { videoTask: 'i2v' })
+      const input = {
+        model,
+        profile,
+        params,
+        media: [first, last],
+        prompt: '🌊'.repeat(limit),
+      }
+      expect(validateVideoParams(input).valid).toBe(true)
+      expect(buildVideoRequestPayload(input)).toMatchObject({
+        first_frame_url: first.url,
+        last_frame_url: last.url,
+      })
+      expect(
+        validateVideoParams({ ...input, prompt: `${input.prompt}!` }).valid
+      ).toBe(false)
+    }
+  )
+
+  it('requires media in JSON when the public route is narrowed to references only', () => {
+    const model = 'seedance-2-0-mini-特惠'
+    const profile = resolveVideoModelProfile(
+      makeModel(model, { tags: '@mr:vcap:v1=m:ref2v;ri:1;rv:0;ra:0' })
+    )
+    const record = { model, prompt: 'Pan' }
+    expect(orbisVideoParameterError(record, profile)).toContain('ref2v')
+    expect(
+      orbisVideoParameterError(
+        { ...record, reference_images: [image.url] },
+        profile
+      )
+    ).toBeUndefined()
+  })
+
+  it('narrows only the selected promotional route without changing its siblings', () => {
+    const profile = resolveVideoModelProfile(
+      makeModel('seedance-2-6-flash-特惠', {
+        tags: '@mr:vcap:v1=m:t2v+ref2v;r:480p+4k;a:9:16+adaptive;d:8-60;ri:2;rv:0;ra:8;au:0',
+      })
+    )
+    expect(profile).toMatchObject({
+      modes: ['ref2v', 't2v'],
+      resolutions: ['480p'],
+      ratios: ['9:16'],
+      defaultDuration: 8,
+      maxDuration: 30,
+      supportsAudio: false,
+      mediaCaps: { refImages: 2, refVideos: 0, refAudios: 5 },
+    })
+    expect(resolveVideoModelProfile('seedance-2-6-flash').resolutions).toEqual([
+      '720p',
+      '1080p',
+    ])
+    expect(resolveVideoModelProfile('kling-4.5-受限').minDuration).toBe(4)
+  })
+
+  it.each([
     ['seedance-2-6', 30, 10, 10, 30],
     ['seedance-2-6-flash', 10, 5, 5, 30],
     ['seedance-2-6-按条-受限', 30, 0, 10, undefined],

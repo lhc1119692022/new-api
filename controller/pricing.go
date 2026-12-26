@@ -36,6 +36,7 @@ var videoRequestProfiles = map[string]string{
 	"relay-video":  "flat-media",
 	"relay-kazang": "flat-media",
 	"relay-808":    "flat-media-smart",
+	"yy-video":     "flat-media",
 	"relay-chipan": "flat-media-capped",
 }
 

@@ -7618,7 +7618,7 @@
     "Private Deployment URL": "Private Deployment URL",
     "Probe": "Probe",
     "Probe consumption": "Probe consumption",
-    "Probe consumption {{amount}} · {{requests}} requests": "Probe consumption {{amount}} · {{requests}} requests (excluded from user billing)",
+    "Probe consumption {{amount}} · {{requests}} requests": "Probe consumption {{amount}} · {{requests}} requests",
     "Probe enabled channels that have had neither successful traffic nor a test within this window (0-1440). Set to 0 to only recheck auto-disabled channels.": "Probe enabled channels that have had neither successful traffic nor a test within this window (0-1440). Set to 0 to only recheck auto-disabled channels.",
     "Probe policy": "Probe policy",
     "Processed": "Processed",

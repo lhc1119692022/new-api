@@ -7618,7 +7618,7 @@
     "Private Deployment URL": "私有部署 URL",
     "Probe": "探活",
     "Probe consumption": "探测消耗",
-    "Probe consumption {{amount}} · {{requests}} requests": "探测消耗 {{amount}} · {{requests}} 次（不计入用户消费）",
+    "Probe consumption {{amount}} · {{requests}} requests": "探测消耗 {{amount}} · {{requests}} 次",
     "Probe enabled channels that have had neither successful traffic nor a test within this window (0-1440). Set to 0 to only recheck auto-disabled channels.": "当已启用渠道在此时长内既无成功流量也未测试时触发一次兜底探测（0-1440）。设为 0 表示仅复测被自动禁用的渠道。",
     "Probe policy": "监测方式",
     "Processed": "已处理",

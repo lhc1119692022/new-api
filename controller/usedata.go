@@ -33,15 +33,6 @@ func GetAllQuotaDates(c *gin.Context) {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	username := c.Query("username")
-	if c.Query("section") == "probes" {
-		total, err := model.GetProbeTotals(startTimestamp, endTimestamp, username)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		common.ApiSuccess(c, total)
-		return
-	}
 	dates, probes, err := model.GetAdminUsage(startTimestamp, endTimestamp, username)
 	if err != nil {
 		common.ApiError(c, err)
@@ -81,7 +72,7 @@ func GetUserQuotaDates(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	dates, err := service.PersonalUsage(c.Request.Context(), userId, startTimestamp, endTimestamp)
+	dates, err := service.PersonalUsage(c.Request.Context(), userId, startTimestamp, endTimestamp, c.GetInt("role") >= common.RoleAdminUser)
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRight } from 'lucide-react'
 import { useInView } from 'motion/react'
@@ -26,13 +25,9 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { getProbeTotals } from '@/features/dashboard/api'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
-import { useIsAdmin } from '@/hooks/use-admin'
 import { toIntlLocale } from '@/i18n/languages'
-import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
 import {
   ModelSpendingPanel,
@@ -62,24 +57,6 @@ export function UsageTrendPanel(props: {
   const report = props.report
   const monthly = useOverviewDailyReport(30)
   const showDistributions = props.showDistributions !== false
-  const isAdmin = useIsAdmin()
-  const userId = useAuthStore((state) => state.auth.user?.id)
-  const probes = useQuery({
-    queryKey: [
-      'dashboard',
-      'overview',
-      'probes',
-      userId,
-      report.start,
-      report.end,
-    ],
-    enabled: isAdmin && showDistributions && report.query.isSuccess,
-    queryFn: async ({ signal }) =>
-      requireServerSuccess(
-        await getProbeTotals(report.start, report.end, signal)
-      ).data,
-    staleTime: 60_000,
-  })
   const catalog = usePricingData(
     showDistributions && (report.rows.length > 0 || monthly.rows.length > 0)
   )
@@ -96,7 +73,6 @@ export function UsageTrendPanel(props: {
         {showDistributions && !report.query.isError && (
           <ModelSpendingPanel
             rows={report.rows}
-            probes={isAdmin && report.query.isSuccess ? probes.data : undefined}
             catalog={catalog}
             isPending={report.query.isPending}
           />

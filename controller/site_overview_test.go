@@ -63,8 +63,8 @@ func TestSiteOverviewPermissionsAndRuntimeVisibility(t *testing.T) {
 	}{
 		{"anonymous rejected", "/api/data/site-overview", "", http.StatusUnauthorized},
 		{"normal user forbidden", "/api/data/site-overview", userSession, http.StatusForbidden},
-		{"normal user cannot request probe spend", "/api/data/?section=probes", userSession, http.StatusForbidden},
-		{"personal usage scope cannot request probe spend", "/api/data/?section=probes", usageReader, http.StatusForbidden},
+		{"normal user cannot request site usage", "/api/data/", userSession, http.StatusForbidden},
+		{"personal usage scope cannot request site usage", "/api/data/", usageReader, http.StatusForbidden},
 		{"usage:read PAT forbidden", "/api/data/site-overview", usageReader, http.StatusForbidden},
 		{"admin session allowed", "/api/data/site-overview", adminSession, http.StatusOK},
 		{"log:read PAT allowed", "/api/data/site-overview", logReader, http.StatusOK},
@@ -448,6 +448,7 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			router := gin.New()
 			router.GET("/api/data/site-overview", middleware.AdminAuth(), GetSiteOverview)
 			router.GET("/api/data/", middleware.AdminAuth(), GetAllQuotaDates)
+			router.GET("/api/data/self", middleware.UserAuth(), GetUserQuotaDates)
 			window := fmt.Sprintf("/api/data/?start_timestamp=%d&end_timestamp=%d", currentBucket, now.Unix())
 			var adminUsage struct {
 				Data   []model.QuotaData  `json:"data"`
@@ -459,19 +460,23 @@ func TestSiteOverviewAggregationDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 100000, adminUsage.Probes[0].Quota)
 			require.Len(t, adminUsage.Data, 2)
 			assert.EqualValues(t, 5050000, adminUsage.Data[0].Quota+adminUsage.Data[1].Quota)
-			for _, who := range []struct {
-				username string
-				want     int64
-			}{{admin.Username, 100000}, {newUser.Username, 0}} {
-				var body struct {
-					Data struct {
-						Quota int64 `json:"quota"`
-					} `json:"data"`
+			// The console counts an administrator's probe with their other calls.
+			var own struct {
+				Data []struct {
+					ModelName string `json:"model_name"`
+					Count     int64  `json:"count"`
+					Quota     int64  `json:"quota"`
+				} `json:"data"`
+			}
+			ownUsage := accessTokenRequest(router, http.MethodGet, fmt.Sprintf("/api/data/self?start_timestamp=%d&end_timestamp=%d", currentBucket, now.Unix()), adminSession, "", "")
+			require.Equal(t, http.StatusOK, ownUsage.Code)
+			require.NoError(t, common.Unmarshal(ownUsage.Body.Bytes(), &own))
+			require.Len(t, own.Data, 2)
+			for _, row := range own.Data {
+				if row.ModelName == "shared-probe" {
+					assert.EqualValues(t, 2, row.Count)
+					assert.EqualValues(t, 150000, row.Quota)
 				}
-				probeResponse := accessTokenRequest(router, http.MethodGet, window+"&section=probes&username="+who.username, adminSession, "", "")
-				require.Equal(t, http.StatusOK, probeResponse.Code)
-				require.NoError(t, common.Unmarshal(probeResponse.Body.Bytes(), &body))
-				assert.Equal(t, who.want, body.Data.Quota)
 			}
 			userRows, err := model.GetQuotaDataGroupByUser(currentBucket, now.Unix())
 			require.NoError(t, err)

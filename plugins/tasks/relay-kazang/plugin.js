@@ -57,7 +57,24 @@ const DURATION_TIER_FIELD = {
 };
 const RESOLUTION_DESCRIPTION = { en: "Output video resolution", zh: "输出视频分辨率" };
 
+const KLING_FIXED = "kling-4.5-样片-16s-按条";
 const MODEL_PROFILES = {
+  [KLING_FIXED]: {
+    id: "kling-v4.5-preview",
+    resolutions: RES_480_ONLY,
+    defaultResolution: "480p",
+    minDuration: 16,
+    maxDuration: 16,
+    allowedAspectRatios: ["16:9", "9:16", "1:1"],
+    maxRefImages: 0,
+    maxTotalImages: 1,
+    maxRefVideos: 0,
+    maxRefAudios: 0,
+    firstFrameOnly: true,
+    supportsFirstFrame: true,
+    supportsLastFrame: false,
+    usageKind: "calls_res",
+  },
   "seedance-2-6": {
     resolutions: RES_720_1080_4K,
     defaultResolution: "720p",
@@ -523,7 +540,7 @@ export const meta = {
     en: "Unified video adapter for Kazang video.v1 gateway with flat parameter mapping and media_inputs conversion",
     zh: "卡藏 video.v1 视频统一适配插件，将扁平参数转为 media_inputs 与精确计费事实",
   },
-  version: "1.4.0",
+  version: "1.5.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://newapi.prompt-hubs.com",
   models: Object.keys(MODEL_PROFILES),
@@ -607,6 +624,11 @@ export const meta = {
       models: ["wan-3.0-prime-视参免费", "grok-imagine-video-1.5-受限", "grok-imagine-video-1.5-lite-受限"],
       schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720_1080, description: RESOLUTION_DESCRIPTION } },
       examples: [{ label: "720p 5秒", facts: { seconds: 5, resolution: "720p" } }],
+    },
+    {
+      models: [KLING_FIXED],
+      schema: { calls: CALLS_FIELD, resolution: { enum: RES_480_ONLY, description: RESOLUTION_DESCRIPTION } },
+      examples: [{ label: "480p 16秒", facts: { calls: 1, resolution: "480p" } }],
     },
     {
       models: ["kling-4.5-样片-受限"],
@@ -862,6 +884,17 @@ function normalizeClientRequest(req, modelName, upstreamModel, decoding) {
   const refAudios = toStringList([req.reference_audios, req.referenceAudios, req.audios, req.audio_urls]);
   const refVideoDurations = parseRefVideoDurations(req.reference_video_durations !== undefined ? req.reference_video_durations : req.referenceVideoDurations);
 
+  if (profile === MODEL_PROFILES[KLING_FIXED]) {
+    if ((upstreamModel && upstreamModel !== modelName && upstreamModel !== profile.id) ||
+        (req.model && req.model !== modelName)) throw new Error("Conflicting Kling model mapping");
+    if ([req.duration, req.seconds, req.duration_seconds].filter(v => v !== undefined).length > 1 ||
+        (req.aspect_ratio !== undefined && req.ratio !== undefined)) throw new Error("Conflicting Kling fields");
+    if (req.generate_audio != null || req.generateAudio != null || req.audio != null || req.seed != null ||
+        req.watermark || req.return_last_frame || req.audio_url || req.image_url || req.media_inputs || req.request) {
+      throw new Error("Unsupported fixed Kling preview parameter");
+    }
+    if (firstFrameUrl && !/^https:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/i.test(firstFrameUrl)) throw new Error("First frame requires an HTTPS URL");
+  }
   if (profile.mapFirstImageAsFirstFrame && !firstFrameUrl && refImages.length > 0) {
     firstFrameUrl = refImages[0];
     refImages = refImages.slice(1);
@@ -1200,7 +1233,7 @@ export function buildSubmitRequest(ctx) {
   const req = norm.requestBody;
   const outRes = profile.enforcedResolution || req.resolution;
 
-  const body = { version: "video.v1", model: targetModel };
+  const body = { version: "video.v1", model: modelName === KLING_FIXED ? profile.id : targetModel };
   if (!profile.omitResolution) {
     // The public API and usage facts keep 768p / 2k / 4k. H3's vendor enum
     // spells these values differently, including a bare 768.
@@ -1351,7 +1384,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
     return null;
   }
   const facts = {};
-  if (profile.usageKind === "calls_only") return null;
+  if (profile.usageKind === "calls_only" || profile === MODEL_PROFILES[KLING_FIXED]) return null;
   if (profile.usageKind.indexOf("sec_") === 0) {
     const secCandidates = [root.duration_seconds, root.seconds, root.duration, data.seconds, data.duration, usage.video_seconds, usage.seconds, usage.duration, metadata.seconds, metadata.duration];
     for (let i = 0; i < secCandidates.length; i++) {

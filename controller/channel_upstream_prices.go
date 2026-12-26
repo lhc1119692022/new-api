@@ -151,9 +151,10 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 		price, found, ok := catalog.lookupPrice(upstream, group, req.UpstreamGroupRatio)
 		// A default unit price or a ratio export is not a substitute for a
 		// missing schedule at a site with currency or tier-dependent billing.
-		if found && (!ok || price.PricingMode != operation_setting.ProfitPricingModeRatio) && requiresVideoSchedule(catalog.source) {
+		deal808 := strings.HasPrefix(catalog.source, videoCatalog808) && is808VideoDeal(upstream)
+		if found && (deal808 || !ok || price.PricingMode != operation_setting.ProfitPricingModeRatio) && requiresVideoSchedule(catalog.source) {
 			item, _ := catalog.item(upstream, group)
-			if catalog.source == videoCatalog808+"pricing" && strings.HasPrefix(upstream, "kivo-") {
+			if !deal808 && catalog.source == videoCatalog808+"pricing" && strings.HasPrefix(upstream, "kivo-") {
 				price, ok = catalog.kivoInputQuote(item, group)
 			} else {
 				price, ok = item.videoQuote(catalog.source, group, name)
@@ -173,6 +174,9 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 }
 
 func (catalog upstreamPricingCatalog) lookupPrice(name, group string, ratio *float64) (operation_setting.UpstreamModelPrice, bool, bool) {
+	if catalog.source == videoCatalogYY2 {
+		return catalog.yy2VideoQuote(name, group)
+	}
 	if catalog.plaza != nil {
 		return catalog.plazaPrice(name, group, ratio)
 	}

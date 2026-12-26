@@ -54,13 +54,12 @@ async function loadReport(
   empty = false,
   configuredTokens = 100,
   categories: [string, string] = ['text', 'text'],
-  admin = false,
   legacy = false
 ) {
   useAuthStore.getState().auth.setUser({
     id: 12,
     username: 'reader',
-    role: admin || editVendor ? 10 : 1,
+    role: editVendor ? 10 : 1,
   })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['status'], {
@@ -77,17 +76,6 @@ async function loadReport(
     version: 'sample-v1',
   }
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-    if (url === '/api/data') {
-      if (!config?.params) throw new Error('Missing probe range')
-      const { start_timestamp, end_timestamp, section } = config.params as {
-        start_timestamp: number
-        end_timestamp: number
-        section: string
-      }
-      if (section !== 'probes') throw new Error('Expected only probe totals')
-      const quota = end_timestamp - start_timestamp > 86400 ? 250000 : 125000
-      return { data: { success: true, data: { quota, count: 3 } } }
-    }
     if (url === '/api/vendors/3' && editVendor) {
       return { data: { success: true, data: { ...vendor, name: vendorName } } }
     }
@@ -432,36 +420,8 @@ it('keeps compact units on model rows and totals when switching languages', asyn
   }
 })
 
-it('shows separately filtered probe spend to admins and never fetches it after switching to a reader', async () => {
-  const { get } = await loadReport(
-    true,
-    false,
-    false,
-    100,
-    ['text', 'text'],
-    true
-  )
-  const region = await screen.findByRole('region', {
-    name: 'Model spending share',
-  })
-  const panel = within(region)
-  expect(await panel.findByText(/Probe consumption.*\$0\.25/)).toBeVisible()
-  expect(panel.getByText('Total $2')).toBeVisible()
-  await userEvent.click(screen.getByRole('button', { name: '7 Days' }))
-  expect(await panel.findByText(/Probe consumption.*\$0\.5/)).toBeVisible()
-  act(() =>
-    useAuthStore
-      .getState()
-      .auth.setUser({ id: 12, username: 'reader', role: 1 })
-  )
-  expect(panel.queryByText(/Probe consumption/)).toBeNull()
-  await userEvent.click(screen.getByRole('button', { name: '30 days' }))
-  await panel.findByText('Total $2')
-  expect(get.mock.calls.filter(([url]) => url === '/api/data')).toHaveLength(2)
-})
-
 it('uses catalog categories for old unclassified rows without inferring a price from spend', async () => {
-  await loadReport(true, false, false, 100, ['text', 'audio'], false, true)
+  await loadReport(true, false, false, 100, ['text', 'audio'], true)
   const report = within(
     await screen.findByRole('region', { name: 'Model spending share' })
   )

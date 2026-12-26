@@ -1620,6 +1620,39 @@ func TestTaskInputDurationBeforeReservation(t *testing.T) {
 	}
 }
 
+func Test808FlashVerifiedMedia(t *testing.T) {
+	info := &relaycommon.RelayInfo{OriginModelName: "seedance-2-6-flash-特惠", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "kivo-seedance-2.6-flash"}}
+	for _, res := range []string{"480p", "720p", "1080p"} {
+		body := map[string]any{
+			"resolution": res, "input_video_seconds": 1, "reference_video_durations": []any{1},
+			"reference_videos": []any{"https://cdn.example/movie.mp4"}, "reference_images": []any{"https://cdn.example/a.jpg"},
+		}
+		for _, tc := range []struct {
+			video, image int64
+			duration     float64
+			ok           bool
+		}{
+			{200000000, 30000000, 4.125, true}, {200000001, 1, 5, false}, {1, 30000001, 5, false}, {1, 1, 30.001, false},
+		} {
+			out, err := meteredVideoInput(t.Context(), "relay-808", info, body, func(_ context.Context, _ string, kind service.InputMediaProbe) (service.InputMediaInfo, error) {
+				if kind == service.InputAssetSize {
+					return service.InputMediaInfo{Bytes: tc.image}, nil
+				}
+				require.Equal(t, service.InputVideoWithSize, kind)
+				return service.InputMediaInfo{Seconds: tc.duration, Bytes: tc.video}, nil
+			})
+			if !tc.ok {
+				require.Error(t, err)
+				continue
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 4.125, out["input_video_seconds"])
+			assert.Equal(t, []float64{4.125}, out["reference_video_durations"])
+			assert.Equal(t, 1, body["input_video_seconds"])
+		}
+	}
+}
+
 func TestKivoSubtitleRemovalSizeLimit(t *testing.T) {
 	info := &relaycommon.RelayInfo{OriginModelName: "erase-subtitles", ChannelMeta: &relaycommon.ChannelMeta{}}
 	for _, size := range []int64{256 << 20, 256<<20 + 1} {

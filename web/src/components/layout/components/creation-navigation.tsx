@@ -10,46 +10,9 @@ import {
   type WorkspaceHandoffTarget,
 } from '@/lib/workspace-handoff'
 
+import { creationIcons } from '../config/creation-icons'
 import type { TopNavLink } from '../types'
 import { HeaderNavLink } from './header-nav-link'
-
-const creativeIcons = {
-  center: (
-    <path d='m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z' />
-  ),
-  canvas: (
-    <>
-      <rect x='3' y='3' width='7' height='7' rx='1.5' />
-      <rect x='14' y='14' width='7' height='7' rx='1.5' />
-      <path d='M10 6.5h4.5A2.5 2.5 0 0 1 17 9v5' />
-    </>
-  ),
-  workspace: (
-    <>
-      <rect x='3' y='4' width='18' height='16' rx='2.5' />
-      <path d='M3 10h18M9 10v10' />
-    </>
-  ),
-  models: (
-    <>
-      {[
-        [3, 3],
-        [14, 3],
-        [14, 14],
-        [3, 14],
-      ].map(([left, top]) => (
-        <rect
-          key={`${left}:${top}`}
-          x={left}
-          y={top}
-          width='7'
-          height='7'
-          rx='1'
-        />
-      ))}
-    </>
-  ),
-}
 
 export function CreationNavigation({
   link,
@@ -249,22 +212,11 @@ export function CreationNavigation({
           className='nav-dropdown-panel'
         >
           {options.map((option) => {
+            const Icon = creationIcons[option.id]
             const body = (
               <>
                 <span className='dropdown-icon'>
-                  <svg
-                    width='15'
-                    height='15'
-                    viewBox='0 0 24 24'
-                    fill='none'
-                    stroke='currentColor'
-                    strokeWidth='1.8'
-                    strokeLinecap='round'
-                    strokeLinejoin='round'
-                    aria-hidden='true'
-                  >
-                    {creativeIcons[option.id]}
-                  </svg>
+                  <Icon width={30} height={30} />
                 </span>
                 <span>
                   <span className='dropdown-title-row'>

@@ -146,7 +146,7 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	}}).Error)
 	require.NoError(t, db.Create(&model.QuotaData{UserID: userID, ModelName: "legacy", TokenID: 4, CreatedAt: 3600, TokenUsed: 333, Count: 2, Quota: 123}).Error)
 	require.NoError(t, db.Create(&model.QuotaData{UserID: userID, ModelName: "priced", TokenID: 2, CreatedAt: 3600, Count: 2, Quota: 423}).Error)
-	rows, err := PersonalUsage(t.Context(), userID, 1, 7200)
+	rows, err := PersonalUsage(t.Context(), userID, 1, 7200, false)
 	require.NoError(t, err)
 	require.Len(t, rows, 14)
 	byName := map[string]*PersonalUsageRow{}
@@ -187,11 +187,23 @@ func testPersonalUsage(t *testing.T, db, logs *gorm.DB) {
 	assert.Nil(t, byName["unknown"].OfficialQuota)
 	assert.Nil(t, byName["legacy"].Input)
 	assert.Nil(t, byName["legacy"].OfficialQuota)
-	partial, err := PersonalUsage(t.Context(), userID, 3649, 3651)
+	partial, err := PersonalUsage(t.Context(), userID, 3649, 3651, false)
 	require.NoError(t, err)
 	require.Len(t, partial, 13)
 	for _, row := range partial {
 		assert.EqualValues(t, 3649, row.CreatedAt)
+	}
+	// An administrator sees the same report plus their channel tests.
+	withProbes, err := PersonalUsage(t.Context(), userID, 1, 7200, true)
+	require.NoError(t, err)
+	require.Len(t, withProbes, 15)
+	for _, row := range withProbes {
+		if row.ModelName != "probe" {
+			assert.Equal(t, byName[row.ModelName].Quota, row.Quota, row.ModelName)
+			continue
+		}
+		assert.Equal(t, 1000, row.Quota)
+		assert.Equal(t, 1, row.Count)
 	}
 }
 

@@ -1,6 +1,8 @@
 import { ChartColumn, Tags } from 'lucide-react'
 import type { ReactNode, SVGProps } from 'react'
 
+import { creationIcons } from './creation-icons'
+
 function glyph(shapes: ReactNode) {
   return (props: SVGProps<SVGSVGElement>) => {
     return (
@@ -52,30 +54,10 @@ export const sidebarIcons = {
       <path d='M12 3a14.5 14.5 0 0 1 0 18' />
     </>
   ),
-  'creation-workspace': glyph(
-    <>
-      <rect x='3' y='4' width='18' height='16' rx='2.5' />
-      <path d='M3 10h18M9 10v10' />
-    </>
-  ),
-  'creation-canvas': glyph(
-    <>
-      <rect x='3' y='3' width='7' height='7' rx='1.5' />
-      <rect x='14' y='14' width='7' height='7' rx='1.5' />
-      <path d='M10 6.5h4.5A2.5 2.5 0 0 1 17 9v5' />
-    </>
-  ),
-  'creation-center': glyph(
-    <path d='m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z' />
-  ),
-  models: glyph(
-    <>
-      <rect x='3' y='3' width='7' height='7' rx='1.5' />
-      <rect x='14' y='3' width='7' height='7' rx='1.5' />
-      <rect x='14' y='14' width='7' height='7' rx='1.5' />
-      <rect x='3' y='14' width='7' height='7' rx='1.5' />
-    </>
-  ),
+  'creation-workspace': creationIcons.workspace,
+  'creation-canvas': creationIcons.canvas,
+  'creation-center': creationIcons.center,
+  models: creationIcons.models,
   keys: glyph(
     <>
       <circle cx='7.5' cy='15.5' r='4.5' />

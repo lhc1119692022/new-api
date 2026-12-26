@@ -622,7 +622,7 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     within(scenesRegion).getByRole('button', { name: /社媒图文/ })
   )
   const infoLink = await within(scenesRegion).findByRole('link', {
-    name: 'Continue in Workspace: 知识科普信息图',
+    name: 'Continue in Workspace: 信息图文',
   })
   expect(infoLink.getAttribute('href')).toContain('agentId=social_creator')
   expect(infoLink.getAttribute('href')).toContain(
@@ -646,7 +646,7 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     workspaceRegion.querySelector('.creation-workspace-tools-grid')
   ).toBeNull()
   expect(document.querySelector('.creation-section-subtitle')).toBeNull()
-  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(32)
+  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(35)
   const detailLink = within(workspaceRegion).getByRole('link', {
     name: 'Open in Workspace: 详情页长图',
   })

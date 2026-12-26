@@ -140,7 +140,9 @@ func FilterStandardPrices(rows []*model.QuotaData) {
 // PersonalUsage reads the same settlement records as the usage log. Keep old
 // hourly aggregates when their source logs have aged out, without inventing
 // an input/output split or inferring a list price from a discounted charge.
-func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*PersonalUsageRow, error) {
+// Channel tests are logged under the administrator who runs them, so only
+// administrators see them, counted like any other request.
+func PersonalUsage(ctx context.Context, userID int, start, end int64, includeProbes bool) ([]*PersonalUsageRow, error) {
 	if end == 0 {
 		end = common.GetTimestamp()
 	}
@@ -149,8 +151,10 @@ func PersonalUsage(ctx context.Context, userID int, start, end int64) ([]*Person
 	names := make(map[string]struct{})
 	query := model.LOG_DB.WithContext(ctx).Model(&model.Log{}).
 		Select("username", "model_name", "created_at", "type", "quota", "prompt_tokens", "completion_tokens", "other").
-		Where("user_id = ? AND created_at >= ? AND created_at <= ? AND type IN ?", userID, start, end, []int{model.LogTypeConsume, model.LogTypeRefund}).
-		Where("NOT (COALESCE(token_id, 0) = 0 AND COALESCE(token_name, '') = ?)", model.ChannelTestTokenName)
+		Where("user_id = ? AND created_at >= ? AND created_at <= ? AND type IN ?", userID, start, end, []int{model.LogTypeConsume, model.LogTypeRefund})
+	if !includeProbes {
+		query = query.Where("NOT (COALESCE(token_id, 0) = 0 AND COALESCE(token_name, '') = ?)", model.ChannelTestTokenName)
+	}
 	cursor, err := query.Rows()
 	if err != nil {
 		return nil, err

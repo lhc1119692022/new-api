@@ -1358,3 +1358,100 @@ body:is([data-theme-preset], [data-theme-radius]) {
     font-size: 1.1rem;
   }
 }
+
+/* Global Editorial Slider — concentric bullseye ring thumb on slim rounded track */
+:root {
+  --mr-range-fill: var(--ink-strong, #111110);
+  --mr-range-track: rgb(28 25 23 / 0.16);
+  --mr-range-thumb-bg: #ffffff;
+  --mr-range-ring: rgb(28 25 23 / 0.22);
+}
+
+.dark {
+  --mr-range-fill: var(--ink-strong, #f9f8f8);
+  --mr-range-track: rgb(255 255 255 / 0.22);
+  --mr-range-thumb-bg: #1c1b1b;
+  --mr-range-ring: rgb(255 255 255 / 0.28);
+}
+
+input[type='range']:not(.opacity-0) {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+  vertical-align: middle;
+}
+
+input[type='range']:not(.opacity-0):focus {
+  outline: none;
+}
+
+input[type='range']:not(.opacity-0):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input[type='range']:not(.opacity-0)::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--mr-range-fill) 0%,
+    var(--mr-range-fill) var(--range-pct, 0%),
+    var(--mr-range-track) var(--range-pct, 0%),
+    var(--mr-range-track) 100%
+  );
+}
+
+input[type='range']:not(.opacity-0)::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mr-range-track);
+}
+
+input[type='range']:not(.opacity-0)::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mr-range-fill);
+}
+
+input[type='range']:not(.opacity-0)::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--mr-range-ring);
+  background: radial-gradient(circle, var(--mr-range-fill) 0 4.5px, var(--mr-range-thumb-bg) 5px 100%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.16);
+  transition: transform 120ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+input[type='range']:not(.opacity-0)::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1.5px solid var(--mr-range-ring);
+  background: radial-gradient(circle, var(--mr-range-fill) 0 4.5px, var(--mr-range-thumb-bg) 5px 100%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.16);
+  transition: transform 120ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+input[type='range']:not(.opacity-0):hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.07);
+}
+
+input[type='range']:not(.opacity-0):hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.07);
+}
+
+input[type='range']:not(.opacity-0):focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mr-range-fill) 20%, transparent), 0 1px 3px rgb(0 0 0 / 0.18);
+}
+
+input[type='range']:not(.opacity-0):focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mr-range-fill) 20%, transparent), 0 1px 3px rgb(0 0 0 / 0.18);
+}
