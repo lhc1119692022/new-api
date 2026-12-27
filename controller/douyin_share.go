@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -11,6 +12,15 @@ import (
 
 // ResolveDouyinShare returns temporary download locations to the signed-in canvas only.
 func ResolveDouyinShare(c *gin.Context) {
+	resolveMediaShare(c, service.ResolveDouyinShare)
+}
+
+// ResolveBilibiliShare shares the same session and request limits as Douyin.
+func ResolveBilibiliShare(c *gin.Context) {
+	resolveMediaShare(c, service.ResolveBilibiliShare)
+}
+
+func resolveMediaShare(c *gin.Context, resolve func(context.Context, string) (*service.ShareMediaResult, error)) {
 	var input struct {
 		URL string `json:"url"`
 	}
@@ -20,15 +30,15 @@ func ResolveDouyinShare(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	result, err := service.ResolveDouyinShare(c.Request.Context(), input.URL)
+	result, err := resolve(c.Request.Context(), input.URL)
 	switch {
 	case err == nil:
 		common.ApiSuccess(c, result)
-	case errors.Is(err, service.ErrInvalidDouyinShare):
+	case errors.Is(err, service.ErrInvalidMediaShare):
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
-	case errors.Is(err, service.ErrDouyinUnavailable):
+	case errors.Is(err, service.ErrShareUnavailable):
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Request failed"))
-	case errors.Is(err, service.ErrDouyinBusy):
+	case errors.Is(err, service.ErrShareBusy):
 		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests"))
 	default:
 		common.ApiErrorStatus(c, http.StatusBadGateway, common.NewMessage("Upstream request failed"))

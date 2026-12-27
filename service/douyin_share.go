@@ -16,27 +16,32 @@ import (
 )
 
 var (
-	ErrInvalidDouyinShare = errors.New("invalid Douyin share")
-	ErrDouyinUnavailable  = errors.New("Douyin resolver unavailable")
-	ErrDouyinBusy         = errors.New("Douyin resolver busy")
-	errDouyinResponse     = errors.New("invalid Douyin resolver response")
+	ErrInvalidMediaShare = errors.New("invalid media share")
+	ErrShareUnavailable  = errors.New("media resolver unavailable")
+	ErrShareBusy         = errors.New("media resolver busy")
+	errShareResponse     = errors.New("invalid media resolver response")
+
+	bilibiliVideoPath = regexp.MustCompile(`^/video/(BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,18})/?$`)
+	bilibiliShortPath = regexp.MustCompile(`^/[A-Za-z0-9_-]{5,32}/?$`)
+	bilibiliPage      = regexp.MustCompile(`^[1-9][0-9]{0,3}$`)
 
 	douyinShortPath = regexp.MustCompile(`^/[A-Za-z0-9_-]{5,64}/?$`)
 	douyinPostPath  = regexp.MustCompile(`^/(?:share/)?(video|note)/([0-9]{10,22})/?$`)
 	douyinPostID    = regexp.MustCompile(`^[0-9]{10,22}$`)
-	douyinLimit     common.InMemoryRateLimiter
-	douyinPending   = make(chan struct{}, 24)
-	douyinClient    = &http.Client{
+	shareLimit      common.InMemoryRateLimiter
+	sharePending    = make(chan struct{}, 24)
+	shareClient     = &http.Client{
 		Timeout: 15 * time.Second,
 		// Never forward the provider credential to a redirect target.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 )
 
-// DouyinMediaResult contains only the ordered originals, never the provider envelope or a cover.
-type DouyinMediaResult struct {
-	Type string   `json:"type"`
-	URLs []string `json:"urls"`
+// ShareMediaResult returns either Douyin originals or a canonical Bilibili page, never a player supplied by a redirect.
+type ShareMediaResult struct {
+	Type string   `json:"type,omitempty"`
+	URLs []string `json:"urls,omitempty"`
+	URL  string   `json:"url,omitempty"`
 }
 
 // Only send a canonical work identifier upstream, not share tracking or clipboard text.
@@ -64,7 +69,45 @@ func canonicalDouyinShare(raw string) string {
 	return ""
 }
 
-func validDouyinOriginal(raw string) bool {
+// Only a single b23 code is eligible for a network request; never follow the redirect.
+func canonicalBilibiliShare(raw string) (canonical, videoID, part string) {
+	if len(raw) > 2048 {
+		return "", "", ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawPath != "" {
+		return "", "", ""
+	}
+	switch strings.ToLower(u.Host) {
+	case "b23.tv":
+		if !bilibiliShortPath.MatchString(u.Path) {
+			return "", "", ""
+		}
+		canonical = "https://b23.tv" + strings.TrimSuffix(u.Path, "/")
+	case "bilibili.com", "www.bilibili.com", "m.bilibili.com":
+		match := bilibiliVideoPath.FindStringSubmatch(u.Path)
+		if match == nil {
+			return "", "", ""
+		}
+		videoID = match[1]
+		canonical = "https://www.bilibili.com/video/" + videoID
+	default:
+		return "", "", ""
+	}
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", "", ""
+	}
+	if pages, ok := params["p"]; ok {
+		if len(pages) != 1 || !bilibiliPage.MatchString(pages[0]) {
+			return "", "", ""
+		}
+		part = pages[0]
+	}
+	return canonical, videoID, part
+}
+
+func validShareOriginal(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Path == "" || strings.ContainsAny(raw, "\\\r\n\t ") {
 		return false
@@ -78,12 +121,12 @@ func validDouyinOriginal(raw string) bool {
 	return false
 }
 
-func waitDouyinSlot(ctx context.Context) error {
+func waitShareSlot(ctx context.Context) error {
 	const key = "media:douyin:dyjx"
 	const qps = 3
 	if !common.RedisEnabled {
-		douyinLimit.Init(0)
-		return douyinLimit.WaitRequest(ctx, key, qps, 1)
+		shareLimit.Init(0)
+		return shareLimit.WaitRequest(ctx, key, qps, 1)
 	}
 	// A local reservation would consume a slot even if another gateway wins it.
 	// Only the shared window decides admission when Redis is configured.
@@ -93,7 +136,7 @@ func waitDouyinSlot(ctx context.Context) error {
 			return ctx.Err()
 		}
 		if err != nil {
-			return ErrDouyinUnavailable
+			return ErrShareUnavailable
 		}
 		if delay == 0 {
 			return nil
@@ -109,51 +152,51 @@ func waitDouyinSlot(ctx context.Context) error {
 
 // ResolveDouyinShare resolves one public work. The browser downloads media directly;
 // signed URLs, the API key and provider error bodies must not reach logs or storage.
-func ResolveDouyinShare(ctx context.Context, shareURL string) (*DouyinMediaResult, error) {
+func ResolveDouyinShare(ctx context.Context, shareURL string) (*ShareMediaResult, error) {
 	shareURL = canonicalDouyinShare(shareURL)
 	if shareURL == "" {
-		return nil, ErrInvalidDouyinShare
+		return nil, ErrInvalidMediaShare
 	}
 	key := strings.TrimSpace(os.Getenv("BUGPK_API_KEY"))
 	if key == "" {
-		return nil, ErrDouyinUnavailable
+		return nil, ErrShareUnavailable
 	}
 	select {
-	case douyinPending <- struct{}{}:
-		defer func() { <-douyinPending }()
+	case sharePending <- struct{}{}:
+		defer func() { <-sharePending }()
 	default:
-		return nil, ErrDouyinBusy
+		return nil, ErrShareBusy
 	}
 	queueCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	err := waitDouyinSlot(queueCtx)
+	err := waitShareSlot(queueCtx)
 	cancel()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, ErrDouyinBusy
+			return nil, ErrShareBusy
 		}
 		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bugpk.cn/api/dyjx?url="+url.QueryEscape(shareURL), nil)
 	if err != nil {
-		return nil, ErrDouyinUnavailable
+		return nil, ErrShareUnavailable
 	}
 	req.Header.Set("X-API-Key", key)
-	resp, err := douyinClient.Do(req)
+	resp, err := shareClient.Do(req)
 	if err != nil {
-		return nil, ErrDouyinUnavailable
+		return nil, ErrShareUnavailable
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, ErrDouyinBusy
+		return nil, ErrShareBusy
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, errDouyinResponse
+		return nil, errShareResponse
 	}
 	const maxBody = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil || len(body) > maxBody {
-		return nil, errDouyinResponse
+		return nil, errShareResponse
 	}
 	var reply struct {
 		Code int `json:"code"`
@@ -164,24 +207,59 @@ func ResolveDouyinShare(ctx context.Context, shareURL string) (*DouyinMediaResul
 		} `json:"data"`
 	}
 	if common.Unmarshal(body, &reply) != nil || reply.Code != http.StatusOK {
-		return nil, errDouyinResponse
+		return nil, errShareResponse
 	}
-	result := &DouyinMediaResult{Type: reply.Data.Type}
+	result := &ShareMediaResult{Type: reply.Data.Type}
 	switch result.Type {
 	case "image":
 		result.URLs = reply.Data.Images
 	case "video":
 		result.URLs = []string{reply.Data.URL}
 	default:
-		return nil, errDouyinResponse
+		return nil, errShareResponse
 	}
 	if len(result.URLs) == 0 || len(result.URLs) > 100 {
-		return nil, errDouyinResponse
+		return nil, errShareResponse
 	}
 	for _, raw := range result.URLs {
-		if !validDouyinOriginal(raw) {
-			return nil, errDouyinResponse
+		if !validShareOriginal(raw) {
+			return nil, errShareResponse
 		}
 	}
 	return result, nil
+}
+
+// ResolveBilibiliShare expands one official short URL without a provider key, page body or media request.
+func ResolveBilibiliShare(ctx context.Context, raw string) (*ShareMediaResult, error) {
+	short, id, part := canonicalBilibiliShare(raw)
+	if short == "" || id != "" {
+		return nil, ErrInvalidMediaShare
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, short, nil)
+	if err != nil {
+		return nil, ErrInvalidMediaShare
+	}
+	resp, err := shareClient.Do(req)
+	if err != nil {
+		return nil, ErrShareUnavailable
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return nil, errShareResponse
+	}
+	work, videoID, selected := canonicalBilibiliShare(resp.Header.Get("Location"))
+	if videoID == "" {
+		return nil, errShareResponse
+	}
+	if part == "" {
+		part = selected
+	}
+	if part != "" {
+		work += "?p=" + part
+	}
+	return &ShareMediaResult{URL: work}, nil
 }

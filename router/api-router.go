@@ -174,6 +174,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.DELETE("/oauth/bindings/:provider_id", controller.UnbindCustomOAuth)
 
 				selfRoute.POST("/media/douyin", middleware.UserCriticalRateLimit("douyin-share"), controller.ResolveDouyinShare)
+				selfRoute.POST("/media/bilibili", middleware.UserCriticalRateLimit("douyin-share"), controller.ResolveBilibiliShare)
 
 				// Session-authenticated direct media relay upload (used by video studio)
 				selfRoute.GET("/media/quota", controller.GetMediaQuota)

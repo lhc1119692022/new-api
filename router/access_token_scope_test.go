@@ -115,14 +115,15 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 }
 
 func TestDouyinShareRequiresLogin(t *testing.T) {
-	const path = "/api/user/media/douyin"
 	engine := newAccessTokenScopeTestEngine(t)
-	rule, ok := middleware.AccessTokenRouteRule("POST " + path)
-	require.True(t, ok)
-	require.Equal(t, "session", rule.Kind())
-	response := httptest.NewRecorder()
-	engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
-	require.Equal(t, http.StatusUnauthorized, response.Code)
+	for _, path := range []string{"/api/user/media/douyin", "/api/user/media/bilibili"} {
+		rule, ok := middleware.AccessTokenRouteRule("POST " + path)
+		require.True(t, ok)
+		require.Equal(t, "session", rule.Kind())
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
+		require.Equal(t, http.StatusUnauthorized, response.Code)
+	}
 }
 
 func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
