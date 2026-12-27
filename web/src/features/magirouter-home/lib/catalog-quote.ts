@@ -1,4 +1,4 @@
-import { EXCLUDED_GROUPS } from '@/features/pricing/constants'
+import { EXCLUDED_GROUPS, FILTER_ALL } from '@/features/pricing/constants'
 import type { ParsedTier } from '@/features/pricing/lib/billing-expr'
 import { getDynamicPricingSummary } from '@/features/pricing/lib/dynamic-price'
 import { withGroupPricing } from '@/features/pricing/lib/group-pricing'
@@ -7,6 +7,7 @@ import {
   getOfficialPriceCurrency,
   type OfficialPriceCurrency,
 } from '@/features/pricing/lib/official-price'
+import { withBasePricing } from '@/features/pricing/lib/plugin-pricing'
 import { calculateTokenPrice } from '@/features/pricing/lib/price'
 import type { ModelOrder, PricingModel } from '@/features/pricing/types'
 
@@ -335,17 +336,33 @@ export function buildBillingComparisonData(
   const resolvedRatios = new Map<string, number>()
 
   for (const model of models) {
-    for (const group of model.enable_groups ?? []) {
-      if (EXCLUDED_GROUPS.includes(group) || !Object.hasOwn(usable, group)) {
+    const base = withBasePricing(model)
+    const enabled = model.enable_groups ?? []
+    for (const group of enabled.includes(FILTER_ALL)
+      ? Object.keys(usable)
+      : enabled) {
+      if (
+        group === FILTER_ALL ||
+        EXCLUDED_GROUPS.includes(group) ||
+        !Object.hasOwn(usable, group)
+      ) {
         continue
       }
       const basePrices = resolveBaseTokenPrices(
-        withGroupPricing(model, group),
+        withGroupPricing(base, group),
         now
       )
       if (!basePrices) continue
-      const hasExplicitRatio = Object.hasOwn(ratios, group)
-      const ratio = hasExplicitRatio ? ratios[group] : 1
+      const meta = usable[group]
+      let ratio: unknown = ratios[group]
+      if (
+        !Object.hasOwn(ratios, group) &&
+        meta &&
+        typeof meta === 'object' &&
+        'ratio' in meta
+      ) {
+        ratio = meta.ratio
+      }
       if (!isFiniteNonNegative(ratio)) {
         continue
       }

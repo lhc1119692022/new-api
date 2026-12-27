@@ -24,12 +24,12 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
-  getDynamicDisplayGroupRatio,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
+import { resolveCatalogGroup } from '../lib/filters'
 import { withGroupPricing } from '../lib/group-pricing'
-import { isTokenBasedModel, resolveDisplayGroup } from '../lib/model-helpers'
+import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, stripTrailingZeros } from '../lib/price'
 import type { PricingModel } from '../types'
@@ -52,16 +52,16 @@ export function CachedPriceCell(props: {
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
 
   const baseModel = useMemo(() => withBasePricing(props.model), [props.model])
+  const billingTime = useBillingTime(baseModel)
   const displayGroup = useMemo(
-    () => resolveDisplayGroup(baseModel, selectedGroup),
-    [baseModel, selectedGroup]
+    () => resolveCatalogGroup(baseModel, selectedGroup, priceMode, billingTime),
+    [baseModel, selectedGroup, priceMode, billingTime]
   )
   const model = useMemo(
     () => withGroupPricing(baseModel, displayGroup.group),
     [baseModel, displayGroup.group]
   )
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const billingTime = useBillingTime(model.billing_expr)
   const dynamicSummary = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -71,10 +71,7 @@ export function CachedPriceCell(props: {
         priceMode,
         priceRate,
         usdExchangeRate,
-        groupRatioMultiplier:
-          priceMode === 'official'
-            ? 1
-            : getDynamicDisplayGroupRatio(model, selectedGroup),
+        groupRatioMultiplier: priceMode === 'official' ? 1 : displayGroup.ratio,
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,7 +82,7 @@ export function CachedPriceCell(props: {
       priceMode,
       priceRate,
       usdExchangeRate,
-      selectedGroup,
+      displayGroup.ratio,
       billingTime,
       currency,
     ]
@@ -152,7 +149,7 @@ export function CachedPriceCell(props: {
       showRechargePrice,
       priceRate,
       usdExchangeRate,
-      selectedGroup,
+      displayGroup.group ?? selectedGroup,
       true,
       priceMode
     )

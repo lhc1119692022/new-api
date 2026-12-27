@@ -73,6 +73,7 @@ import {
   usePlaygroundState,
 } from './hooks'
 import { usePlaygroundKeySelection } from './hooks/use-playground-key-selection'
+import { resolveQuoteGroup } from './lib/default-billing-key'
 import { previewChatAttachments } from './lib/input/input-tool-utils'
 import { resolveChatControls } from './lib/parameters/playground-parameters'
 import {
@@ -437,20 +438,29 @@ export function Playground(props: {
         </button>
       </div>
     ) : undefined
+  const quoteGroup = resolveQuoteGroup(
+    scope?.group ?? '',
+    metadata,
+    selectedKey,
+    catalog.autoGroups,
+    groups
+  )
   const chatPriceQuote =
     chatReady && scope && activeModel ? (
       <PlaygroundPriceQuote
         compact
-        group={scope.group}
+        group={quoteGroup}
         groups={groups}
         model={metadata}
+        requestBody={requestPayload}
       />
     ) : undefined
   const mediaPriceQuote =
     activeTab !== 'chat' && scope && metadata ? (
       <PlaygroundPriceQuote
         minimal
-        group={scope.group}
+        group={quoteGroup}
+        mode={activeTab}
         groups={groups}
         model={metadata}
         requestBody={mediaRequestBody}
@@ -1105,6 +1115,8 @@ export function Playground(props: {
       <StudioDiscovery
         mode={activeTab}
         group={scope?.group ?? ''}
+        billingKey={selectedKey}
+        groups={groups}
         currentModel={scope ? activeModel : ''}
         allowed={executionModels}
         loadingModels={isLoadingModels}

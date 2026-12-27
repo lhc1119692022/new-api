@@ -18,7 +18,7 @@ func loadBuiltinPluginForStageTest(t *testing.T, key string) *jsplugin.LoadedPlu
 func TestRelay808KivoVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-808")
 	meta := plugin.Meta
-	assert.Equal(t, "1.8.0", meta.Version)
+	assert.Equal(t, "1.11.0", meta.Version)
 	assert.Empty(t, meta.AllowedHosts)
 	assert.Contains(t, meta.Models, "erase-subtitles")
 	assert.Contains(t, meta.Models, "video-upscale")
@@ -182,7 +182,7 @@ func TestRelay808KivoVideoTools(t *testing.T) {
 func TestRelayKazangVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-kazang")
 	meta := plugin.Meta
-	assert.Equal(t, "1.4.0", meta.Version)
+	assert.Equal(t, "1.6.0", meta.Version)
 	assert.Contains(t, meta.Models, "relayvsr-upscale")
 	for _, tc := range []struct{ name, upstream string }{{"seedance-2-6", "S-2.6-官转"}, {"seedance-2-6-flash", "S-2.6-flash-官转"}} {
 		input := map[string]any{"duration": 5, "resolution": "720p", "reference_videos": relayMediaURLs(2), "reference_video_durations": []any{1.5, 1.5}}
@@ -222,6 +222,39 @@ func TestRelayKazangVideoTools(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "视频超分", body["model"])
 	assert.NotContains(t, body, "duration_seconds")
+}
+
+func TestKazangLowResolutionBilling(t *testing.T) {
+	plugin := loadBuiltinPluginForStageTest(t, "relay-kazang")
+	const flash = "seedance-2-6-flash"
+	const target = "S-2.6-flash-官转"
+	input := map[string]any{"reference_videos": relayMediaURLs(2), "resolution": "480p", "reference_video_durations": []any{1.5, 1.6}}
+	body, facts := relayVideoRequest(t, "relay-kazang", flash, target, input)
+	assert.Equal(t, "480p", body["resolution"])
+	assert.EqualValues(t, 5, facts["seconds"])
+	assert.EqualValues(t, 4, facts["input_video_seconds"])
+	delete(input, "reference_video_durations")
+	_, facts = relayVideoRequest(t, "relay-kazang", flash, target, input)
+	assert.NotContains(t, facts, "input_video_seconds")
+	_, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{"model": "seedance-2-6", "upstreamModel": "S-2.6-官转", "requestBody": input})
+	require.ErrorContains(t, err, "resolution")
+	for _, res := range []string{"480p", "1080p"} {
+		result, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", map[string]any{"model": flash}, nil, map[string]any{"resolution": res, "usage": map[string]any{"input_video_seconds": 3}})
+		require.NoError(t, err)
+		if res == "480p" {
+			assert.EqualValues(t, 3, result.(map[string]any)["input_video_seconds"])
+		} else {
+			assert.NotContains(t, result, "input_video_seconds")
+		}
+	}
+	const upscale = "relayvsr-upscale"
+	body, facts = relayVideoRequest(t, "relay-kazang", upscale, "relayvsr-高质量超分", map[string]any{"resolution": "720p", "duration_seconds": 1, "video_url": "https://cdn.example.com/source.mp4"})
+	assert.Equal(t, "720p", body["resolution"])
+	assert.EqualValues(t, 1, body["duration_seconds"])
+	assert.EqualValues(t, 3, facts["seconds"])
+	result, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", map[string]any{"model": upscale}, nil, map[string]any{"resolution": "720p", "duration_seconds": 3.1})
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, result.(map[string]any)["seconds"])
 }
 
 func TestRelayChipanAudioDubbing(t *testing.T) {

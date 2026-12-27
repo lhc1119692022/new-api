@@ -122,6 +122,39 @@ function resolveEffectiveGroups(
   return [effectiveGroup]
 }
 
+// 只有已确认的密钥作用域才可报价。未返回路由信息、智能策略和未知线路不能借用全站最低价。
+export function resolveQuoteGroup(
+  group: string,
+  model: PricingModel | undefined,
+  key: BillingKeySummary | undefined,
+  globalAutoGroups: readonly string[],
+  availableGroups: readonly { value: string }[]
+): string {
+  if (group !== 'auto') return group
+  if (!model || !key || key.routePolicy || key.groupInvalidReason) return 'auto'
+  // 服务端报价候选已应用权限和数量上限：null 才继承，空列表不能回退。
+  // 仅旧接口的原始配置 auto_groups 有空列表与 null 等价的语义。
+  const legacy = key.tokenAutoGroups === undefined
+  if (legacy && key.autoGroups !== null && !Array.isArray(key.autoGroups)) {
+    return 'auto'
+  }
+  const candidates = legacy
+    ? resolveEffectiveGroups(key, group, globalAutoGroups)
+    : (key.tokenAutoGroups ?? globalAutoGroups)
+  if (!Array.isArray(candidates)) return 'auto'
+  const enabled = model.enable_groups ?? []
+  return (
+    candidates.find(
+      (name) =>
+        name &&
+        name !== 'auto' &&
+        name !== 'all' &&
+        (!legacy || availableGroups.some((option) => option.value === name)) &&
+        (enabled.includes('all') || enabled.includes(name))
+    ) ?? 'auto'
+  )
+}
+
 function groupMatchesModel(
   key: BillingKeySummary,
   model: PricingModel,

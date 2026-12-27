@@ -82,6 +82,9 @@ export function withPluginPricing(
     quota_type: variant.billing_mode === 'ratio' ? model.quota_type : 0,
     billing_mode: variant.billing_mode ?? 'tiered_expr',
     billing_expr: variant.billing_expr,
+    group_billing_exprs: variant.billing_expr_overridden
+      ? undefined
+      : model.group_billing_exprs,
     billing_usage_schema: variant.billing_usage_schema,
     billing_usage_examples: variant.billing_usage_examples,
     billing_plugin_variants: undefined,

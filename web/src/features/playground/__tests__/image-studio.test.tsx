@@ -29,6 +29,10 @@ async function renderImagePlayground(
   options?: {
     role?: number
     group?: string
+    autoGroups?: string[] | null
+    tokenAutoGroups?: string[] | null
+    omitFirstGroup?: boolean
+    routePolicy?: string
     autoSelectKey?: boolean
     supportedEndpointTypes?: string[]
     initialMode?: 'image' | 'video'
@@ -69,7 +73,13 @@ async function renderImagePlayground(
       return {
         data: {
           success: true,
-          data: { [group]: { desc: 'Default', ratio: 1 } },
+          data: {
+            [group]: { desc: 'Default', ratio: 1 },
+            ...(options?.omitFirstGroup
+              ? {}
+              : { first: { desc: 'First', ratio: 2 } }),
+            cheap: { desc: 'Cheap', ratio: 0.5 },
+          },
         },
       }
     }
@@ -83,6 +93,8 @@ async function renderImagePlayground(
         data: {
           success: true,
           vendors: [],
+          auto_groups: ['cheap', 'first'],
+          group_ratio: { default: 1, cheap: 0.5, first: 2 },
           data: [
             {
               model_name: modelName,
@@ -116,6 +128,9 @@ async function renderImagePlayground(
                 expired_time: -1,
                 unlimited_quota: true,
                 group,
+                auto_groups: options?.autoGroups,
+                token_auto_groups: options?.tokenAutoGroups,
+                route_policy: options?.routePolicy,
               },
             ],
           },
@@ -165,6 +180,82 @@ afterEach(() => {
 })
 
 describe('Image Playground Studio', () => {
+  it.each([
+    {
+      autoGroups: ['first', 'cheap'],
+      tokenAutoGroups: ['cheap'],
+      expected: '¥0.35',
+    },
+    {
+      autoGroups: null,
+      tokenAutoGroups: [],
+      expected: 'Determined by the routed group',
+    },
+    { autoGroups: undefined, tokenAutoGroups: null, expected: '¥0.35' },
+    {
+      autoGroups: ['unavailable', 'first', 'cheap'],
+      routePolicy: undefined,
+      expected: '¥2.8',
+    },
+    { autoGroups: null, routePolicy: undefined, expected: '¥0.35' },
+    { autoGroups: [], routePolicy: undefined, expected: '¥0.35' },
+    {
+      autoGroups: ['unavailable'],
+      routePolicy: undefined,
+      expected: 'Determined by the routed group',
+    },
+    {
+      autoGroups: undefined,
+      routePolicy: undefined,
+      expected: 'Determined by the routed group',
+    },
+    {
+      autoGroups: ['first'],
+      routePolicy: 'cost_first',
+      expected: 'Determined by the routed group',
+    },
+  ])(
+    'uses the same auto candidate for the footer and comparison for $autoGroups / $tokenAutoGroups / $routePolicy',
+    async ({ autoGroups, tokenAutoGroups, routePolicy, expected }) => {
+      const model = 'gpt-image-2.6-sunburst'
+      await renderImagePlayground(model, {
+        group: 'auto',
+        autoGroups,
+        tokenAutoGroups,
+        routePolicy,
+        pricingOverride: {
+          enable_groups: ['cheap', 'first'],
+          group_billing_exprs: {
+            first: 'tier("image", fixed(0.2)) * image_count',
+            cheap: 'tier("image", fixed(0.1)) * image_count',
+          },
+        },
+      })
+      const table = await screen.findByRole('table')
+      const row = within(table).getByRole('row', {
+        name: /gpt-image-2\.6-sunburst/,
+      })
+      expect(row).toHaveTextContent(expected)
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+        expected
+      )
+    }
+  )
+
+  it('does not switch to a cheaper group when the first effective candidate lacks a rate', async () => {
+    await renderImagePlayground('gpt-image-2.6-sunburst', {
+      group: 'auto',
+      tokenAutoGroups: ['first', 'cheap'],
+      omitFirstGroup: true,
+      pricingOverride: { enable_groups: ['first', 'cheap'] },
+    })
+    const table = await screen.findByRole('table')
+    expect(table).not.toHaveTextContent('¥')
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      'Unset price'
+    )
+  })
+
   it('selects the synchronous four-image contract from the V8.2 billing group', async () => {
     const model = 'midjourney-v8.2'
     const user = await renderImagePlayground(model, {

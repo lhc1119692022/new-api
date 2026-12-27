@@ -51,6 +51,62 @@ const models: PricingModel[] = [
   },
 ]
 
+test('compares a valid token override on an otherwise unconfigured model only in its configured group', () => {
+  const comparison = buildBillingComparisonData(
+    [
+      {
+        ...models[0],
+        price_unconfigured: true,
+        group_billing_exprs: { promo: 'tier("base", p * 1 + c * 3)' },
+      },
+    ],
+    { promo: {}, standard: {} },
+    { promo: 0.2, standard: 1 }
+  )
+  expect(comparison.groups.map((group) => group.name)).toEqual(['promo'])
+  expect(comparison.rowsByGroup.promo[0].yourInputUsd).toBe(0.2)
+})
+
+test('uses the ordinary token route on dual-use models without publishing a plugin as a chat price', () => {
+  const dual: PricingModel = {
+    ...models[0],
+    ordinary_pricing: true,
+    billing_plugin_variants: [
+      {
+        plugin_key: 'video',
+        plugin_name: 'Video',
+        billing_expr: 'tier("video", u("seconds") * 0.1)',
+        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+      },
+    ],
+  }
+  const comparison = buildBillingComparisonData(
+    [dual],
+    { promo: {} },
+    { promo: 0.2 }
+  )
+  expect(comparison.rowsByGroup.promo?.[0]?.yourInputUsd).toBe(0.4)
+  expect(
+    buildBillingComparisonData(
+      [{ ...dual, ordinary_pricing: false }],
+      { promo: {} },
+      { promo: 0.2 }
+    ).groups
+  ).toHaveLength(0)
+})
+
+test('never substitutes a missing group ratio with 1x; wildcard groups use only configured visible routes', () => {
+  const comparison = buildBillingComparisonData(
+    [{ ...models[0], enable_groups: ['all'] }],
+    { promo: {}, standard: {}, auto: {} },
+    { promo: 0, private: 0.1 }
+  )
+  expect(comparison.groups.map((group) => group.name)).toEqual(['promo'])
+  expect(comparison.rowsByGroup.promo[0].yourInputUsd).toBe(0)
+  const explicit = buildBillingComparisonData(models, { standard: {} }, {})
+  expect(explicit.groups).toHaveLength(0)
+})
+
 async function renderRoutesSection(
   sourceModels: PricingModel[],
   usable: Record<string, { desc?: string; ratio?: number } | unknown>,

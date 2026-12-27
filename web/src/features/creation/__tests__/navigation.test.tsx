@@ -646,7 +646,14 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     workspaceRegion.querySelector('.creation-workspace-tools-grid')
   ).toBeNull()
   expect(document.querySelector('.creation-section-subtitle')).toBeNull()
-  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(35)
+  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(38)
+  const ipMarketingLink = within(workspaceRegion).getByRole('link', {
+    name: 'Open in Workspace: IP 营销图',
+  })
+  expect(ipMarketingLink).toHaveAttribute(
+    'href',
+    'https://workspace.example.test/#/tools/ip-marketing-poster'
+  )
   const detailLink = within(workspaceRegion).getByRole('link', {
     name: 'Open in Workspace: 详情页长图',
   })
@@ -684,9 +691,9 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
   await user.click(
     within(workspaceRegion).getByRole('button', { name: /^电商/ })
   )
-  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(10)
+  expect(within(workspaceRegion).getAllByRole('article')).toHaveLength(12)
 
-  // Video mode filter narrows workspace tools and disables empty categories
+  // Video mode filter narrows workspace tools (stays on 电商 since 卖点短片 is video) and disables empty categories
   await user.click(
     within(toolsModeGroup).getByRole('button', { name: 'Video' })
   )
@@ -694,8 +701,18 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     within(workspaceRegion)
       .getAllByRole('article')
       .map((card) => within(card).getByRole('heading').textContent)
-  ).toEqual(['表情包编辑', '分镜草稿参考', '短漫剧创作工坊'])
-  for (const emptyCat of [/^电商/, /^社媒/, /^品牌网页/]) {
+  ).toEqual(['卖点短片'])
+  await user.click(
+    within(
+      within(workspaceRegion).getByRole('group', { name: 'All categories' })
+    ).getByRole('button', { name: /^All/ })
+  )
+  expect(
+    within(workspaceRegion)
+      .getAllByRole('article')
+      .map((card) => within(card).getByRole('heading').textContent)
+  ).toEqual(['卖点短片', '表情包编辑', '分镜草稿参考', '短漫剧创作工坊'])
+  for (const emptyCat of [/^社媒/, /^品牌网页/]) {
     expect(
       within(workspaceRegion).getByRole('button', { name: emptyCat })
     ).toBeDisabled()

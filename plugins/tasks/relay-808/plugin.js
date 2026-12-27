@@ -1,5 +1,6 @@
 const RESOLUTIONS_WAN = ["480p", "720p", "1080p"];
 const RESOLUTIONS_PIXVERSE = ["480p", "720p", "1080p", "2k"];
+const RESOLUTIONS_KLING = ["1080p"];
 const RESOLUTIONS_KLING_DRAFT = ["480p"];
 const WAN_OFFICIAL_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"];
 const WIDE_RATIOS = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
@@ -120,6 +121,16 @@ const SCHEMA_SEC_RES_KIVO_EXTEND = {
 
 const FLASH_26 = "seedance-2-6-flash-特惠";
 const FLAT_26 = "seedance-2-6-720p-按条-特惠";
+const LIGHT_26 = "seedance-2-6-轻享";
+const PLUS_26 = "seedance-2-6-畅享";
+const SEEDANCE_26_OUTPUT = {
+  outputOnly: true, resolutions: ["720p", "1080p", "4k"], defaultResolution: "720p",
+  minDuration: 4, maxDuration: 30, maxRefImages: 30, maxRefAudios: 10,
+};
+const SEEDANCE_OFFERS = [FLASH_26, FLAT_26, LIGHT_26, PLUS_26];
+const KLING_MULTI = "kling-4.5-多图";
+const KLING_MULTI_DRAFT = "kling-4.5-样片-多图";
+const KLING_M2V = { klingM2V: true, minDuration: 4, maxDuration: 45, maxRefImages: 9 };
 const KLING_PROMO_RESOLUTIONS = ["480p", "1080p"];
 const KLING_PROMO = {
   resolutions: KLING_PROMO_RESOLUTIONS,
@@ -137,6 +148,14 @@ const KLING_PROMO = {
   supportsLastFrame: false,
 };
 const MODEL_PROFILES = {
+  [KLING_MULTI]: {
+    ...KLING_M2V, route: { id: "kling-4.5", ratios: WIDE_RATIOS },
+    resolutions: RESOLUTIONS_KLING, defaultResolution: "1080p",
+  },
+  [KLING_MULTI_DRAFT]: {
+    ...KLING_M2V, route: { id: "kling-4.5-draft", ratios: WIDE_RATIOS },
+    resolutions: RESOLUTIONS_KLING_DRAFT, defaultResolution: "480p",
+  },
   "kling-4.5-轻享": { ...KLING_PROMO, route: { id: "kling-4.5-轻享", ratios: WIDE_RATIOS } },
   "kling-4.5-优选": { ...KLING_PROMO, route: { id: "kling-4.5-优选", ratios: WIDE_RATIOS } },
   "wan-3.0": {
@@ -258,6 +277,12 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: true,
   },
+  [LIGHT_26]: {
+    ...SEEDANCE_26_OUTPUT, route: { id: "seedance-2.6-轻享", ratios: WIDE_RATIOS }, maxRefVideos: 0,
+  },
+  [PLUS_26]: {
+    ...SEEDANCE_26_OUTPUT, route: { id: "seedance-2.6-畅享", ratios: WIDE_RATIOS }, maxRefVideos: 10,
+  },
   [FLASH_26]: {
     route: { id: "kivo-seedance-2.6-flash", ratios: WIDE_RATIOS },
     resolutions: RESOLUTIONS_WAN, defaultResolution: "720p", minDuration: 4, maxDuration: 30,
@@ -350,7 +375,7 @@ export const meta = {
     en: "Unified video adapter for 808relay endpoints with flat request normalization and short-clip routing",
     zh: "808 中转视频统一适配插件，规范扁平参数并自动路由 happywan 短视频端点",
   },
-  version: "1.10.0",
+  version: "1.11.0",
   channelConfig: { type: "object", properties: {
     seedanceTextOnly: { type: "boolean", title: { en: "Limit Seedance to text input", zh: "Seedance 仅开放文生视频" }, default: true },
   } },
@@ -374,6 +399,14 @@ export const meta = {
     { label: "video-upscale 1080p · 电影模式 · 10秒", facts: { seconds: 10, resolution: "1080p", mode: "cinema", fps: "std", engine: "seedance-2.5-flash", input_video_seconds: 0 } },
   ],
   usageProfiles: [
+    {
+      models: [LIGHT_26, PLUS_26],
+      schema: {
+        seconds: SECONDS_FIELD,
+        resolution: { enum: SEEDANCE_26_OUTPUT.resolutions, description: RESOLUTION_DESCRIPTION },
+      },
+      examples: SEEDANCE_26_OUTPUT.resolutions.map(resolution => ({ label: resolution + " 5秒", facts: { seconds: 5, resolution } })),
+    },
     {
       models: [FLAT_26],
       schema: {
@@ -416,7 +449,15 @@ export const meta = {
       examples: KLING_PROMO_RESOLUTIONS.map(resolution => ({ label: resolution + " 10秒", facts: { seconds: 10, resolution } })),
     },
     {
-      models: ["kling-4.5-样片-受限"],
+      models: [KLING_MULTI],
+      schema: {
+        seconds: SECONDS_FIELD,
+        resolution: { enum: RESOLUTIONS_KLING, description: RESOLUTION_DESCRIPTION },
+      },
+      examples: [{ label: "1080p 5秒", facts: { seconds: 5, resolution: "1080p" } }],
+    },
+    {
+      models: ["kling-4.5-样片-受限", KLING_MULTI_DRAFT],
       schema: SCHEMA_SEC_RES_KLING_DRAFT,
       examples: [{ label: "480p 5秒", facts: { seconds: 5, resolution: "480p" } }],
     },
@@ -759,8 +800,92 @@ function normalizeKivoRequest(req, modelName, profile) {
   return { action: "video_tool", requestBody: out };
 }
 
+function klingField(name, ...values) {
+  const supplied = values.filter(value => value !== undefined);
+  if (supplied.length > 1) throw new Error("Conflicting Kling fields for " + name);
+  return supplied[0];
+}
+
+// @ImageN addresses a slot, not a unique URL. Never deduplicate or skip a
+// malformed entry, even when the host decodes and then normalizes it again.
+function klingReferenceImages(req, content, limit) {
+  const source = klingField("reference_images", req.reference_images, req.images, req.image_urls,
+    req.image_url, req.image, req.input_reference, content);
+  const images = Array.isArray(source) ? source : [source];
+  if (source == null || !images.length || images.length > limit) {
+    throw new Error("Kling requires 1 to " + limit + " reference_images");
+  }
+  if (req.image_url !== undefined && typeof source !== "string") throw new Error("image_url must be a single HTTPS URL");
+  if ((req.images !== undefined || req.image_urls !== undefined || content !== undefined) && !Array.isArray(source)) {
+    throw new Error("Kling images, image_urls and metadata.content must be arrays");
+  }
+  return images.map(item => {
+    const part = plainObject(item);
+    if (content !== undefined && (!part || part.type !== "image_url" || part.role !== "reference_image" || !part.image_url)) {
+      throw new Error("metadata.content requires image_url entries with role reference_image");
+    }
+    if (part && ((part.role !== undefined && part.role !== "reference_image") ||
+        (part.type !== undefined && part.type !== "image_url" && part.type !== "input_image") ||
+        Object.keys(part).some(key => ["type", "role", "url", "image_url", "detail"].indexOf(key) === -1))) {
+      throw new Error("Kling only supports reference images");
+    }
+    let url = part ? klingField("image_url", part.url, part.image_url) : item;
+    if (plainObject(url)) {
+      if (Object.keys(url).some(key => key !== "url" && key !== "detail")) throw new Error("Kling only supports reference images");
+      url = url.url;
+    }
+    if (typeof url !== "string" || !/^https:\/\/[^\s/?#@]+(?:[/?#][^\s]*)?$/i.test(url.trim())) {
+      throw new Error("Kling images require HTTPS URLs");
+    }
+    return url.trim();
+  });
+}
+
+function normalizeKlingMultiImage(req, modelName, upstreamModel, profile) {
+  if (MODEL_PROFILES[modelName] !== profile || (req.model !== undefined && req.model !== modelName) ||
+      (upstreamModel && upstreamModel !== modelName && upstreamModel !== profile.route.id)) {
+    throw new Error("Conflicting Kling model mapping");
+  }
+  const allowed = ["model", "prompt", "duration", "seconds", "duration_seconds", "resolution", "aspect_ratio", "ratio",
+    "mode", "generate_audio", "generateAudio", "audio", "metadata", "reference_images", "images", "image_urls", "image_url", "image", "input_reference"];
+  for (const key of Object.keys(req)) {
+    if (allowed.indexOf(key) === -1) throw new Error(key + " is not supported by " + modelName);
+  }
+  const metadata = req.metadata === undefined ? {} : plainObject(req.metadata);
+  if (!metadata) throw new Error("metadata must be an object");
+  for (const key of Object.keys(metadata)) {
+    if (["mode", "ratio", "resolution", "generate_audio", "content"].indexOf(key) === -1) {
+      throw new Error("metadata." + key + " is not supported by " + modelName);
+    }
+  }
+  const prompt = trimmed(req.prompt);
+  if (typeof req.prompt !== "string" || !prompt) throw new Error("prompt is required");
+  if (Array.from(prompt).length > 22000) throw new Error("prompt exceeds 22000 characters");
+  const mode = klingField("mode", req.mode, metadata.mode);
+  if (mode !== undefined && mode !== "m2v") throw new Error("Kling multi-image mode must be m2v");
+  const duration = klingField("duration", req.duration, req.seconds, req.duration_seconds);
+  const resolution = klingField("resolution", req.resolution, metadata.resolution);
+  if (resolution !== undefined && typeof resolution !== "string") throw new Error("resolution must be a string");
+  const ratio = klingField("aspect_ratio", req.aspect_ratio, req.ratio, metadata.ratio);
+  if (ratio !== undefined && profile.route.ratios.indexOf(ratio) === -1) {
+    throw new Error("aspect_ratio for " + modelName + " must be one of " + profile.route.ratios.join(", "));
+  }
+  const audio = klingField("generate_audio", req.generate_audio, req.generateAudio, req.audio, metadata.generate_audio);
+  if (audio !== undefined && typeof audio !== "boolean") throw new Error("generate_audio must be a boolean");
+  const out = {
+    model: modelName, prompt,
+    duration: parseIntegerDuration(duration, profile, modelName),
+    resolution: parseResolution(resolution, profile, modelName),
+    reference_images: klingReferenceImages(req, metadata.content, profile.maxRefImages),
+  };
+  if (ratio !== undefined) out.aspect_ratio = ratio;
+  if (audio !== undefined) out.generate_audio = audio;
+  return { action: "image_to_video", requestBody: out };
+}
+
 function normalizeClientRequest(req, modelName, upstreamModel) {
   const profile = modelProfile(modelName, upstreamModel);
+  if (profile.klingM2V) return normalizeKlingMultiImage(req, modelName, upstreamModel, profile);
   if (profile.isKivoTool) {
     return normalizeKivoRequest(req, modelName, profile);
   }
@@ -840,9 +965,12 @@ function normalizeClientRequest(req, modelName, upstreamModel) {
   }
   // The free-reference HappyWan line has a different media contract. Check
   // the selected upstream ID rather than inferring it from a public suffix.
-  const seedance = profile === MODEL_PROFILES[FLASH_26] || profile === MODEL_PROFILES[FLAT_26];
+  const seedance = profile === MODEL_PROFILES[FLASH_26] || profile === MODEL_PROFILES[FLAT_26] || profile.outputOnly;
   if (seedance) {
     if (upstreamModel && upstreamModel !== modelName && upstreamModel !== route.id) throw new Error("Conflicting Seedance model mapping");
+    if (profile.outputOnly && (req.referenceImages || req.referenceVideos || req.referenceAudios || req.firstFrameUrl || req.lastFrameUrl || req.metadata)) {
+      throw new Error("Use flat Seedance media fields instead of metadata or camelCase aliases");
+    }
     if (typeof req.prompt !== "string" || !prompt) throw new Error("prompt is required");
     if (!profile.perCall && Array.from(prompt).length > 15000) throw new Error("prompt exceeds 15000 characters");
     if ([req.duration, req.seconds, req.duration_seconds].filter(v => v !== undefined).length > 1 ||
@@ -854,7 +982,10 @@ function normalizeClientRequest(req, modelName, upstreamModel) {
         req.omni_reference_task_type || req.return_last_frame || req.watermark || req.media_inputs || req.content || req.request) {
       throw new Error("Unsupported Seedance parameter");
     }
-    if (profile.perCall && req.generate_audio !== undefined) {
+    if (profile.outputOnly && (req.reference_video_durations !== undefined || req.referenceVideoDurations !== undefined || req.input_video_seconds !== undefined)) {
+      throw new Error("Reference duration fields are not supported by " + modelName);
+    }
+    if ((profile.perCall || profile.outputOnly) && req.generate_audio !== undefined) {
       throw new Error("generate_audio is not supported by " + modelName);
     }
     for (const url of [firstFrameUrl, lastFrameUrl].concat(refImages, refVideos, refAudios)) {
@@ -1014,10 +1145,13 @@ function formatProgress(value) {
   return "";
 }
 
-function responsesInput(req) {
+function responsesInput(req, klingM2V) {
   const texts = [];
   const images = [];
   const input = req.input;
+  if (klingM2V && input !== undefined && typeof input !== "string" && !Array.isArray(input)) {
+    throw new Error("Kling requires text or reference images in input");
+  }
   if (typeof input === "string") texts.push(input);
   else if (Array.isArray(input)) {
     for (let i = 0; i < input.length; i++) {
@@ -1026,7 +1160,10 @@ function responsesInput(req) {
         texts.push(item);
         continue;
       }
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        if (klingM2V) throw new Error("Kling requires text or reference images in input");
+        continue;
+      }
       const content = item.content === undefined ? [item] : Array.isArray(item.content) ? item.content : [item.content];
       for (let j = 0; j < content.length; j++) {
         const part = content[j];
@@ -1034,8 +1171,19 @@ function responsesInput(req) {
           texts.push(part);
           continue;
         }
-        if (!part || typeof part !== "object" || Array.isArray(part)) continue;
-        if ((part.type === "input_text" || part.type === "text") && typeof part.text === "string") texts.push(part.text);
+        if (!part || typeof part !== "object" || Array.isArray(part)) {
+          if (klingM2V) throw new Error("Kling requires text or reference images in input");
+          continue;
+        }
+        if ((part.type === "input_text" || part.type === "text") && typeof part.text === "string") {
+          texts.push(part.text);
+          continue;
+        }
+        if (klingM2V) {
+          if (part.type !== "input_image" && part.type !== "image_url") throw new Error("Kling requires text or reference images in input");
+          images.push(part);
+          continue;
+        }
         if (part.type === "input_image" || part.type === "image_url") {
           let image = part.image_url;
           if (image && typeof image === "object") image = image.url;
@@ -1113,10 +1261,10 @@ export function buildSubmitRequest(ctx) {
     };
   }
 
-  const seedance = profile === MODEL_PROFILES[FLASH_26] || profile === MODEL_PROFILES[FLAT_26];
+  const seedance = profile === MODEL_PROFILES[FLASH_26] || profile === MODEL_PROFILES[FLAT_26] || profile.outputOnly;
   if (seedance && norm.action !== "text_to_video") {
     if (!ctx.config || ctx.config.seedanceTextOnly !== false) throw new Error("Only text-to-video is enabled on this route");
-    if (req.reference_videos && !(rawReq.input_video_seconds > 0 && rawReq.input_video_seconds <= 30)) {
+    if (profile.billsRefVideo && req.reference_videos && !(rawReq.input_video_seconds > 0 && rawReq.input_video_seconds <= 30)) {
       throw new Error("Verified reference video durations are required");
     }
   }
@@ -1124,10 +1272,12 @@ export function buildSubmitRequest(ctx) {
   const submitPath = isHappywanShort ? "/v1/video/generations" : "/v1/videos";
 
   const body = {
-    model: seedance ? profile.route.id : targetModel,
+    model: seedance || profile.klingM2V ? profile.route.id : targetModel,
     seconds: req.duration,
     resolution: req.resolution,
   };
+  // Without m2v the vendor interprets one or two images as keyframes.
+  if (profile.klingM2V) body.mode = "m2v";
   if (req.prompt) body.prompt = req.prompt;
   if (req.aspect_ratio) body.aspect_ratio = req.aspect_ratio;
   if (typeof req.generate_audio === "boolean") body.generate_audio = req.generate_audio;
@@ -1157,7 +1307,7 @@ export function parseSubmitResponse(ctx, resp) {
   if (!taskId) throw new Error("task_id is empty");
   const mappedStatus = mapStatus(body.status || data.status);
   const result = { taskId: taskId, taskData: body };
-  if (ctx.model === FLASH_26 || ctx.model === FLAT_26) {
+  if (SEEDANCE_OFFERS.indexOf(ctx.model) !== -1) {
     if (!/^[A-Za-z0-9_-]{1,160}$/.test(taskId) || (body.task_id && body.task_id !== taskId) ||
         (body.model && body.model !== MODEL_PROFILES[ctx.model].route.id)) throw new Error("Invalid video task ID or model");
   }
@@ -1265,7 +1415,10 @@ export function extractUsageOnComplete(task, taskResult, body) {
   const facts = {};
   const secCandidates = [root.seconds, root.duration, data.seconds, data.duration, usage.video_seconds, usage.seconds, usage.duration, metadata.seconds, metadata.duration];
   for (let i = 0; i < secCandidates.length; i++) {
-    const val = Number(secCandidates[i]);
+    const raw = secCandidates[i];
+    if ((profile.klingM2V || profile.outputOnly) && typeof raw !== "number" && typeof raw !== "string") continue;
+    const val = Number(raw);
+    if ((profile.klingM2V || profile.outputOnly) && val < profile.minDuration) continue;
     if (Number.isFinite(val) && val > 0 && val <= profile.maxDuration) {
       facts.seconds = val;
       break;
@@ -1338,7 +1491,7 @@ export function parseTaskResult(ctx, body) {
   const rawStatus = root.status !== undefined ? root.status : data.status;
   const mapped = mapStatus(rawStatus);
   const result = { status: mapped || "UNKNOWN" };
-  if (ctx.model === FLASH_26 || ctx.model === FLAT_26) {
+  if (SEEDANCE_OFFERS.indexOf(ctx.model) !== -1) {
     if (root.id !== ctx.taskId || (root.task_id && root.task_id !== ctx.taskId) || (root.model && root.model !== MODEL_PROFILES[ctx.model].route.id)) return { status: "UNKNOWN" };
     if (mapped === "SUCCESS" && !extractResultUrl(root)) return { status: "UNKNOWN" };
     if (mapped === "SUCCESS" && ctx.model === FLASH_26) {
@@ -1426,12 +1579,20 @@ export const protocols = {
       if (!req) throw new Error("request body must be an object");
       const model = trimmed(ctx.model || req.model);
       if (!model) throw new Error("model is required");
-      const input = responsesInput(req);
+      const klingM2V = model === KLING_MULTI || model === KLING_MULTI_DRAFT;
+      const input = responsesInput(req, klingM2V);
       const merged = Object.assign({}, req, {
         model: model,
         prompt: input.prompt || trimmed(req.prompt),
       });
-      if (input.images.length > 0) {
+      if (klingM2V) {
+        if (req.model !== undefined && req.model !== model) throw new Error("Conflicting Kling model mapping");
+        delete merged.input;
+        delete merged.stream;
+        delete merged.background;
+        merged.prompt = klingField("prompt", req.prompt, input.prompt || undefined);
+        if (input.images.length) merged.reference_images = klingField("reference_images", req.reference_images, input.images);
+      } else if (input.images.length > 0) {
         merged.reference_images = toStringList([req.reference_images, req.images, req.input_reference, req.image, input.images]);
       }
       const norm = normalizeClientRequest(merged, model, trimmed(ctx.upstreamModel || model));
@@ -1485,6 +1646,12 @@ export const protocols = {
       if (!rawReq) throw new Error("JSON object required");
       const model = trimmed(ctx.model || rawReq.model);
       if (!model) throw new Error("model is required");
+      if ((model === LIGHT_26 || model === PLUS_26) && ctx.body.files && ctx.body.files.length) {
+        throw new Error("Seedance references require HTTPS URLs, not file uploads");
+      }
+      if ((model === KLING_MULTI || model === KLING_MULTI_DRAFT) && ctx.body.files && ctx.body.files.length) {
+        throw new Error("Kling images require HTTPS URLs, not file uploads");
+      }
       const norm = normalizeClientRequest(rawReq, model, trimmed(ctx.upstreamModel || model));
       return {
         kind: "submit",

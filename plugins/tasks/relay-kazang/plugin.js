@@ -10,7 +10,7 @@ const RES_768_ONLY = ["768p"];
 const RES_MINIMAX_H3 = ["480p", "768p", "1080p", "2k", "4k"];
 const RES_MINIMAX_LITE = ["480p", "768p"];
 const RES_OMNI = ["360p", "720p", "1080p", "4k"];
-const RES_RELAYVSR = ["1080p", "2k", "4k"];
+const RES_RELAYVSR = ["720p", "1080p", "2k", "4k"];
 const RES_H3_UPSCALE = ["480p", "720p", "1080p"];
 const ALL_RESOLUTIONS = ["360p", "480p", "720p", "768p", "1080p", "2k", "4k"];
 const WIDE_RATIOS = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
@@ -77,6 +77,9 @@ const MODEL_PROFILES = {
   },
   "seedance-2-6": {
     resolutions: RES_720_1080_4K,
+    allowedAspectRatios: WIDE_RATIOS,
+    maxTotalMedia: 50,
+    maxPromptLength: 15000,
     defaultResolution: "720p",
     minDuration: 4,
     maxDuration: 30,
@@ -87,12 +90,15 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: true,
     usageKind: "sec_res_has_ref",
-    billInputAt720p: true,
+    billInputResolutions: RES_720_ONLY,
     allowOmniTaskType: true,
     allowReturnLastFrame: true,
   },
   "seedance-2-6-flash": {
-    resolutions: RES_720_1080,
+    resolutions: RES_480_720_1080,
+    allowedAspectRatios: WIDE_RATIOS,
+    maxTotalMedia: 20,
+    maxPromptLength: 15000,
     defaultResolution: "720p",
     minDuration: 4,
     maxDuration: 30,
@@ -103,7 +109,7 @@ const MODEL_PROFILES = {
     supportsFirstFrame: true,
     supportsLastFrame: true,
     usageKind: "sec_res_has_ref",
-    billInputAt720p: true,
+    billInputResolutions: RES_480_720,
     allowOmniTaskType: true,
     allowReturnLastFrame: true,
   },
@@ -540,7 +546,7 @@ export const meta = {
     en: "Unified video adapter for Kazang video.v1 gateway with flat parameter mapping and media_inputs conversion",
     zh: "卡藏 video.v1 视频统一适配插件，将扁平参数转为 media_inputs 与精确计费事实",
   },
-  version: "1.5.0",
+  version: "1.6.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://newapi.prompt-hubs.com",
   models: Object.keys(MODEL_PROFILES),
@@ -582,8 +588,10 @@ export const meta = {
     },
     {
       models: ["seedance-2-6-flash"],
-      schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_720_1080, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD, input_video_seconds: INPUT_VIDEO_SECONDS_FIELD },
+      schema: { seconds: SECONDS_FIELD, resolution: { enum: RES_480_720_1080, description: RESOLUTION_DESCRIPTION }, has_reference_video: HAS_REF_VIDEO_FIELD, input_video_seconds: INPUT_VIDEO_SECONDS_FIELD },
       examples: [
+        { label: "480p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "480p", has_reference_video: "none", input_video_seconds: 0 } },
+        { label: "480p 5秒 · 参考视频3秒", facts: { seconds: 5, resolution: "480p", has_reference_video: "video", input_video_seconds: 3 } },
         { label: "720p 5秒 · 无参考视频", facts: { seconds: 5, resolution: "720p", has_reference_video: "none", input_video_seconds: 0 } },
         { label: "720p 5秒 · 参考视频3秒", facts: { seconds: 5, resolution: "720p", has_reference_video: "video", input_video_seconds: 3 } },
         { label: "1080p 5秒 · 有参考视频", facts: { seconds: 5, resolution: "1080p", has_reference_video: "video", input_video_seconds: 0 } },
@@ -700,6 +708,7 @@ export const meta = {
         resolution: { enum: RES_RELAYVSR, description: RESOLUTION_DESCRIPTION },
       },
       examples: [
+        { label: "720p 最低3秒", facts: { seconds: 3, resolution: "720p" } },
         { label: "1080p 5秒", facts: { seconds: 5, resolution: "1080p" } },
         { label: "4k 10秒", facts: { seconds: 10, resolution: "4k" } },
       ],
@@ -1318,10 +1327,12 @@ export function extractUsage(ctx) {
       resolution: req.resolution,
       has_reference_video: hasRefVideo ? "video" : "none",
     };
-    // Higher resolutions include references in the output rate. A missing
-    // duration on a referenced 720p request is not evidence of a free input.
-    if (profile.billInputAt720p && (!hasRefVideo || req.resolution !== "720p" || req.reference_video_durations)) {
-      facts.input_video_seconds = req.resolution === "720p" ? computeInputVideoSeconds(req, profile) : 0;
+    // An unmeasured reference is not free. Leave the fact missing until
+    // the gateway has verified every input on separately billed tiers.
+    if (profile.billInputResolutions) {
+      const billInput = hasRefVideo && profile.billInputResolutions.indexOf(req.resolution) !== -1;
+      if (!billInput) facts.input_video_seconds = 0;
+      else if (req.reference_video_durations) facts.input_video_seconds = computeInputVideoSeconds(req, profile);
     }
     return facts;
   }
@@ -1406,7 +1417,8 @@ export function extractUsageOnComplete(task, taskResult, body) {
       }
     }
   }
-  if (profile.billInputAt720p || profile.usageKind === "sec_res_ref_extra_img" || profile.usageKind === "calls_res_ref_extra_img") {
+  const meteredTier = profile.billInputResolutions && (!facts.resolution || profile.billInputResolutions.indexOf(facts.resolution) !== -1);
+  if (meteredTier || profile.usageKind === "sec_res_ref_extra_img" || profile.usageKind === "calls_res_ref_extra_img") {
     const refSecCandidates = [usage.reference_video_seconds, usage.input_video_seconds, usage.input_seconds, metadata.reference_video_seconds, root.reference_video_seconds];
     for (let i = 0; i < refSecCandidates.length; i++) {
       const raw = refSecCandidates[i];

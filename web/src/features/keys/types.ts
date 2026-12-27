@@ -46,6 +46,7 @@ export const apiKeySchema = z.object({
   accessed_time: z.number(),
   group: z.string().nullish().default(''),
   auto_groups: z.array(z.string()).nullish().default(null),
+  token_auto_groups: z.array(z.string()).nullish(),
   route_policy: z.string().nullish().optional(),
   cross_group_retry: z
     .preprocess((v) => {

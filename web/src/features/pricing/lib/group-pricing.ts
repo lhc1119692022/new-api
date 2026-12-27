@@ -1,5 +1,6 @@
 import type { PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
+import { withBasePricing, withPluginPricing } from './plugin-pricing'
 
 export const GROUP_BILLING_EXPR_KEY = 'billing_setting.group_billing_expr'
 
@@ -60,6 +61,44 @@ export function withGroupPricing(
   group: string | undefined
 ): PricingModel {
   const expr = getGroupBillingExpr(model, group)
+  // 只汇总本组能执行的任务线路，不能把其他组的价格当成本组起价。
+  const variants = model.billing_plugin_variants
+  if (group && variants?.length) {
+    const matching = variants.filter(
+      ({ enable_groups }) =>
+        !enable_groups ||
+        enable_groups.includes(group) ||
+        enable_groups.includes('all')
+    )
+    if (matching.length === 1) {
+      model = withPluginPricing(model, matching[0])
+      if (matching[0].billing_expr_overridden) return model
+    } else if (!matching.length && model.ordinary_pricing) {
+      model = withBasePricing(model)
+    } else if (!matching.length && !expr) {
+      return {
+        ...model,
+        billing_plugin_variants: undefined,
+        billing_expr: undefined,
+        price_unconfigured: true,
+      }
+    } else if (
+      expr &&
+      matching.some((variant) => variant.billing_expr_overridden)
+    ) {
+      // 未唯一确定执行插件时只汇总实际可用的分组价和显式插件价。
+      return {
+        ...model,
+        billing_plugin_variants: matching.map((variant) =>
+          variant.billing_expr_overridden
+            ? variant
+            : { ...variant, billing_mode: 'tiered_expr', billing_expr: expr }
+        ),
+      }
+    } else if (matching.length !== variants.length) {
+      model = { ...model, billing_plugin_variants: matching }
+    }
+  }
   if (!expr) return model
   // 分组价替换表达式，只有读取任务用量的表达式仍需插件定义的单位。
   const compiled = compileBillingExpression(expr)
@@ -67,6 +106,7 @@ export function withGroupPricing(
   return {
     ...model,
     quota_type: 0,
+    price_unconfigured: false,
     billing_mode: 'tiered_expr',
     billing_expr: expr,
     billing_usage_schema: usesFacts ? model.billing_usage_schema : undefined,

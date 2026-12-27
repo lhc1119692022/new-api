@@ -118,6 +118,24 @@ func TestFetchChannelUpstreamRatios(t *testing.T) {
 	})
 }
 
+func TestUpstreamPricesWithStructuredGroupDescriptions(t *testing.T) {
+	var payload upstreamPricingEnvelope
+	require.NoError(t, common.Unmarshal([]byte(`{
+		"usable_group":{"default":" Standard ","video":{"desc":" Video "},"other":{"desc":"No rate"}},
+		"group_ratio":{"default":1,"video":0.8},
+		"data":[{"model_name":"clip","quota_type":1,"model_price":0.18,"enable_groups":["video"]}]
+	}`), &payload))
+	assert.Equal(t, []UpstreamGroupRatioOption{
+		{Group: "default", Ratio: 1, Description: "Standard"},
+		{Group: "video", Ratio: 0.8, Description: "Video"},
+	}, payload.groups())
+	var catalog upstreamPricingCatalog
+	require.True(t, catalog.indexModelPrices(payload.Data))
+	group := "video"
+	prices := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{Models: []string{"clip"}, UpstreamGroupName: &group})
+	assert.Equal(t, 0.18, prices.UpstreamPrices["clip"].UpstreamValue)
+}
+
 func TestFetchChannelUpstreamPrices(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fetch := system_setting.GetFetchSetting()
@@ -378,6 +396,42 @@ func TestVideoQuotesSeparateSeedanceReferenceSecondsFromInclusiveTiers(t *testin
 		} else {
 			assert.NotContains(t, rates, "4k")
 		}
+	}
+}
+
+func TestKazangFlash480pReferenceSchedule(t *testing.T) {
+	const name = "S-2.6-flash-官转"
+	const disclosure = "参考视频 480P/720P 按同秒价逐秒加收、1080P 带参考视频时按含参考价档计费"
+	const low = `{"unit":"second","label":"480P","request":0.07205,"reference_request":0.1441}`
+	const mid = `{"unit":"second","label":"720P","request":0.1572,"reference_request":0.3144}`
+	const high = `{"unit":"second","label":"1080P","request":0.45981,"reference_request":0.90259}`
+	for _, tc := range []struct {
+		description, tiers string
+		valid              bool
+	}{
+		{disclosure, low + "," + mid + "," + high, true},
+		{"", low + "," + mid + "," + high, false},
+		{disclosure, low + "," + high, false},
+		{disclosure, low + "," + mid, false},
+		{disclosure, low + "," + mid + "," + high + "," + low, false},
+	} {
+		catalog := upstreamPricingCatalog{source: videoCatalogKazang + "pricing"}
+		require.True(t, catalog.indexModelPrices(common.RawMessage(`[{"model_name":"`+name+`","description":"`+tc.description+`","price":{"unit":"second","currency":"CNY","tiers":[`+tc.tiers+`]}}]`)))
+		price, ok := catalog.discoverChannelPrices(fetchChannelUpstreamRatiosRequest{Models: []string{name}}).UpstreamPrices[name]
+		require.Equal(t, tc.valid, ok)
+		if !ok {
+			continue
+		}
+		for tier, value := range map[string]float64{"480p": 0.07205, "720p": 0.1572} {
+			rate := price.VideoRates[tier]
+			require.NotNil(t, rate.InputSecond)
+			assert.Equal(t, value, *rate.InputSecond)
+			assert.Equal(t, value, rate.Price)
+			assert.Nil(t, rate.WithReference)
+		}
+		require.NotNil(t, price.VideoRates["1080p"].WithReference)
+		assert.Equal(t, 0.90259, *price.VideoRates["1080p"].WithReference)
+		assert.Nil(t, price.VideoRates["1080p"].InputSecond)
 	}
 }
 

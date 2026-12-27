@@ -64,11 +64,18 @@ export const BILLING_FUNCTIONS: Readonly<Record<string, number>> = {
   floor: 1,
 }
 
+export type BillingLiteral = string | number | boolean | null
+
 export type ExpressionNode = (
   | {
       kind: 'literal'
-      value: string | number | boolean | null
+      value: BillingLiteral
       integer?: boolean
+    }
+  | {
+      kind: 'membership'
+      probe: ExpressionNode
+      values: readonly BillingLiteral[]
     }
   | { kind: 'variable'; name: BillingVariable }
   | { kind: 'call'; name: string; args: ExpressionNode[] }
@@ -147,6 +154,8 @@ export type BillingEvaluationResult =
       cost: number
       billingUnit: 'token' | 'request'
       fixedPrice?: number
+      /** Multiplier evaluated on the selected fixed-price branch, if any. */
+      fixedQuantity?: 'image_count' | 'video_seconds'
       imageCount?: number
       videoSeconds?: number
       matchedTier: string
@@ -192,6 +201,7 @@ export function visitExpression(
     stack.push({ ...entry, visited: true })
     const children: ExpressionNode[] = []
     if (entry.node.kind === 'call') children.push(...entry.node.args)
+    if (entry.node.kind === 'membership') children.push(entry.node.probe)
     if (entry.node.kind === 'unary') children.push(entry.node.operand)
     if (entry.node.kind === 'binary') {
       children.push(entry.node.left, entry.node.right)

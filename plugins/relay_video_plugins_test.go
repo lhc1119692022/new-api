@@ -249,6 +249,137 @@ func TestRelayVideoDecodeAndSubmit(t *testing.T) {
 	})
 }
 
+func TestRelay808KlingMultiImage(t *testing.T) {
+	plugin, ok := jsplugin.DefaultRegistry.Generation().Get("relay-808")
+	require.True(t, ok)
+	const image = "https://cdn.example.com/boat.jpg"
+	const name = "kling-4.5-多图"
+	for _, tc := range []struct {
+		model, upstream, resolution string
+		images                      []any
+		seconds                     int
+	}{
+		{name, "kling-4.5", "1080p", []any{image}, 4},
+		{"kling-4.5-样片-多图", "kling-4.5-draft", "480p", []any{image, image}, 5},
+		{name, "kling-4.5", "1080p", relayMediaURLs(9), 45},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.model, len(tc.images)), func(t *testing.T) {
+			require.Contains(t, plugin.Meta.Models, tc.model)
+			schema, _ := plugin.Meta.UsageForModels(tc.upstream, tc.model)
+			assert.Len(t, schema, 2)
+			assert.Equal(t, "second", schema["seconds"].Unit)
+			assert.Equal(t, []string{tc.resolution}, schema["resolution"].Enum)
+			fields := map[string]any{"prompt": "@Image1", "reference_images": tc.images, "generate_audio": false}
+			if tc.seconds != 5 {
+				fields["seconds"] = tc.seconds
+			}
+			body, facts := relayVideoRequest(t, "relay-808", tc.model, tc.upstream, fields)
+			assert.Equal(t, tc.upstream, body["model"])
+			assert.Equal(t, "m2v", body["mode"])
+			assert.Equal(t, tc.images, body["image_urls"])
+			assert.Equal(t, false, body["generate_audio"])
+			assert.Equal(t, tc.resolution, body["resolution"])
+			assert.EqualValues(t, tc.seconds, body["seconds"])
+			assert.Len(t, facts, 2)
+			assert.EqualValues(t, tc.seconds, facts["seconds"])
+			assert.Equal(t, tc.resolution, facts["resolution"])
+		})
+	}
+	t.Run("ordered metadata", func(t *testing.T) {
+		body, _ := relayVideoRequest(t, "relay-808", name, "kling-4.5", map[string]any{
+			"prompt": strings.Repeat("海", 22000),
+			"metadata": map[string]any{
+				"mode": "m2v", "ratio": "21:9", "generate_audio": false,
+				"content": []any{map[string]any{"type": "image_url", "role": "reference_image", "image_url": map[string]any{"url": image}}},
+			},
+		})
+		assert.Equal(t, []any{image}, body["image_urls"])
+		assert.Equal(t, "21:9", body["aspect_ratio"])
+		assert.Equal(t, false, body["generate_audio"])
+		assert.NotContains(t, body, "metadata")
+	})
+	t.Run("Responses preserves image slots and rejects mixed media", func(t *testing.T) {
+		part := map[string]any{"type": "input_image", "image_url": image}
+		for _, tc := range []struct {
+			last    any
+			invalid bool
+		}{
+			{part, false},
+			{0, true},
+			{map[string]any{"type": "input_video", "video_url": image}, true},
+		} {
+			input := []any{"@Image1 @Image2", part, tc.last}
+			decoded, err := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+				"model": name, "body": map[string]any{"kind": "json", "value": map[string]any{"input": input}},
+			})
+			if tc.invalid {
+				require.ErrorContains(t, err, "reference images")
+				continue
+			}
+			require.NoError(t, err)
+			body := decoded.(map[string]any)["requestBody"].(map[string]any)
+			assert.Equal(t, []any{image, image}, body["reference_images"])
+		}
+	})
+	t.Run("failed validation stops both reservation and submission", func(t *testing.T) {
+		for _, tc := range []struct {
+			field string
+			value any
+			want  string
+		}{
+			{"images", []any{}, "1 to 9"},
+			{"images", relayMediaURLs(10), "1 to 9"},
+			{"images", []any{image, "", image}, "HTTPS"},
+			{"images", []any{map[string]any{"url": image, "first_frame_url": image}}, "reference images"},
+			{"images", []any{"http://cdn.example.com/a.png"}, "HTTPS"},
+			{"image_urls", []any{image}, "Conflicting"},
+			{"first_frame_url", image, "first_frame_url"},
+			{"last_frame_url", image, "last_frame_url"},
+			{"reference_videos", relayMediaURLs(1), "reference_videos"},
+			{"audio_url", image, "audio_url"},
+			{"mode", "i2v", "m2v"},
+			{"resolution", "480p", "resolution"},
+			{"metadata", map[string]any{"resolution": "720p"}, "resolution"},
+			{"aspect_ratio", "adaptive", "aspect_ratio"},
+			{"duration", 3, "4 and 45"},
+			{"duration", 46, "4 and 45"},
+			{"duration", 5.5, "integer"},
+			{"prompt", "  ", "prompt"},
+			{"prompt", strings.Repeat("x", 22001), "22000"},
+		} {
+			fields := map[string]any{"prompt": "city", "images": []any{image}}
+			fields[tc.field] = tc.value
+			ctx := map[string]any{"model": name, "upstreamModel": "kling-4.5", "requestBody": fields}
+			for _, hook := range []string{"extractUsage", "buildSubmitRequest"} {
+				_, err := plugin.Engine.Call(t.Context(), hook, ctx)
+				require.ErrorContains(t, err, tc.want, "%s: %s", hook, tc.field)
+			}
+		}
+	})
+	t.Run("settle only valid output seconds", func(t *testing.T) {
+		task := map[string]any{"model": name, "upstreamModel": "kling-4.5"}
+		result := map[string]any{"status": "SUCCESS"}
+		raw, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", task, result, map[string]any{
+			"seconds": 7, "input_video_seconds": 12, "resolution": "480p",
+		})
+		require.NoError(t, err)
+		usage := raw.(map[string]any)
+		assert.Len(t, usage, 1)
+		assert.EqualValues(t, 7, usage["seconds"])
+		raw, err = plugin.Engine.Call(t.Context(), "extractUsageOnComplete", task, result, map[string]any{"seconds": 46})
+		require.NoError(t, err)
+		assert.Nil(t, raw)
+	})
+	t.Run("same draft upstream keeps legacy keyframes", func(t *testing.T) {
+		body, _ := relayVideoRequest(t, "relay-808", "kling-4.5-样片-受限", "kling-4.5-draft", map[string]any{
+			"prompt": "city", "first_frame_url": image, "last_frame_url": "https://cdn.example.com/end.jpg",
+		})
+		assert.Equal(t, image, body["first_frame_url"])
+		assert.Equal(t, "https://cdn.example.com/end.jpg", body["last_frame_url"])
+		assert.NotContains(t, body, "mode")
+	})
+}
+
 func TestRelayVideoPluginsContracts(t *testing.T) {
 	t.Run("relay-808 routes happywan short clips and preserves integer seconds", func(t *testing.T) {
 		plugin, found := jsplugin.DefaultRegistry.Generation().Get("relay-808")

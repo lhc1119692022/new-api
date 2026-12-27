@@ -34,8 +34,12 @@ describe('flat video API guide', () => {
     }
   )
 
-  it('keeps the existing 720p tier note and duration hints on the original Flash route', () => {
+  it('distinguishes metered low tiers from the inclusive Flash tier', () => {
     const guide = buildVideoGuide('seedance-2-6-flash', t)
+    expect(guide.notes.join(' ')).toContain('480p and 720p')
+    expect(buildVideoGuide('seedance-2-6', t).notes.join(' ')).not.toContain(
+      '480p'
+    )
     expect(guide.notes.join(' ')).toContain('with-reference tier')
     expect(guide.rows.map(([key]) => key)).toContain(
       'reference_video_durations'

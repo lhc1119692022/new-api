@@ -41,6 +41,7 @@ import {
   type CatalogFacetsOptions,
 } from '../lib/filters'
 import type { ModelOrder, PriceMode, PricingModel, TokenUnit } from '../types'
+import { useBillingTime } from './use-billing-time'
 
 type FilterState = {
   search?: string
@@ -261,6 +262,7 @@ export function useFilters(
     [updateFilters]
   )
 
+  const billingTime = useBillingTime(models)
   const filteredModels = useMemo(() => {
     if (!models || models.length === 0) return []
 
@@ -272,6 +274,7 @@ export function useFilters(
       quotaType: quotaTypeFilter,
       endpointType: endpointTypeFilter,
       tag: FILTER_ALL,
+      billingTime,
       sortBy,
       priceMode,
       vendors,
@@ -280,6 +283,7 @@ export function useFilters(
   }, [
     models,
     modelOrder,
+    billingTime,
     debouncedSearchInput,
     selectedVendors,
     selectedTasks,

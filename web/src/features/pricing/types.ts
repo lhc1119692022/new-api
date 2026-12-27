@@ -55,6 +55,8 @@ export type BillingPluginVariant = {
   plugin_name: string
   icon?: string
   billing_expr: string
+  /** An explicit provider price takes precedence over the group expression. */
+  billing_expr_overridden?: boolean
   billing_mode?: 'ratio' | 'tiered_expr'
   billing_usage_schema: BillingUsageSchema
   billing_usage_examples?: BillingUsageExample[]

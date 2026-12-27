@@ -1620,6 +1620,45 @@ func TestTaskInputDurationBeforeReservation(t *testing.T) {
 	}
 }
 
+func TestKazangFlashVerifiedMedia(t *testing.T) {
+	plugin, ok := pluginruntime.DefaultRegistry.Generation().Get("relay-kazang")
+	require.True(t, ok)
+	info := &relaycommon.RelayInfo{OriginModelName: "seedance-2-6-flash", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "S-2.6-flash-官转", ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	for _, res := range []string{"480P", "720p", "", "1080p"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/tasks/relay-kazang", nil)
+		raw := map[string]any{"model": info.OriginModelName, "resolution": res, "video_urls": []any{"https://cdn.example/movie.mp4"}, "referenceVideoDurations": []any{1}}
+		c.Set("task_request", raw)
+		a := New(plugin)
+		a.Init(info)
+		calls := 0
+		var err error
+		a.meteredBody, err = a.measureVideoRequest(c, info, func(_ context.Context, address string, kind service.InputMediaProbe) (service.InputMediaInfo, error) {
+			calls++
+			assert.Equal(t, service.InputVideoTimeline, kind)
+			assert.Equal(t, "https://cdn.example/movie.mp4", address)
+			return service.InputMediaInfo{Seconds: 4.125}, nil
+		})
+		require.NoError(t, err)
+		facts, err := a.ExtractUsageFactsValidated(c, info)
+		require.NoError(t, err)
+		assert.Equal(t, "video", facts["has_reference_video"])
+		assert.Equal(t, []any{1}, raw["referenceVideoDurations"])
+		if res == "1080p" {
+			assert.Zero(t, calls)
+			assert.EqualValues(t, 0, facts["input_video_seconds"])
+			continue
+		}
+		assert.Equal(t, 1, calls)
+		assert.EqualValues(t, 5, facts["input_video_seconds"])
+		wire, err := a.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		var sent map[string]any
+		require.NoError(t, common.DecodeJson(wire, &sent))
+		assert.Equal(t, []any{4.125}, sent["referenceVideoDurations"])
+	}
+}
+
 func Test808FlashVerifiedMedia(t *testing.T) {
 	info := &relaycommon.RelayInfo{OriginModelName: "seedance-2-6-flash-特惠", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "kivo-seedance-2.6-flash"}}
 	for _, res := range []string{"480p", "720p", "1080p"} {

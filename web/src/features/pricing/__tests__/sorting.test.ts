@@ -242,6 +242,47 @@ describe('catalog sorting (time, unified price, name)', () => {
     ).toEqual(['gamma-model', 'alpha-model', 'beta-model', 'unpriced-model'])
   })
 
+  test('orders the effective group override instead of the model-level legacy token price', () => {
+    const priced = pricingModel('group-fixed', {
+      group_ratio: { default: 2 },
+      group_billing_exprs: {
+        default: 'tier("image", fixed(0.02)) * image_count',
+      },
+    })
+    const other = pricingModel('other', {
+      quota_type: 1,
+      model_price: 0.1,
+      group_ratio: { default: 1 },
+    })
+    expect(
+      sortModels([other, priced], SORT_OPTIONS.PRICE_ASC, {
+        selectedGroup: 'default',
+        priceMode: 'yours',
+      })
+    ).toEqual([priced, other])
+  })
+
+  test.each([
+    SORT_OPTIONS.INPUT_PRICE_LOW,
+    SORT_OPTIONS.OUTPUT_PRICE_LOW,
+    SORT_OPTIONS.REQUEST_PRICE_LOW,
+  ])('uses effective multipliers and skips missing prices for %s', (kind) => {
+    const request = kind === SORT_OPTIONS.REQUEST_PRICE_LOW
+    const options = { quota_type: request ? 1 : 0, model_price: 1 }
+    const unknown = pricingModel('unknown', { ...options, group_ratio: {} })
+    const paid = pricingModel('paid', {
+      ...options,
+      group_ratio: { default: 0.5 },
+    })
+    const free = pricingModel('free', {
+      ...options,
+      group_ratio: { default: 0 },
+    })
+    expect(
+      sortModels([unknown, paid, free], kind, { priceMode: 'yours' })
+    ).toEqual([free, paid, unknown])
+  })
+
   test('sorts by name ascending and descending', () => {
     expect(
       sortModels(catalogModels, SORT_OPTIONS.NAME).map(

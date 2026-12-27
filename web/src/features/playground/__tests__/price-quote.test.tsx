@@ -453,6 +453,448 @@ describe('Playground price comparison', () => {
     )
   })
 
+  it('selects the flux-3-image literal resolution enum including request multipliers', () => {
+    const view = (requestBody?: object) => (
+      <PlaygroundPriceQuote
+        minimal
+        mode='image'
+        model={{
+          ...model,
+          model_name: 'flux-3-image',
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            '(tier("image", fixed(0.1)) * image_count) * (param("resolution") in ["4k", "4K"] ? 2 : 1)',
+        }}
+        group='standard'
+        groups={groups}
+        requestBody={requestBody}
+      />
+    )
+    const { rerender } = render(view())
+    const quote = () => screen.getByLabelText('Reference price')
+    expect(quote()).toHaveTextContent('Tiered pricing')
+    rerender(view({ resolution: '4K' }))
+    expect(quote()).toHaveTextContent(/^¥0\.7$/)
+    rerender(view({ resolution: '2k' }))
+    expect(quote()).toHaveTextContent(/^¥0\.35$/)
+  })
+
+  it('quotes moss-image-sft-1.0 using strict prompt enhancement, nil, blank and enumerated sizes', () => {
+    const view = (requestBody: object) => (
+      <PlaygroundPriceQuote
+        minimal
+        mode='image'
+        model={{
+          ...model,
+          model_name: 'moss-image-sft-1.0',
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            '(param("prompt_enhance") == true ? tier("enhanced", fixed(0.3)) : param("size") == nil || param("size") == "" || param("size") in ["1024x1024", "1024x768"] ? tier("small", fixed(0.1)) : tier("large", fixed(0.2))) * image_count',
+        }}
+        group='standard'
+        groups={groups}
+        requestBody={requestBody}
+      />
+    )
+    const { rerender } = render(view({ prompt_enhance: true }))
+    const quote = () => screen.getByLabelText('Reference price')
+    expect(quote()).toHaveTextContent(/^¥1\.05$/)
+    for (const size of [undefined, '', '1024x768', '1024x1024']) {
+      rerender(view({ size, prompt_enhance: 'true' }))
+      expect(quote()).toHaveTextContent(/^¥0\.35$/)
+    }
+    rerender(view({ size: '2048x2048' }))
+    expect(quote()).toHaveTextContent(/^¥0\.7$/)
+  })
+
+  it('quotes the selected fixed resolution branch and the requested image count, never multiplying a per-call fee', () => {
+    const expression =
+      '(param("size") == "4K" ? tier("large", fixed(0.4)) : tier("small", fixed(0.1))) * image_count'
+    const image = {
+      ...model,
+      billing_mode: 'tiered_expr',
+      billing_expr: expression,
+    }
+    const { rerender } = render(
+      <PlaygroundPriceQuote
+        minimal
+        model={image}
+        group='standard'
+        groups={groups}
+        requestBody={{ size: '4K', n: 3 }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent('¥4.2')
+    rerender(
+      <PlaygroundPriceQuote
+        minimal
+        model={{ ...image, billing_expr: 'tier("call", fixed(0.4))' }}
+        group='standard'
+        groups={groups}
+        requestBody={{ size: '4K', n: 3 }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^¥1\.4$/
+    )
+  })
+
+  it('keeps image-unit prices in the tooltip but shows the multi-image estimate after request multipliers', async () => {
+    const user = userEvent.setup()
+    render(
+      <PlaygroundPriceQuote
+        minimal
+        model={{
+          ...model,
+          group_billing_exprs: {
+            standard:
+              '(tier("image", fixed(0.1)) * image_count) * (param("resolution") == "8K" ? 2.5 : 1)',
+          },
+        }}
+        group='standard'
+        groups={groups}
+        requestBody={{ n: 4, resolution: '8K' }}
+      />
+    )
+    const price = screen.getByLabelText('Reference price')
+    expect(price).toHaveTextContent('¥3.5')
+    await user.hover(price)
+    expect(await screen.findByText(/¥0\.875 \/ image/)).toBeVisible()
+  })
+
+  it.each([
+    ['header("x-mode") == "fast"', { size: '4K' }],
+    ['param("size") == "4K"', { n: 129 }],
+  ] as const)(
+    'does not guess a charge for missing headers or invalid counts (%s)',
+    (condition, requestBody) => {
+      render(
+        <PlaygroundPriceQuote
+          minimal
+          model={{
+            ...model,
+            billing_mode: 'tiered_expr',
+            billing_expr: `(tier("image", fixed(0.1)) * image_count) * (${condition} ? 2 : 1)`,
+          }}
+          group='standard'
+          groups={groups}
+          requestBody={requestBody}
+        />
+      )
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+        'Tiered pricing'
+      )
+    }
+  )
+
+  it('uses only the selected group’s task variant and keeps a per-second rate separate from a fixed surcharge', () => {
+    const video: PricingModel = {
+      ...model,
+      enable_groups: ['standard', 'other'],
+      billing_plugin_variants: ['standard', 'other'].map((group) => ({
+        plugin_key: group,
+        plugin_name: group,
+        enable_groups: [group],
+        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+        billing_expr:
+          group === 'standard'
+            ? 'tier("base", 0.1 + u("seconds") * 0.4)'
+            : 'tier("base", u("seconds") * 0.01)',
+      })),
+    }
+    render(
+      <PlaygroundPriceQuote
+        minimal
+        model={video}
+        group='standard'
+        groups={groups}
+      />
+    )
+    const quote = screen.getByLabelText('Reference price')
+    expect(quote).toHaveTextContent('¥1.4 / s')
+    expect(quote).toHaveTextContent('¥0.35 / request')
+  })
+
+  it('selects only the declared video resolution rate without promising a measured duration', () => {
+    const video: PricingModel = {
+      ...model,
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        'u("resolution") == "720p" ? tier("low", u("seconds") * 0.1) : tier("high", u("seconds") * 0.2)',
+      billing_usage_schema: {
+        resolution: { enum: ['720p', '1080p'] },
+        seconds: { type: 'number', unit: 'second' },
+      },
+      billing_usage_examples: [
+        { label: 'example', facts: { resolution: '1080p', seconds: 40 } },
+      ],
+    }
+    const view = (requestBody?: object) => (
+      <PlaygroundPriceQuote
+        minimal
+        mode='video'
+        model={video}
+        group='standard'
+        groups={groups}
+        requestBody={requestBody}
+      />
+    )
+    const { rerender } = render(view({ resolution: '720p', duration: 8 }))
+    const quote = () => screen.getByLabelText('Reference price')
+    expect(quote()).toHaveTextContent(/^¥0\.35 \/ s$/)
+    rerender(view({ resolution: '1080p', seconds: -1 }))
+    expect(quote()).toHaveTextContent(/^¥0\.7 \/ s$/)
+    rerender(view({ metadata: { resolution: '720p' } }))
+    expect(quote()).toHaveTextContent(/^¥0\.35 \/ s$/)
+    for (const body of [
+      undefined,
+      { duration: 8 },
+      { resolution: '4k' },
+      { resolution: '720p', metadata: { resolution: '1080p' } },
+    ]) {
+      rerender(view(body))
+      expect(quote()).toHaveTextContent('Tiered pricing')
+    }
+  })
+
+  it('leaves request params nil on usage tasks and never copies arbitrary request fields into u()', () => {
+    const view = (condition: string) => (
+      <PlaygroundPriceQuote
+        minimal
+        mode='video'
+        group='standard'
+        groups={groups}
+        requestBody={{ resolution: '720p', has_audio: true, seconds: 8 }}
+        model={{
+          ...model,
+          billing_mode: 'tiered_expr',
+          billing_expr: `${condition} ? tier("first", u("seconds") * 0.1) : tier("other", u("seconds") * 0.2)`,
+          billing_usage_schema: {
+            resolution: { enum: ['720p', '1080p'] },
+            seconds: { type: 'number', unit: 'second' },
+            has_audio: { type: 'boolean' },
+          },
+        }}
+      />
+    )
+    const { rerender } = render(view('param("resolution") == nil'))
+    const quote = () => screen.getByLabelText('Reference price')
+    expect(quote()).toHaveTextContent(/^¥0\.35 \/ s$/)
+    rerender(view('param("resolution") == "720p"'))
+    expect(quote()).toHaveTextContent(/^¥0\.7 \/ s$/)
+    rerender(view('u("resolution") in ["720p"]'))
+    expect(quote()).toHaveTextContent(/^¥0\.35 \/ s$/)
+    rerender(view('u("has_audio") == true'))
+    expect(quote()).toHaveTextContent('Tiered pricing')
+    rerender(view('u("seconds") > 5'))
+    expect(quote()).toHaveTextContent('Tiered pricing')
+  })
+
+  it('quotes the selected duration tier using the server duration path order and never invents a smart duration', () => {
+    const video = {
+      ...model,
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        '(video_seconds > 5 ? tier("long", fixed(0.4)) : tier("short", fixed(0.1))) * video_seconds',
+    }
+    const view = (requestBody: object) => (
+      <PlaygroundPriceQuote
+        minimal
+        model={video}
+        group='standard'
+        groups={groups}
+        mode='video'
+        requestBody={requestBody}
+      />
+    )
+    const { rerender } = render(view({ parameters: { duration: '8' } }))
+    const quote = () => screen.getByLabelText('Reference price')
+    expect(quote()).toHaveTextContent('¥11.2')
+    expect(quote()).toHaveTextContent('¥1.4 / s')
+    rerender(view({ seconds: 4, duration: 8 }))
+    expect(quote()).toHaveTextContent('¥1.4')
+    expect(quote()).toHaveTextContent('¥0.35 / s')
+    rerender(view({ duration: -1 }))
+    expect(quote()).toHaveTextContent('Tiered pricing')
+  })
+
+  it('does not reuse an inactive image multiplier or classify a flat charge as an image unit', () => {
+    const image = {
+      ...model,
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        'param("batch") == true ? tier("images", fixed(0.4)) * image_count : tier("flat", fixed(0.1))',
+    }
+    render(
+      <PlaygroundPriceQuote
+        minimal
+        model={image}
+        group='standard'
+        groups={groups}
+        requestBody={{ n: 4, batch: false }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^¥0\.35$/
+    )
+  })
+
+  it('distinguishes string-valued ratios, zero, and missing rates without making an unknown price free', () => {
+    const view = (ratio: string) => (
+      <PlaygroundPriceQuote
+        compact
+        model={{ ...model, quota_type: 1, model_price: 1 }}
+        group='standard'
+        groups={[{ label: 'Standard', value: 'standard', ratio }]}
+      />
+    )
+    const { rerender } = render(view('0.25'))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent('¥1.75')
+    rerender(view('0'))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      '¥0 / request'
+    )
+    rerender(view(''))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      'Unset price'
+    )
+  })
+
+  it('shows a per-image rate rather than a guaranteed total for sequential outputs', () => {
+    render(
+      <PlaygroundPriceQuote
+        minimal
+        mode='image'
+        group='standard'
+        groups={groups}
+        model={{
+          ...model,
+          model_name: 'seedream-5.0-pro',
+          billing_mode: 'tiered_expr',
+          billing_expr: 'tier("image", fixed(0.1)) * image_count',
+        }}
+        requestBody={{
+          sequential_image_generation: 'auto',
+          sequential_image_generation_options: { max_images: 4 },
+        }}
+      />
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^¥0\.35 \/ image$/
+    )
+  })
+
+  it('uses an unambiguous single provider rate but does not borrow a plugin from another group for an ordinary route', () => {
+    const variant = {
+      plugin_key: 'one',
+      plugin_name: 'One',
+      billing_expr: 'tier("images", u("image_count") * 0.2)',
+      billing_usage_schema: {
+        image_count: {
+          type: 'number' as const,
+          unit: 'count' as const,
+          unitLabel: 'image',
+        },
+      },
+    }
+    const view = (entry: PricingModel) => (
+      <PlaygroundPriceQuote
+        minimal
+        mode='image'
+        group='standard'
+        groups={groups}
+        model={entry}
+      />
+    )
+    const { rerender } = render(
+      view({ ...model, billing_plugin_variants: [variant] })
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      '¥0.7 / image'
+    )
+    rerender(
+      view({
+        ...model,
+        ordinary_pricing: true,
+        billing_plugin_variants: [{ ...variant, enable_groups: ['other'] }],
+      })
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      'Token-based'
+    )
+  })
+
+  it('keeps an explicit plugin override ahead of the group rule, but not a model fallback', () => {
+    const view = (overridden: boolean) => {
+      const provider = {
+        plugin_key: 'video',
+        plugin_name: 'Video',
+        enable_groups: ['standard'],
+        billing_expr: 'tier("seconds", u("seconds") * 0.4)',
+        billing_expr_overridden: overridden,
+        billing_usage_schema: {
+          seconds: { type: 'number' as const, unit: 'second' as const },
+        },
+      }
+      return (
+        <PlaygroundPriceQuote
+          minimal
+          mode='video'
+          group='standard'
+          groups={groups}
+          model={{
+            ...model,
+            billing_plugin_variants: [provider],
+            group_billing_exprs: {
+              standard: 'tier("discount", u("seconds") * 0.1)',
+            },
+          }}
+        />
+      )
+    }
+    const { rerender } = render(view(true))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      '¥1.4 / s'
+    )
+    rerender(view(false))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      '¥0.35 / s'
+    )
+  })
+
+  it('keeps legacy per-image totals separate from token and fixed per-call prices', () => {
+    const view = (entry: PricingModel) => (
+      <PlaygroundPriceQuote
+        minimal
+        mode='image'
+        group='standard'
+        groups={groups}
+        requestBody={{ n: 4 }}
+        model={entry}
+      />
+    )
+    const { rerender } = render(
+      view({ ...model, quota_type: 1, model_price: 0.2 })
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      '¥2.8 (4 × ¥0.7)'
+    )
+    rerender(view(model))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      'Token-based'
+    )
+    rerender(
+      view({
+        ...model,
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("call", fixed(0.2))',
+      })
+    )
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^¥0\.7$/
+    )
+  })
+
   it('shows loading state instead of an exchange-rate error while status is still loading', () => {
     statusMock.missingStatus = true
     statusMock.loading = true

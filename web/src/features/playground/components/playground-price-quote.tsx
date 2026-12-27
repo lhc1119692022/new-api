@@ -7,17 +7,24 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { evaluateBillingExpression } from '@/features/pricing/lib/billing-expression/runtime'
+import { useBillingTime } from '@/features/pricing/hooks/use-billing-time'
+import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import {
+  evaluateBillingExpression,
+  readRequestPath,
+} from '@/features/pricing/lib/billing-expression/runtime'
+import { readConditionalTaskPricing } from '@/features/pricing/lib/billing-expression/task-display'
+import { TIME_FUNCTIONS } from '@/features/pricing/lib/billing-expression/types'
+import {
+  getDynamicPriceEntries,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '@/features/pricing/lib/dynamic-price'
-import {
-  getGroupBillingExpr,
-  withGroupPricing,
-} from '@/features/pricing/lib/group-pricing'
+import { withGroupPricing } from '@/features/pricing/lib/group-pricing'
+import { parseGroupRatio } from '@/features/pricing/lib/model-helpers'
 import { officialPrice } from '@/features/pricing/lib/official-price'
+import { withBasePricing } from '@/features/pricing/lib/plugin-pricing'
 import { calculateTokenPrice } from '@/features/pricing/lib/price'
 import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { PricingModel } from '@/features/pricing/types'
@@ -87,19 +94,70 @@ function validAmount(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
+// ResolveVideoBillingRequestInput uses this order. A smart duration (-1)
+// cannot be quoted as if the provider promised a one-second output.
+function requestedVideoSeconds(body: unknown): number | undefined {
+  for (const path of [
+    'seconds',
+    'duration',
+    'parameters.seconds',
+    'parameters.duration',
+    'metadata.seconds',
+    'metadata.duration',
+  ]) {
+    const raw = readRequestPath(body, path)
+    if (raw === null || (typeof raw === 'string' && !raw.trim())) continue
+    if (typeof raw !== 'number' && typeof raw !== 'string') return Number.NaN
+    const seconds = Number(raw)
+    return seconds === -1 ? undefined : seconds
+  }
+  return undefined
+}
+
+// Only an explicitly selected, schema-declared video resolution identifies a
+// rate. Requested seconds, arbitrary body fields and examples are not usage.
+function videoRateFacts(
+  body: unknown,
+  resolutions?: string[]
+): Record<string, string> {
+  if (!resolutions?.length) return {}
+  let resolution: string | undefined
+  for (const path of [
+    'resolution',
+    'parameters.resolution',
+    'metadata.resolution',
+  ]) {
+    const raw = readRequestPath(body, path)
+    if (raw === null) continue
+    if (typeof raw !== 'string' || !raw.trim()) return {}
+    const matches = resolutions.filter(
+      (value) => value.toLowerCase() === raw.trim().toLowerCase()
+    )
+    if (matches.length !== 1 || (resolution && resolution !== matches[0])) {
+      return {}
+    }
+    resolution = matches[0]
+  }
+  return resolution ? { resolution } : {}
+}
+
 export function PlaygroundPriceQuote(props: {
   model?: PricingModel
   group: string
   groups: GroupOption[]
   compact?: boolean
   minimal?: boolean
-  requestBody?: Record<string, unknown>
+  mode?: 'image' | 'video' | 'audio'
+  requestBody?: object
 }) {
   const { t, i18n } = useTranslation()
   const { status, loading } = useStatus()
   const { group, compact = false, minimal = false } = props
-  const hasGroupOverride = Boolean(getGroupBillingExpr(props.model, group))
-  const model = props.model ? withGroupPricing(props.model, group) : undefined
+  const baseModel = props.mode
+    ? props.model
+    : props.model && withBasePricing(props.model)
+  const model = baseModel ? withGroupPricing(baseModel, group) : undefined
+  const billingTime = useBillingTime(model?.billing_expr)
   const renderFallback = (label: string) => {
     if (minimal) {
       return (
@@ -130,16 +188,16 @@ export function PlaygroundPriceQuote(props: {
     }
     return <span>{label}</span>
   }
-  const multiplier = props.groups.find(
-    (option) => option.value === group
-  )?.ratio
+  const multiplier = parseGroupRatio(
+    props.groups.find((option) => option.value === group)?.ratio
+  )
   const exchange = status?.usd_exchange_rate
   if (group === 'auto') {
     return renderFallback(t('Determined by the routed group'))
   }
   if (
     !model ||
-    (!hasGroupOverride && model.price_unconfigured) ||
+    model.price_unconfigured ||
     !validAmount(multiplier) ||
     !model.enable_groups.some((name) => name === group || name === 'all')
   ) {
@@ -164,30 +222,57 @@ export function PlaygroundPriceQuote(props: {
   }
   const tokenUnit = t('1M token')
   const lines: QuoteLine[] = []
+  const requestedCount =
+    props.requestBody && 'n' in props.requestBody
+      ? props.requestBody.n
+      : undefined
+  const imageCount =
+    requestedCount === undefined || requestedCount === 0 ? 1 : requestedCount
+  const sequential =
+    readRequestPath(props.requestBody, 'sequential_image_generation') === 'auto'
+  let batchSize = 1
+  let duration: number | undefined
   if (
     model.billing_mode === 'tiered_expr' ||
     model.billing_plugin_variants?.length
   ) {
-    const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
-    if (
-      !summary ||
-      summary.isSpecialExpression ||
-      summary.isTimePricing ||
-      summary.tierCount !== 1 ||
-      model.billing_plugin_variants?.length
-    ) {
+    const now = billingTime === undefined ? undefined : new Date(billingTime)
+    const summary = getDynamicPricingSummary(model, { tokenUnit: 'M', now })
+    if (!summary || model.billing_plugin_variants?.length) {
       return renderFallback(t('Tiered pricing'))
     }
-    if (summary.hasRequestRules) {
-      const baseEntry =
-        summary.primaryEntries.length === 1 ? summary.primaryEntries[0] : null
-      if (!props.requestBody || !summary.rawExpression || !baseEntry) {
+    const compiled = compileBillingExpression(summary.rawExpression)
+    if (compiled.status !== 'ready' || compiled.functions.has('header')) {
+      return renderFallback(t('Tiered pricing'))
+    }
+    if (compiled.functions.has('fixed')) {
+      // The runtime selects the actual request branch. Do not supply guessed
+      // token counts, task facts or headers when that context is unavailable.
+      const wantsImages = compiled.variables.has('image_count')
+      const wantsSeconds = compiled.variables.has('video_seconds')
+      const seconds = wantsSeconds
+        ? requestedVideoSeconds(props.requestBody)
+        : undefined
+      if (wantsImages && typeof imageCount !== 'number') {
         return renderFallback(t('Tiered pricing'))
       }
-      const evaluated = evaluateBillingExpression(summary.rawExpression, {
-        imageCount: 1,
-        videoSeconds: 1,
-        request: { body: props.requestBody, headers: {} },
+      // An unknown quantity can only be used to show a flat unit rate,
+      // never to select a quantity-dependent tier or to promise a total.
+      if (
+        ((wantsSeconds && seconds === undefined) ||
+          (wantsImages && sequential)) &&
+        (summary.tierCount !== 1 || summary.hasRequestRules)
+      ) {
+        return renderFallback(t('Tiered pricing'))
+      }
+      const evaluated = evaluateBillingExpression(compiled, {
+        now,
+        imageCount:
+          wantsImages && typeof imageCount === 'number'
+            ? imageCount
+            : undefined,
+        videoSeconds: seconds,
+        request: props.requestBody ? { body: props.requestBody } : undefined,
       })
       if (
         evaluated.status !== 'success' ||
@@ -195,36 +280,69 @@ export function PlaygroundPriceQuote(props: {
       ) {
         return renderFallback(t('Tiered pricing'))
       }
-      const unit = getDynamicPriceUnitLabelKey(baseEntry)
+      let label = t('Per-call')
+      let unit = t('request')
+      let unitKind: QuoteLine['unitKind'] = 'request'
+      if (evaluated.fixedQuantity === 'image_count') {
+        batchSize = evaluated.imageCount ?? 1
+        label = t('Per image')
+        unit = t('image')
+        unitKind = 'image'
+      } else if (evaluated.fixedQuantity === 'video_seconds') {
+        duration = seconds
+        label = t('Per Second')
+        unit = t('s')
+        unitKind = 'second'
+      }
       lines.push({
-        key: baseEntry.key,
-        label:
-          baseEntry.labelKind === 'schema'
-            ? baseEntry.shortLabel
-            : t(baseEntry.shortLabel),
-        unit: taskUsageUnitLabel(
-          baseEntry,
-          i18n.language,
-          unit ? t(unit) : tokenUnit
-        ),
-        unitKind: baseEntry.unit,
-        platformUSD: (evaluated.cost / 1_000_000) * multiplier,
-        listUSD:
-          baseEntry.unit === 'request' && baseEntry.field === 'modelPrice'
-            ? list?.usd_per_request
-            : undefined,
+        key: 'fixed',
+        label,
+        unit,
+        unitKind,
+        platformUSD:
+          (evaluated.cost / 1_000_000 / (duration ?? batchSize)) * multiplier,
+        listUSD: unitKind === 'request' ? list?.usd_per_request : undefined,
       })
     } else {
-      const mediaEntries = summary.isTaskUsage
-        ? []
-        : summary.secondaryEntries.filter(
-            (entry) => entry.variable?.group === 'media'
-          )
-      const quoteEntries = summary.isTaskUsage
-        ? summary.primaryEntries.slice(0, 3)
-        : [...summary.primaryEntries, ...mediaEntries]
-      const effectiveEntries =
-        quoteEntries.length > 0 ? quoteEntries : summary.entries.slice(0, 3)
+      let effectiveEntries = summary.entries
+      if (summary.isTaskUsage && model.billing_usage_schema) {
+        const schema = model.billing_usage_schema
+        const facts =
+          props.mode === 'video'
+            ? videoRateFacts(props.requestBody, schema.resolution?.enum)
+            : {}
+        const tiers = readConditionalTaskPricing(
+          summary.rawExpression,
+          schema,
+          {
+            facts,
+            now: now ?? new Date(),
+          }
+        )
+        if (tiers?.length !== 1) {
+          return renderFallback(t('Tiered pricing'))
+        }
+        effectiveEntries = getDynamicPriceEntries(tiers[0], {
+          tokenUnit: 'M',
+          usageSchema: schema,
+        })
+      } else {
+        if (
+          summary.isSpecialExpression ||
+          summary.hasRequestRules ||
+          summary.tierCount !== 1 ||
+          TIME_FUNCTIONS.some((name) => compiled.functions.has(name))
+        ) {
+          return renderFallback(t('Tiered pricing'))
+        }
+        const mediaEntries = summary.secondaryEntries.filter(
+          (entry) => entry.variable?.group === 'media'
+        )
+        effectiveEntries = [...summary.primaryEntries, ...mediaEntries]
+        if (!effectiveEntries.length) {
+          effectiveEntries = summary.entries.slice(0, 3)
+        }
+      }
       for (const entry of effectiveEntries) {
         const unit = getDynamicPriceUnitLabelKey(entry)
         let listUSD: number | undefined
@@ -255,13 +373,26 @@ export function PlaygroundPriceQuote(props: {
       }
     }
   } else if (model.quota_type === 1 && validAmount(model.model_price)) {
+    const perImage =
+      props.mode === 'image' && (requestedCount !== undefined || sequential)
+    if (perImage) {
+      if (
+        typeof imageCount !== 'number' ||
+        !Number.isInteger(imageCount) ||
+        imageCount < 1 ||
+        imageCount > 128
+      ) {
+        return renderFallback(t('Unset price'))
+      }
+      batchSize = imageCount
+    }
     lines.push({
       key: 'request',
-      label: t('Per-request'),
-      unit: t('request'),
-      unitKind: 'request',
+      label: perImage ? t('Per image') : t('Per-request'),
+      unit: perImage ? t('image') : t('request'),
+      unitKind: perImage ? 'image' : 'request',
       platformUSD: model.model_price * multiplier,
-      listUSD: list?.usd_per_request,
+      listUSD: perImage ? undefined : list?.usd_per_request,
     })
   } else if (model.quota_type === 0 && validAmount(model.model_ratio)) {
     lines.push({
@@ -323,16 +454,28 @@ export function PlaygroundPriceQuote(props: {
       const isDirectPerCall =
         formattedLines.length === 1 &&
         (formattedLines[0].unitKind === 'request' ||
-          formattedLines[0].unitKind === 'image')
+          (formattedLines[0].unitKind === 'image' && !sequential))
       let minimalValue: string
       let minimalMuted = false
       if (hasTokenLine) {
         minimalValue = t('Token-based')
         minimalMuted = true
       } else if (isDirectPerCall) {
-        minimalValue = formattedLines[0].platformCNY
+        minimalValue =
+          batchSize > 1
+            ? `${formatQuotedAmount(quotes[0].platformUSD * exchange * batchSize, 'CNY', numbers)} (${batchSize} × ${formattedLines[0].platformCNY})`
+            : formattedLines[0].platformCNY
       } else if (formattedLines.length === 1) {
-        minimalValue = `${formattedLines[0].platformCNY} / ${formattedLines[0].unit}`
+        const line = formattedLines[0]
+        minimalValue = `${line.platformCNY} / ${line.unit}`
+        if (duration !== undefined) {
+          const total = formatQuotedAmount(
+            line.platformUSD * exchange * duration,
+            'CNY',
+            numbers
+          )
+          minimalValue = `${total} (${duration} × ${minimalValue})`
+        }
       } else if (sharedUnit) {
         minimalValue = `${formattedLines.map((line) => line.platformCNY).join(' / ')} / ${sharedUnit}`
       } else {

@@ -27,6 +27,7 @@ import {
   type CompilationResult,
   type CompiledBillingExpression,
   type ExpressionNode,
+  type BillingLiteral,
   type BillingVariable,
 } from './types'
 
@@ -43,6 +44,7 @@ const PRECEDENCE: Readonly<Record<string, number>> = {
   '&&': 2,
   '==': 3,
   '!=': 3,
+  in: 4,
   '<': 4,
   '<=': 4,
   '>': 4,
@@ -184,7 +186,9 @@ class BillingParser {
       this.cursor += name[0].length
       return { kind: 'name', text: name[0], start, end: this.cursor }
     }
-    const operator = rest.match(/^(?:&&|\|\||==|!=|<=|>=|[+\-*/%<>()!?:,])/)
+    const operator = rest.match(
+      /^(?:&&|\|\||==|!=|<=|>=|\[|\]|[+\-*/%<>()!?:,])/
+    )
     if (!operator) {
       throw new BillingExpressionError({
         code: 'unsupported',
@@ -242,6 +246,10 @@ class BillingParser {
       PRECEDENCE[this.current.text] >= minimum
     ) {
       const operator = this.take().text
+      if (operator === 'in') {
+        left = this.membership(left)
+        continue
+      }
       const right = this.expression(PRECEDENCE[operator] + 1)
       left = {
         kind: 'binary',
@@ -270,8 +278,30 @@ class BillingParser {
     return left
   }
 
-  private primary(): ExpressionNode {
-    const token = this.take()
+  // Brackets are not expressions: only a flat literal list is allowed after in.
+  private membership(probe: ExpressionNode): ExpressionNode {
+    this.expect('[')
+    const values: BillingLiteral[] = []
+    while (!this.is(']')) {
+      if (values.length) this.expect(',')
+      const token = this.take()
+      const literal = this.literal(token)
+      if (!literal) {
+        throw new BillingExpressionError({
+          code: 'unsupported',
+          detail: 'literal membership list',
+          position: token.start,
+        })
+      }
+      values.push(literal.value)
+    }
+    const end = this.expect(']').end
+    return { kind: 'membership', probe, values, start: probe.start, end }
+  }
+
+  private literal(
+    token: Lexeme
+  ): Extract<ExpressionNode, { kind: 'literal' }> | null {
     const span = { start: token.start, end: token.end }
     if (token.kind === 'number') {
       return {
@@ -284,6 +314,17 @@ class BillingParser {
     if (token.kind === 'string') {
       return { kind: 'literal', value: token.value as string, ...span }
     }
+    if (token.text === 'nil') return { kind: 'literal', value: null, ...span }
+    if (token.text === 'true' || token.text === 'false') {
+      return { kind: 'literal', value: token.text === 'true', ...span }
+    }
+    return null
+  }
+
+  private primary(): ExpressionNode {
+    const token = this.take()
+    const literal = this.literal(token)
+    if (literal) return literal
     if (token.text === '(') {
       const expression = this.expression()
       const end = this.expect(')').end
@@ -306,10 +347,6 @@ class BillingParser {
         position: token.start,
       })
     }
-    if (token.text === 'nil') return { kind: 'literal', value: null, ...span }
-    if (token.text === 'true' || token.text === 'false') {
-      return { kind: 'literal', value: token.text === 'true', ...span }
-    }
     if (this.current.text !== '(') {
       if (!(BILLING_VARIABLES as readonly string[]).includes(token.text)) {
         throw new BillingExpressionError({
@@ -318,7 +355,12 @@ class BillingParser {
           position: token.start,
         })
       }
-      return { kind: 'variable', name: token.text as BillingVariable, ...span }
+      return {
+        kind: 'variable',
+        name: token.text as BillingVariable,
+        start: token.start,
+        end: token.end,
+      }
     }
     if (!Object.hasOwn(BILLING_FUNCTIONS, token.text)) {
       throw new BillingExpressionError({
@@ -370,7 +412,8 @@ function checkExpressionTypes(ast: ExpressionNode): void {
       else if (typeof node.value === 'number') result = 'number'
       else if (typeof node.value === 'string') result = 'string'
       else result = 'boolean'
-    } else if (node.kind === 'variable') result = 'number'
+    } else if (node.kind === 'membership') result = 'boolean'
+    else if (node.kind === 'variable') result = 'number'
     else if (node.kind === 'unary') {
       result = node.operator === '!' ? 'boolean' : 'number'
       requireType(node.operand, result)

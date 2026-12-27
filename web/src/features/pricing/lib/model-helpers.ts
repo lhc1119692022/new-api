@@ -35,8 +35,11 @@ export function getAvailableGroups(
     : []
 
   return Object.keys(usableGroup)
-    .filter((g) => !EXCLUDED_GROUPS.includes(g))
-    .filter((g) => modelEnableGroups.includes(g))
+    .filter((g) => g !== FILTER_ALL && !EXCLUDED_GROUPS.includes(g))
+    .filter(
+      (g) =>
+        modelEnableGroups.includes(FILTER_ALL) || modelEnableGroups.includes(g)
+    )
 }
 
 /**
@@ -46,8 +49,16 @@ export function getConfiguredGroupRatio(
   groupRatio: Record<string, number>,
   group: string
 ): number {
-  const ratio = groupRatio[group]
-  return typeof ratio === 'number' && Number.isFinite(ratio) ? ratio : 1
+  return parseGroupRatio(groupRatio[group])
+}
+
+/** The user group API also returns numeric strings; an empty string is not free. */
+export function parseGroupRatio(value: unknown): number {
+  const ratio =
+    typeof value === 'string' && value.trim() ? Number(value) : value
+  return typeof ratio === 'number' && Number.isFinite(ratio) && ratio >= 0
+    ? ratio
+    : Number.NaN
 }
 
 export interface DisplayGroupResolution {
@@ -66,41 +77,35 @@ export function resolveDisplayGroup(
   model: PricingModel,
   selectedGroup?: string
 ): DisplayGroupResolution {
-  const modelEnableGroups = Array.isArray(model.enable_groups)
-    ? model.enable_groups.filter(
-        (group) => group !== FILTER_ALL && !EXCLUDED_GROUPS.includes(group)
-      )
-    : []
-  const groupRatio = model.group_ratio || {}
+  const enabled = model.enable_groups ?? []
+  const groupRatio = model.group_ratio ?? {}
+  const modelEnableGroups = (
+    enabled.includes(FILTER_ALL) ? Object.keys(groupRatio) : enabled
+  ).filter((group) => group !== FILTER_ALL && !EXCLUDED_GROUPS.includes(group))
 
-  if (
-    selectedGroup &&
-    selectedGroup !== FILTER_ALL &&
-    modelEnableGroups.includes(selectedGroup)
-  ) {
+  if (selectedGroup && selectedGroup !== FILTER_ALL) {
+    if (!modelEnableGroups.includes(selectedGroup)) {
+      return { ratio: Number.NaN, isSelectedGroup: false }
+    }
     return {
       group: selectedGroup,
-      ratio: getConfiguredGroupRatio(groupRatio, selectedGroup),
+      ratio: model.group_ratio
+        ? getConfiguredGroupRatio(groupRatio, selectedGroup)
+        : 1,
       isSelectedGroup: true,
     }
   }
 
   if (modelEnableGroups.length === 0) {
-    return { group: undefined, ratio: 1, isSelectedGroup: false }
+    return { group: undefined, ratio: Number.NaN, isSelectedGroup: false }
   }
 
   let bestGroup: string | undefined
   let minRatio = Number.POSITIVE_INFINITY
 
   for (const group of modelEnableGroups) {
-    const ratio = Object.hasOwn(groupRatio, group)
-      ? groupRatio[group]
-      : Number.NaN
-    if (
-      typeof ratio === 'number' &&
-      Number.isFinite(ratio) &&
-      ratio < minRatio
-    ) {
+    const ratio = getConfiguredGroupRatio(groupRatio, group)
+    if (ratio < minRatio) {
       minRatio = ratio
       bestGroup = group
     }
@@ -109,7 +114,7 @@ export function resolveDisplayGroup(
   if (minRatio === Number.POSITIVE_INFINITY) {
     return {
       group: modelEnableGroups[0],
-      ratio: 1,
+      ratio: model.group_ratio ? Number.NaN : 1,
       isSelectedGroup: false,
     }
   }

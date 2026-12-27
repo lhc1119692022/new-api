@@ -13,7 +13,8 @@ export type BillingKeySummary = {
   status: number
   expires: number
   hasQuota: boolean
-  autoGroups?: string[]
+  autoGroups?: string[] | null
+  tokenAutoGroups?: string[] | null
   routePolicy?: string
   groupInvalidReason?: string | null
   createdTime?: number
@@ -61,7 +62,8 @@ async function getBillingKeySummaries(signal: AbortSignal) {
               (group): group is string =>
                 typeof group === 'string' && Boolean(group.trim())
             )
-          : undefined,
+          : key.auto_groups,
+        tokenAutoGroups: key.token_auto_groups,
         routePolicy:
           typeof key.route_policy === 'string' ? key.route_policy : undefined,
         groupInvalidReason: key.group_invalid_reason ?? null,

@@ -30,7 +30,10 @@ import {
   getGroupBillingExpr,
   withGroupPricing,
 } from '@/features/pricing/lib/group-pricing'
-import { resolveDisplayGroup } from '@/features/pricing/lib/model-helpers'
+import {
+  parseGroupRatio,
+  resolveDisplayGroup,
+} from '@/features/pricing/lib/model-helpers'
 import {
   isMeasuredRate,
   monitoringWindowLabel,
@@ -42,16 +45,20 @@ import { toIntlLocale } from '@/i18n/languages'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import type { BillingKeySummary } from '../hooks/use-billing-keys'
 import {
   resolveComparisonFacts,
   resolveComparisonFormats,
 } from '../lib/comparison-metadata'
-import type { ModelOption } from '../types'
+import { resolveQuoteGroup } from '../lib/default-billing-key'
+import type { GroupOption, ModelOption } from '../types'
 import { PlaygroundOfficialPrice } from './playground-price-quote'
 
 interface DiscoveryProps {
   mode: StudioMode
   group: string
+  billingKey?: BillingKeySummary
+  groups?: GroupOption[]
   currentModel: string
   currentPresetId?: string
   allowed: ModelOption[]
@@ -158,14 +165,17 @@ function resolveCompareModelStatus(
 function ComparisonModelPrice(props: {
   model: PricingModel
   group: string
+  mode: DiscoveryProps['mode']
   priceRate: number
   usdExchangeRate: number
 }) {
   const { t, i18n } = useTranslation()
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const selectedGroup =
-    props.group && props.group !== 'auto' ? props.group : undefined
-  const baseModel = useMemo(() => withBasePricing(props.model), [props.model])
+  const selectedGroup = props.group
+  const baseModel = useMemo(
+    () => (props.mode === 'chat' ? withBasePricing(props.model) : props.model),
+    [props.model, props.mode]
+  )
   const displayGroup = useMemo(
     () => resolveDisplayGroup(baseModel, selectedGroup),
     [baseModel, selectedGroup]
@@ -231,6 +241,13 @@ function ComparisonModelPrice(props: {
     !isUnconfiguredTaskUsageModel(effectiveModel) &&
     catalogPrice.primary !== '-'
 
+  if (props.group === 'auto') {
+    return (
+      <span className='pg-compare-missing'>
+        {t('Determined by the routed group')}
+      </span>
+    )
+  }
   if (!hasCatalogPrice && !hasOfficialPrice) {
     return <span className='pg-compare-missing'>{t('Not provided')}</span>
   }
@@ -454,6 +471,22 @@ export function StudioDiscovery(props: DiscoveryProps) {
                 locale,
                 chatControls: allowed.get(model.model_name)?.chatControls,
               })
+              const quoteGroup = resolveQuoteGroup(
+                props.group,
+                model,
+                props.billingKey,
+                catalog.autoGroups,
+                props.groups ?? []
+              )
+              const ratio = props.groups?.find(
+                (option) => option.value === quoteGroup
+              )?.ratio
+              const quoteModel = props.groups
+                ? {
+                    ...model,
+                    group_ratio: { [quoteGroup]: parseGroupRatio(ratio) },
+                  }
+                : model
               return (
                 <tr key={model.model_name} aria-current={current || undefined}>
                   <th scope='row'>
@@ -466,9 +499,10 @@ export function StudioDiscovery(props: DiscoveryProps) {
                   </th>
                   <td className='pg-compare-price'>
                     <ComparisonModelPrice
-                      model={model}
-                      group={props.group}
-                      priceRate={catalog.priceRate}
+                      model={quoteModel}
+                      mode={props.mode}
+                      group={quoteGroup}
+                      priceRate={catalog.usdExchangeRate}
                       usdExchangeRate={catalog.usdExchangeRate}
                     />
                   </td>

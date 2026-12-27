@@ -312,9 +312,10 @@ func (item upstreamPricingItem) kazangVideoQuote(schedule videoQuoteSchedule, pu
 	default:
 		return price, false
 	}
-	// Seedance 2.6 bills reference seconds at the base rate for 720p only.
-	// Higher resolutions use a single, inclusive price per output second.
-	seedance26 := item.ModelName == "S-2.6-官转" || item.ModelName == "S-2.6-flash-官转"
+	// Low tiers charge input and output time separately. The reference
+	// column is not an inclusive output rate until 1080p.
+	flash26 := item.ModelName == "S-2.6-flash-官转"
+	seedance26 := item.ModelName == "S-2.6-官转" || flash26
 	switch item.ModelName {
 	case "S-2.6-官转", "S-2.6-flash-官转":
 		if schedule.Unit != "second" {
@@ -361,7 +362,7 @@ func (item upstreamPricingItem) kazangVideoQuote(schedule videoQuoteSchedule, pu
 		}
 		rate := operation_setting.VideoRate{Price: *tier.Price}
 		if seedance26 {
-			if key == "720p" {
+			if key == "720p" || flash26 && key == "480p" {
 				rate.InputSecond = tier.Price
 			} else if tier.Reference != nil && *tier.Reference > 0 {
 				rate.WithReference = tier.Reference
@@ -399,8 +400,13 @@ func (item upstreamPricingItem) kazangVideoQuote(schedule videoQuoteSchedule, pu
 	}
 	if seedance26 {
 		expected := []string{"720p", "1080p"}
-		if item.ModelName == "S-2.6-官转" {
+		if !flash26 {
 			expected = append(expected, "4k")
+		} else if _, ok := price.VideoRates["480p"]; ok {
+			if !strings.Contains(strings.ToUpper(item.Description), "480P/720P 按同秒价逐秒加收") {
+				return price, false
+			}
+			expected = append(expected, "480p")
 		}
 		if len(price.VideoRates) != len(expected) {
 			return price, false

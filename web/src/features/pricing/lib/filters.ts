@@ -67,7 +67,7 @@ import {
 } from './filter-order-config'
 import { withGroupPricing } from './group-pricing'
 import {
-  getDisplayGroupRatio,
+  type DisplayGroupResolution,
   isTokenBasedModel,
   resolveDisplayGroup,
 } from './model-helpers'
@@ -125,7 +125,10 @@ export function filterByGroup(
   group: string
 ): PricingModel[] {
   if (group === FILTER_ALL) return models
-  return models.filter((m) => m.enable_groups?.includes(group))
+  return models.filter(
+    (m) =>
+      m.enable_groups?.includes(group) || m.enable_groups?.includes(FILTER_ALL)
+  )
 }
 
 /** Pricing category of the active configuration, shared by filters and counts. */
@@ -197,8 +200,8 @@ export function getModelQuotaTypes(
 ): PricingQuotaFacet[] {
   const base = withBasePricing(listedModel)
   const model =
-    selectedGroup && base.group_billing_exprs
-      ? withGroupPricing(base, resolveDisplayGroup(base, selectedGroup).group)
+    selectedGroup && (base.group_billing_exprs || base.billing_plugin_variants)
+      ? withGroupPricing(base, resolveCatalogGroup(base, selectedGroup).group)
       : base
   const category = getModelQuotaType(model)
   if (!category) return []
@@ -281,57 +284,115 @@ const PRICE_SORTS: Partial<
 }
 
 /**
- * Base USD price shown on the model card: input/output per 1M tokens, request
+ * Effective USD price shown on the model card: input/output per 1M tokens, request
  * per call (task models use their first usage example). Undefined when the
  * model has no price of that kind.
  */
 function getSortPrice(
   listedModel: PricingModel,
-  kind: SortPriceKind
+  kind: SortPriceKind,
+  options?: SortModelsOptions
 ): number | undefined {
-  const model = withBasePricing(listedModel)
+  const base = withBasePricing(listedModel)
+  const group = resolveCatalogGroup(
+    base,
+    options?.selectedGroup,
+    options?.priceMode,
+    options?.billingTime
+  )
+  const model = withGroupPricing(base, group.group)
+  const ratio = options?.priceMode === 'official' ? 1 : group.ratio
+  if (model.price_unconfigured || !Number.isFinite(ratio)) return undefined
+  const amount = (value: number | undefined) =>
+    value !== undefined && Number.isFinite(value) && value >= 0
+      ? value * ratio
+      : undefined
+  const now =
+    options?.billingTime === undefined
+      ? undefined
+      : new Date(options.billingTime)
   if (kind === 'request') {
-    const example = getCardExamplePrice(model, { tokenUnit: 'M' })
-    if (example) return example.total
+    const example = getCardExamplePrice(model, { tokenUnit: 'M', now })
+    if (example) return amount(example.total)
   }
-  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
+  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M', now })
   if (kind === 'request') {
     if (summary) {
-      return summary.entries.find(
-        (entry) => entry.field === 'fixedPrice' || entry.field === 'modelPrice'
-      )?.value
+      return amount(
+        summary.entries.find(
+          (entry) =>
+            entry.field === 'fixedPrice' || entry.field === 'modelPrice'
+        )?.value
+      )
     }
-    return isTokenBasedModel(model) ? undefined : model.model_price
+    return isTokenBasedModel(model) ? undefined : amount(model.model_price)
   }
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'
-    return summary.entries.find(
-      (entry) => entry.field === field && entry.unit === 'token'
-    )?.value
+    return amount(
+      summary.entries.find(
+        (entry) => entry.field === field && entry.unit === 'token'
+      )?.value
+    )
   }
   if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
     return undefined
   }
-  return calculateTokenPrice(model, kind, 1)
+  return amount(calculateTokenPrice(model, kind, 1))
 }
 
 export type SortModelsOptions = {
+  billingTime?: number
   selectedGroup?: string
   priceMode?: PriceMode
   vendors?: readonly PricingVendor[]
   modelOrder?: ModelOrder
 }
 
+/** 分组单价不同时，用卡片实际展示的起价比较，而不是只比较倍率。 */
+export function resolveCatalogGroup(
+  base: PricingModel,
+  selectedGroup?: string,
+  priceMode?: PriceMode,
+  billingTime?: number
+): DisplayGroupResolution {
+  const initial = resolveDisplayGroup(base, selectedGroup)
+  if (
+    (selectedGroup && selectedGroup !== FILTER_ALL) ||
+    (!base.group_billing_exprs &&
+      !base.billing_plugin_variants?.some((variant) => variant.enable_groups))
+  ) {
+    return initial
+  }
+  let best = initial
+  let lowest = Number.POSITIVE_INFINITY
+  const groups = base.enable_groups?.includes(FILTER_ALL)
+    ? Object.keys(base.group_ratio ?? {})
+    : (base.enable_groups ?? [])
+  for (const group of groups) {
+    if (EXCLUDED_GROUPS.includes(group) || group === FILTER_ALL) continue
+    const candidate = resolveDisplayGroup(base, group)
+    const price = getEffectiveCardPrice(
+      withGroupPricing(base, group),
+      priceMode === 'official' ? 1 : candidate.ratio,
+      billingTime
+    )
+    if (price !== undefined && price < lowest) {
+      lowest = price
+      best = { ...candidate, isSelectedGroup: false }
+    }
+  }
+  return best
+}
+
 function getEffectiveCardPrice(
-  listedModel: PricingModel,
-  options?: SortModelsOptions
+  model: PricingModel,
+  ratio: number,
+  billingTime?: number
 ): number | undefined {
-  const model = withBasePricing(listedModel)
-  const ratio =
-    options?.priceMode === 'official'
-      ? 1
-      : getDisplayGroupRatio(model, options?.selectedGroup)
-  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
+  if (!Number.isFinite(ratio) || model.price_unconfigured) return undefined
+  const now = billingTime === undefined ? new Date() : new Date(billingTime)
+  const summary = getDynamicPricingSummary(model, { tokenUnit: 'M', now })
 
   if (summary && summary.primaryEntries.length > 0) {
     const activeTiers =
@@ -339,10 +400,16 @@ function getEffectiveCardPrice(
         ? (getCurrentTimePricingTiers(
             splitBillingExprAndRequestRules(model.billing_expr || '')
               .billingExpr,
-            new Date()
+            now
           ) ?? summary.tiers)
         : summary.tiers
 
+    if (summary.isTaskUsage && getModelCategories(model).includes('video')) {
+      const output = summary.primaryEntries.find((entry) =>
+        getVideoOutputUnit(entry.field, entry)
+      )
+      if (output) return (output.minValue ?? output.value) * ratio
+    }
     let bestRequest = Number.POSITIVE_INFINITY
     for (const tier of activeTiers) {
       if (
@@ -358,7 +425,11 @@ function getEffectiveCardPrice(
     }
     if (!Number.isFinite(bestRequest)) {
       for (const entry of summary.primaryEntries) {
-        if (entry.unit === 'request' || entry.unit === 'image') {
+        if (
+          entry.unit === 'request' ||
+          entry.unit === 'image' ||
+          entry.unit === 'second'
+        ) {
           const candidate = entry.minValue ?? entry.value
           if (
             Number.isFinite(candidate) &&
@@ -402,7 +473,7 @@ function getEffectiveCardPrice(
       : undefined
   }
 
-  if (isUnconfiguredTaskUsageModel(model) || model.price_unconfigured) {
+  if (summary || isUnconfiguredTaskUsageModel(model)) {
     return undefined
   }
 
@@ -452,7 +523,21 @@ export function sortModels(
   if (sortBy === SORT_OPTIONS.PRICE_ASC || sortBy === SORT_OPTIONS.PRICE_DESC) {
     const direction = sortBy === SORT_OPTIONS.PRICE_ASC ? 1 : -1
     const prices = new Map(
-      sorted.map((model) => [model, getEffectiveCardPrice(model, options)])
+      sorted.map((model) => {
+        const base = withBasePricing(model)
+        const group = resolveCatalogGroup(
+          base,
+          options?.selectedGroup,
+          options?.priceMode,
+          options?.billingTime
+        )
+        const price = getEffectiveCardPrice(
+          withGroupPricing(base, group.group),
+          options?.priceMode === 'official' ? 1 : group.ratio,
+          options?.billingTime
+        )
+        return [model, price]
+      })
     )
     sorted.sort((first, second) => {
       const priceA = prices.get(first)
@@ -473,7 +558,7 @@ export function sortModels(
   if (priceSort) {
     // Extracting the price parses the billing expression, so compute once
     const price = new Map(
-      sorted.map((m) => [m, getSortPrice(m, priceSort.kind)])
+      sorted.map((m) => [m, getSortPrice(m, priceSort.kind, options)])
     )
     // Models without this kind of price stay last in both directions
     sorted.sort((a, b) => {
@@ -599,6 +684,7 @@ export function filterAndSortModels(
     endpointType: string
     tag: string
     sortBy: string
+    billingTime?: number
     priceMode?: PriceMode
     vendors?: readonly PricingVendor[]
     modelOrder?: ModelOrder
@@ -616,6 +702,7 @@ export function filterAndSortModels(
   result = sortModels(result, filters.sortBy, {
     selectedGroup: filters.group,
     priceMode: filters.priceMode,
+    billingTime: filters.billingTime,
     vendors: filters.vendors,
     modelOrder: filters.modelOrder,
   })
@@ -911,7 +998,10 @@ export function getCatalogFacets(
     }
   }
   const visibleGroups = Object.keys(usableGroups).filter(
-    (group) => !EXCLUDED_GROUPS.includes(group) && groups.has(group)
+    (group) =>
+      group !== FILTER_ALL &&
+      !EXCLUDED_GROUPS.includes(group) &&
+      (groups.has(group) || groups.has(FILTER_ALL))
   )
   const defaultCategories = MODEL_CAPABILITY_CATEGORIES.filter((category) =>
     categories.has(category)

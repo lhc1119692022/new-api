@@ -25,6 +25,8 @@ func TestPromotionalVideoContracts(t *testing.T) {
 		{"relay-808", "seedance-2-6-flash-特惠", "kivo-seedance-2.6-flash", "480p", 4, false},
 		{"relay-808", "seedance-2-6-flash-特惠", "kivo-seedance-2.6-flash", "1080p", 30, false},
 		{"relay-808", "seedance-2-6-720p-按条-特惠", "nono-seedance-2.6-特惠-720p-按次", "720p", 30, true},
+		{"relay-808", "seedance-2-6-轻享", "seedance-2.6-轻享", "720p", 4, false},
+		{"relay-808", "seedance-2-6-畅享", "seedance-2.6-畅享", "4k", 30, false},
 		{"yy-video", "seedance-2-0-mini-特惠", "官网GW-低价-seedance-2.0-mini", "480p", 15, false},
 		{"yy-video", "seedance-2-5-flash-特惠", "官网GW-低价-seedance-2.5-flash", "720p", 30, false},
 		{"yy-video", "kling-4.5-1080p-按条", "SM-kling4.5-1080P满参-按条", "1080p", 10, true},
@@ -73,6 +75,41 @@ func TestPromotionalVideoContracts(t *testing.T) {
 			_, err = p.CallRequestDescriptor(t.Context(), "buildSubmitRequest", driver)
 			require.Error(t, err, "unverified inputs must not be sent")
 		})
+	}
+}
+
+func TestSeedanceOutputOnlyOffers(t *testing.T) {
+	p, ok := jsplugin.DefaultRegistry.Get("relay-808")
+	require.True(t, ok)
+	for _, name := range []string{"seedance-2-6-轻享", "seedance-2-6-畅享"} {
+		schema, _ := p.Meta.UsageForModel(name)
+		require.Len(t, schema, 2)
+		fields := map[string]any{"prompt": "a quiet lake"}
+		_, err := p.Engine.CallPath(t.Context(), "protocols", []string{"openai_video", "decodeRequest"}, map[string]any{
+			"model": name, "body": map[string]any{"kind": "multipart", "fields": map[string]any{"prompt": []any{"a quiet lake"}}, "files": []any{map[string]any{"name": "image"}}},
+		})
+		require.ErrorContains(t, err, "file uploads")
+		driver := map[string]any{"model": name, "requestBody": fields, "config": map[string]any{"seedanceTextOnly": false}}
+		for key, value := range map[string]any{"resolution": "480p", "duration": 3, "generate_audio": false, "first_frame_url": "https://cdn.example.com/boat.png", "reference_images": relayMediaURLs(31), "reference_videos": relayMediaURLs(11), "reference_audios": relayMediaURLs(11), "reference_video_durations": []any{5}} {
+			fields[key] = value
+			_, err := p.Engine.Call(t.Context(), "extractUsage", driver)
+			require.Error(t, err, "%s: %s", name, key)
+			delete(fields, key)
+		}
+		fields["reference_videos"] = relayMediaURLs(10)
+		result, err := p.Engine.Call(t.Context(), "buildSubmitRequest", driver)
+		if name == "seedance-2-6-轻享" {
+			require.ErrorContains(t, err, "reference_videos")
+			continue
+		}
+		require.NoError(t, err)
+		require.Len(t, result.(map[string]any)["body"].(map[string]any)["video_urls"], 10)
+		usage, err := p.Engine.Call(t.Context(), "extractUsage", driver)
+		require.NoError(t, err)
+		facts := usage.(map[string]any)
+		require.Len(t, facts, 2)
+		require.EqualValues(t, 5, facts["seconds"])
+		require.Equal(t, "720p", facts["resolution"])
 	}
 }
 

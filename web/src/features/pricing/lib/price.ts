@@ -72,14 +72,22 @@ export function calculateTokenPrice(
   type: PriceType,
   ratio: number
 ): number {
-  if (model.price_unconfigured) return Number.NaN
+  if (
+    model.price_unconfigured ||
+    !hasRatio(model.model_ratio) ||
+    !hasRatio(ratio)
+  ) {
+    return Number.NaN
+  }
   const base = model.model_ratio * 2 * ratio
 
   switch (type) {
     case 'input':
       return base
     case 'output':
-      return base * model.completion_ratio
+      return hasRatio(model.completion_ratio)
+        ? base * model.completion_ratio
+        : Number.NaN
     case 'cache':
       return hasRatio(model.cache_ratio)
         ? base * Number(model.cache_ratio)
@@ -106,8 +114,8 @@ export function calculateTokenPrice(
   }
 }
 
-function hasRatio(value: number | null | undefined): boolean {
-  return value !== undefined && value !== null && Number.isFinite(Number(value))
+function hasRatio(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
 /**
@@ -282,7 +290,8 @@ export function formatFixedPrice(
 ): string {
   if (
     model.quota_type !== QUOTA_TYPE_VALUES.REQUEST ||
-    model.model_price == null
+    model.price_unconfigured ||
+    !hasRatio(model.model_price)
   ) {
     return '-'
   }
@@ -331,7 +340,8 @@ export function formatRequestPrice(
 ): string {
   if (
     model.quota_type !== QUOTA_TYPE_VALUES.REQUEST ||
-    model.model_price == null
+    model.price_unconfigured ||
+    !hasRatio(model.model_price)
   ) {
     return '-'
   }

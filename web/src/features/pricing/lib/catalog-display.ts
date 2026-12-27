@@ -37,7 +37,7 @@ export const MONITOR_TICK_CLASS: Record<HourlyMonitorSlotState, string> = {
 }
 
 export interface CatalogPriceItem {
-  key: 'input' | 'output'
+  key: string
   label: string
   value: string
 }
@@ -137,10 +137,10 @@ export function resolveCatalogPriceDisplay(
     showRechargePrice,
     priceRate,
     usdExchangeRate,
-    selectedGroup,
     language,
     t,
   } = params
+  const selectedGroup = displayGroup.group ?? params.selectedGroup
   const isOfficialPrice = priceMode === PRICE_MODES.OFFICIAL
   const resolvedDynamicOptions: DynamicPriceOptions = {
     ...dynamicPriceOptions,
@@ -157,6 +157,18 @@ export function resolveCatalogPriceDisplay(
   const formatSuffix = (unit: string, isStarting: boolean) =>
     !isOfficialPrice && isStarting ? t('/{{unit}}+', { unit }) : `/${unit}`
 
+  if (!isOfficialPrice && !Number.isFinite(displayGroup.ratio)) {
+    return { primary: '-', suffix: '', tooltip: t('Unset price') }
+  }
+  if (dynamicSummary && !dynamicSummary.primaryEntries.length) {
+    let primary = t('Dynamic Pricing')
+    if (dynamicSummary.isSpecialExpression) {
+      primary = t('Special billing expression')
+    } else if (dynamicSummary.hasUnconfiguredProviders) {
+      primary = t('Not configured')
+    }
+    return { primary, suffix: '', tooltip: primary }
+  }
   if (dynamicSummary && dynamicSummary.primaryEntries.length > 0) {
     const activeTiers =
       !dynamicSummary.isTaskUsage && dynamicSummary.isTimePricing
@@ -313,6 +325,27 @@ export function resolveCatalogPriceDisplay(
       }
     }
 
+    if (
+      dynamicSummary.primaryEntries.every((entry) => entry.unit === 'token')
+    ) {
+      const items = dynamicSummary.primaryEntries.map((entry) => ({
+        key: entry.key,
+        label: t(entry.shortLabel),
+        value: entry.formatted,
+      }))
+      const primary = items
+        .map(({ label, value }) => `${label} ${value}`)
+        .join(' · ')
+      return {
+        primary,
+        items,
+        suffix: formatSuffix(
+          tokenUnitLabel,
+          !displayGroup.isSelectedGroup || dynamicSummary.tierCount > 1
+        ),
+        tooltip: `${groupPrefix}${primary} / ${tokenUnitLabel}`,
+      }
+    }
     const primary = dynamicSummary.primaryEntries[0]
     const unitKey = getDynamicPriceUnitLabelKey(primary)
     const unitLabel = taskUsageUnitLabel(
@@ -421,9 +454,9 @@ export function resolveCatalogTablePriceDisplay(
     showRechargePrice,
     priceRate,
     usdExchangeRate,
-    selectedGroup,
     t,
   } = params
+  const selectedGroup = displayGroup.group ?? params.selectedGroup
   const isOfficialPrice = priceMode === PRICE_MODES.OFFICIAL
   const resolvedDynamicOptions: DynamicPriceOptions = {
     ...dynamicPriceOptions,
@@ -441,15 +474,18 @@ export function resolveCatalogTablePriceDisplay(
     !isOfficialPrice && isStarting ? t('/{{unit}}+', { unit }) : `/${unit}`
   const tokenSuffix = formatSuffix(tokenUnitLabel, true)
 
-  if (dynamicSummary && dynamicSummary.primaryEntries.length > 0) {
-    if (dynamicSummary.isTaskUsage) {
-      const single = resolveCatalogPriceDisplay(params)
-      return {
-        single: { primary: single.primary, suffix: single.suffix },
-        tooltip: single.tooltip,
-      }
+  if (
+    (!isOfficialPrice && !Number.isFinite(displayGroup.ratio)) ||
+    (dynamicSummary &&
+      (!dynamicSummary.primaryEntries.length || dynamicSummary.isTaskUsage))
+  ) {
+    const single = resolveCatalogPriceDisplay(params)
+    return {
+      single: { primary: single.primary, suffix: single.suffix },
+      tooltip: single.tooltip,
     }
-
+  }
+  if (dynamicSummary) {
     const activeTiers = dynamicSummary.isTimePricing
       ? (getCurrentTimePricingTiers(
           splitBillingExprAndRequestRules(baseModel.billing_expr || '')

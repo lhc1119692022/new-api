@@ -71,6 +71,90 @@ func newTokenAutoGroupsAuthenticatedContext(t *testing.T, method string, target 
 	return ctx, recorder
 }
 
+func TestMediaPricingReportsEffectiveAutoGroups(t *testing.T) {
+	configureTokenAutoGroupsTest(t, "1", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Model{}, &model.Vendor{}))
+	t.Cleanup(model.InvalidatePricingCache)
+	for _, tc := range []struct {
+		name, group, stored, policy string
+		want                        []string
+	}{
+		{"inherited", "auto", "", "", []string{"default", "vip"}},
+		{"legacy empty", "auto", `[]`, "", []string{"default", "vip"}},
+		{"permission before limit", "auto", `["gone","vip","default"]`, "", []string{"vip"}},
+		{"filtered empty", "auto", `["gone"]`, "", []string{}},
+		{"invalid", "auto", `[`, "", []string{}},
+		{"dynamic", "auto", "", model.TokenRoutePolicyCostFirst, []string{}},
+		{"fixed", "vip", "", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := model.Token{UserId: user.Id, Name: tc.name, Key: tc.name, Group: tc.group, AutoGroups: tc.stored}
+			if tc.policy != "" {
+				require.NoError(t, token.SetRoutePolicy(tc.policy))
+			}
+			require.NoError(t, model.DB.Create(&token).Error)
+			ctx, recorder := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/media/pricing", nil, user.Id)
+			ctx.Set("token_id", token.Id)
+			GetMediaPricing(ctx)
+			response := decodeAPIResponse(t, recorder)
+			require.True(t, response.Success, response.Message)
+			var data struct {
+				Group       string   `json:"token_group"`
+				Policy      string   `json:"route_policy"`
+				AutoGroups  []string `json:"auto_groups"`
+				TokenGroups []string `json:"token_auto_groups"`
+			}
+			require.NoError(t, common.Unmarshal(response.Data, &data))
+			assert.Equal(t, tc.group, data.Group)
+			assert.Equal(t, tc.policy, data.Policy)
+			assert.Equal(t, []string{"default", "vip"}, data.AutoGroups)
+			assert.Equal(t, tc.want, data.TokenGroups)
+		})
+	}
+}
+
+func TestTokenListSeparatesPricingGroupsFromStoredGroups(t *testing.T) {
+	configureTokenAutoGroupsTest(t, "1", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	for _, tc := range []struct {
+		name, stored string
+		want         []string
+	}{
+		{"inherited", `[]`, nil},
+		{"limited", `["gone","vip","default"]`, []string{"vip"}},
+		{"unavailable", `["gone"]`, []string{}},
+		{"malformed", `[`, []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := model.Token{UserId: user.Id, Name: tc.name, Key: tc.name, Group: "auto", AutoGroups: tc.stored}
+			require.NoError(t, model.DB.Create(&token).Error)
+			ctx, recorder := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/token/?p=1&size=10", nil, user.Id)
+			GetAllTokens(ctx)
+			response := decodeAPIResponse(t, recorder)
+			require.True(t, response.Success, response.Message)
+			var page struct {
+				Items []struct {
+					ID          int      `json:"id"`
+					Stored      []string `json:"auto_groups"`
+					TokenGroups []string `json:"token_auto_groups"`
+				} `json:"items"`
+			}
+			require.NoError(t, common.Unmarshal(response.Data, &page))
+			for _, item := range page.Items {
+				if item.ID == token.Id {
+					assert.Equal(t, tc.want, item.TokenGroups)
+					if tc.name == "limited" {
+						assert.Equal(t, []string{"gone", "vip", "default"}, item.Stored)
+					}
+					return
+				}
+			}
+			t.Fatal("token missing from page")
+		})
+	}
+}
+
 func TestAddTokenEmptyAutoGroupsInheritGlobalAuto(t *testing.T) {
 	tests := []struct {
 		name         string

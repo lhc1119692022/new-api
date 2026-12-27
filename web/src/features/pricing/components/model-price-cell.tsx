@@ -25,13 +25,13 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
-  getDynamicDisplayGroupRatio,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
+import { resolveCatalogGroup } from '../lib/filters'
 import { withGroupPricing } from '../lib/group-pricing'
-import { isTokenBasedModel, resolveDisplayGroup } from '../lib/model-helpers'
+import { isTokenBasedModel } from '../lib/model-helpers'
 import { getOfficialPriceCurrency } from '../lib/official-price'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
@@ -56,9 +56,16 @@ export function ModelPriceCell(props: {
   const currency = useSystemConfigStore((state) => state.config.currency)
   const options = props.options ?? {}
   const baseModel = useMemo(() => withBasePricing(props.model), [props.model])
+  const billingTime = useBillingTime(baseModel)
   const displayGroup = useMemo(
-    () => resolveDisplayGroup(baseModel, options.selectedGroup),
-    [baseModel, options.selectedGroup]
+    () =>
+      resolveCatalogGroup(
+        baseModel,
+        options.selectedGroup,
+        options.priceMode,
+        billingTime
+      ),
+    [baseModel, options.selectedGroup, options.priceMode, billingTime]
   )
   const model = useMemo(
     () => withGroupPricing(baseModel, displayGroup.group),
@@ -73,7 +80,6 @@ export function ModelPriceCell(props: {
   }
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
-  const billingTime = useBillingTime(model.billing_expr)
   const dynamic = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -85,9 +91,7 @@ export function ModelPriceCell(props: {
         tokenUnit,
         showCurrencySymbol: false,
         groupRatioMultiplier:
-          options.priceMode === 'official'
-            ? 1
-            : getDynamicDisplayGroupRatio(model, options.selectedGroup),
+          options.priceMode === 'official' ? 1 : displayGroup.ratio,
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -98,7 +102,7 @@ export function ModelPriceCell(props: {
       options.usdExchangeRate,
       options.showRechargePrice,
       options.priceMode,
-      options.selectedGroup,
+      displayGroup.ratio,
       billingTime,
       currency,
     ]
@@ -228,7 +232,7 @@ export function ModelPriceCell(props: {
             options.showRechargePrice,
             options.priceRate,
             options.usdExchangeRate,
-            options.selectedGroup,
+            displayGroup.group ?? options.selectedGroup,
             false,
             options.priceMode
           ),
@@ -242,7 +246,7 @@ export function ModelPriceCell(props: {
             options.showRechargePrice,
             options.priceRate,
             options.usdExchangeRate,
-            options.selectedGroup,
+            displayGroup.group ?? options.selectedGroup,
             false,
             options.priceMode
           ),
@@ -257,7 +261,7 @@ export function ModelPriceCell(props: {
             options.showRechargePrice,
             options.priceRate,
             options.usdExchangeRate,
-            options.selectedGroup,
+            displayGroup.group ?? options.selectedGroup,
             false,
             options.priceMode
           ),

@@ -43,10 +43,11 @@ type tokenRequest struct {
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups         []string `json:"auto_groups"`
-	RoutePolicy        string   `json:"route_policy,omitempty"`
-	ProtectiveDisabled bool     `json:"protective_disabled,omitempty"`
-	GroupInvalidReason string   `json:"group_invalid_reason,omitempty"`
+	AutoGroups         []string  `json:"auto_groups"`
+	TokenAutoGroups    *[]string `json:"token_auto_groups,omitempty"`
+	RoutePolicy        string    `json:"route_policy,omitempty"`
+	ProtectiveDisabled bool      `json:"protective_disabled,omitempty"`
+	GroupInvalidReason string    `json:"group_invalid_reason,omitempty"`
 }
 
 func maxTokenQuota() int {
@@ -69,10 +70,24 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 		usedChannelGroups = nil
 		hasChannelTable = false
 	}
-	return buildMaskedTokenResponseWithChannelGroups(token, usedChannelGroups, hasChannelTable)
+	return buildMaskedTokenResponseWithChannelGroups(token, usedChannelGroups, hasChannelTable, "")
 }
 
-func buildMaskedTokenResponseWithChannelGroups(token *model.Token, usedChannelGroups map[string]struct{}, hasChannelTable bool) *tokenResponse {
+// 定价候选与编辑表单的原始配置分开。nil 继承账户自动组，空列表表示无法按固定顺序报价。
+func pricingAutoGroups(userGroup, policy string, groups []string, parseErr error) []string {
+	if policy != "" || parseErr != nil {
+		return []string{}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	if userGroup == "" {
+		return []string{}
+	}
+	return service.FilterUserTokenAutoGroups(userGroup, groups)
+}
+
+func buildMaskedTokenResponseWithChannelGroups(token *model.Token, usedChannelGroups map[string]struct{}, hasChannelTable bool, userGroup string) *tokenResponse {
 	if token == nil {
 		return nil
 	}
@@ -92,25 +107,39 @@ func buildMaskedTokenResponseWithChannelGroups(token *model.Token, usedChannelGr
 		maskedToken.Status = common.TokenStatusDisabled
 		protectiveDisabled = true
 	}
+	policy := token.GetRoutePolicy()
+	var tokenAutoGroups *[]string
+	if maskedToken.Group == "auto" && userGroup != "" {
+		groups := pricingAutoGroups(userGroup, policy, autoGroups, err)
+		tokenAutoGroups = &groups
+	}
 	return &tokenResponse{
 		Token:              &maskedToken,
 		AutoGroups:         autoGroups,
-		RoutePolicy:        token.GetRoutePolicy(),
+		TokenAutoGroups:    tokenAutoGroups,
+		RoutePolicy:        policy,
 		ProtectiveDisabled: protectiveDisabled,
 		GroupInvalidReason: invalidReason,
 	}
 }
 
-func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
+func buildMaskedTokenResponses(c *gin.Context, tokens []*model.Token) []*tokenResponse {
 	usedChannelGroups, hasChannelTable, err := model.GetChannelUsedGroupSetFromDB()
 	if err != nil {
 		common.SysError(common.LogText("failed to query channel groups for tokens: %v", err))
 		usedChannelGroups = nil
 		hasChannelTable = false
 	}
+	var userGroup string
+	for _, token := range tokens {
+		if token != nil && token.Group == "auto" {
+			userGroup, _ = getTokenRequestUserGroup(c)
+			break
+		}
+	}
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponseWithChannelGroups(token, usedChannelGroups, hasChannelTable))
+		maskedTokens = append(maskedTokens, buildMaskedTokenResponseWithChannelGroups(token, usedChannelGroups, hasChannelTable, userGroup))
 	}
 	return maskedTokens
 }
@@ -228,7 +257,7 @@ func GetAllTokens(c *gin.Context) {
 	}
 	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(buildMaskedTokenResponses(c, tokens))
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -245,7 +274,7 @@ func SearchTokens(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(buildMaskedTokenResponses(c, tokens))
 	common.ApiSuccess(c, pageInfo)
 }
 

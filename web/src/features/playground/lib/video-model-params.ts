@@ -233,6 +233,7 @@ export interface VideoModelProfile {
   audioRequired?: boolean
   refCapMode?: 'output_duration' | 'min_15_output'
   requiresPublicVideoAudioUrls?: boolean
+  meteredReferenceResolutions?: VideoResolutionOption[]
   maxPromptLength?: number
   supportsOmniReferenceTaskType?: boolean
   supportsReturnLastFrame?: boolean
@@ -1471,6 +1472,7 @@ function createRelayVideoBase(
       | 'maxRefVideoTotalSec'
       | 'refCapMode'
       | 'requiresPublicVideoAudioUrls'
+      | 'meteredReferenceResolutions'
       | 'requiresMediaForHighRes'
       | 'disallowFirstFrameWithRefs'
       | 'supportsOmniReferenceTaskType'
@@ -1713,25 +1715,32 @@ function promotionalVideoProfile(model: string): BaseVideoProfile | undefined {
         maxImageSizeMB: 30,
         maxVideoSizeMB: 200,
       }
-    case 'seedance-2-6-720p-按条-特惠':
+    case 'seedance-2-6-轻享':
+    case 'seedance-2-6-畅享':
+    case 'seedance-2-6-720p-按条-特惠': {
+      const perClip = model === 'seedance-2-6-720p-按条-特惠'
+      const plus = model === 'seedance-2-6-畅享'
       return {
         ...createRelayVideoBase('seedance-2.6', 'Seedance 2.6', {
           modes: ['t2v', 'ref2v'],
-          resolutions: ['720p'],
-          ratios: [...THREE_RATIOS],
+          resolutions: perClip ? ['720p'] : ['720p', '1080p', '4k'],
+          ratios: perClip ? [...THREE_RATIOS] : [...GENERIC_RATIOS],
           minDuration: 4,
           maxDuration: 30,
           supportsAudio: false,
+          limits: { maxPromptLength: perClip ? undefined : 15000 },
           mediaCaps: {
             firstFrame: 0,
             lastFrame: 0,
             refImages: 30,
-            refVideos: 0,
+            refVideos: plus ? 10 : 0,
             refAudios: 10,
           },
         }),
         ...common,
+        referenceVideoBilling: plus ? 'free' : undefined,
       }
+    }
     case 'seedance-2-0-mini-特惠':
     case 'seedance-2-5-flash-特惠': {
       const mini = model === 'seedance-2-0-mini-特惠'
@@ -1756,6 +1765,32 @@ function promotionalVideoProfile(model: string): BaseVideoProfile | undefined {
         ),
         ...common,
         referenceVideoBilling: 'free',
+      }
+    }
+    case 'kling-4.5-多图':
+    case 'kling-4.5-样片-多图': {
+      const draft = model === 'kling-4.5-样片-多图'
+      return {
+        ...createRelayVideoBase(
+          draft ? 'kling-4.5-draft' : 'kling-4.5',
+          'Kling 4.5',
+          {
+            modes: ['ref2v'],
+            resolutions: draft ? ['480p'] : ['1080p'],
+            minDuration: 4,
+            maxDuration: 45,
+            supportsAudio: true,
+            limits: { maxTotalImages: 9, maxPromptLength: 22000 },
+            mediaCaps: {
+              firstFrame: 0,
+              lastFrame: 0,
+              refImages: 9,
+              refVideos: 0,
+              refAudios: 0,
+            },
+          }
+        ),
+        ...common,
       }
     }
     case 'kling-4.5-轻享':
@@ -1936,7 +1971,7 @@ function matchBaseProfile(
   }
   if (normalized === 'relayvsr-upscale') {
     return createVideoToolBase('relayvsr-upscale', 'RelayVSR 视频超分', {
-      resolutions: ['1080p', '2k', '4k'],
+      resolutions: ['720p', '1080p', '2k', '4k'],
       defaultResolution: '1080p',
       minDuration: 1,
       maxDuration: 180,
@@ -1948,7 +1983,8 @@ function matchBaseProfile(
         refVideos: 1,
         refAudios: 0,
       },
-      mediaNote: '传入 1 段源视频公网 URL，支持 1080p / 2k / 4k 高质量超分。',
+      mediaNote:
+        '传入 1 段不超过 1 GB 的源视频公网 URL，填写源视频时长。按秒向上取整，最低计 3 秒。',
     })
   }
   if (normalized === 'minimax-h3-upscale') {
@@ -1997,9 +2033,16 @@ function matchBaseProfile(
     const flash = normalized.includes('flash')
     const only720 = normalized.includes('720p') || perCall
     const maxRefVideos = flash ? 5 : 10
+    const maxTotalMedia = flash ? 20 : 50
+    let meteredReferenceResolutions: VideoResolutionOption[] | undefined
+    if (publicId === 'seedance-2-6-flash') {
+      meteredReferenceResolutions = ['480p', '720p']
+    } else if (publicId === 'seedance-2-6') {
+      meteredReferenceResolutions = ['720p']
+    }
     let resolutions: VideoResolutionOption[] = ['720p', '1080p', '4k']
     if (only720) resolutions = ['720p']
-    else if (flash) resolutions = ['720p', '1080p']
+    else if (flash) resolutions = ['480p', '720p', '1080p']
     return createRelayVideoBase(
       flash ? 'seedance-2.6-flash' : 'seedance-2.6',
       flash ? 'Seedance 2.6 Flash' : 'Seedance 2.6',
@@ -2009,9 +2052,12 @@ function matchBaseProfile(
         maxDuration: 30,
         supportsWatermark: !only720,
         limits: {
+          maxTotalMedia: only720 ? undefined : maxTotalMedia,
+          maxPromptLength: only720 ? undefined : 15000,
           supportsOmniReferenceTaskType: !only720,
           supportsReturnLastFrame: !only720,
           requiresPublicVideoAudioUrls: only720,
+          meteredReferenceResolutions,
           refCapMode: only720 && !perCall ? 'output_duration' : undefined,
           maxRefVideoTotalSec: only720 ? undefined : 30,
         },
@@ -5584,12 +5630,54 @@ export function referenceDurationError(
   }
 }
 
+// Only tiers billed by input duration require the gateway's HTTPS probe.
+function meteredVideoUrlError(
+  profile: VideoModelProfile,
+  resolution: string,
+  media: VideoMediaItem[]
+): string | undefined {
+  if (
+    !profile.meteredReferenceResolutions?.some((tier) => tier === resolution)
+  ) {
+    return
+  }
+  for (const item of media) {
+    if (item.role !== 'reference_video') continue
+    const raw = item.url.trim()
+    if (!isPublicHttpsMediaUrl(raw)) return 'reference_video: HTTPS URL'
+    const url = new URL(raw)
+    if (url.port || url.hash) return 'reference_video: HTTPS URL'
+  }
+}
+
 // JSON input must be checked before the form reconciles invalid enums,
 // rounds durations, or drops references that do not fit an active slot.
 export function orbisVideoParameterError(
   record: Record<string, unknown>,
   profile: VideoModelProfile
 ): string | undefined {
+  // JSON edits can switch between tiers without changing the form selection.
+  // Keep the exact-ID constraint on URL-only routes.
+  if (!getUrlOnlyRelayModelId(profile) && typeof record.model === 'string') {
+    const requested = resolveVideoModelProfile(record.model)
+    if (
+      requested.meteredReferenceResolutions ||
+      profile.meteredReferenceResolutions
+    ) {
+      profile = requested
+    }
+  }
+  if (profile.meteredReferenceResolutions) {
+    const resolution =
+      typeof record.resolution === 'string'
+        ? record.resolution.trim().toLowerCase()
+        : ''
+    return meteredVideoUrlError(
+      profile,
+      resolution || '720p',
+      extractVideoMediaFromPayload(record, profile)
+    )
+  }
   const expectedModel = getUrlOnlyRelayModelId(profile)
   if (!expectedModel) return
   if (record.model !== expectedModel) return 'model'
@@ -5804,6 +5892,8 @@ function validateRelayInput(
   }
   const urlOnly = getUrlOnlyRelayModelId(profile)
   if (params.videoTask === 't2v' && !urlOnly) return undefined
+  const probeError = meteredVideoUrlError(profile, params.resolution, media)
+  if (probeError) return probeError
   if (urlOnly) {
     const error = referenceDurationError(profile, media)
     if (error) return error

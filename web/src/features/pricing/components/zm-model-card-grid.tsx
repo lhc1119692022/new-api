@@ -24,9 +24,8 @@ import {
   resolveCatalogPriceDisplay,
 } from '../lib/catalog-display'
 import { getDynamicPricingSummary } from '../lib/dynamic-price'
-import { getModelPlaygroundModes } from '../lib/filters'
+import { getModelPlaygroundModes, resolveCatalogGroup } from '../lib/filters'
 import { withGroupPricing } from '../lib/group-pricing'
-import { resolveDisplayGroup } from '../lib/model-helpers'
 import {
   buildHourlyMonitorSlots,
   isMeasuredRate,
@@ -87,15 +86,21 @@ const ZmModelCardItem = memo(function ZmModelCardItem(
     .charAt(0)
     .toUpperCase()
 
+  const billingTime = useBillingTime(baseModel)
   const displayGroup = useMemo(
-    () => resolveDisplayGroup(baseModel, props.selectedGroup),
-    [baseModel, props.selectedGroup]
+    () =>
+      resolveCatalogGroup(
+        baseModel,
+        props.selectedGroup,
+        props.priceMode,
+        billingTime
+      ),
+    [baseModel, props.selectedGroup, props.priceMode, billingTime]
   )
   const effectiveModel = useMemo(
     () => withGroupPricing(baseModel, displayGroup.group),
     [baseModel, displayGroup.group]
   )
-  const billingTime = useBillingTime(effectiveModel.billing_expr)
   const isOfficialPrice = props.priceMode === PRICE_MODES.OFFICIAL
 
   const dynamicPriceOptions = useMemo(

@@ -344,7 +344,9 @@ func isVideoConstraintDeclarationValue(body string) bool {
 				return false
 			}
 		case "ri", "rv", "ra":
-			if _, ok := parseStrictDigitsInRange(value, 0, 20); !ok {
+			// The video form can declare up to 50 references. Per-model limits
+			// are still enforced by the selected driver, not the catalog tag.
+			if _, ok := parseStrictDigitsInRange(value, 0, 50); !ok {
 				return false
 			}
 			recognizedAny = true

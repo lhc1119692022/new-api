@@ -19,7 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import type { BillingUsageSchema } from '../../types'
 import type { TaskTier } from './display'
 import { compileBillingExpression } from './parser'
-import { TIME_FUNCTIONS, visitExpression, type ExpressionNode } from './types'
+import { evaluateBillingCondition } from './runtime'
+import {
+  TIME_FUNCTIONS,
+  visitExpression,
+  type CompiledBillingExpression,
+  type ExpressionNode,
+} from './types'
 
 type PriceBranch = {
   label?: string
@@ -33,6 +39,7 @@ type TaskDisplayContext = {
   schema: BillingUsageSchema
   facts: Record<string, string | boolean>
   remaining: number
+  preview?: { compiled: CompiledBillingExpression; now: Date }
 }
 const MAX_DISPLAY_ROWS = 128
 
@@ -42,6 +49,14 @@ function taskDisplayCondition(
   context: TaskDisplayContext
 ): boolean | string | null {
   if (--context.remaining < 0) return null
+  if (context.preview) {
+    return evaluateBillingCondition(
+      context.preview.compiled,
+      node,
+      context.preview.now,
+      context.facts
+    )
+  }
   if (node.kind === 'literal' && typeof node.value === 'boolean') {
     return node.value
   }
@@ -244,10 +259,14 @@ function taskPriceBranches(
 /** Display-only adapter. Keep the visual editor's canonical grammar unchanged. */
 export function readConditionalTaskPricing(
   source: string,
-  schema: BillingUsageSchema
+  schema: BillingUsageSchema,
+  preview?: { facts: TaskDisplayContext['facts']; now: Date }
 ): TaskTier[] | null {
   const compiled = compileBillingExpression(source)
   if (compiled.status !== 'ready') return null
+  // A task preview selects only a provable branch. Never use the runtime's
+  // defaults for request quantities or expand unknown categories as samples.
+  if (preview && compiled.variables.size) return null
   const fields = new Set<string>()
   let valid = true
   visitExpression(compiled.ast, (node) => {
@@ -264,8 +283,8 @@ export function readConditionalTaskPricing(
     fields.add(key.value)
   })
   if (!valid) return null
-  let combinations: TaskDisplayContext['facts'][] = [{}]
-  for (const field of fields) {
+  let combinations: TaskDisplayContext['facts'][] = [preview?.facts ?? {}]
+  for (const field of preview ? [] : fields) {
     const definition = schema[field]
     if (definition.type === 'number') continue
     const values =
@@ -285,6 +304,7 @@ export function readConditionalTaskPricing(
     schema,
     facts: {},
     remaining: 20000,
+    preview: preview && { compiled, now: preview.now },
   }
   const tiers: TaskTier[] = []
   for (const facts of combinations) {
@@ -303,6 +323,7 @@ export function readConditionalTaskPricing(
       for (const field of fields) {
         const definition = schema[field]
         if (definition.type !== 'number' || !definition.unit) continue
+        if (preview && !Object.hasOwn(branch.prices, field)) continue
         unitPrices[field] =
           (branch.prices[field] ?? 0) *
           (definition.unit === 'token' ? 1_000_000 : 1)

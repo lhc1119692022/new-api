@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 
 import { SitePopupHost } from '@/components/site-popup-host'
 import { usePricingData } from '@/features/pricing/hooks'
+import { useBillingTime } from '@/features/pricing/hooks/use-billing-time'
 import { useStatus } from '@/hooks/use-status'
 
 import { BrandFooter } from './components/brand-footer'
@@ -38,15 +39,25 @@ export function MagiRouterHome(props: MagiRouterHomeProps) {
     [status?.data?.home_showcase, status?.home_showcase]
   )
 
+  const billingTime = useBillingTime(models)
   const billingComparison = useMemo(
     () =>
       buildBillingComparisonData(
         models,
         pricing.usableGroup,
         pricing.groupRatio,
-        { modelOrder: pricing.modelOrder }
+        {
+          modelOrder: pricing.modelOrder,
+          now: billingTime === undefined ? undefined : new Date(billingTime),
+        }
       ),
-    [models, pricing.usableGroup, pricing.groupRatio, pricing.modelOrder]
+    [
+      models,
+      pricing.usableGroup,
+      pricing.groupRatio,
+      pricing.modelOrder,
+      billingTime,
+    ]
   )
 
   return (

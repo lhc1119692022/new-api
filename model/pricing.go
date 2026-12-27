@@ -21,15 +21,16 @@ import (
 
 type PricingPluginVariant struct {
 	// Nil means no explicit routing metadata; an empty scope means installed but not routed.
-	EnableGroups         []string                             `json:"enable_groups,omitempty"`
-	VideoProfile         string                               `json:"video_profile,omitempty"`
-	PluginKey            string                               `json:"plugin_key"`
-	PluginName           string                               `json:"plugin_name"`
-	Icon                 string                               `json:"icon,omitempty"`
-	BillingExpr          string                               `json:"billing_expr"`
-	BillingMode          string                               `json:"billing_mode"`
-	BillingUsageSchema   map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema"`
-	BillingUsageExamples []jsplugin.UsageExample              `json:"billing_usage_examples,omitempty"`
+	EnableGroups          []string                             `json:"enable_groups,omitempty"`
+	VideoProfile          string                               `json:"video_profile,omitempty"`
+	PluginKey             string                               `json:"plugin_key"`
+	PluginName            string                               `json:"plugin_name"`
+	Icon                  string                               `json:"icon,omitempty"`
+	BillingExpr           string                               `json:"billing_expr"`
+	BillingExprOverridden bool                                 `json:"billing_expr_overridden"`
+	BillingMode           string                               `json:"billing_mode"`
+	BillingUsageSchema    map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema"`
+	BillingUsageExamples  []jsplugin.UsageExample              `json:"billing_usage_examples,omitempty"`
 }
 
 type Pricing struct {
@@ -680,7 +681,7 @@ func updatePricing() {
 				pricing.BillingPluginVariants = append(pricing.BillingPluginVariants, PricingPluginVariant{
 					EnableGroups: scope,
 					PluginKey:    provider.Meta.Key, PluginName: provider.Meta.Name, Icon: provider.Meta.Icon,
-					BillingExpr: expression, BillingMode: mode,
+					BillingExpr: expression, BillingExprOverridden: overridden, BillingMode: mode,
 					BillingUsageSchema: jsplugin.CloneUsageSchema(schema), BillingUsageExamples: jsplugin.CloneUsageExamples(examples),
 				})
 			}

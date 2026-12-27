@@ -173,7 +173,12 @@ export function hasTaskUsageSchema(model: PricingModel): boolean {
 }
 
 export function isTaskUsagePricingModel(model: PricingModel): boolean {
-  return model.billing_mode === 'tiered_expr' && hasTaskUsageSchema(model)
+  if (model.billing_mode !== 'tiered_expr' || !hasTaskUsageSchema(model)) {
+    return false
+  }
+  // Fixed task requests are metered from the request, not from provider facts.
+  const compiled = compileBillingExpression(model.billing_expr || '')
+  return compiled.status !== 'ready' || !compiled.functions.has('fixed')
 }
 
 export function isNonTokenPricedModel(model: PricingModel): boolean {
@@ -205,9 +210,11 @@ export function isUnconfiguredTaskUsageModel(model: PricingModel): boolean {
         : !variant.billing_expr
     )
   }
+  // A provider can declare an empty schema. Without a per-call price or an
+  // expression its tasks are still unpriced, even if chat has a token rate.
   return (
     model.quota_type !== 1 &&
-    hasTaskUsageSchema(model) &&
+    model.billing_usage_schema != null &&
     !isDynamicPricingModel(model)
   )
 }
@@ -649,6 +656,19 @@ export function getDynamicPricingSummary(
     })
   }
   const rawExpression = model.billing_expr || ''
+  const primaryEntries = isTaskUsage
+    ? entries.filter(
+        (entry) => entry.unit !== 'request' && entry.unit !== 'image'
+      )
+    : entries.filter(
+        (entry) =>
+          entry.unit !== 'token' || PRIMARY_DYNAMIC_FIELDS.has(entry.field)
+      )
+  if (!primaryEntries.length && !isTaskUsage) {
+    primaryEntries.push(
+      ...entries.filter((entry) => entry.variable?.group === 'media')
+    )
+  }
 
   return {
     tiers,
@@ -658,28 +678,10 @@ export function getDynamicPricingSummary(
     isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
     rawExpression,
     entries,
-    primaryEntries: isTaskUsage
-      ? entries.filter(
-          (entry) => entry.unit !== 'request' && entry.unit !== 'image'
-        )
-      : entries.filter(
-          (entry) =>
-            entry.unit === 'request' ||
-            entry.unit === 'image' ||
-            entry.unit === 'second' ||
-            PRIMARY_DYNAMIC_FIELDS.has(entry.field)
-        ),
-    secondaryEntries: isTaskUsage
-      ? entries.filter(
-          (entry) => entry.unit === 'request' || entry.unit === 'image'
-        )
-      : entries.filter(
-          (entry) =>
-            entry.unit !== 'request' &&
-            entry.unit !== 'image' &&
-            entry.unit !== 'second' &&
-            !PRIMARY_DYNAMIC_FIELDS.has(entry.field)
-        ),
+    primaryEntries,
+    secondaryEntries: entries.filter(
+      (entry) => !primaryEntries.includes(entry)
+    ),
     isTaskUsage,
     isTimePricing: timeTiers !== null,
     ...(isMixedBilling ? { isMixedBilling } : {}),

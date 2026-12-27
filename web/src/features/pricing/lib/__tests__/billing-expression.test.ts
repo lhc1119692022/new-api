@@ -26,6 +26,7 @@ import contract from '../../../../../../pkg/billingexpr/testdata/frontend_simula
 import {
   combineBillingExpr,
   splitBillingExprAndRequestRules,
+  tryParseRequestRuleExpr,
 } from '../billing-expr'
 import { formatBillingCondition } from '../billing-expression/condition-display'
 import { readTokenTierChain } from '../billing-expression/display'
@@ -438,6 +439,79 @@ describe('local billing expression evaluation', () => {
     )
     assert(compiled.status === 'ready')
     expect(readTokenTierChain(compiled.ast)).toBeNull()
+  })
+
+  test('matches literal membership without changing request-rule traces or visual editability', () => {
+    const condition = 'param("resolution") in ["4k", "4K"]'
+    const expr = `(tier("image", fixed(0.1)) * image_count) * (${condition} ? 2 : 1)`
+    const compiled = compileBillingExpression(expr)
+    assert(compiled.status === 'ready')
+    expect(compiled.functions.has('param')).toBe(true)
+    const split = splitBillingExprAndRequestRules(expr)
+    expect(split.requestRuleExpr).toBe(`(${condition} ? 2 : 1)`)
+    expect(tryParseRequestRuleExpr(split.requestRuleExpr)).toBeNull()
+    expect(combineBillingExpr(split.billingExpr, split.requestRuleExpr)).toBe(
+      expr
+    )
+    expect(evaluateBillingExpression(compiled).status).toBe('missing_context')
+    for (const resolution of ['4K', '4k']) {
+      expect(
+        evaluateBillingExpression(compiled, {
+          request: { body: { resolution } },
+          imageCount: 3,
+        })
+      ).toMatchObject({
+        status: 'success',
+        cost: 600000,
+        requestRules: [{ cond: condition, matched: true, multiplier: 2 }],
+      })
+    }
+    expect(evaluateBillingExpression(compiled, { request: {} })).toMatchObject({
+      status: 'success',
+      cost: 100000,
+      requestRules: [{ cond: condition, matched: false }],
+    })
+    const branch = `${condition} ? tier("hi", fixed(0.2)) : tier("lo", fixed(0.1))`
+    expect(parseVisualBillingDocument(branch)).toBeNull()
+    expect(tryParseVisualConfig(branch)).toBeNull()
+  })
+
+  test('literal membership preserves scalar types, short-circuiting and unknown usage', () => {
+    const expr = 'u("item") in [1, 2] ? 10 : 20'
+    expect(evaluateBillingExpression(expr).status).toBe('missing_context')
+    for (const item of [true, '1', null]) {
+      expect(
+        evaluateBillingExpression(expr, { usage: { item } })
+      ).toMatchObject({
+        status: 'success',
+        cost: 20,
+      })
+    }
+    expect(
+      evaluateBillingExpression(expr, { usage: { item: 1 } })
+    ).toMatchObject({ cost: 10 })
+    expect(
+      evaluateBillingExpression(expr, { usage: { item: ['1'] } }).status
+    ).toBe('unsupported')
+    expect(
+      evaluateBillingExpression('true || param("size") in ["4K"] ? 2 : 1')
+    ).toMatchObject({ cost: 2 })
+    expect(
+      evaluateBillingExpression('false in [true] || nil in [nil] ? 3 : 4')
+    ).toMatchObject({ cost: 3 })
+  })
+
+  test.each([
+    'param("size") in param("sizes")',
+    'param("size") in ["4K", u("value")]',
+    'param("size") in [["4K"]]',
+    'param("size") in [1 + 2]',
+    'param("size") in ["4K"] || ["2K"]',
+    'param("size") in ["4K",, "2K"]',
+    'param("size") in ["4K"',
+    '[1, 2][0]',
+  ])('rejects non-literal or malformed membership: %s', (expr) => {
+    expect(compileBillingExpression(expr).status).not.toBe('ready')
   })
 
   test('distinguishes unknown requests from explicitly empty requests', () => {

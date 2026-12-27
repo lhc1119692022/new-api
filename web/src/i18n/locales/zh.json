@@ -4357,6 +4357,7 @@
     "footer.defaultCopyright": "版权所有。",
     "footer.new\u0061pi.projectAttributionSuffix": "版权所有，由项目贡献者设计与开发。",
     "For 20 or 30 seconds, separate two prompt sections with ------- on its own line.": "生成 20 秒或 30 秒视频时，请在两段提示词之间单独写一行 -------。",
+    "At 480p and 720p, public HTTPS MP4 references are billed by duration at the output rate. 1080p uses the with-reference tier.": "生成 480p 或 720p 视频时，参考视频须为可通过 HTTPS 直接访问且能读取时长的 MP4，输入时长按输出秒价另计。1080p 使用含参考视频的档位，不另收输入时长费。",
     "For 720p, use public HTTPS MP4 references with readable durations. Higher resolutions use the with-reference tier.": "生成 720p 视频时，参考视频须为可通过 HTTPS 直接访问且能读取时长的 MP4。更高分辨率使用含参考视频的档位。",
     "For a stronger password": "让密码更强",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "高级自定义渠道仅对 /v1/responses 且不做协议转换的路由生效。",

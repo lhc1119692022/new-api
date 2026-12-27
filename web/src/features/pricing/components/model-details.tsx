@@ -105,7 +105,11 @@ import {
   withGroupPricing,
 } from '../lib/group-pricing'
 import type { SupportedParameter } from '../lib/mock-stats'
-import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
+import {
+  getAvailableGroups,
+  getConfiguredGroupRatio,
+  isTokenBasedModel,
+} from '../lib/model-helpers'
 import {
   buildHourlyMonitorSlots,
   isMeasuredRate,
@@ -1775,9 +1779,13 @@ function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
   // Compare the units used by the expression, not provider labels or examples.
   const byPrice = new Map<string, BillingPluginVariant>()
   for (const variant of props.model.billing_plugin_variants ?? []) {
-    const groups = variant.enable_groups?.filter((name) =>
-      props.model.enable_groups.includes(name)
-    )
+    const groups = variant.enable_groups?.includes('all')
+      ? props.model.enable_groups
+      : variant.enable_groups?.filter(
+          (name) =>
+            props.model.enable_groups.includes('all') ||
+            props.model.enable_groups.includes(name)
+        )
     if (groups && !groups.length) continue
     const expr = variant.billing_expr.trim()
     const fields = Object.entries(variant.billing_usage_schema ?? {})
@@ -1786,6 +1794,9 @@ function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
       .map(([key, field]) => [key, field.type, field.unit, field.enum])
     const price = JSON.stringify([
       variant.billing_mode ?? 'tiered_expr',
+      Boolean(
+        variant.billing_expr_overridden && props.model.group_billing_exprs
+      ),
       expr,
       fields,
     ])
@@ -1804,11 +1815,7 @@ function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
   if (!ordinary && variants.length === 1) {
     const variant = variants[0]
     const model = withPluginPricing(props.model, variant)
-    return variant.billing_expr || variant.billing_mode === 'ratio' ? (
-      <UnifiedProviderPricingSection {...props} model={model} />
-    ) : (
-      <UnconfiguredTaskPricingNotice model={model} />
-    )
+    return <UnifiedProviderPricingSection {...props} model={model} />
   }
   return (
     <Tabs
@@ -1845,16 +1852,10 @@ function GroupPricingVariantsWrapper(props: UnifiedPricingSectionProps) {
           value={`price-${index}`}
           className='outline-none'
         >
-          {variant.billing_expr || variant.billing_mode === 'ratio' ? (
-            <UnifiedProviderPricingSection
-              {...props}
-              model={withPluginPricing(props.model, variant)}
-            />
-          ) : (
-            <UnconfiguredTaskPricingNotice
-              model={withPluginPricing(props.model, variant)}
-            />
-          )}
+          <UnifiedProviderPricingSection
+            {...props}
+            model={withPluginPricing(props.model, variant)}
+          />
         </TabsContent>
       ))}
     </Tabs>
@@ -1892,17 +1893,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
     [props.model, availableGroups]
   )
 
-  const billingTimeSource = useMemo(
-    () =>
-      [
-        props.model.billing_expr,
-        ...Object.values(props.model.group_billing_exprs ?? {}),
-      ]
-        .filter(Boolean)
-        .join(' '),
-    [props.model.billing_expr, props.model.group_billing_exprs]
-  )
-  const billingTime = useBillingTime(billingTimeSource)
+  const billingTime = useBillingTime(props.model)
 
   const [selectedTierGroup, setSelectedTierGroup] = useState<string>(
     () => availableGroups[0] ?? BASE_RATIO_KEY
@@ -1932,7 +1923,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
   const activeTierRatio =
     effectiveTierGroup === BASE_RATIO_KEY
       ? 1
-      : props.groupRatio[effectiveTierGroup] || 1
+      : getConfiguredGroupRatio(props.groupRatio, effectiveTierGroup)
 
   const isTokenBased = isTokenBasedModel(props.model)
   const tokenUnitLabel = props.tokenUnit === 'K' ? '1K' : '1M'
@@ -2079,7 +2070,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
     }
     return new Map(
       availableGroups.map((group) => {
-        const ratio = props.groupRatio[group] || 1
+        const ratio = getConfiguredGroupRatio(props.groupRatio, group)
         const groupModel = groupModelsByGroup.get(group) ?? props.model
         if (!isDynamicPricingModel(groupModel)) {
           return [group, null] as const
@@ -2118,7 +2109,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
     currency,
   ])
 
-  if (isUnconfiguredTaskUsageModel(props.model)) {
+  if (!hasGroupOverrides && isUnconfiguredTaskUsageModel(props.model)) {
     return (
       <div className='space-y-3'>
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
@@ -2325,7 +2316,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
   const activeGroupLabel =
     effectiveTierGroup === BASE_RATIO_KEY
       ? `${t('Official Base')} · 1x`
-      : `${effectiveTierGroup} · ${activeTierRatio}x`
+      : `${effectiveTierGroup} · ${Number.isFinite(activeTierRatio) ? `${activeTierRatio}x` : t('Unset price')}`
 
   return (
     <div className='space-y-6'>
@@ -2360,6 +2351,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
             (!isNonToken && availableGroups.length > 0)
           const showMultiplierBadge =
             effectiveTierGroup !== BASE_RATIO_KEY &&
+            Number.isFinite(activeTierRatio) &&
             (!isNonToken || activeTierRatio !== 1)
           return (
             <div className='border-border/60 space-y-3 border-y py-3.5'>
@@ -2426,7 +2418,10 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                     </button>
                   )}
                   {availableGroups.map((group) => {
-                    const ratio = props.groupRatio[group] || 1
+                    const ratio = getConfiguredGroupRatio(
+                      props.groupRatio,
+                      group
+                    )
                     const active = effectiveTierGroup === group
                     return (
                       <button
@@ -2451,7 +2446,9 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                               : 'bg-muted text-muted-foreground'
                           )}
                         >
-                          {ratio}x
+                          {Number.isFinite(ratio)
+                            ? `${ratio}x`
+                            : t('Unset price')}
                         </span>
                       </button>
                     )
@@ -2544,7 +2541,7 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
 
           <div className='border-border/60 divide-border/60 divide-y border-t'>
             {availableGroups.map((group) => {
-              const ratio = props.groupRatio[group] || 1
+              const ratio = getConfiguredGroupRatio(props.groupRatio, group)
               const perf = props.perfByGroup.get(group)
               const groupModel = groupModelsByGroup.get(group) ?? props.model
               const groupIsNonToken = isNonTokenPricedModel(groupModel)
@@ -2604,7 +2601,9 @@ function UnifiedProviderPricingSection(props: UnifiedPricingSectionProps) {
                         />
                       )}
                       <span className='bg-muted/70 text-muted-foreground shrink-0 rounded px-1.5 py-0.5 font-mono text-xs font-medium'>
-                        {ratio}x
+                        {Number.isFinite(ratio)
+                          ? `${ratio}x`
+                          : t('Unset price')}
                       </span>
                       {isSelectedForTiers && (
                         <span className='bg-primary/10 text-primary shrink-0 rounded px-1.5 py-0.5 text-xs font-medium'>

@@ -283,6 +283,17 @@ func TestPricingSharedPluginVariantsUseEachSchemaAndExpression(t *testing.T) {
 	priced := pricingByModel(GetPricing())["pricing-usage-model"].BillingPluginVariants
 	require.Len(t, priced, 2)
 	assert.Equal(t, `tier("beta", u("credits") * 2)`, priced[1].BillingExpr)
+	// The group price applies to inherited expressions only. The public catalog
+	// must expose the precedence without revealing the plugin key.
+	for i, variant := range priced {
+		payload, err := common.Marshal(variant)
+		require.NoError(t, err)
+		var flags struct {
+			Overridden bool `json:"billing_expr_overridden"`
+		}
+		require.NoError(t, common.Unmarshal(payload, &flags))
+		assert.Equal(t, i == 1, flags.Overridden)
+	}
 	previousPrice := ratio_setting.ModelPrice2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"pricing-usage-model":0.25}`))

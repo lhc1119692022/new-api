@@ -23,8 +23,8 @@ import {
   resolveCatalogTablePriceDisplay,
 } from '../lib/catalog-display'
 import { getDynamicPricingSummary } from '../lib/dynamic-price'
+import { resolveCatalogGroup } from '../lib/filters'
 import { withGroupPricing } from '../lib/group-pricing'
-import { resolveDisplayGroup } from '../lib/model-helpers'
 import {
   buildHourlyMonitorSlots,
   isMeasuredRate,
@@ -68,15 +68,21 @@ const ZmModelTableRow = memo(function ZmModelTableRow(
   const currency = useSystemConfigStore((state) => state.config.currency)
 
   const baseModel = useMemo(() => withBasePricing(props.model), [props.model])
+  const billingTime = useBillingTime(baseModel)
   const displayGroup = useMemo(
-    () => resolveDisplayGroup(baseModel, props.selectedGroup),
-    [baseModel, props.selectedGroup]
+    () =>
+      resolveCatalogGroup(
+        baseModel,
+        props.selectedGroup,
+        props.priceMode,
+        billingTime
+      ),
+    [baseModel, props.selectedGroup, props.priceMode, billingTime]
   )
   const effectiveModel = useMemo(
     () => withGroupPricing(baseModel, displayGroup.group),
     [baseModel, displayGroup.group]
   )
-  const billingTime = useBillingTime(effectiveModel.billing_expr)
   const isOfficialPrice = props.priceMode === PRICE_MODES.OFFICIAL
 
   const dynamicPriceOptions = useMemo(

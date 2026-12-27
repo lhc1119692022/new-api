@@ -38,6 +38,82 @@ function makeModel(
   }
 }
 
+describe('Kling multi-image reference routes', () => {
+  it.each([
+    ['kling-4.5-多图', '1080p'],
+    ['kling-4.5-样片-多图', '480p'],
+  ] as const)(
+    'keeps reference order and enforces the %s contract',
+    (model, resolution) => {
+      const profile = resolveVideoModelProfile(
+        makeModel(model, {
+          tags: `@mr:catalog:v1=video,@mr:vcap:v1=m:ref2v;r:${resolution};d:4-45;ri:9;rv:0;ra:0;sd:0`,
+        })
+      )
+      const params = createDefaultVideoParams(profile)
+      expect(profile.modes).toEqual(['ref2v'])
+      expect(params.videoTask).toBe('ref2v')
+      expect(profile.resolutions).toEqual([resolution])
+      const urls = Array.from(
+        { length: 9 },
+        (_, i) => `https://cdn.example.com/${i}.jpg`
+      )
+      const request = {
+        model,
+        prompt: '@Image1 @Image9',
+        duration: 45,
+        resolution,
+        reference_images: urls,
+      }
+      const media = extractVideoMediaFromPayload(request, profile)
+      const payload = buildVideoRequestPayload({
+        model,
+        profile,
+        params: { ...params, duration: 45 },
+        prompt: request.prompt,
+        media,
+      })
+      expect(payload).toEqual({
+        ...request,
+        aspect_ratio: '16:9',
+        generate_audio: true,
+      })
+      expect(orbisVideoParameterError(payload, profile)).toBeUndefined()
+      const muted = { ...payload, generate_audio: false }
+      expect(orbisVideoParameterError(muted, profile)).toBeUndefined()
+      expect(
+        buildVideoRequestPayload({
+          model,
+          profile,
+          params: syncVideoParamsFromJson(muted, profile, params),
+          prompt: request.prompt,
+          media,
+        })
+      ).toEqual(muted)
+      expect(
+        orbisVideoParameterError(
+          { ...request, duration: 4, reference_images: urls.slice(0, 1) },
+          profile
+        )
+      ).toBeUndefined()
+      for (const change of [
+        { reference_images: [] },
+        { reference_images: [...urls, urls[0]] },
+        { first_frame_url: urls[0] },
+        { reference_videos: ['https://cdn.example.com/a.mp4'] },
+        { reference_audios: ['https://cdn.example.com/a.mp3'] },
+        { duration: 3 },
+        { duration: 46 },
+        { prompt: 'a'.repeat(22001) },
+      ]) {
+        expect(
+          orbisVideoParameterError({ ...request, ...change }, profile)
+        ).toBeTruthy()
+      }
+    }
+  )
+})
+
 describe('Orbis route-specific video contracts', () => {
   it.each([
     ['wan-3.0-特惠', 3, 15, ['480p', '720p', '1080p'], [0, 0, 10, 5, 5]],
@@ -1396,6 +1472,8 @@ describe('relay video protocol limits', () => {
       5,
     ],
     ['seedance-2-6-720p-按条-特惠', 4, 30, ['720p'], false, 30, 0, 10],
+    ['seedance-2-6-轻享', 4, 30, ['720p', '1080p', '4k'], false, 30, 0, 10],
+    ['seedance-2-6-畅享', 4, 30, ['720p', '1080p', '4k'], false, 30, 10, 10],
     ['seedance-2-0-mini-特惠', 4, 15, ['480p', '720p'], false, 9, 3, 3],
     ['seedance-2-5-flash-特惠', 4, 30, ['480p', '720p'], false, 10, 5, 5],
     ['kling-4.5-1080p-按条', 10, 45, ['1080p'], true, 0, 0, 0],
@@ -1604,6 +1682,30 @@ describe('relay video protocol limits', () => {
     }
   )
 
+  it.each(['seedance-2-6-轻享', 'seedance-2-6-畅享'])(
+    'enforces the live text-only policy for %s',
+    (model) => {
+      const profile = resolveVideoModelProfile(
+        makeModel(model, {
+          tags: '@mr:catalog:v1=video,@mr:vcap:v1=m:t2v;r:720p+1080p+4k;d:4-30;ri:0;rv:0;ra:0;sd:0;au:0',
+        })
+      )
+      expect(profile.modes).toEqual(['t2v'])
+      const request = { model, prompt: 'Pan', duration: 5, resolution: '720p' }
+      expect(orbisVideoParameterError(request, profile)).toBeUndefined()
+      for (const extra of [
+        { reference_images: ['https://cdn.example.com/boat.jpg'] },
+        { reference_videos: ['https://cdn.example.com/boat.mp4'] },
+        { reference_audios: ['https://cdn.example.com/boat.mp3'] },
+        { generate_audio: false },
+      ]) {
+        expect(
+          orbisVideoParameterError({ ...request, ...extra }, profile)
+        ).toBeTruthy()
+      }
+    }
+  )
+
   it('requires media in JSON when the public route is narrowed to references only', () => {
     const model = 'seedance-2-0-mini-特惠'
     const profile = resolveVideoModelProfile(
@@ -1634,10 +1736,15 @@ describe('relay video protocol limits', () => {
       supportsAudio: false,
       mediaCaps: { refImages: 2, refVideos: 0, refAudios: 5 },
     })
-    expect(resolveVideoModelProfile('seedance-2-6-flash').resolutions).toEqual([
-      '720p',
-      '1080p',
-    ])
+    expect(resolveVideoModelProfile('seedance-2-6-flash')).toMatchObject({
+      resolutions: ['480p', '720p', '1080p'],
+      defaultResolution: '720p',
+      maxTotalMedia: 20,
+      maxPromptLength: 15000,
+    })
+    expect(
+      resolveVideoModelProfile('seedance-2-6-flash-按条-受限').resolutions
+    ).toEqual(['720p'])
     expect(resolveVideoModelProfile('kling-4.5-受限').minDuration).toBe(4)
   })
 
@@ -2261,6 +2368,101 @@ describe('relay video protocol limits', () => {
     expect(payload).not.toHaveProperty('omni_reference_task_type')
   })
 
+  it('checks metered reference tiers of the model actually sent in JSON', () => {
+    const ordinary = resolveVideoModelProfile('seedance-2-6')
+    const flash = resolveVideoModelProfile('seedance-2-6-flash')
+    const request = {
+      model: 'seedance-2-6-flash',
+      resolution: '480p',
+      video_url: 'http://cdn.example.com/source.mp4',
+    }
+    expect(orbisVideoParameterError(request, ordinary)).toContain('HTTPS')
+    expect(
+      orbisVideoParameterError({ ...request, resolution: '1080p' }, ordinary)
+    ).toBeUndefined()
+    expect(
+      orbisVideoParameterError({ ...request, model: 'seedance-2-6' }, flash)
+    ).toBeUndefined()
+    expect(
+      orbisVideoParameterError(
+        { ...request, video_url: 'https://cdn.example.com/source.mp4' },
+        ordinary
+      )
+    ).toBeUndefined()
+  })
+
+  it.each([
+    ['seedance-2-6-flash', '480p'],
+    ['seedance-2-6-flash', '720p'],
+    ['seedance-2-6', '720p'],
+  ] as const)(
+    'checks metered %s %s video URLs in both editors',
+    (model, resolution) => {
+      const profile = resolveVideoModelProfile(model)
+      const params = { ...createDefaultVideoParams(profile), resolution }
+      const check = (url: string) =>
+        validateVideoParams({
+          profile,
+          params,
+          media: [{ ...video, url }],
+          prompt: 'Pan',
+        }).valid
+      for (const url of [
+        'http://cdn.example.com/source.mp4',
+        'https://cdn.example.com:8443/source.mp4',
+        'https://cdn.example.com/source.mp4#start',
+        'https://127.0.0.1/source.mp4',
+        'data:video/mp4;base64,AA==',
+      ]) {
+        expect(check(url)).toBe(false)
+        expect(
+          orbisVideoParameterError(
+            {
+              model,
+              resolution: resolution.toUpperCase(),
+              reference_videos: [url],
+            },
+            profile
+          )
+        ).toContain('HTTPS')
+        expect(
+          orbisVideoParameterError({ model, video_url: url }, profile)
+        ).toContain('HTTPS')
+      }
+      const valid = 'https://cdn.example.com:443/source.mp4?start=1'
+      expect(check(valid)).toBe(true)
+      expect(
+        orbisVideoParameterError(
+          { model, resolution, reference_videos: [valid] },
+          profile
+        )
+      ).toBeUndefined()
+    }
+  )
+
+  it.each([
+    ['seedance-2-6-flash', '1080p'],
+    ['seedance-2-6', '1080p'],
+    ['seedance-2-6-720p', '720p'],
+  ] as const)(
+    'does not impose the duration probe on %s %s',
+    (model, resolution) => {
+      const profile = resolveVideoModelProfile(model)
+      const url = 'http://cdn.example.com/source.mp4'
+      expect(
+        validateVideoParams({
+          profile,
+          params: { ...createDefaultVideoParams(profile), resolution },
+          media: [{ ...video, url }],
+          prompt: 'Pan',
+        }).valid
+      ).toBe(true)
+      expect(
+        orbisVideoParameterError({ model, resolution, video_url: url }, profile)
+      ).toBeUndefined()
+    }
+  )
+
   it('requires public video and audio URLs only on the routes that require them', () => {
     const inline = { ...audio, url: 'data:audio/mpeg;base64,AA==' }
     for (const [model, valid] of [
@@ -2332,6 +2534,20 @@ describe('video tool request limits', () => {
     const model = 'relayvsr-upscale'
     const profile = resolveVideoModelProfile(model)
     const params = createDefaultVideoParams(profile, { duration: 123 })
+    expect(profile.resolutions).toEqual(['720p', '1080p', '2k', '4k'])
+    expect(
+      buildVideoRequestPayload({
+        model,
+        profile,
+        params: { ...params, resolution: '720p' },
+        prompt: '',
+        media: [video],
+      })
+    ).toMatchObject({
+      resolution: '720p',
+      duration_seconds: 123,
+      video_url: video.url,
+    })
     expect(profile.hideDurationControl).toBe(false)
     const payload = buildVideoRequestPayload({
       model,

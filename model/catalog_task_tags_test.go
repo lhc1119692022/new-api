@@ -58,6 +58,15 @@ func TestSplitAndNormalizeCatalogTaskTags(t *testing.T) {
 	)
 }
 
+func TestCatalogLargeVideoReferenceLimits(t *testing.T) {
+	const seedance = "@mr:vcap:v1=m:t2v+i2v+ref2v;r:720p+1080p+4k;ri:30;rv:10;ra:10"
+	ordinary, declarations := SplitCatalogTaskTags("视频," + seedance)
+	require.Equal(t, "视频", ordinary)
+	require.Equal(t, seedance, declarations)
+	require.True(t, isVideoConstraintDeclarationValue("ri:50"))
+	require.False(t, isVideoConstraintDeclarationValue("ri:51"))
+}
+
 func TestResolveModelCapabilityCategories(t *testing.T) {
 	require.Equal(
 		t,

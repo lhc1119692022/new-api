@@ -323,10 +323,21 @@ func GetMediaPricing(c *gin.Context) {
 	}
 
 	userGroup := strings.TrimSpace(user.Group)
-	tokenGroup := ""
+	autoGroups := service.GetUserAutoGroup(userGroup)
+	var tokenGroup, routePolicy string
+	var tokenAutoGroups []string
 	if tokenId := c.GetInt("token_id"); tokenId > 0 {
 		if token, tErr := model.GetTokenByIds(tokenId, userId); tErr == nil && token != nil {
 			tokenGroup = strings.TrimSpace(token.Group)
+			routePolicy = token.GetRoutePolicy()
+			if tokenGroup == "auto" {
+				// 只读鉴权不注入请求路由；媒体价目在同一响应内解析继承的候选组。
+				groups, parseErr := token.GetAutoGroups()
+				tokenAutoGroups = pricingAutoGroups(userGroup, routePolicy, groups, parseErr)
+				if tokenAutoGroups == nil {
+					tokenAutoGroups = autoGroups
+				}
+			}
 		}
 	}
 
@@ -355,12 +366,15 @@ func GetMediaPricing(c *gin.Context) {
 	}
 
 	common.ApiSuccess(c, gin.H{
-		"models":       pricing,
-		"group_ratio":  groupRatio,
-		"usable_group": usableGroup,
-		"user_group":   userGroup,
-		"token_group":  tokenGroup,
-		"billing":      buildMediaBillingDisplay(),
+		"models":            pricing,
+		"group_ratio":       groupRatio,
+		"usable_group":      usableGroup,
+		"user_group":        userGroup,
+		"token_group":       tokenGroup,
+		"auto_groups":       autoGroups,
+		"token_auto_groups": tokenAutoGroups,
+		"route_policy":      routePolicy,
+		"billing":           buildMediaBillingDisplay(),
 	})
 }
 

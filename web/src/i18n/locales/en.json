@@ -4357,6 +4357,7 @@
     "footer.defaultCopyright": "All rights reserved.",
     "footer.new\u0061pi.projectAttributionSuffix": "All rights reserved. Designed and developed by the project contributors.",
     "For 20 or 30 seconds, separate two prompt sections with ------- on its own line.": "For 20 or 30 seconds, separate two prompt sections with ------- on its own line.",
+    "At 480p and 720p, public HTTPS MP4 references are billed by duration at the output rate. 1080p uses the with-reference tier.": "At 480p and 720p, public HTTPS MP4 references are billed by duration at the output rate. 1080p uses the with-reference tier.",
     "For 720p, use public HTTPS MP4 references with readable durations. Higher resolutions use the with-reference tier.": "For 720p, use public HTTPS MP4 references with readable durations. Higher resolutions use the with-reference tier.",
     "For a stronger password": "For a stronger password",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.",

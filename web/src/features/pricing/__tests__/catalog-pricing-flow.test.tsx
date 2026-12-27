@@ -15,6 +15,7 @@ import {
 import { ModelDetailsContent } from '../components/model-details'
 import { ModelPriceCell } from '../components/model-price-cell'
 import { ZmModelCardGrid } from '../components/zm-model-card-grid'
+import { ZmModelTable } from '../components/zm-model-table'
 import { formatFixedPrice, formatRequestPrice } from '../lib/price'
 import type { PricingModel } from '../types'
 
@@ -62,7 +63,7 @@ function pricingView(entry: PricingModel) {
       <ZmModelCardGrid models={[entry]} onModelClick={vi.fn()} tokenUnit='M' />
       <ModelDetailsContent
         model={entry}
-        groupRatio={{ default: 1 }}
+        groupRatio={entry.group_ratio ?? { default: 1 }}
         usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
         endpointMap={{}}
         autoGroups={[]}
@@ -85,6 +86,271 @@ test('an unset request price remains unavailable while an explicitly configured 
   expect(formatFixedPrice(free, 'default', false, 1, 1, { default: 1 })).toBe(
     '$0'
   )
+})
+
+test('an explicit zero group ratio remains free in both the overview and tier details', () => {
+  render(
+    pricingView({
+      ...model,
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("base", fixed(2)) * image_count',
+      group_ratio: { default: 0 },
+    })
+  )
+  const details = screen.getByRole('tabpanel')
+  expect(details).toHaveTextContent('0x')
+  expect(details).toHaveTextContent('¥0')
+  expect(details).not.toHaveTextContent('¥2')
+})
+
+test('the details retain a valid group override when a plugin has no default price', () => {
+  render(
+    pricingView({
+      ...model,
+      billing_plugin_variants: [
+        {
+          plugin_key: 'only',
+          plugin_name: 'Only',
+          billing_expr: '',
+          enable_groups: ['default'],
+          billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+        },
+      ],
+      group_billing_exprs: {
+        default: 'tier("video", fixed(0.3)) * video_seconds',
+      },
+    })
+  )
+  expect(screen.getByRole('article')).toHaveTextContent('¥0.3/s')
+  expect(screen.getByRole('tabpanel')).toHaveTextContent('¥0.3')
+})
+
+test('an explicit provider price overrides the group in both the catalog and provider details', () => {
+  const provider = {
+    plugin_key: 'video',
+    plugin_name: 'Video',
+    enable_groups: ['default'],
+    billing_expr: 'tier("seconds", u("seconds") * 0.4)',
+    billing_expr_overridden: true,
+    billing_usage_schema: {
+      seconds: { type: 'number' as const, unit: 'second' as const },
+    },
+  }
+  render(
+    pricingView({
+      ...model,
+      billing_plugin_variants: [provider],
+      group_billing_exprs: { default: 'tier("discount", u("seconds") * 0.1)' },
+    })
+  )
+  expect(screen.getByRole('article')).toHaveTextContent('¥0.4/s')
+  expect(screen.getByRole('tabpanel')).toHaveTextContent('¥0.4')
+  expect(screen.getByRole('tabpanel')).not.toHaveTextContent('¥0.1')
+})
+
+test.each(['tiered_expr', 'ratio'] as const)(
+  'an unpriced plugin with an empty schema cannot display the ordinary token rate (%s)',
+  (mode) => {
+    const overridden = mode === 'tiered_expr'
+    render(
+      pricingView({
+        ...model,
+        billing_plugin_variants: [
+          {
+            plugin_key: 'image',
+            plugin_name: 'Image',
+            enable_groups: ['default'],
+            billing_mode: mode,
+            billing_expr_overridden: overridden,
+            billing_expr: '',
+            billing_usage_schema: {},
+          },
+        ],
+        group_billing_exprs: overridden
+          ? { default: 'tier("discount", fixed(0.1))' }
+          : undefined,
+      })
+    )
+    expect(screen.getByRole('article')).not.toHaveTextContent('¥')
+    expect(screen.getByRole('tabpanel')).not.toHaveTextContent('¥')
+  }
+)
+
+test('a missing multiplier never appears as 1x or NaN in the group details', () => {
+  render(pricingView({ ...model, group_ratio: {} }))
+  const details = screen.getByRole('tabpanel')
+  expect(details).not.toHaveTextContent(/NaN|¥2/)
+  expect(screen.getByRole('article')).not.toHaveTextContent('¥')
+})
+
+test.each([{ enabled: [] }, { enabled: ['all'] }, { enabled: ['auto'] }])(
+  'does not price an empty route set at 1x ($enabled)',
+  ({ enabled }) => {
+    const entry = { ...model, enable_groups: enabled, group_ratio: {} }
+    render(
+      <QueryClientProvider client={client}>
+        <ZmModelCardGrid
+          models={[entry]}
+          onModelClick={vi.fn()}
+          tokenUnit='M'
+        />
+        <ZmModelTable models={[entry]} onModelClick={vi.fn()} tokenUnit='M' />
+      </QueryClientProvider>
+    )
+    expect(screen.getByRole('article')).not.toHaveTextContent('¥')
+    expect(screen.getByRole('table')).not.toHaveTextContent('¥')
+  }
+)
+
+test('an unavailable direct group does not borrow a fixed rate from a different group', () => {
+  const entry = {
+    ...model,
+    group_billing_exprs: { default: 'tier("image", fixed(0.3)) * image_count' },
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <ZmModelCardGrid
+        models={[entry]}
+        onModelClick={vi.fn()}
+        tokenUnit='M'
+        selectedGroup='missing'
+      />
+      <ZmModelTable
+        models={[entry]}
+        onModelClick={vi.fn()}
+        tokenUnit='M'
+        selectedGroup='missing'
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.getByRole('article')).not.toHaveTextContent('¥')
+  expect(screen.getByRole('table')).not.toHaveTextContent('¥')
+})
+
+test.each<{ name: string; overrides: Partial<PricingModel>; expected: string }>(
+  [
+    {
+      name: 'unexpandable expression',
+      overrides: {
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("raw", max(p, c) * 8)',
+      },
+      expected: 'Special billing expression',
+    },
+    {
+      name: 'image-only token rates',
+      overrides: {
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("media", img * 8 + img_o * 30)',
+      },
+      expected: 'Image Out',
+    },
+    {
+      name: 'unconfigured per-request placeholder',
+      overrides: { quota_type: 1, model_price: 9, price_unconfigured: true },
+      expected: '-',
+    },
+    {
+      name: 'override on the only priced group',
+      overrides: {
+        enable_groups: ['other', 'default'],
+        group_ratio: { other: 0.1, default: 2 },
+        price_unconfigured: true,
+        group_billing_exprs: {
+          default: 'tier("image", fixed(0.3)) * image_count',
+        },
+      },
+      expected: '¥0.6',
+    },
+    {
+      name: 'fixed video expression on a task schema',
+      overrides: {
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("video", fixed(0.045)) * video_seconds',
+        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+      },
+      expected: '¥0.045/s',
+    },
+    {
+      name: 'group-specific plugin price',
+      overrides: {
+        billing_plugin_variants: ['default', 'other'].map((group) => ({
+          plugin_key: group,
+          plugin_name: group,
+          enable_groups: [group],
+          billing_usage_schema: {
+            seconds: { type: 'number' as const, unit: 'second' as const },
+          },
+          billing_expr:
+            group === 'default'
+              ? 'tier("base", u("seconds") * 0.4)'
+              : 'tier("base", u("seconds") * 0.01)',
+        })),
+      },
+      expected: '¥0.4',
+    },
+    {
+      name: 'configured zero base vs a cheaper multiplier with a paid override',
+      overrides: {
+        quota_type: 1,
+        model_price: 0,
+        enable_groups: ['other', 'default'],
+        group_ratio: { other: 0.1, default: 2 },
+        group_billing_exprs: { other: 'tier("call", fixed(3))' },
+      },
+      expected: '¥0/call+',
+    },
+  ]
+)(
+  'does not substitute a stale base or unrelated group for $name on cards or in the table',
+  ({ overrides, expected }) => {
+    const entry = { ...model, ...overrides }
+    render(
+      <QueryClientProvider client={client}>
+        <ZmModelCardGrid
+          models={[entry]}
+          onModelClick={vi.fn()}
+          tokenUnit='M'
+        />
+        <ZmModelTable models={[entry]} onModelClick={vi.fn()} tokenUnit='M' />
+      </QueryClientProvider>
+    )
+    for (const listing of [
+      screen.getByRole('article'),
+      screen.getByRole('table'),
+    ]) {
+      expect(listing).toHaveTextContent(expected)
+      expect(listing).not.toHaveTextContent(/¥(?:2|6|9)(?![\d.])/)
+    }
+  }
+)
+
+test('the lowest priced group is reevaluated when another group enters a promo period', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-09-07T08:59:59Z'))
+  const entry = {
+    ...model,
+    quota_type: 1,
+    model_price: 1,
+    enable_groups: ['default', 'promo'],
+    group_ratio: { default: 1, promo: 1 },
+    group_billing_exprs: {
+      promo:
+        'hour("UTC") >= 9 ? tier("promo", fixed(0.1)) : tier("full", fixed(3))',
+    },
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <ZmModelCardGrid models={[entry]} onModelClick={vi.fn()} tokenUnit='M' />
+      <ZmModelTable models={[entry]} onModelClick={vi.fn()} tokenUnit='M' />
+    </QueryClientProvider>
+  )
+  const both = [screen.getByRole('article'), screen.getByRole('table')]
+  for (const listing of both) expect(listing).toHaveTextContent('¥1/call')
+  act(() => {
+    vi.advanceTimersByTime(1100)
+  })
+  for (const listing of both) expect(listing).toHaveTextContent('¥0.1/call')
 })
 
 test('catalog card and overview reprice the active billing period at the minute boundary', () => {

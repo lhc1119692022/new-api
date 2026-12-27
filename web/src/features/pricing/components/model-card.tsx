@@ -31,14 +31,13 @@ import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getCardExamplePrice,
-  getDynamicDisplayGroupRatio,
   getDynamicPriceUnitLabelKey,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
-import { parseTags } from '../lib/filters'
+import { parseTags, resolveCatalogGroup } from '../lib/filters'
 import { withGroupPricing } from '../lib/group-pricing'
-import { isTokenBasedModel, resolveDisplayGroup } from '../lib/model-helpers'
+import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
@@ -65,9 +64,16 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const showRechargePrice = props.showRechargePrice ?? false
   // Prices summarise the model-level price when ordinary requests pay it.
   const baseModel = useMemo(() => withBasePricing(props.model), [props.model])
+  const billingTime = useBillingTime(baseModel)
   const displayGroup = useMemo(
-    () => resolveDisplayGroup(baseModel, props.selectedGroup),
-    [baseModel, props.selectedGroup]
+    () =>
+      resolveCatalogGroup(
+        baseModel,
+        props.selectedGroup,
+        undefined,
+        billingTime
+      ),
+    [baseModel, props.selectedGroup, billingTime]
   )
   const model = useMemo(
     () => withGroupPricing(baseModel, displayGroup.group),
@@ -82,7 +88,6 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
   const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(model)
-  const billingTime = useBillingTime(model.billing_expr)
   const currency = useSystemConfigStore((state) => state.config.currency)
   const dynamicPriceOptions = useMemo(
     () => ({
@@ -91,14 +96,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       showRechargePrice,
       priceRate,
       usdExchangeRate,
-      groupRatioMultiplier: getDynamicDisplayGroupRatio(
-        model,
-        props.selectedGroup
-      ),
+      groupRatioMultiplier: displayGroup.ratio,
     }),
     [
-      model,
-      props.selectedGroup,
+      displayGroup.ratio,
       billingTime,
       tokenUnit,
       showRechargePrice,
@@ -249,7 +250,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             showRechargePrice,
             priceRate,
             usdExchangeRate,
-            props.selectedGroup
+            displayGroup.group ?? props.selectedGroup
           )}
           <span className='text-muted-foreground text-xs font-normal'>
             {' '}
@@ -267,7 +268,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             showRechargePrice,
             priceRate,
             usdExchangeRate,
-            props.selectedGroup
+            displayGroup.group ?? props.selectedGroup
           )}
           <span className='text-muted-foreground text-xs font-normal'>
             {' '}

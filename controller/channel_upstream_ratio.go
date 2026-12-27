@@ -77,10 +77,10 @@ func buildUpstreamPricingCandidateURLs(rawBaseURL string) ([]string, error) {
 }
 
 type upstreamPricingEnvelope struct {
-	Success     *bool               `json:"success"`
-	GroupRatio  map[string]*float64 `json:"group_ratio"`
-	UsableGroup map[string]string   `json:"usable_group"`
-	Data        common.RawMessage   `json:"data"`
+	Success     *bool                        `json:"success"`
+	GroupRatio  map[string]*float64          `json:"group_ratio"`
+	UsableGroup map[string]common.RawMessage `json:"usable_group"`
+	Data        common.RawMessage            `json:"data"`
 }
 
 func (payload upstreamPricingEnvelope) groups() []UpstreamGroupRatioOption {
@@ -94,10 +94,21 @@ func (payload upstreamPricingEnvelope) groups() []UpstreamGroupRatioOption {
 		if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > dto.MaxUpstreamGroupRatio {
 			continue
 		}
+		// Group descriptions are optional. A nested description (Kazang) must
+		// not invalidate the model prices or supply a missing multiplier.
+		var description string
+		if raw := payload.UsableGroup[rawName]; len(raw) != 0 && common.Unmarshal(raw, &description) != nil {
+			var group struct {
+				Desc string `json:"desc"`
+			}
+			if common.Unmarshal(raw, &group) == nil {
+				description = group.Desc
+			}
+		}
 		groups = append(groups, UpstreamGroupRatioOption{
 			Group:       name,
 			Ratio:       ratio,
-			Description: strings.TrimSpace(payload.UsableGroup[name]),
+			Description: strings.TrimSpace(description),
 		})
 	}
 	slices.SortFunc(groups, func(a, b UpstreamGroupRatioOption) int {

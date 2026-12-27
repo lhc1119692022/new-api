@@ -516,9 +516,13 @@ export function buildVideoGuide(
         profile.maxRefVideoTotalSec === 30
       ) {
         notes.push(
-          t(
-            'For 720p, use public HTTPS MP4 references with readable durations. Higher resolutions use the with-reference tier.'
-          )
+          profile.resolutions.includes('480p')
+            ? t(
+                'At 480p and 720p, public HTTPS MP4 references are billed by duration at the output rate. 1080p uses the with-reference tier.'
+              )
+            : t(
+                'For 720p, use public HTTPS MP4 references with readable durations. Higher resolutions use the with-reference tier.'
+              )
         )
       }
       if (profile.maxRefVideoTotalSec) {

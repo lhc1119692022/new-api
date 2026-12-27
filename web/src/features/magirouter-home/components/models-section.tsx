@@ -14,7 +14,10 @@ import {
   getDynamicPricingSummary,
   type DynamicPriceOptions,
 } from '@/features/pricing/lib/dynamic-price'
-import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
+import {
+  getModelPlaygroundModes,
+  resolveCatalogGroup,
+} from '@/features/pricing/lib/filters'
 import { withGroupPricing } from '@/features/pricing/lib/group-pricing'
 import { resolveDisplayGroup } from '@/features/pricing/lib/model-helpers'
 import { withBasePricing } from '@/features/pricing/lib/plugin-pricing'
@@ -48,9 +51,8 @@ function resolveHottestGroupBadge(
     name = model.hot_group
   }
   if (!name) {
-    const fallback = resolveDisplayGroup(
-      { ...model, group_ratio: ratios },
-      undefined
+    const fallback = resolveCatalogGroup(
+      withBasePricing({ ...model, group_ratio: ratios })
     )
     name = fallback.group ?? eligibleGroups[0] ?? 'default'
   }

@@ -182,6 +182,7 @@ class BillingRuntime {
   matchedTier = ''
   billingUnit: 'token' | 'request' = 'token'
   fixedPrice?: number
+  fixedQuantity?: 'image_count' | 'video_seconds'
   private readonly now: Date
   private readonly timeValues = new Map<string, Record<TimeFunction, number>>()
   private readonly headers = new Map<string, string>()
@@ -189,7 +190,8 @@ class BillingRuntime {
 
   constructor(
     private readonly compiled: CompiledBillingExpression,
-    private readonly context: BillingSimulationContext
+    private readonly context: BillingSimulationContext,
+    private readonly partialUsage = false
   ) {
     this.now = context.now ?? new Date()
     this.requestRules = compiled.requestRules.map((rule) => ({
@@ -286,6 +288,17 @@ class BillingRuntime {
         })
       }
       return { value }
+    }
+    if (node.kind === 'membership') {
+      const probe = this.evaluate(node.probe).value
+      if (probe !== null && typeof probe === 'object') {
+        throw new BillingExpressionError({
+          code: 'unsupported',
+          detail: 'object comparison',
+          position: node.start,
+        })
+      }
+      return { value: node.values.some((literal) => literal === probe) }
     }
     if (node.kind === 'conditional') {
       const condition = this.boolean(node.condition)
@@ -409,6 +422,17 @@ class BillingRuntime {
       case '-':
         return { value: a - b, integer }
       case '*':
+        // A variable in a condition or an inactive branch does not set the billed unit.
+        if (this.fixedPrice !== undefined) {
+          for (const factor of [node.left, node.right]) {
+            if (
+              factor.kind === 'variable' &&
+              (factor.name === 'image_count' || factor.name === 'video_seconds')
+            ) {
+              this.fixedQuantity = factor.name
+            }
+          }
+        }
         return { value: a * b, integer }
       case '/':
         return { value: a / b }
@@ -469,7 +493,10 @@ class BillingRuntime {
       }
       case 'u': {
         const name = this.string(args[0])
-        if (!this.context.usage) {
+        if (
+          !this.context.usage ||
+          (this.partialUsage && !Object.hasOwn(this.context.usage, name))
+        ) {
           throw new BillingExpressionError({
             code: 'missing_context',
             detail: 'task usage',
@@ -528,14 +555,22 @@ class BillingRuntime {
   }
 }
 
-/** Also used by display adapters to resolve only known, time-dependent conditions. */
+/** Task settlement receives no request body; missing preview facts are unknown, not nil. */
 export function evaluateBillingCondition(
   compiled: CompiledBillingExpression,
   node: ExpressionNode,
-  now: Date
+  now: Date,
+  taskFacts?: Record<string, string | boolean>
 ): boolean | null {
   try {
-    const result = new BillingRuntime(compiled, { now }).evaluate(node).value
+    const runtime = taskFacts
+      ? new BillingRuntime(
+          compiled,
+          { now, request: {}, usage: taskFacts },
+          true
+        )
+      : new BillingRuntime(compiled, { now })
+    const result = runtime.evaluate(node).value
     return typeof result === 'boolean' ? result : null
   } catch {
     return null
@@ -577,6 +612,9 @@ export function evaluateBillingExpression(
         : {}),
       ...(runtime.fixedPrice !== undefined
         ? { fixedPrice: runtime.fixedPrice }
+        : {}),
+      ...(runtime.fixedQuantity
+        ? { fixedQuantity: runtime.fixedQuantity }
         : {}),
       matchedTier: runtime.matchedTier,
       requestRules: runtime.requestRules,

@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 
 import { compileBillingExpression } from '../lib/billing-expression/parser'
 import { TIME_FUNCTIONS } from '../lib/billing-expression/types'
+import type { PricingModel } from '../types'
 
 const listeners = new Set<() => void>()
 let timestamp = Date.now()
@@ -60,16 +61,40 @@ function getNoTime(): undefined {
   return undefined
 }
 
+function usesTime(expression: string | null | undefined): boolean {
+  if (!expression) return false
+  const compiled = compileBillingExpression(expression)
+  return (
+    compiled.status === 'ready' &&
+    TIME_FUNCTIONS.some((name) => compiled.functions.has(name))
+  )
+}
+
+// Compile rules separately. Concatenating expressions is invalid, and a
+// currently inactive group may become the cheapest at a period boundary.
+function hasTimePricing(model: PricingModel): boolean {
+  return (
+    usesTime(model.billing_expr) ||
+    Object.values(model.group_billing_exprs ?? {}).some(usesTime) ||
+    Boolean(
+      model.billing_plugin_variants?.some((variant) =>
+        usesTime(variant.billing_expr)
+      )
+    )
+  )
+}
+
 /** One minute clock for active time-dependent previews; never used by settlement logs. */
 export function useBillingTime(
-  expression: string | null | undefined,
+  expression: string | PricingModel | PricingModel[] | null | undefined,
   enabled = true
 ): number | undefined {
-  const compiled =
-    expression && enabled ? compileBillingExpression(expression) : null
-  const needsTime =
-    compiled?.status === 'ready' &&
-    TIME_FUNCTIONS.some((name) => compiled.functions.has(name))
+  const needsTime = useMemo(() => {
+    if (!enabled || !expression) return false
+    if (typeof expression === 'string') return usesTime(expression)
+    if (Array.isArray(expression)) return expression.some(hasTimePricing)
+    return hasTimePricing(expression)
+  }, [expression, enabled])
   return useSyncExternalStore(
     needsTime ? subscribeBillingTime : subscribeWithoutTime,
     needsTime ? getBillingTime : getNoTime,

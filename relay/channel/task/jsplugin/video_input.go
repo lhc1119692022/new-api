@@ -39,6 +39,10 @@ func is808Flash(info *relaycommon.RelayInfo) bool {
 	return info.OriginModelName == "seedance-2-6-flash-特惠" || info.GetUpstreamModelName() == "kivo-seedance-2.6-flash"
 }
 
+func isKazangFlash(info *relaycommon.RelayInfo) bool {
+	return info.OriginModelName == "seedance-2-6-flash" || info.GetUpstreamModelName() == "S-2.6-flash-官转"
+}
+
 func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.RelayInfo, measure measureInput) (map[string]any, error) {
 	request, _ := c.Get("task_request")
 	body, _ := request.(map[string]any)
@@ -46,7 +50,9 @@ func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.Rela
 	// Unlike native and host protocol routes, /v1/tasks/{key} stores raw
 	// JSON. Let the same decoder resolve URL aliases and engine limits so
 	// the usage hook cannot see fewer assets than the submission hook.
-	if _, decoded := c.Get(pluginruntime.ContextKeyRouteRequest); !decoded && a.plugin.Meta.Key == "relay-808" && (kivoTool(info) != "" || is808Flash(info)) {
+	key := a.plugin.Meta.Key
+	needsDecode := key == "relay-808" && (kivoTool(info) != "" || is808Flash(info)) || key == "relay-kazang" && isKazangFlash(info)
+	if _, decoded := c.Get(pluginruntime.ContextKeyRouteRequest); !decoded && needsDecode {
 		intent, err := a.plugin.CallProtocolDecode(ctx, 0, "openai_video", pluginruntime.ProtocolRequestContext{
 			RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": body}},
 			Protocol:            "openai_video", Operation: "create", Model: info.OriginModelName, UpstreamModel: info.GetUpstreamModelName(),
@@ -63,7 +69,8 @@ func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.Rela
 // same verified inputs. Keep the decoded request untouched on retries.
 func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.RelayInfo, body map[string]any, measure measureInput) (map[string]any, error) {
 	flash := plugin == "relay-808" && is808Flash(info)
-	seedance := flash || plugin == "relay-kazang" && (info.OriginModelName == "seedance-2-6" || info.OriginModelName == "seedance-2-6-flash" || info.GetUpstreamModelName() == "S-2.6-官转" || info.GetUpstreamModelName() == "S-2.6-flash-官转")
+	kazangFlash := plugin == "relay-kazang" && isKazangFlash(info)
+	seedance := flash || kazangFlash || plugin == "relay-kazang" && (info.OriginModelName == "seedance-2-6" || info.GetUpstreamModelName() == "S-2.6-官转")
 	tool := kivoTool(info)
 	if !seedance && (plugin != "relay-808" || tool == "") {
 		return body, nil
@@ -71,7 +78,10 @@ func meteredVideoInput(ctx context.Context, plugin string, info *relaycommon.Rel
 	resolution, _ := body["resolution"].(string)
 	resolution = strings.ToLower(strings.TrimSpace(resolution))
 	refs, _ := body["reference_videos"].([]any)
-	if seedance && !flash && (len(refs) == 0 || resolution != "" && resolution != "720p") {
+	// Kazang defaults to 720p. Only Flash offers a second metered tier;
+	// 1080p and above include the references in the output price.
+	billInput := resolution == "" || resolution == "720p" || kazangFlash && resolution == "480p"
+	if seedance && !flash && (len(refs) == 0 || !billInput) {
 		return body, nil
 	}
 	out := maps.Clone(body)

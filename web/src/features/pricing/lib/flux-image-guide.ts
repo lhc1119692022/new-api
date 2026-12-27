@@ -7,7 +7,7 @@ import {
   resolveImageModelProfile,
 } from '@/features/playground/lib/image-model-params'
 
-/** Keep the displayed quantity limit in sync with what Playground sends. */
+/** Describe the API quantity contract without changing the Playground defaults. */
 export function buildImageQuantityGuide(
   model: string,
   t: TFunction,
@@ -94,7 +94,12 @@ export function buildImageQuantityGuide(
     }
     case 'seedream':
       rows.push(['n', '1', t('Layers of one composition are billed together.')])
-      if (profile.supportsSequentialGeneration) {
+      // The public OpenAI image route meters this exact alias by final output.
+      // Do not advertise sequences for all providers sharing the Pro profile.
+      if (
+        profile.supportsSequentialGeneration ||
+        model === 'seedream-5.0-pro'
+      ) {
         rows.push([
           'sequential_image_generation_options.max_images',
           '1–15',
