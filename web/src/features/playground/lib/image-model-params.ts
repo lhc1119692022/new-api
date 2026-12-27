@@ -5,6 +5,7 @@ export type { ImageDeliveryMode }
 export type ImageModelFamily =
   | 'seedream-5.5'
   | 'seedream-5.0-pro'
+  | 'seedream-5.0-lite'
   | 'seedream-5.0-flash'
   | 'seedream-4'
   | 'nano-banana-pro'
@@ -702,6 +703,36 @@ const SEEDREAM_50_SIZE_SPEC: ImageSizeSpec = {
   supportsCustomPixels: true,
 }
 
+const SEEDREAM_50_LITE_SIZE_SPEC: ImageSizeSpec = {
+  strategy: 'lookup_table',
+  resolutionTiers: ['2K', '3K', '4K'],
+  defaultTier: '2K',
+  aspectRatios: SEEDREAM_ASPECT_RATIOS,
+  defaultAspectRatio: '1:1',
+  pixelTable: {
+    '2K': SEEDREAM_4_PIXEL_TABLE['2K'],
+    '3K': {
+      '1:1': '3072x3072',
+      '4:3': '3456x2592',
+      '3:4': '2592x3456',
+      '16:9': '4096x2304',
+      '9:16': '2304x4096',
+      '3:2': '3744x2496',
+      '2:3': '2496x3744',
+      '21:9': '4704x2016',
+    },
+    '4K': SEEDREAM_4_PIXEL_TABLE['4K'],
+  },
+  pixelRange: {
+    minPixels: 3686400,
+    maxPixels: 16777216,
+    minRatio: 1 / 16,
+    maxRatio: 16,
+  },
+  sizePresets: [],
+  supportsCustomPixels: true,
+}
+
 const NANO_BANANA_PRO_SIZE_SPEC: ImageSizeSpec = {
   strategy: 'lookup_table',
   resolutionTiers: ['1K', '2K', '4K'],
@@ -1278,6 +1309,55 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     optimizePromptModes: ['standard'],
     supportsResponseFormat: true,
     supportsSequentialGeneration: false,
+    supportsStream: false,
+    maxPartialImages: 0,
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    supportsWatermark: true,
+    supportsSafetyIdentifier: false,
+  },
+  'seedream-5.0-lite': {
+    ...DEFAULT_EXTENDED_CAPABILITIES,
+    family: 'seedream-5.0-lite',
+    protocol: 'seedream',
+    isSeedream: true,
+    isGptImage: false,
+    maxPromptLength: 2000,
+    maxReferences: 14,
+    referenceRoutingMode: 'auto',
+    supportsLayerDecomposition: false,
+    maxLayers: 0,
+    supportsLayerDecompositionOptions: false,
+    sizeSpec: SEEDREAM_50_LITE_SIZE_SPEC,
+    resolutionTiers: SEEDREAM_50_LITE_SIZE_SPEC.resolutionTiers,
+    layerResolutionTiers: [],
+    defaultSizeMode: 'tier',
+    defaultSizeTier: '2K',
+    defaultAspectRatio: '1:1',
+    defaultPixelSize: '2048x2048',
+    defaultLayerSizeTier: '',
+    sizePresets: [],
+    pixelRange: SEEDREAM_50_LITE_SIZE_SPEC.pixelRange,
+    qualityOptions: [],
+    defaultQuality: 'auto',
+    maxImageCount: 1,
+    imageCountPresets: [],
+    outputFormats: ['png', 'jpeg'],
+    defaultOutputFormat: 'png',
+    supportsOutputCompression: false,
+    backgroundOptions: [],
+    defaultBackground: 'auto',
+    moderationOptions: [],
+    defaultModeration: 'auto',
+    complexityOptions: [],
+    defaultComplexity: 'high',
+    inputFidelityOptions: [],
+    defaultInputFidelity: 'low',
+    styleOptions: [],
+    defaultStyle: 'vivid',
+    optimizePromptModes: ['standard'],
+    supportsResponseFormat: true,
+    supportsSequentialGeneration: true,
     supportsStream: false,
     maxPartialImages: 0,
     supportsGifOptions: false,
@@ -2339,11 +2419,11 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
         { value: '768x1024', ratioLabel: '3:4' },
         { value: '1024x576', ratioLabel: '16:9' },
         { value: '576x1024', ratioLabel: '9:16' },
-        { value: '2048x2048', ratioLabel: '1:1 HD' },
-        { value: '2048x1536', ratioLabel: '4:3 HD' },
-        { value: '1536x2048', ratioLabel: '3:4 HD' },
-        { value: '2048x1152', ratioLabel: '16:9 HD' },
-        { value: '1152x2048', ratioLabel: '9:16 HD' },
+        { value: '1440x1440', ratioLabel: '1:1 HD' },
+        { value: '1664x1248', ratioLabel: '4:3 HD' },
+        { value: '1248x1664', ratioLabel: '3:4 HD' },
+        { value: '1920x1088', ratioLabel: '16:9 HD' },
+        { value: '1088x1920', ratioLabel: '9:16 HD' },
       ],
       supportsCustomPixels: false,
     },
@@ -2360,11 +2440,11 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
       { value: '768x1024', ratioLabel: '3:4' },
       { value: '1024x576', ratioLabel: '16:9' },
       { value: '576x1024', ratioLabel: '9:16' },
-      { value: '2048x2048', ratioLabel: '1:1 HD' },
-      { value: '2048x1536', ratioLabel: '4:3 HD' },
-      { value: '1536x2048', ratioLabel: '3:4 HD' },
-      { value: '2048x1152', ratioLabel: '16:9 HD' },
-      { value: '1152x2048', ratioLabel: '9:16 HD' },
+      { value: '1440x1440', ratioLabel: '1:1 HD' },
+      { value: '1664x1248', ratioLabel: '4:3 HD' },
+      { value: '1248x1664', ratioLabel: '3:4 HD' },
+      { value: '1920x1088', ratioLabel: '16:9 HD' },
+      { value: '1088x1920', ratioLabel: '9:16 HD' },
     ],
     qualityOptions: [],
     defaultQuality: 'auto',
@@ -2396,30 +2476,6 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
   },
 }
 
-// The -web GPT Image routes are declared 1K-only in the model catalog.
-const GPT_IMAGE_WEB_SIZE_SPEC: ImageSizeSpec = {
-  ...GPT_IMAGE_2_SIZE_SPEC,
-  resolutionTiers: ['auto', '1K'],
-  pixelTable: { '1K': GPT_IMAGE_2_PIXEL_TABLE['1K'] },
-  sizePresets: GPT_IMAGE_1_PRESETS,
-  supportsCustomPixels: false,
-}
-
-const GPT_IMAGE_WEB_PROFILES = {
-  'gpt-image-2.6': webImageProfile(PROFILES['gpt-image-2.6']),
-  'gpt-image-2.5': webImageProfile(PROFILES['gpt-image-2.5']),
-}
-
-function webImageProfile(profile: ImageModelProfile): ImageModelProfile {
-  return {
-    ...profile,
-    sizeSpec: GPT_IMAGE_WEB_SIZE_SPEC,
-    resolutionTiers: GPT_IMAGE_WEB_SIZE_SPEC.resolutionTiers,
-    sizePresets: GPT_IMAGE_WEB_SIZE_SPEC.sizePresets,
-    pixelRange: undefined,
-  }
-}
-
 export const DISCOUNT_IMAGE_GROUP = '「生图」特惠'
 
 export function resolveImageModelProfile(
@@ -2432,6 +2488,9 @@ export function resolveImageModelProfile(
   }
   if (/seedream[-_.\s]*5[._-]?0[-_.\s]*flash/.test(normalized)) {
     return PROFILES['seedream-5.0-flash']
+  }
+  if (/seedream[-_.\s]*5[-_.\s]*0(?:[-_.\s]*lite|[-_.\s]*260128)(?:[-_.]|$)/.test(normalized)) {
+    return PROFILES['seedream-5.0-lite']
   }
   if (/seedream[-_.\s]*5([._-]?0([-_.\s]*pro)?)?/.test(normalized)) {
     return PROFILES['seedream-5.0-pro']
@@ -2463,16 +2522,11 @@ export function resolveImageModelProfile(
   ) {
     return PROFILES['nano-banana-pro']
   }
-  const isWebRoute = normalized.endsWith('-web')
   if (/gpt[-_.\s]*image[-_.\s]*2[._-][6-9]/.test(normalized)) {
-    return isWebRoute
-      ? GPT_IMAGE_WEB_PROFILES['gpt-image-2.6']
-      : PROFILES['gpt-image-2.6']
+    return PROFILES['gpt-image-2.6']
   }
   if (/gpt[-_.\s]*image[-_.\s]*2[._-]5/.test(normalized)) {
-    return isWebRoute
-      ? GPT_IMAGE_WEB_PROFILES['gpt-image-2.5']
-      : PROFILES['gpt-image-2.5']
+    return PROFILES['gpt-image-2.5']
   }
   if (/gpt[-_.\s]*image[-_.\s]*2(?:$|[-_.\s])/.test(normalized)) {
     return PROFILES['gpt-image-2']

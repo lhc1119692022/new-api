@@ -156,22 +156,19 @@ describe('resolveSizeFromSpec', () => {
     )
   })
 
-  it('limits the 1K-only GPT Image web routes to 1K', () => {
+  it('aligns GPT Image web routes with their base request parameters', () => {
     for (const model of [
       'gpt-image-2.6-sunburst',
       'gpt-image-2.6-flare',
       'gpt-image-2.5-sunburst',
       'gpt-image-2.5-flare',
     ]) {
+      const base = resolveImageModelProfile(model)
       const web = resolveImageModelProfile(`${model}-web`)
-      expect(web.resolutionTiers).toEqual(['auto', '1K'])
-      expect(web.sizeSpec.supportsCustomPixels).toBe(false)
-      expect(resolveImageModelProfile(model).resolutionTiers).toEqual([
-        'auto',
-        '1K',
-        '2K',
-        '4K',
-      ])
+      expect(web.resolutionTiers).toEqual(['auto', '1K', '2K', '4K'])
+      expect(web.sizeSpec.supportsCustomPixels).toBe(true)
+      expect(web.qualityOptions).toEqual(base.qualityOptions)
+      expect(web.sizeSpec.aspectRatios).toEqual(base.sizeSpec.aspectRatios)
     }
   })
 
@@ -240,6 +237,42 @@ describe('resolveSizeFromSpec', () => {
     expect(grok2.resolutionTiers).toEqual([])
     expect(grok2.sizeSpec.aspectRatios).toEqual([])
     expect(grok2.qualityOptions).toEqual([])
+
+    const seedreamLite = resolveImageModelProfile('seedream-5.0-lite')
+    expect(seedreamLite.resolutionTiers).toEqual(['2K', '3K', '4K'])
+    expect(seedreamLite.maxReferences).toBe(14)
+    expect(seedreamLite.backgroundOptions).toEqual([])
+    expect(seedreamLite.supportsSequentialGeneration).toBe(true)
+    for (const tier of ['2K', '3K', '4K']) {
+      const payload = buildImageRequestPayload({
+        model: 'seedream-5.0-lite',
+        prompt: 'A minimalist desk lamp',
+        references: [],
+        profile: seedreamLite,
+        params: {
+          ...createDefaultImageParams(seedreamLite),
+          sizeMode: 'tier',
+          sizeTier: tier,
+          aspectRatio: '16:9',
+        },
+      })
+      expect(String(payload.size)).toMatch(/^\d+x\d+$/)
+      expect(String(payload.size)).not.toContain('·')
+    }
+
+    const moss = resolveImageModelProfile('moss-image-sft-1.0')
+    expect(moss.sizePresets.length).toBeGreaterThan(0)
+    for (const preset of moss.sizePresets) {
+      const match = /^(\d+)x(\d+)$/.exec(preset.value)
+      expect(match).not.toBeNull()
+      const mw = Number(match?.[1])
+      const mh = Number(match?.[2])
+      expect(mw % 16).toBe(0)
+      expect(mh % 16).toBe(0)
+      expect(mw).toBeLessThanOrEqual(2048)
+      expect(mh).toBeLessThanOrEqual(2048)
+      expect(mw * mh).toBeLessThanOrEqual(2097152)
+    }
   })
 })
 
