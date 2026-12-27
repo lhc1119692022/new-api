@@ -108,6 +108,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/checkin":                                    accessTokenScopeRule("wallet:write"),
 	"GET /api/user/oauth/bindings":                              accessTokenScopeRule("account_security:read"),
 	"DELETE /api/user/oauth/bindings/:provider_id":              accessTokenScopeRule("account_security:write"),
+	"POST /api/user/media/douyin":                               accessTokenSessionRule,
 	"GET /api/user/media/quota":                                 accessTokenSessionRule,
 	"GET /api/user/media/assets":                                accessTokenSessionRule,
 	"POST /api/user/media/assets":                               accessTokenSessionRule,

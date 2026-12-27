@@ -2,6 +2,7 @@ package common
 
 import (
 	"container/list"
+	"context"
 	"sync"
 	"time"
 )
@@ -61,6 +62,8 @@ func (q *rateLimitQueue) clear() {
 
 // rateLimitEntry is both a rate-limit bucket and a node in the key-level LRU.
 type rateLimitEntry struct {
+	// Queued keys must not admit two bursts on either side of a second boundary.
+	precise    bool
 	lastActive time.Time
 	element    *list.Element
 	requests   rateLimitQueue
@@ -155,14 +158,50 @@ func (l *InMemoryRateLimiter) Request(key string, maxRequestNum int, duration in
 
 	now := time.Now()
 	entry := l.touchEntry(key, now)
-	entry.requests.removeExpired(now.Unix(), duration)
-
-	allowed := entry.requests.length < maxRequestNum
-	if allowed {
-		entry.requests.append(now.Unix())
+	stamp := now.UnixNano()
+	if !entry.precise {
+		stamp = now.Truncate(time.Second).UnixNano()
 	}
+	entry.requests.removeExpired(stamp, int64(time.Duration(duration)*time.Second))
+	if entry.requests.length >= maxRequestNum {
+		return false
+	}
+	entry.requests.append(stamp)
+	return true
+}
 
-	return allowed
+// WaitRequest queues until a slot is available or ctx ends. Duration is in
+// seconds, as in Request. A cancelled waiter does not reserve a future slot.
+func (l *InMemoryRateLimiter) WaitRequest(ctx context.Context, key string, maxRequestNum int, duration int64) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	l.mutex.Lock()
+	l.touchEntry(key, time.Now()).precise = true
+	l.mutex.Unlock()
+
+	for ctx.Err() == nil {
+		if l.Request(key, maxRequestNum, duration) {
+			return nil
+		}
+		// A concurrent eviction or admission can change the head. Only Request
+		// grants a slot; the head here is just a hint for the next wake-up.
+		l.mutex.Lock()
+		entry := l.touchEntry(key, time.Now())
+		entry.precise = true
+		delay := time.Second
+		if head := entry.requests.head; head != nil {
+			delay = time.Until(time.Unix(0, head.timestamp).Add(time.Duration(duration) * time.Second))
+		}
+		l.mutex.Unlock()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return ctx.Err()
 }
 
 // RateLimitReservation counts an active request towards admission until its
@@ -181,7 +220,7 @@ func (l *InMemoryRateLimiter) Reserve(key string, maxRequests int, duration int6
 
 	now := time.Now()
 	entry := l.touchEntry(key, now)
-	entry.requests.removeExpired(now.Unix(), duration)
+	entry.requests.removeExpired(now.Truncate(time.Second).UnixNano(), int64(time.Duration(duration)*time.Second))
 	if entry.requests.length+l.reservations[key] >= maxRequests {
 		return nil
 	}
@@ -205,7 +244,7 @@ func (r *RateLimitReservation) Complete(success bool) {
 		}
 		if success {
 			now := time.Now()
-			l.touchEntry(r.key, now).requests.append(now.Unix())
+			l.touchEntry(r.key, now).requests.append(now.Truncate(time.Second).UnixNano())
 		}
 	})
 }

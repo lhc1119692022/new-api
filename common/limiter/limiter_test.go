@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
@@ -33,6 +34,34 @@ func useLimiterMiniRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 	})
 
 	return redisServer, redisClient
+}
+
+func TestRequestPerSecondAcrossGateways(t *testing.T) {
+	server, first := useLimiterMiniRedis(t)
+	second := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = second.Close() })
+	ctx := t.Context()
+	a, b := New(ctx, first), &RedisLimiter{client: second}
+	start := time.Unix(1700000000, 900_000_000)
+	request := func(gateway *RedisLimiter, offset, expected time.Duration) {
+		t.Helper()
+		server.SetTime(start.Add(offset))
+		delay, err := gateway.RequestPerSecond(ctx, "shared", 3)
+		require.NoError(t, err)
+		require.Equal(t, expected, delay)
+	}
+	request(a, 0, 0)
+	request(a, 0, 0)
+	request(a, 0, 0)
+	request(b, 50*time.Millisecond, 950*time.Millisecond)
+	request(b, 200*time.Millisecond, 800*time.Millisecond)
+	request(b, time.Second-time.Microsecond, time.Microsecond)
+	request(b, time.Second, 0)
+	request(a, time.Second+time.Millisecond, 0)
+	request(b, time.Second+time.Millisecond, 0)
+	request(a, time.Second+2*time.Millisecond, 998*time.Millisecond)
+	request(a, 2*time.Second, 0)
+	request(b, 2*time.Second, time.Millisecond)
 }
 
 func TestAllowFallsBackToEvalAfterScriptFlush(t *testing.T) {

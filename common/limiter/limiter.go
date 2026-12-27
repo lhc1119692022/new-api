@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/go-redis/redis/v8"
@@ -13,6 +14,24 @@ import (
 
 //go:embed lua/rate_limit.lua
 var rateLimitScript string
+
+// 最近 limit 次准入的时间足以判断滑动窗口。用列表保留同一微秒的多次请求，
+// 拒绝时不占用未来的名额，返回最早可以重新竞争的等待时间。
+var perSecondWindow = redis.NewScript(`
+	local key = KEYS[1]
+	local limit = tonumber(ARGV[1])
+	local clock = redis.call('TIME')
+	local now = tonumber(clock[1]) * 1000000 + tonumber(clock[2])
+	local oldest = redis.call('LINDEX', key, -limit)
+	if oldest then
+		local delay = tonumber(oldest) + 1000000 - now
+		if delay > 0 then return delay end
+	end
+	redis.call('RPUSH', key, string.format('%.0f', now))
+	redis.call('LTRIM', key, -limit, -1)
+	redis.call('PEXPIRE', key, 1000)
+	return 0
+`)
 
 type RedisLimiter struct {
 	client         *redis.Client
@@ -81,6 +100,19 @@ func (rl *RedisLimiter) Allow(ctx context.Context, key string, opts ...Option) (
 		return false, fmt.Errorf("rate limit failed: %w", err)
 	}
 	return result == 1, nil
+}
+
+// RequestPerSecond 按 Redis 时间在最近一秒内原子准入。返回零表示已准入，正值表示重试前的等待时间。
+func (rl *RedisLimiter) RequestPerSecond(ctx context.Context, key string, limit int) (time.Duration, error) {
+	if limit <= 0 {
+		return 0, fmt.Errorf("per-second request limit must be positive")
+	}
+	// 与 Allow 的令牌桶哈希隔离，避免旧键的 Redis 类型冲突。
+	micros, err := perSecondWindow.Run(ctx, rl.client, []string{key + ":window:1s"}, limit).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("sliding window request failed: %w", err)
+	}
+	return time.Duration(micros) * time.Microsecond, nil
 }
 
 // Config 配置选项模式
