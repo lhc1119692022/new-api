@@ -31,8 +31,10 @@ import {
 } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { mediaVariantModel } from '@/features/playground/lib/media-contract'
 import { resolveVideoEndpointPath } from '@/features/playground/lib/video-model-params'
 import { useStatus } from '@/hooks/use-status'
+import { isImageEditEndpoint, variantEndpoints } from '@/lib/model-contract'
 
 import {
   buildFlux3Guide,
@@ -462,13 +464,19 @@ function CodeSamplesSection(props: {
   }, [status])
 
   const endpoints = useMemo(() => {
-    const types = props.model.supported_endpoint_types || []
+    const variants = props.model.model_contract?.variants
+    const types = variants
+      ? [...new Set(variants.flatMap(variantEndpoints))]
+      : props.model.supported_endpoint_types || []
     return types
       .map((type) => {
         const info = props.endpointMap[type] || {}
         let path =
           info.path ||
-          (isVideoEndpoint(type) ? resolveVideoEndpointPath(props.model) : '')
+          (isVideoEndpoint(type)
+            ? resolveVideoEndpointPath(props.model)
+            : '') ||
+          (type.startsWith('/') && !type.startsWith('//') ? type : '')
         if (path && path.includes('{model}')) {
           path = replaceModelInPath(path, props.model.model_name || '')
         }
@@ -490,29 +498,40 @@ function CodeSamplesSection(props: {
     return null
   }
 
+  const variant = props.model.model_contract?.variants.find((item) =>
+    variantEndpoints(item).includes(activeEndpoint.type)
+  )
   const video = isVideoEndpoint(activeEndpoint.type)
-    ? buildVideoGuide(props.model, t)
+    ? buildVideoGuide(mediaVariantModel(props.model, variant) ?? props.model, t)
     : null
-  const edit = activeEndpoint.type === 'image-edits'
-  const image = activeEndpoint.type === 'image-generation' || edit
+  const edit = isImageEditEndpoint(activeEndpoint.type)
+  const image =
+    variant?.category === 'image' ||
+    activeEndpoint.type === 'image-generation' ||
+    edit
   const flux3 = props.model.model_name.toLowerCase() === 'flux-3-image'
   let imageGuide = null
   if (image) {
     imageGuide = flux3
-      ? buildFlux3Guide(props.model.model_name, t)
+      ? buildFlux3Guide(props.model.model_name, t, variant)
       : buildImageQuantityGuide(
           props.model.model_name,
           t,
           edit,
-          props.model.enable_groups
+          props.model.enable_groups,
+          variant
         )
   }
   const guide = imageGuide ?? video
-  const imageHelp = flux3 ? 'data[0].url' : 'data[].url / data[].b64_json'
+  const geminiNative = variant?.protocol === 'google-images'
+  let imageHelp = flux3 ? 'data[0].url' : 'data[].url / data[].b64_json'
+  if (geminiNative) imageHelp = 'candidates[].content.parts[].inlineData'
   const code = guide
     ? mediaSnippets(
         guide.payload,
-        `${baseUrl.replace(/\/v1$/i, '')}${activeEndpoint.path}`
+        `${baseUrl.replace(/\/v1$/i, '')}${activeEndpoint.path}`,
+        false,
+        geminiNative
       )[lang === 'typescript' || lang === 'javascript' ? 'node' : lang]
     : buildSample(lang, activeEndpoint.type, {
         baseUrl,

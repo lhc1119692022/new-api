@@ -4,12 +4,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 var filterEvalOrder = []dto.ChannelFilterKind{
+	dto.FilterModelContract,
 	dto.FilterRequestPath,
 	dto.FilterRelayFile,
 	dto.FilterTaskPluginEndpoint,
@@ -35,11 +38,45 @@ func (trace *ChannelSelectionTrace) budgetBlocked(ch *Channel) bool {
 	return true
 }
 
-// ChannelSatisfiesFilters reports whether ch passes every filter.
-// On false, it returns the first violated filter in filterEvalOrder for error
-// attribution.
-func ChannelSatisfiesFilters(ch *Channel, modelName string, filters []dto.ChannelFilter) (bool, dto.ChannelFilterKind) {
-	return (*ChannelSelectionTrace)(nil).satisfiesFilters(ch, modelName, filters)
+// ChannelCostSelection accumulates one quote across eligible channels for the
+// same model, group and measured usage. Ties retain the higher routing priority.
+type ChannelCostSelection struct {
+	Event    UpstreamCostEvent
+	Best     *Channel
+	CostCNY  float64
+	Unpriced bool
+}
+
+// ChannelSatisfiesFilters reports the first violated filter for attribution.
+// A supply review can additionally rank passing channels by procurement cost;
+// normal relay requests do not read the pricing ledger here.
+func ChannelSatisfiesFilters(ch *Channel, modelName string, filters []dto.ChannelFilter, selection ...*ChannelCostSelection) (bool, dto.ChannelFilterKind) {
+	if len(selection) == 0 {
+		return (*ChannelSelectionTrace)(nil).satisfiesFilters(ch, modelName, filters)
+	}
+	if len(selection) != 1 || selection[0] == nil || ch == nil || ch.Status != common.ChannelStatusEnabled {
+		return false, ""
+	}
+	s := selection[0]
+	event := s.Event
+	if event.ModelName != modelName || event.UseGroup == "" || event.IsRefund ||
+		!slices.Contains(ch.GetModels(), modelName) || !slices.Contains(ch.GetGroups(), event.UseGroup) {
+		return false, ""
+	}
+	if _, tried := extractExcludedChannelIDs(filters)[ch.Id]; tried {
+		return false, dto.FilterExcludeChannelIDs
+	}
+	if ok, reason := (*ChannelSelectionTrace)(nil).satisfiesFilters(ch, modelName, dto.FiltersForGroup(filters, event.UseGroup)); !ok {
+		return false, reason
+	}
+	event.ChannelID = ch.Id
+	cost, known := CalculateChannelUpstreamCostCNY(ch, event)
+	if !known {
+		s.Unpriced = true
+	} else if s.Best == nil || cost < s.CostCNY || (cost == s.CostCNY && ch.GetPriority() > s.Best.GetPriority()) {
+		s.Best, s.CostCNY = ch, cost
+	}
+	return true, ""
 }
 
 func (trace *ChannelSelectionTrace) satisfiesFilters(ch *Channel, modelName string, filters []dto.ChannelFilter) (bool, dto.ChannelFilterKind) {
@@ -144,9 +181,30 @@ func extractExcludedChannelIDs(filters []dto.ChannelFilter) map[int]struct{} {
 
 func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilter) bool {
 	switch filter.Kind {
+	case dto.FilterModelContract:
+		if filter.ContractGroup != "" && filter.ContractGroup != "auto" {
+			return filter.ContractChannels[filter.ContractGroup][ch.Id]
+		}
+		// Before Auto picks a group, affinity can only nominate a potential peer.
+		for _, allowed := range filter.ContractChannels {
+			if allowed[ch.Id] {
+				return true
+			}
+		}
+		return false
 	case dto.FilterRelayFile:
-		return (ch.Type == constant.ChannelTypeOpenAI || ch.Type == constant.ChannelTypeNewAPI) &&
-			(filter.FileChannelID == 0 || ch.Id == filter.FileChannelID)
+		if ch.Type != constant.ChannelTypeOpenAI && ch.Type != constant.ChannelTypeNewAPI {
+			return false
+		}
+		if filter.FileChannelID != 0 && ch.Id != filter.FileChannelID {
+			return false
+		}
+		if !filter.RequireAstraVideoRead {
+			return true
+		}
+		// GetSetting clears invalid settings in storage; cached selection must be read-only.
+		var settings kitdto.ChannelSettings
+		return ch.Setting != nil && common.UnmarshalJsonStr(*ch.Setting, &settings) == nil && settings.AstraVideoReadEnabled
 	case dto.FilterRequestPath:
 		if filter.RequestPath == "" {
 			return true

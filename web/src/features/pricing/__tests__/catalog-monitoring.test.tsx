@@ -12,9 +12,10 @@ import { ModelDetailsApi } from '../components/model-details-api'
 import { ZmModelCardGrid } from '../components/zm-model-card-grid'
 import type { PricingModel } from '../types'
 
+const navigate = vi.fn()
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<typeof import('@tanstack/react-router')>()),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => navigate,
 }))
 
 const start = Date.parse('2026-01-01T00:00:00Z') / 1000
@@ -50,6 +51,26 @@ function renderCatalog(selectedGroup?: string) {
     </QueryClientProvider>
   )
 }
+
+it('passes the selected price group when opening the creation workspace', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { models: [] } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <ZmModelCardGrid
+        models={[{ ...models[0], output_modalities: ['image'] }]}
+        selectedGroup='premium'
+        onModelClick={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Create' }))
+  expect(navigate).toHaveBeenCalledWith({
+    to: '/playground',
+    search: { mode: 'image', model: models[0].model_name, group: 'premium' },
+  })
+})
 
 it('gives each catalog card one surface from the shared grid', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -270,6 +291,87 @@ it.each([
     </QueryClientProvider>
   )
   expect(document.body).toHaveTextContent(hint)
+})
+
+it('uses Gemini image fields and authentication for a native image alias in the public examples', async () => {
+  client.setQueryData(['status'], {})
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'native-photo',
+          supported_endpoint_types: ['gemini'],
+          model_contract: {
+            version: 'v1',
+            variants: [
+              {
+                group: 'shared',
+                category: 'image',
+                protocol: 'google-images',
+                endpoints: ['gemini'],
+                capabilities: {
+                  modes: ['text'],
+                  max_images: 0,
+                  resolutions: ['2K'],
+                  aspect_ratios: ['4:3'],
+                },
+              },
+            ],
+          },
+        }}
+        endpointMap={{
+          gemini: { path: '/v1beta/models/{model}:generateContent' },
+        }}
+      />
+    </QueryClientProvider>
+  )
+  for (const name of ['cURL', 'Python', 'TypeScript', 'JavaScript']) {
+    await user.click(screen.getByRole('tab', { name }))
+    expect(document.body).toHaveTextContent('x-goog-api-key')
+    expect(document.body).toHaveTextContent('"aspectRatio": "4:3"')
+    expect(document.body).toHaveTextContent('"imageSize": "2K"')
+  }
+})
+
+it('limits the public image sample to the contract instead of offering a disabled edit endpoint', () => {
+  client.setQueryData(['status'], {})
+  const endpoints = ['image-generation', 'image-edits']
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'gpt-image-2.6-flare',
+          supported_endpoint_types: endpoints,
+          model_contract: {
+            version: 'v1',
+            variants: [
+              {
+                group: 'shared',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints,
+                capabilities: {
+                  modes: ['text'],
+                  max_images: 0,
+                  resolutions: ['2K'],
+                  aspect_ratios: ['4:3'],
+                },
+              },
+            ],
+          },
+        }}
+        endpointMap={{
+          'image-generation': { path: '/v1/images/generations' },
+          'image-edits': { path: '/v1/images/edits' },
+        }}
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.queryByRole('tab', { name: 'image-edits' })).toBeNull()
+  expect(document.body).toHaveTextContent('"size": "2048x1536"')
 })
 
 it('explains the synchronous V8.2 discount group without recommending paid upscales', () => {

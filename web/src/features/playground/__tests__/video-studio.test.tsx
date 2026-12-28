@@ -46,6 +46,9 @@ async function renderVideoPlayground(
           success: true,
           group: 'default',
           billing_key_id: 42,
+          model_contracts: modelOverrides?.model_contract
+            ? { [modelName]: modelOverrides.model_contract }
+            : undefined,
           data: [modelName],
         },
       }
@@ -145,6 +148,96 @@ afterEach(() => {
 })
 
 describe('Video studio parameter panel, constraints, and async polling', () => {
+  it('keeps both driving inputs across form and JSON switches and rejects an incomplete pair', async () => {
+    const user = await renderVideoPlayground('wan2.2-s2v', {
+      model_contract: {
+        version: 'v1',
+        variants: [
+          {
+            group: 'default',
+            category: 'video',
+            protocol: 'video-api',
+            video_profile: 'multishot',
+            endpoints: ['openai-video'],
+            capabilities: {
+              modes: ['reference'],
+              min_images: 1,
+              max_images: 1,
+              min_audios: 1,
+              max_audios: 1,
+              max_videos: 0,
+              native_audio: false,
+            },
+          },
+        ],
+      },
+    })
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', { name: 'Request body JSON' })
+    const request = {
+      model: 'wan2.2-s2v',
+      prompt: 'Pan',
+      image_url: 'https://example.test/face.jpg',
+    }
+    fireEvent.input(editor, { target: { value: JSON.stringify(request) } })
+    expect(generate).toBeDisabled()
+    const complete = { ...request, audio_url: 'https://example.test/voice.mp3' }
+    fireEvent.input(editor, { target: { value: JSON.stringify(complete) } })
+    expect(generate).toBeEnabled()
+    await user.click(screen.getByRole('tab', { name: 'Form' }))
+    expect(screen.getByText('参考图 1/1')).toBeVisible()
+    expect(screen.getByText('参考音频 1/1')).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const roundtrip = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    expect(JSON.parse(roundtrip.value)).toMatchObject(complete)
+  })
+
+  it.each(['wan2.2-s2v', 'gemini-omni-1.2-edit'])(
+    'does not record the duration placeholder for %s',
+    async (model) => {
+      const user = await renderVideoPlayground(model)
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'test-only' } },
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          Response.json({
+            status: 'completed',
+            seconds: 12,
+            result_url: 'https://cdn.example.test/result.mp4',
+          })
+        )
+      )
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const body = {
+        model,
+        prompt: 'Pan',
+        ...(model === 'wan2.2-s2v'
+          ? {
+              image_url: 'https://cdn.example.test/face.jpg',
+              audio_url: 'https://cdn.example.test/voice.mp3',
+            }
+          : { input_video: 'https://cdn.example.test/source.mp4' }),
+      }
+      fireEvent.input(
+        screen.getByRole('textbox', { name: 'Request body JSON' }),
+        {
+          target: { value: JSON.stringify(body) },
+        }
+      )
+      const submit = screen.getByRole('button', { name: /^Generate/ })
+      expect(submit).toBeEnabled()
+      await user.click(submit)
+      const log = await screen.findByTestId('pg-session-runs')
+      expect(log).toHaveTextContent('视频生成完成')
+      expect(log).not.toHaveTextContent('· 5s ·')
+    }
+  )
+
   it('locks HappyWan discount audio on and blocks invalid JSON even after switching modes', async () => {
     const user = await renderVideoPlayground('happywan-特惠')
     const audio = screen.getByRole('checkbox', { name: '生成原生音频' })

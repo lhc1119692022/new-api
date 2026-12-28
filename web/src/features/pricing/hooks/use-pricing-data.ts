@@ -21,13 +21,65 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useIsAdmin } from '@/hooks/use-admin'
+import { useModelContractEvents } from '@/hooks/use-model-contract-events'
 import { useStatus } from '@/hooks/use-status'
+import { withGroupContract } from '@/lib/model-contract'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPricing } from '../api'
 import { withVideoCatalogLimits } from '../lib/video-guide'
+import type { PricingModel } from '../types'
+
+/** 按中转站的可售分组组织公开选项，不代表任一密钥的执行权限。 */
+export function groupPricingModels(
+  models: readonly PricingModel[],
+  groups: readonly string[],
+  autoGroups: readonly string[]
+): Map<string, PricingModel[]> {
+  const names = new Set([...groups, ...autoGroups])
+  for (const model of models) {
+    for (const name of model.enable_groups ?? []) names.add(name)
+    for (const variant of model.model_contract?.variants ?? []) {
+      names.add(variant.group)
+    }
+  }
+  if (autoGroups.length) names.add('auto')
+  const result = new Map<string, PricingModel[]>()
+  for (const group of names) {
+    const options: PricingModel[] = []
+    for (const model of models) {
+      const enabled = model.enable_groups ?? []
+      const auto = group === 'auto' && autoGroups.length > 0
+      if (
+        !enabled.includes('all') &&
+        !enabled.includes(group) &&
+        !(auto && autoGroups.some((name) => enabled.includes(name)))
+      ) {
+        continue
+      }
+      let scoped = withGroupContract(model, group)
+      if (auto && model.model_contract) {
+        const variants = model.model_contract.variants.filter(
+          (item) =>
+            autoGroups.includes(item.group) &&
+            (enabled.includes('all') || enabled.includes(item.group))
+        )
+        scoped = withGroupContract({
+          ...model,
+          model_contract: { ...model.model_contract, variants },
+        })
+      }
+      if (!scoped.model_contract || scoped.model_contract.variants.length) {
+        options.push(scoped)
+      }
+    }
+    result.set(group, options)
+  }
+  return result
+}
 
 export function usePricingData(enabled = true, forUsageLogs = false) {
+  useModelContractEvents(enabled)
   const { status } = useStatus()
   const includeRouteIdentity = useIsAdmin() && forUsageLogs
   const { t } = useTranslation()
@@ -59,19 +111,34 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
       const vendor = model.vendor_id
         ? vendorMap.get(model.vendor_id)
         : undefined
-      return {
+      return withGroupContract({
         ...withVideoCatalogLimits(model, t),
+        // 转写等尚未纳入版本协议的旧模型仍走原目录解析。
+        model_contract: model.model_contract?.variants.length
+          ? model.model_contract
+          : undefined,
         key: model.model_name,
         vendor_name: vendor?.name,
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
-      }
+      })
     })
   }, [data, t])
 
+  const modelsByGroup = useMemo(
+    () =>
+      groupPricingModels(
+        models,
+        Object.keys(data?.usable_group ?? {}),
+        data?.auto_groups ?? []
+      ),
+    [models, data?.usable_group, data?.auto_groups]
+  )
+
   return {
     models,
+    modelsByGroup,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
     usableGroup: data?.usable_group ?? {},

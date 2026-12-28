@@ -8,6 +8,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGeminiHeliumThinking(t *testing.T) {
+	t.Parallel()
+	for _, model := range []string{"gemini-helium", "gemini-4-helium", "gemini-helium-times"} {
+		t.Run(model, func(t *testing.T) {
+			assert.Equal(t, EffortHigh, ResolveGeminiDefault(model, Intent{}).Effort)
+			for _, level := range []Effort{EffortMinimal, EffortLow, EffortMedium, EffortHigh, EffortXHigh} {
+				render, err := RenderGemini(model, Intent{Mode: ModeEnabled, Effort: level}, nil, 0)
+				require.NoError(t, err)
+				require.NotNil(t, render.Config)
+				assert.Equal(t, string(level), render.Config.ThinkingLevel)
+				assert.Equal(t, level, render.EffectiveEffort)
+				assert.Empty(t, render.Diagnostics)
+			}
+		})
+	}
+}
+
 func TestRenderGeminiMapsAndClampsInsteadOfRejecting(t *testing.T) {
 	t.Parallel()
 

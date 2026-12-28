@@ -357,6 +357,7 @@ const SENSITIVE_FORM_FIELDS = [
   'pass_through_body_enabled',
   'disable_image_stream',
   'responses_websocket_enabled',
+  'astra_video_read_enabled',
   'system_prompt',
   'system_prompt_override',
   'upstream_group_ratio',
@@ -5623,6 +5624,31 @@ export function ChannelMutateDrawer({
                   supported={responsesWebsocketSupported}
                   disabled={sensitiveLocked || isSubmitting}
                 />
+                {(currentType === 1 || currentType === CHANNEL_TYPE_NEW_API) && (
+                  <FormField
+                    control={form.control}
+                    name='astra_video_read_enabled'
+                    render={({ field }) => (
+                      <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
+                        <div className='space-y-0.5'>
+                          <FormLabel>{t('Verified Astra video reading')}</FormLabel>
+                          <FormDescription>
+                            {t(
+                              'Enable only after testing file upload and server-side video_read on this channel. Applies only to uploads with tool=video_read.'
+                            )}
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch
+                            disabled={sensitiveLocked || isSubmitting}
+                            checked={field.value === true}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                )}
                 {formatFields}
                 {ollamaOpenAIChatFields}
                 {thinkingFields}

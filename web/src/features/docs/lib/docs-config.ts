@@ -2,7 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 
 import type { ApiInfoItem } from '@/features/dashboard/types'
 import type { PricingModel } from '@/features/pricing/types'
+import { useModelContractEvents } from '@/hooks/use-model-contract-events'
 import { api } from '@/lib/api'
+import { getConfiguredModelCategories } from '@/lib/model-task-capabilities'
+
+import { docsContractSchema, type DocsContract } from './docs-contract'
 
 export const DOCS_CONFIG_OPTION_KEY = 'console_setting.docs_config'
 export const DOCS_CONFIG_QUERY_KEY = ['docs-config'] as const
@@ -64,7 +68,7 @@ export interface DocsArticleOverride {
   response_json?: string
 }
 
-export interface DocsModelOverride {
+export interface DocsModelOverride extends DocsContract {
   model_id: string
   family_name?: string
   cap?: DocsConfigModality
@@ -250,6 +254,16 @@ export function parseDocsConfig(raw: unknown): DocsConfig {
       if (!modelId || seen.has(modelId)) continue
       seen.add(modelId)
       const parsed: DocsModelOverride = { model_id: modelId }
+      const contract = docsContractSchema.safeParse({
+        capabilities: item.capabilities,
+        variants: item.variants,
+      })
+      if (contract.success) {
+        if (contract.data.capabilities) {
+          parsed.capabilities = contract.data.capabilities
+        }
+        if (contract.data.variants) parsed.variants = contract.data.variants
+      }
       const familyName = asTrimmedString(item.family_name)
       if (familyName) parsed.family_name = familyName
       const cap = asTrimmedString(item.cap)
@@ -297,17 +311,18 @@ export function isValidDocsArticleId(value: string): boolean {
   return ARTICLE_ID_PATTERN.test(value.trim())
 }
 
-export function inferCatalogModality(model: {
-  model_name: string
-  tags?: string
-  supported_endpoint_types?: string[]
-}): DocsConfigModality {
+export function inferCatalogModality(
+  model: Pick<
+    PricingModel,
+    'model_name' | 'tags' | 'supported_endpoint_types' | 'model_contract'
+  >
+): DocsConfigModality {
   const tags = model.tags ?? ''
-  const explicitCatalog =
-    /@mr:catalog:v1=(text|image|video|audio|other)\b/i.exec(tags)
-  if (explicitCatalog) {
-    return explicitCatalog[1].toLowerCase() as DocsConfigModality
-  }
+  const configured = getConfiguredModelCategories(
+    tags,
+    model.model_contract
+  )?.[0]
+  if (configured) return configured === 'transcription' ? 'audio' : configured
   const lower = `${model.model_name} ${tags}`.toLowerCase()
   if (
     /(?:^|[\s/.:])(?:kivo-)?(?:erase-subtitles|video-upscale|video-edit|video-extend)(?:$|[\s-_.:])/.test(
@@ -569,6 +584,7 @@ export function renderSectionsToMarkdown(
     title: string
     paragraphs: string[]
     table?: { headers: string[]; rows: string[][] }
+    codeBlocks?: Array<{ title: string; language: string; code: string }>
   }>
 ): string {
   const lines: string[] = []
@@ -585,11 +601,22 @@ export function renderSectionsToMarkdown(
       }
       lines.push('')
     }
+    for (const block of section.codeBlocks ?? []) {
+      lines.push(
+        `### ${block.title}`,
+        '',
+        `\`\`\`${block.language}`,
+        block.code,
+        '```',
+        ''
+      )
+    }
   }
   return lines.join('\n').trim()
 }
 
 export function useDocsConfig() {
+  useModelContractEvents()
   return useQuery<DocsConfig>({
     queryKey: DOCS_CONFIG_QUERY_KEY,
     queryFn: async () => {

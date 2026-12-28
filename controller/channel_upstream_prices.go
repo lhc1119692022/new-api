@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -39,11 +40,16 @@ type upstreamPricingItem struct {
 	BillingGroupExpr     map[string]string       `json:"billing_group_expr"`
 	PluginVariants       []common.RawMessage     `json:"billing_plugin_variants"`
 	PriceUnit            string                  `json:"price_unit"`
+	BillingUnit          string                  `json:"billing_unit"`
+	BillingUnits         map[string]string       `json:"billing_units"`
+	DimensionPrices      common.RawMessage       `json:"dimension_prices"`
 	Currency             string                  `json:"currency"`
 	PriceCurrency        string                  `json:"price_currency"`
 	CurrencyCode         string                  `json:"currency_code"`
 	Price                common.RawMessage       `json:"price"`
 	GroupPrices          common.RawMessage       `json:"group_prices"`
+	GroupModelPrices     common.RawMessage       `json:"group_model_prices"`
+	GroupQualityPrices   common.RawMessage       `json:"group_quality_prices"`
 	DurationPrices       common.RawMessage       `json:"duration_prices"`
 	ResolutionPrices     common.RawMessage       `json:"resolution_prices"`
 	VideoPerSecond       common.RawMessage       `json:"video_per_second_pricing"`
@@ -142,10 +148,17 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 	if req.UpstreamGroupName != nil {
 		group = strings.TrimSpace(*req.UpstreamGroupName)
 	}
+	selection := req.selection
 	for _, name := range normalizeModelNames(req.Models) {
+		if selection != nil && selection.priority != 0 && selection.priorities[name] != selection.priority {
+			continue
+		}
 		upstream, cyclic := model.FollowChannelModelMapping(req.ModelMapping, name)
 		if cyclic {
 			result.UnsupportedModels = append(result.UnsupportedModels, name)
+			continue
+		}
+		if selection != nil && (selection.excludes(name, group) || selection.excludes(upstream, group)) {
 			continue
 		}
 		price, found, ok := catalog.lookupPrice(upstream, group, req.UpstreamGroupRatio)
@@ -163,6 +176,10 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 		if !found {
 			continue
 		}
+		if ok && selection != nil && catalog.rows != nil {
+			item, _ := catalog.item(upstream, group)
+			ok = item.confirmsGroupPrice(group, price)
+		}
 		if !ok {
 			result.UnsupportedModels = append(result.UnsupportedModels, name)
 			continue
@@ -171,6 +188,99 @@ func (catalog upstreamPricingCatalog) discoverChannelPrices(req fetchChannelUpst
 	}
 	slices.Sort(result.UnsupportedModels)
 	return result
+}
+
+type upstreamModelCandidate struct {
+	Model        string `json:"model"`
+	PricePending bool   `json:"price_pending"`
+}
+
+// Preflight only the public list for a concrete purchase group. Neither a
+// ratio export nor a different group's offer proves the model is available.
+// The result deliberately omits purchase names, IDs and private price data.
+func (catalog upstreamPricingCatalog) preflightChannelModels(req fetchChannelUpstreamRatiosRequest, approvedIDs map[string]string) []upstreamModelCandidate {
+	if catalog.rows == nil || catalog.fields != nil || catalog.plaza != nil || req.UpstreamGroupName == nil {
+		return nil
+	}
+	group := strings.TrimSpace(*req.UpstreamGroupName)
+	if group == "" || group == "all" || group == "auto" {
+		return nil
+	}
+	// The public namespace is ASCII-folded, even for an ID outside the
+	// proposal. Never re-publish it under a case variant.
+	ids := make(map[string]string, len(catalog.rows))
+	for id := range catalog.rows {
+		fold := jsplugin.ASCIIFold(id)
+		if _, collision := ids[fold]; collision {
+			ids[fold] = ""
+		} else {
+			ids[fold] = id
+		}
+	}
+	if req.selection == nil {
+		req.selection = &upstreamPriceSelection{}
+	}
+	mapping := req.ModelMapping
+	names := normalizeModelNames(req.Models)
+	req.Models = nil
+	req.ModelMapping = make(map[string]string)
+	for _, name := range names {
+		target, ok := model.ResolveTaskModelAlias(nil, name, mapping, approvedIDs)
+		if !ok || ids[jsplugin.ASCIIFold(target.PreflightUpstreamID)] != target.PreflightUpstreamID {
+			continue
+		}
+		if _, private := ids[jsplugin.ASCIIFold(name)]; private {
+			continue
+		}
+		req.Models = append(req.Models, target.Alias)
+		req.ModelMapping[target.Alias] = target.PreflightUpstreamID
+	}
+	list := catalog.discoverChannelPrices(req)
+	var candidates []upstreamModelCandidate
+	for _, name := range req.Models {
+		_, quoted := list.UpstreamPrices[name]
+		if !quoted {
+			if !slices.Contains(list.UnsupportedModels, name) {
+				continue
+			}
+			// An invalid price can fail decoding before item checks the
+			// group. Keep it pending only for a unique, eligible offer.
+			matches := 0
+			for _, raw := range catalog.rows[req.ModelMapping[name]] {
+				var scope struct {
+					EnableGroups []string `json:"enable_groups"`
+				}
+				if common.Unmarshal(raw, &scope) != nil {
+					matches = 0
+					break
+				}
+				item := upstreamPricingItem{EnableGroups: scope.EnableGroups}
+				if item.supportsGroup(group) {
+					matches++
+				}
+			}
+			if matches != 1 {
+				continue
+			}
+		}
+		candidates = append(candidates, upstreamModelCandidate{Model: name, PricePending: !quoted})
+	}
+	return candidates
+}
+
+// Do not accept the headline price for a group- or quality-tiered image.
+// Only a single matching default in both tables confirms a flat quote.
+func (item upstreamPricingItem) confirmsGroupPrice(group string, price operation_setting.UpstreamModelPrice) bool {
+	if len(item.GroupModelPrices) == 0 && len(item.GroupQualityPrices) == 0 {
+		return true
+	}
+	var prices map[string]*float64
+	var qualities map[string]map[string]*float64
+	if price.PricingMode != operation_setting.ProfitPricingModeOutput || common.Unmarshal(item.GroupModelPrices, &prices) != nil || common.Unmarshal(item.GroupQualityPrices, &qualities) != nil {
+		return false
+	}
+	flat, tiers := prices[group], qualities[group]
+	return flat != nil && *flat == price.UpstreamValue && len(tiers) == 1 && tiers["default"] != nil && *tiers["default"] == *flat
 }
 
 func (catalog upstreamPricingCatalog) lookupPrice(name, group string, ratio *float64) (operation_setting.UpstreamModelPrice, bool, bool) {
@@ -194,14 +304,17 @@ func (catalog upstreamPricingCatalog) lookupPrice(name, group string, ratio *flo
 			}
 			matched = option.Group
 		}
-		price, valid := item.price(matched)
+		price, valid := item.price(matched, catalog.source)
 		return price, true, valid && price.PricingMode == operation_setting.ProfitPricingModeRatio
 	}
-	price, valid := item.price(group)
+	price, valid := item.price(group, catalog.source)
 	return price, found, valid
 }
 
-func (item upstreamPricingItem) price(group string) (operation_setting.UpstreamModelPrice, bool) {
+func (item upstreamPricingItem) price(group string, source ...string) (operation_setting.UpstreamModelPrice, bool) {
+	if len(source) == 1 && (source[0] == holoCatalog || source[0] == holoAccountCatalog) {
+		return item.holoPrice(group, source[0] == holoAccountCatalog)
+	}
 	price, ok := item.basePrice(group)
 	if !ok {
 		return price, false
@@ -231,7 +344,7 @@ func (item upstreamPricingItem) basePrice(group string) (operation_setting.Upstr
 	}
 	// A separate price schedule can change both the currency and the unit
 	// charged. Never substitute a flat model_price for such a schedule.
-	for _, schedule := range []common.RawMessage{item.Price, item.GroupPrices, item.DurationPrices, item.ResolutionPrices, item.VideoPerSecond} {
+	for _, schedule := range []common.RawMessage{item.Price, item.GroupPrices, item.DurationPrices, item.ResolutionPrices, item.VideoPerSecond, item.DimensionPrices} {
 		switch strings.TrimSpace(string(schedule)) {
 		case "", "null", "{}", "[]":
 		default:

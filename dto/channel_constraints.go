@@ -36,6 +36,7 @@ type ChannelPin struct {
 type ChannelFilterKind string
 
 const (
+	FilterModelContract      ChannelFilterKind = "model_contract"
 	FilterRequestPath        ChannelFilterKind = "request_path"
 	FilterRelayFile          ChannelFilterKind = "relay_file"
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
@@ -45,9 +46,13 @@ const (
 )
 
 type ChannelFilter struct {
+	// Keys are server-resolved execution groups and channel IDs, never supplied by the client.
+	ContractChannels       map[string]map[int]bool
+	ContractGroup          string
 	Kind                   ChannelFilterKind
 	RequestPath            string
 	FileChannelID          int
+	RequireAstraVideoRead  bool
 	TaskPluginKey          string
 	TaskPluginKeys         []string
 	TaskPluginChannelTypes []int
@@ -58,6 +63,19 @@ type ChannelFilter struct {
 	// request so retries prefer untried peers at the same priority before
 	// falling back.
 	ExcludeChannelIDs []int
+}
+
+// FiltersForGroup binds Auto candidates to their own group's capability and
+// price without mutating the immutable filters reused by the next attempt.
+func FiltersForGroup(filters []ChannelFilter, group string) []ChannelFilter {
+	for i := range filters {
+		if filters[i].Kind == FilterModelContract {
+			out := append([]ChannelFilter(nil), filters...)
+			out[i].ContractGroup = group
+			return out
+		}
+	}
+	return filters
 }
 
 type ChannelConstraints struct {

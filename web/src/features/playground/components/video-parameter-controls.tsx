@@ -37,6 +37,7 @@ import {
   isPublicHttpsMediaUrl,
   referenceDurationError,
   resolveSoraPixelSize,
+  validOmniEditSourceMetadata,
   type VideoAspectRatioOption,
   type VideoMediaItem,
   type VideoMediaRole,
@@ -52,12 +53,16 @@ interface VideoParameterControlsProps {
   media: VideoMediaItem[]
   disabled?: boolean
   modeSlot?: HTMLDivElement | null
+  selectableModes?: VideoTaskMode[]
+  selectableQualityModes?: VideoQualityMode[]
+  canSelectLastFrame?: boolean
   onChangeParams: (patch: Partial<VideoStudioParams>) => void
   onAddMedia: (
     role: VideoMediaRole,
     url: string,
     name?: string,
-    durationSeconds?: number
+    durationSeconds?: number,
+    sizeBytes?: number
   ) => void
   onRemoveMedia: (id: string) => void
   onMoveMedia: (id: string, direction: -1 | 1) => void
@@ -138,10 +143,13 @@ function isImageRole(role: VideoMediaRole): boolean {
 export function VideoParameterControls(props: VideoParameterControlsProps) {
   const { profile, params, media, disabled } = props
   const { t } = useTranslation()
+  const modes = props.selectableModes ?? profile.modes
+  const qualityModes = props.selectableQualityModes ?? profile.qualityModes
   const modeLabel = (mode: VideoTaskMode) =>
     mode === 'i2v' &&
-    profile.protocol === 'relay-video' &&
-    !profile.mediaCaps.lastFrame
+    (profile.protocol === 'relay-video' || props.selectableModes) &&
+    !profile.mediaCaps.lastFrame &&
+    (params.videoTask === 'i2v' || !props.canSelectLastFrame)
       ? t('First frame')
       : MODE_LABELS[mode]
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -153,11 +161,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
   const [isUploading, setIsUploading] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
 
-  const activeMedia = getActiveVideoMedia(
-    media,
-    params.videoTask,
-    profile.mediaCaps
-  )
+  const activeMedia = getActiveVideoMedia(media, params.videoTask)
   const effectiveResolutions = getEffectiveVideoResolutions(
     profile,
     params,
@@ -190,7 +194,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
             count: firstFrameCount,
             max: profile.mediaCaps.firstFrame,
           },
-          ...(profile.mediaCaps.lastFrame > 0
+          ...(profile.mediaCaps.lastFrame > 0 || lastFrameCount > 0
             ? [
                 {
                   role: 'last_frame' as const,
@@ -394,7 +398,33 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
         }
 
         let durationSeconds: number | undefined
-        if (profile.orbisModelId && !imageRole && profile.maxRefAudioTotalSec) {
+        if (
+          profile.family === 'gemini-omni-edit' &&
+          targetRole === 'reference_video'
+        ) {
+          if (
+            /\.mp4$/i.test(file.name) &&
+            (!file.type || file.type === 'video/mp4') &&
+            validOmniEditSourceMetadata(undefined, file.size)
+          ) {
+            durationSeconds = await readReferenceDuration(file, targetRole)
+          }
+          if (
+            durationSeconds === undefined ||
+            !validOmniEditSourceMetadata(durationSeconds, file.size)
+          ) {
+            setUploadError(
+              t(
+                'Use one public HTTPS MP4 (3–15 s, up to 100 MiB). Omit duration and seconds.'
+              )
+            )
+            continue
+          }
+        } else if (
+          profile.orbisModelId &&
+          !imageRole &&
+          profile.maxRefAudioTotalSec
+        ) {
           durationSeconds = await readReferenceDuration(file, targetRole)
           if (
             !durationSeconds ||
@@ -454,8 +484,15 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
           id: file.name,
           url: resolvedUrl,
           durationSeconds,
+          sizeBytes: file.size,
         })
-        props.onAddMedia(targetRole, resolvedUrl, file.name, durationSeconds)
+        props.onAddMedia(
+          targetRole,
+          resolvedUrl,
+          file.name,
+          durationSeconds,
+          file.size
+        )
         const matchedSlot = workingSlots.find(
           (slot) => slot.role === targetRole
         )
@@ -500,7 +537,9 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
     urlPlaceholder = '粘贴视频链接后回车'
   }
 
-  const showMediaZone = params.videoTask !== 't2v' && totalAllowedInMode > 0
+  const showMediaZone =
+    params.videoTask !== 't2v' &&
+    (totalAllowedInMode > 0 || activeMedia.length > 0)
   const isAudioDrivenDuration = profile.family === 'wan-2.2-s2v'
   const isDurationLocked =
     !isAudioDrivenDuration &&
@@ -537,18 +576,19 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
   const modeField = (
     <div className='pg-field'>
       <span className='pg-field-label'>生成方式</span>
-      {profile.modes.length === 1 ? (
+      {modes.length === 1 ? (
         <div className='pg-video-locked-pill'>
           <Lock size={12} aria-hidden='true' />
-          <span>{modeLabel(profile.modes[0])}（固定）</span>
+          <span>{modeLabel(modes[0])}（固定）</span>
         </div>
       ) : (
         <div className='pg-seg-row' role='group' aria-label='生成方式'>
-          {profile.modes.map((modeKey) => (
+          {modes.map((modeKey) => (
             <button
               key={modeKey}
               type='button'
               disabled={disabled}
+              aria-pressed={params.videoTask === modeKey}
               onClick={() => props.onChangeParams({ videoTask: modeKey })}
               className={cn(
                 'pg-seg-btn',
@@ -627,7 +667,7 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
 
           <div className='pg-video-media-caps'>
             {availableRoles
-              .filter((roleItem) => roleItem.max > 0)
+              .filter((roleItem) => roleItem.max > 0 || roleItem.count > 0)
               .map((roleItem) => (
                 <span key={roleItem.role} className='pg-video-cap-pill'>
                   {roleItem.label} {roleItem.count}/{roleItem.max}
@@ -809,42 +849,43 @@ export function VideoParameterControls(props: VideoParameterControlsProps) {
             role='group'
             aria-label={t('Reasoning effort')}
           >
-            {(['low', 'high'] as const).map((effort) => (
-              <button
-                key={effort}
-                type='button'
-                disabled={disabled}
-                className={cn(
-                  'pg-seg-btn',
-                  (params.reasoningEffort ?? 'low') === effort && 'is-active'
-                )}
-                onClick={() =>
-                  props.onChangeParams({ reasoningEffort: effort })
-                }
-              >
-                {effort === 'low' ? t('Low') : t('High')}
-              </button>
-            ))}
+            {(profile.reasoningEfforts ?? (['low', 'high'] as const)).map(
+              (effort) => (
+                <button
+                  key={effort}
+                  type='button'
+                  disabled={disabled}
+                  className={cn(
+                    'pg-seg-btn',
+                    (params.reasoningEffort ?? 'low') === effort && 'is-active'
+                  )}
+                  onClick={() =>
+                    props.onChangeParams({ reasoningEffort: effort })
+                  }
+                >
+                  {effort === 'low' ? t('Low') : t('High')}
+                </button>
+              )
+            )}
           </div>
         </div>
       )}
-      {profile.qualityModes && profile.qualityModes.length > 0 && (
+      {qualityModes && qualityModes.length > 0 && (
         <div className='pg-field'>
           <span className='pg-field-label'>画质档位</span>
-          {profile.qualityModes.length === 1 ? (
+          {qualityModes.length === 1 ? (
             <div className='pg-video-locked-pill'>
               <Lock size={12} aria-hidden='true' />
-              <span>
-                {QUALITY_MODE_LABELS[profile.qualityModes[0]]}（固定）
-              </span>
+              <span>{QUALITY_MODE_LABELS[qualityModes[0]]}（固定）</span>
             </div>
           ) : (
             <div className='pg-seg-row' role='group' aria-label='画质档位'>
-              {profile.qualityModes.map((modeOption) => (
+              {qualityModes.map((modeOption) => (
                 <button
                   key={modeOption}
                   type='button'
                   disabled={disabled}
+                  aria-pressed={params.qualityMode === modeOption}
                   onClick={() =>
                     props.onChangeParams({ qualityMode: modeOption })
                   }

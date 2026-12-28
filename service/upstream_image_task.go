@@ -18,20 +18,22 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	upstreamImageWaitLimit       = 10 * time.Minute
+	upstreamImageWaitLimit      = 10 * time.Minute
 	maxUpstreamImageResultBytes = 32 << 20
-	maxUpstreamPollRedirects     = 2
-	maxRetryAfterDelay           = 30 * time.Second
-	minRetryAfterDelay           = time.Second
+	maxUpstreamPollRedirects    = 2
+	maxRetryAfterDelay          = 30 * time.Second
+	minRetryAfterDelay          = time.Second
 )
 
 var errUpstreamRedirectCrossOrigin = errors.New("upstream redirect target crosses origin")
@@ -723,18 +725,239 @@ func doPollRequestWithSameOriginRedirects(client *http.Client, origin *url.URL, 
 	return nil, errors.New("upstream exceeded redirect limit")
 }
 
+// UpstreamVideoPoller exposes the host's poll and artifact hooks, not submission.
+type UpstreamVideoPoller interface {
+	TaskPollingAdaptor
+	ListArtifacts(*model.Task) ([]hosttypes.TaskArtifact, error)
+}
+
+// UpstreamTaskProbe selects strict delivery checks. For an image, pass the
+// original HTTP response and read ImageSize on success. For a video, pass no
+// response and supply the existing in-memory task and its dedicated adaptor.
+// VideoArtifactKey is for BuildContentRequest, not a public or signed URL.
+type UpstreamTaskProbe struct {
+	VideoTask        *model.Task
+	VideoAdaptor     UpstreamVideoPoller
+	VideoArtifactKey string
+	ImageSize        string
+}
+
+func upstreamProbeError(status int, reason string) *types.NewAPIError {
+	return types.NewOpenAIError(errors.New(reason), types.ErrorCodeBadResponseStatusCode, status, types.ErrOptionWithSkipRetry())
+}
+
+// FollowUpstreamGeneration consumes a single previously submitted order without
+// a gateway request, database or billing lifecycle. A successful video poll only
+// resolves the artifact; use the same adaptor's BuildContentRequest and verify
+// the downloaded video before recording a successful generation test.
+func FollowUpstreamGeneration(ctx context.Context, info *relaycommon.RelayInfo, resp *http.Response, probe *UpstreamTaskProbe) *types.NewAPIError {
+	c := &gin.Context{Request: (&http.Request{}).WithContext(ctx)}
+	result, apiErr := FollowUpstreamImageTask(c, info, resp, probe)
+	CloseResponseBodyGracefully(result)
+	return apiErr
+}
+
 // FollowUpstreamImageTask waits for the image when the upstream answered with a
 // task instead. That image is being made and will be charged, so the task is
 // followed to its result rather than ordering the same image again on another
-// channel. Every other answer is returned unread.
-func FollowUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (result *http.Response, apiErr *types.NewAPIError) {
+// channel. Without a probe every other answer is returned unread. A video probe
+// updates its in-memory task instead of returning an image response.
+func FollowUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, probes ...*UpstreamTaskProbe) (*http.Response, *types.NewAPIError) {
+	if len(probes) == 0 {
+		return followUpstreamImageTask(c, info, resp, false)
+	}
+	if len(probes) == 1 && probes[0] != nil {
+		probes[0].ImageSize, probes[0].VideoArtifactKey = "", ""
+	}
+	if len(probes) != 1 || probes[0] == nil || c == nil || c.Request == nil || info == nil || info.ChannelMeta == nil ||
+		info.ChannelId <= 0 || strings.TrimSpace(info.OriginModelName) == "" {
+		CloseResponseBodyGracefully(resp)
+		return nil, upstreamProbeError(http.StatusBadRequest, "missing generation probe target")
+	}
+	probe := probes[0]
+	base, err := url.Parse(info.ChannelBaseUrl)
+	if err != nil || base.Hostname() == "" || base.User != nil || (base.Scheme != "https" && base.Scheme != "http") {
+		CloseResponseBodyGracefully(resp)
+		return nil, upstreamProbeError(http.StatusBadRequest, "invalid generation probe origin")
+	}
+	if probe.VideoTask != nil || probe.VideoAdaptor != nil {
+		if resp != nil || probe.VideoTask == nil || probe.VideoAdaptor == nil || probe.VideoTask.ChannelId != info.ChannelId ||
+			probe.VideoTask.Properties.OriginModelName != info.OriginModelName || strings.TrimSpace(probe.VideoTask.TaskID) == "" ||
+			info.TaskRelayInfo != nil && info.PublicTaskID != "" && info.PublicTaskID != probe.VideoTask.TaskID ||
+			info.UpstreamModelName != "" && info.UpstreamModelName != cmp.Or(probe.VideoTask.Properties.UpstreamModelName, info.OriginModelName) ||
+			probe.VideoTask.Status != "" && !isNonTerminalPollStatus(probe.VideoTask.Status) {
+			CloseResponseBodyGracefully(resp)
+			return nil, upstreamProbeError(http.StatusBadRequest, "invalid video probe task")
+		}
+		return nil, followUpstreamProbeVideo(c.Request.Context(), info, probe)
+	}
+	if resp == nil || resp.Body == nil || resp.Request != nil && (resp.Request.URL == nil || resp.Request.URL.Host != base.Host || resp.Request.URL.Scheme != base.Scheme) {
+		CloseResponseBodyGracefully(resp)
+		return nil, upstreamProbeError(http.StatusBadRequest, "invalid image probe response or origin")
+	}
+	common.SetContextKey(c, constant.ContextKeyUpstreamRequestOrigin, base.Scheme+"://"+base.Host)
+	result, apiErr := followUpstreamImageTask(c, info, resp, true)
+	if apiErr != nil {
+		return nil, upstreamProbeError(apiErr.StatusCode, "upstream image probe failed")
+	}
+	size, verifyErr := verifyUpstreamProbeImage(c.Request.Context(), result)
+	if verifyErr != nil {
+		return nil, verifyErr
+	}
+	probe.ImageSize = size
+	return result, nil
+}
+
+func verifyUpstreamProbeImage(ctx context.Context, resp *http.Response) (string, *types.NewAPIError) {
+	invalid := upstreamProbeError(http.StatusBadGateway, "upstream image probe did not deliver a valid raster")
+	if resp.StatusCode != http.StatusOK {
+		CloseResponseBodyGracefully(resp)
+		return "", invalid
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamImageResultBytes+1))
+	CloseResponseBodyGracefully(resp)
+	if err != nil || len(body) > maxUpstreamImageResultBytes {
+		return "", invalid
+	}
+	raw := body
+	if !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "image/") {
+		if !ojson.ValidBytes(body) {
+			return "", invalid
+		}
+		root := ojson.ParseBytes(body)
+		images := collectTaskImages(root.Get("data"))
+		if len(images) == 0 {
+			images = collectTaskImages(root.Get("candidates.0.content.parts"))
+		}
+		if len(images) == 0 || probeResponseHasError(root) {
+			return "", invalid
+		}
+		if images[0].B64Json != "" {
+			raw, _, err = decodeBase64ImagePayload(images[0].B64Json)
+			if err != nil {
+				return "", invalid
+			}
+		} else {
+			var reason string
+			raw, _, reason = DownloadOpenAIImage(ctx, images[0].Url, maxLocalImageArtifactBytes)
+			if reason != "" {
+				return "", invalid
+			}
+		}
+	}
+	size, reason := VerifyImageRaster(raw, 16<<20)
+	if reason != "" {
+		return "", invalid
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return size, nil
+}
+
+func conflictingProbeImage(task upstreamImageTask, info *relaycommon.RelayInfo, body []byte) bool {
+	root := ojson.ParseBytes(body)
+	name := strings.TrimSpace(root.Get("model").Str)
+	state := normalizeUpstreamTaskStatus(root.Get("status").Str)
+	return task.unconfirmed || task.errorCode != "" || probeResponseHasError(root) || state == "failed" || state == "running" ||
+		name != "" && name != info.OriginModelName && name != info.UpstreamModelName
+}
+
+func probeResponseHasError(root ojson.Result) bool {
+	issue := root.Get("error")
+	return root.Get("success").Type == ojson.False || issue.Type != ojson.Null && issue.Type != ojson.False && issue.String() != ""
+}
+
+// Keep receipt-to-remote-ID transitions in the plugin. Its success signal may
+// require an authenticated content probe and need not carry any public URL.
+func followUpstreamProbeVideo(parent context.Context, info *relaycommon.RelayInfo, probe *UpstreamTaskProbe) *types.NewAPIError {
+	task, adaptor := probe.VideoTask, probe.VideoAdaptor
+	ctx, cancel := context.WithTimeout(parent, upstreamImageWaitLimit)
+	defer cancel()
+	// Identity was checked against the original channel above. Standalone
+	// probes supply their own connection settings: a nonzero channel ID in
+	// the plugin hook would trigger a second lookup in the gateway database.
+	direct, channel := *info, *info.ChannelMeta
+	channel.ChannelId = 0
+	direct.ChannelMeta = &channel
+	adaptor.Init(&direct)
+	for delay := time.Duration(0); ; {
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return upstreamProbeError(http.StatusGatewayTimeout, "video probe stopped before delivery")
+		}
+		resp, err := adaptor.FetchTask(info.ChannelBaseUrl, info.ApiKey, task, info.ChannelSetting.Proxy)
+		if err != nil || resp == nil || resp.Body == nil {
+			CloseResponseBodyGracefully(resp)
+			return upstreamProbeError(http.StatusBadGateway, "could not query existing video task")
+		}
+		delay = cmp.Or(parseRetryAfterHeader(resp.Header.Get("Retry-After")), UpstreamImagePollInterval)
+		if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			CloseResponseBodyGracefully(resp)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			CloseResponseBodyGracefully(resp)
+			return upstreamProbeError(http.StatusBadGateway, "upstream rejected video task query")
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamImageResultBytes+1))
+		CloseResponseBodyGracefully(resp)
+		if err != nil || len(body) > maxUpstreamImageResultBytes || !ojson.ValidBytes(body) {
+			return upstreamProbeError(http.StatusBadGateway, "invalid video task response")
+		}
+		result, err := adaptor.ParseTaskResult(task, resp, body)
+		if err != nil || result == nil || result.TaskID != "" && result.TaskID != task.GetUpstreamTaskID() {
+			return upstreamProbeError(http.StatusBadGateway, "unrecognized video task result")
+		}
+		if ctx.Err() != nil {
+			return upstreamProbeError(http.StatusGatewayTimeout, "video probe stopped before delivery")
+		}
+		status := model.TaskStatus(result.Status)
+		if status == model.TaskStatusFailure {
+			task.Status = status
+			return upstreamProbeError(http.StatusBadGateway, "upstream video task failed")
+		}
+		if !isNonTerminalPollStatus(status) && status != model.TaskStatusSuccess {
+			return upstreamProbeError(http.StatusBadGateway, "unknown video task state")
+		}
+		next := *task
+		next.Status, next.Progress = status, result.Progress
+		if len(result.PluginState) != 0 {
+			next.PrivateData.PluginState = result.PluginState
+		}
+		if status == model.TaskStatusSuccess {
+			if result.Code != 0 || result.Reason != "" || probeResponseHasError(ojson.ParseBytes(body)) {
+				return upstreamProbeError(http.StatusBadGateway, "conflicting video task result")
+			}
+			artifacts, err := adaptor.ListArtifacts(&next)
+			if err == nil {
+				for _, artifact := range artifacts {
+					if artifact.Type == "video" && artifact.Key != "" {
+						*task = next
+						probe.VideoArtifactKey = artifact.Key
+						return nil
+					}
+				}
+			}
+			return upstreamProbeError(http.StatusBadGateway, "no video artifact was delivered")
+		}
+		*task = next
+	}
+}
+
+func followUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, probe bool) (result *http.Response, apiErr *types.NewAPIError) {
 	if resp == nil {
 		return nil, nil
 	}
 	accepted := resp.StatusCode == http.StatusAccepted
 	hasHeaderTask := extractTaskLinkFromHeader(resp.Header) != "" || extractTaskIDFromHeader(resp.Header) != ""
 	if !accepted && (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated ||
-		!hasHeaderTask && (!answersInImageFormat(info) || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json"))) {
+		!probe && !hasHeaderTask && (!answersInImageFormat(info) || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json"))) {
 		return resp, nil
 	}
 	failedNoRetry := func(statusCode int, reason string) *types.NewAPIError {
@@ -742,24 +965,42 @@ func FollowUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 	// An initial JSON response may already carry a full-size result or a
 	// preview. Inspect it under the same limit as the corresponding poll.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamImageResultBytes+1))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamImageResultBytes+1))
+	if readErr != nil && !hasHeaderTask {
+		CloseResponseBodyGracefully(resp)
+		return nil, failedNoRetry(http.StatusBadGateway, "upstream image receipt was interrupted")
+	}
 	outputFormat := resolveUpstreamTaskOutputFormat(info)
 	native := outputFormat == upstreamTaskOutputGeminiNative
-	var task upstreamImageTask
-	if err == nil && len(body) <= maxUpstreamImageResultBytes {
-		task = readUpstreamImageTask(body, outputFormat)
+	if probe && !native {
+		// A standalone probe may have no inbound relay mode or API type.
+		outputFormat = upstreamTaskOutputOpenAIImage
 	}
-	if accepted && task.id == "" && task.result == nil && err == nil && len(body) <= maxUpstreamImageResultBytes {
+	// Never parse a partial receipt, even if the bytes happen to form valid
+	// JSON. Header targets still go through the original same-origin checks.
+	task := upstreamImageTask{unconfirmed: readErr != nil}
+	if readErr == nil && len(body) <= maxUpstreamImageResultBytes {
+		task = readUpstreamImageTask(body, outputFormat)
+		if probe && accepted {
+			// HTTP 202 can contain a preview, never proof of delivery.
+			task.result = nil
+		}
+		if probe && task.result != nil && conflictingProbeImage(task, info, body) {
+			CloseResponseBodyGracefully(resp)
+			return nil, failedNoRetry(http.StatusBadGateway, "conflicting image probe result")
+		}
+	}
+	if readErr == nil && accepted && task.id == "" && task.result == nil && len(body) <= maxUpstreamImageResultBytes {
 		if id := ojson.GetBytes(body, "id"); id.Type == ojson.String || id.Type == ojson.Number {
 			task.id = strings.TrimSpace(id.String())
 		}
 	}
-	if accepted || resp.StatusCode == http.StatusCreated || task.status == "running" || extractTaskIDFromHeader(resp.Header) != "" || resp.Header.Get("Operation-Location") != "" {
+	if readErr != nil || accepted || resp.StatusCode == http.StatusCreated || task.status == "running" || extractTaskIDFromHeader(resp.Header) != "" || resp.Header.Get("Operation-Location") != "" {
 		task.link = cmp.Or(task.link, extractTaskLinkFromHeader(resp.Header))
 		task.id = cmp.Or(task.id, extractTaskIDFromHeader(resp.Header))
 	}
 	if task.unsafeToRetry || task.unconfirmed {
-		RequestPolicy(c).imageRetryBlocked = true
+		RequestPolicy(c).BlockImageRetry()
 	}
 	if task.result != nil {
 		CloseResponseBodyGracefully(resp)
@@ -822,7 +1063,7 @@ func FollowUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	client := *shared
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	header := make(http.Header)
-	if resp.Request != nil {
+	if resp.Request != nil && resp.Request.Header != nil {
 		header = resp.Request.Header.Clone()
 		header.Del("Content-Type")
 		header.Del("Accept-Encoding")
@@ -968,13 +1209,13 @@ func FollowUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				}, nil
 			}
 		}
-		if answer.StatusCode == http.StatusAccepted && len(bytes.TrimSpace(polled)) == 0 {
+		if answer.StatusCode == http.StatusAccepted && (probe || len(bytes.TrimSpace(polled)) == 0) {
 			targets = targets[:1]
 			guessed = false
 			continue
 		}
 		next := readUpstreamImageTask(polled, outputFormat)
-		if next.id == "" && next.status != "" {
+		if next.id == "" && (next.status != "" || probe && next.result != nil) {
 			// A plain id on the task envelope is not a per-image output id.
 			if id := ojson.GetBytesNoCopy(polled, "id"); id.Type == ojson.String || id.Type == ojson.Number {
 				next.id = strings.TrimSpace(id.String())
@@ -985,9 +1226,12 @@ func FollowUpstreamImageTask(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			pollIssue("task_id_mismatch", answer.StatusCode, upstreamImageTask{})
 			continue
 		}
+		if probe && next.result != nil && conflictingProbeImage(next, info, polled) {
+			return nil, failedNoRetry(http.StatusBadGateway, "conflicting image probe result")
+		}
 		if next.unsafeToRetry || next.unconfirmed {
 			everUnsafeToRetry = true
-			policy.imageRetryBlocked = true
+			policy.BlockImageRetry()
 		}
 		// A failed query is not proof the paid generation failed. On a
 		// non-2xx response require both a terminal state and a matching ID.

@@ -18,6 +18,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGeminiHeliumBuiltinBilling(t *testing.T) {
+	const name = "gemini-helium"
+	expression, ok := billing_setting.GetBillingExpr(name)
+	require.True(t, ok)
+	assert.Equal(t, billing_setting.GetReferenceExpr(name, 0), expression)
+	for _, tc := range []struct {
+		name                 string
+		audio, cached, quota int
+	}{
+		{"uncached", 800, 0, 1125},
+		{"text cache", 0, 400, 840},
+		{"overlapping cached audio", 800, 400, 840},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := &dto.Usage{
+				PromptTokens: 1000, CompletionTokens: 100,
+				PromptTokensDetails: dto.InputTokenDetails{AudioTokens: tc.audio, CachedTokens: tc.cached},
+			}
+			params := service.BuildTieredTokenParams(usage, false, billingexpr.UsedVars(expression))
+			result, err := billingexpr.ComputeTieredQuotaWithRequest(&billingexpr.BillingSnapshot{
+				ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: 500000,
+			}, params, billingexpr.RequestInput{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup)
+		})
+	}
+}
+
 func TestGPT6AstraBuiltinBilling(t *testing.T) {
 	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
 	saved := *settings

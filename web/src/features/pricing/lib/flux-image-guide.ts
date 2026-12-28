@@ -6,19 +6,25 @@ import {
   DISCOUNT_IMAGE_GROUP,
   resolveImageModelProfile,
 } from '@/features/playground/lib/image-model-params'
+import { supportsImageTask, type ModelVariant } from '@/lib/model-contract'
 
 /** Describe the API quantity contract without changing the Playground defaults. */
 export function buildImageQuantityGuide(
   model: string,
   t: TFunction,
   edit = false,
-  groups: readonly string[] = []
+  groups: readonly string[] = [],
+  variant?: ModelVariant
 ) {
   const discountGrid =
-    model === 'midjourney-v8.2' && groups.includes(DISCOUNT_IMAGE_GROUP)
+    model === 'midjourney-v8.2' &&
+    (variant
+      ? variant.group === DISCOUNT_IMAGE_GROUP
+      : groups.includes(DISCOUNT_IMAGE_GROUP))
   const profile = resolveImageModelProfile(
     model,
-    discountGrid ? DISCOUNT_IMAGE_GROUP : undefined
+    discountGrid ? DISCOUNT_IMAGE_GROUP : undefined,
+    variant
   )
   const rows: [string, string, string][] = []
   switch (profile.protocol) {
@@ -55,7 +61,7 @@ export function buildImageQuantityGuide(
           ],
           ['image', '≤ 1', 'HTTPS / data:image']
         )
-        if (groups.length > 1) {
+        if (!variant && groups.length > 1) {
           rows.push([
             '「生图」专线',
             'n = 1',
@@ -120,16 +126,31 @@ export function buildImageQuantityGuide(
       rows.push(['n', '1', t('One image per request')])
       break
     default:
-      return null
+      if (!variant && profile.maxImageCount !== 1) return null
+      if (profile.maxImageCount === 1) {
+        rows.push(['n', '1', t('One image per request')])
+      }
   }
+  const native = variant?.protocol === 'google-images'
+  const needsImage =
+    edit || (variant && !supportsImageTask(variant, 'generate'))
+  const count = needsImage
+    ? Math.max(variant?.capabilities.min_images ?? 0, 1)
+    : 0
   const payload = buildImageRequestPayload({
     model,
     prompt: `${t('Lake View')}, ${t('Sunset Glow')}`,
-    references: edit ? ['https://example.com/input.png'] : [],
+    references: Array.from(
+      { length: count },
+      (_, index) => `https://example.com/input${index || ''}.png`
+    ),
     profile,
-    params: createDefaultImageParams(profile, undefined, 'sync'),
+    params: createDefaultImageParams(profile, undefined, 'sync', {
+      useGeminiNative: native,
+    }),
+    useGeminiNative: native,
   })
-  if (discountGrid && groups.length > 1) {
+  if (!variant && discountGrid && groups.length > 1) {
     // Only the common text-to-image fields work on both V8.2 groups.
     delete payload.size
     delete payload.image
@@ -138,8 +159,12 @@ export function buildImageQuantityGuide(
 }
 
 /** The catalog and API docs use the same public fields as Playground. */
-export function buildFlux3Guide(model: string, t: TFunction) {
-  const profile = resolveImageModelProfile(model)
+export function buildFlux3Guide(
+  model: string,
+  t: TFunction,
+  variant?: ModelVariant
+) {
+  const profile = resolveImageModelProfile(model, variant?.group, variant)
   const params = createDefaultImageParams(profile)
   const payload = buildImageRequestPayload({
     model,

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ModelContract } from '@/lib/model-contract'
+
 // ----------------------------------------------------------------------------
 // Pricing Types
 // ----------------------------------------------------------------------------
@@ -63,6 +65,7 @@ export type BillingPluginVariant = {
 }
 
 export type PricingModel = {
+  model_contract?: ModelContract
   price_unconfigured?: boolean
   official_price?: {
     source_url: string

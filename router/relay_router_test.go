@@ -24,6 +24,67 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAdaDedicatedChatRoute(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	previousCache, previousRatios := common.MemoryCacheEnabled, ratio_setting.ModelRatio2JSONString()
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = previousCache
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
+	})
+	// The public name is priced locally; only the upstream request uses GPT-Ada.
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-ada":1}`))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Log{}, &model.UserSubscription{}))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		var body struct {
+			Model       string  `json:"model"`
+			Temperature float64 `json:"temperature"`
+			Input       string  `json:"input"`
+		}
+		assert.NoError(t, common.DecodeJson(r.Body, &body))
+		assert.Equal(t, "GPT-Ada", body.Model)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/responses" {
+			assert.Equal(t, "test", body.Input)
+			_, _ = io.WriteString(w, `{"id":"resp-example","object":"response","status":"completed","model":"GPT-Ada","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"responses-ok"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`)
+			return
+		}
+		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+		assert.Equal(t, 0.7, body.Temperature)
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-example","object":"chat.completion","model":"GPT-Ada","choices":[{"index":0,"message":{"role":"assistant","content":"ada-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`)
+	}))
+	defer upstream.Close()
+	ch := model.Channel{Id: 55, Type: constant.ChannelTypeOpenAI, Name: "ada", Key: "local", BaseURL: &upstream.URL, Models: "gpt-ada", Group: "default", Status: common.ChannelStatusEnabled, ModelMapping: common.GetPointer(`{"gpt-ada":"GPT-Ada"}`)}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	require.NoError(t, ch.AddAbilities(model.DB))
+	controls, err := model.GetPlaygroundChatControls([]string{ch.Group})
+	require.NoError(t, err)
+	assert.Equal(t, model.PlaygroundChatControls{Fields: []string{"max_tokens", "frequency_penalty", "presence_penalty"}, Sampling: "always"}, controls[ch.Models])
+	user := model.User{Username: "ada", Group: ch.Group, Quota: 10000000, Status: common.UserStatusEnabled, AffCode: "ada"}
+	require.NoError(t, model.DB.Create(&user).Error)
+	require.NoError(t, model.DB.Create(&model.Token{Id: 101, Key: "ada", UserId: user.Id, ExpiredTime: -1, UnlimitedQuota: true, Status: common.TokenStatusEnabled}).Error)
+	engine := gin.New()
+	SetRelayRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-ada","messages":[{"role":"user","content":"test"}],"temperature":0.7}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-ada")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "ada-ok")
+	req = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-ada","input":"test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-ada")
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "responses-ok")
+}
+
 func TestFilesAndResponsesUseUploadingAccount(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
@@ -119,7 +180,12 @@ func TestFilesAndResponsesUseUploadingAccount(t *testing.T) {
 	_, err = part.Write([]byte{1, 0, 2, 3})
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
-	rec := request("owner", "POST", "/v1/files", writer.FormDataContentType(), &buf)
+	const videoUpload = "/v1/files?tool=video_read"
+	invalid := request("owner", "POST", videoUpload+"&model=gpt-6.2-astra", writer.FormDataContentType(), bytes.NewReader(buf.Bytes()))
+	assert.Equal(t, http.StatusBadRequest, invalid.Code)
+	unverified := request("owner", "POST", videoUpload, writer.FormDataContentType(), bytes.NewReader(buf.Bytes()))
+	require.Equal(t, http.StatusServiceUnavailable, unverified.Code, unverified.Body.String())
+	rec := request("owner", "POST", "/v1/files", writer.FormDataContentType(), bytes.NewReader(buf.Bytes()))
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.JSONEq(t, metadata, rec.Body.String())
 	const uri = "/v1/files/file-clip"
@@ -177,6 +243,18 @@ func TestFilesAndResponsesUseUploadingAccount(t *testing.T) {
 	assert.Equal(t, 200, request("owner", "DELETE", uri, "", nil).Code)
 	assert.Equal(t, 404, request("owner", "GET", uri, "", nil).Code)
 	assert.NotContains(t, request("owner", "GET", "/v1/files", "", nil).Body.String(), "file-clip")
+
+	// The higher-priority peer can accept ordinary files but cannot read video.
+	settings := ch.GetSetting()
+	settings.AstraVideoReadEnabled = true
+	ch.SetSetting(settings)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("setting", ch.Setting).Error)
+	rec = request("owner", "POST", videoUpload, writer.FormDataContentType(), bytes.NewReader(buf.Bytes()))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, metadata, rec.Body.String())
+	rec = request("owner", "POST", "/v1/responses", "application/json", strings.NewReader(payload))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"timestamp_seconds":0.25`)
 }
 
 func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {

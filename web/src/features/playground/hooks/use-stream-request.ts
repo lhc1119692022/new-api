@@ -88,7 +88,8 @@ export function createStreamRequestController(
     payload: ChatCompletionRequest,
     callbacks: StreamRequestCallbacks,
     keyId?: number | null,
-    protocol: ResolvedChatApiProtocol = 'openai_chat'
+    protocol: ResolvedChatApiProtocol = 'openai_chat',
+    contractVersion?: string
   ) => {
     const requestGeneration = generation + 1
     generation = requestGeneration
@@ -111,6 +112,7 @@ export function createStreamRequestController(
     }
     if (generation !== requestGeneration) return
 
+    if (contractVersion) headers['X-Magi-Contract-Version'] = contractVersion
     const nextSource = runtime.createSource(payload, headers, keyId, protocol)
     source = nextSource
     runtime.setStreaming(true)
@@ -268,7 +270,8 @@ export function useStreamRequest() {
       onComplete: () => void,
       onError: (error: string, errorCode?: string) => void,
       keyId?: number | null,
-      protocol: ResolvedChatApiProtocol = 'openai_chat'
+      protocol: ResolvedChatApiProtocol = 'openai_chat',
+      contractVersion?: string
     ) =>
       controllerRef.current?.send(
         payload,
@@ -278,7 +281,8 @@ export function useStreamRequest() {
           onError,
         },
         keyId,
-        protocol
+        protocol,
+        contractVersion
       ),
     []
   )

@@ -540,6 +540,9 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 		constraints.AddFilter(filter)
 		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		if !applyModelContract(c, request.Model, group) {
+			return
+		}
 		channel, _, selectErr := service.SelectChannelForRequest(c, request.Model, &service.RetryParam{
 			Ctx: c, ModelName: request.Model, TokenGroup: group,
 			RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0),
@@ -846,6 +849,19 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			UpstreamModel:       pinned.MappedModel,
 			Stream:              stream,
 		}
+		var mappedChannel *model.Channel
+		var mappedModel string
+		if pinned.Protocol == "openai_video" && c.GetString(model.ContractVersionKey) != "" {
+			selection, _ := c.Get(contextKeyTaskPluginEndpointSelection)
+			if selected, ok := selection.(taskPluginEndpointSelection); ok && selected.Channel != nil && selected.Model == pinned.Model {
+				var mapping map[string]string
+				if raw := selected.Channel.GetModelMapping(); raw != "" && common.UnmarshalJsonStr(raw, &mapping) == nil {
+					if mapped, cycle := model.FollowChannelModelMapping(mapping, pinned.Model); !cycle && mapped != pinned.Model {
+						mappedChannel, mappedModel = selected.Channel, mapped
+					}
+				}
+			}
+		}
 		hookStarted := time.Now()
 		candidates := pinned.Candidates
 		if len(candidates) == 0 {
@@ -860,9 +876,28 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			candidateContext := protocolContext
 			candidateContext.Protocol = candidate.Protocol
 			candidateContext.Operation = candidate.Operation.Name
-			// Parsing belongs to durable submission; disconnecting only stops
-			// the later Responses observation.
-			decoded, callErr := candidate.Plugin.CallProtocolDecode(context.WithoutCancel(c.Request.Context()), pluginruntime.DefaultCallTimeout, candidate.Protocol, candidateContext)
+			// A channel's wire name is not an alias for every plugin sharing
+			// this endpoint. Keep the pin and retry input independent of it.
+			preflight := candidateContext
+			if mappedChannel != nil {
+				meta := candidate.Plugin.Meta
+				bound, _ := model.ChannelSatisfiesFilters(mappedChannel, pinned.Model, []dto.ChannelFilter{{
+					Kind: dto.FilterTaskPluginIdentity, TaskPluginKey: meta.Key, TaskPluginChannelTypes: meta.ChannelTypes,
+				}})
+				if len(candidates) == 1 || bound {
+					preflight.UpstreamModel = mappedModel
+				}
+			}
+			prepared, prepareErr := taskjsplugin.PrepareStandardVideoRequest(candidate.Plugin.Meta.Key, preflight)
+			if prepareErr != nil {
+				const detail = "Video inputs are not supported by this route"
+				if _, seen := rejectedPlugins[detail]; !seen {
+					failures = append(failures, detail)
+				}
+				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
+				continue
+			}
+			decoded, callErr := candidate.Plugin.CallProtocolDecode(context.WithoutCancel(c.Request.Context()), pluginruntime.DefaultCallTimeout, candidate.Protocol, prepared)
 			result, resultOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 			detail := ""
 			reason := ""
@@ -902,6 +937,10 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			}
 		}
 		if len(accepted) == 0 {
+			if c.GetString(model.ContractVersionKey) != "" {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, "No eligible route can process the requested model inputs")
+				return
+			}
 			if len(candidates) > 1 {
 				for index, detail := range failures {
 					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail

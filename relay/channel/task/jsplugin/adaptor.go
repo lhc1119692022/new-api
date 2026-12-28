@@ -54,6 +54,9 @@ type TaskAdaptor struct {
 	routeRequest   *pluginruntime.RouteRequestContext
 	requestHeaders map[string]string
 	files          []map[string]any
+	// The protocol pin stays immutable. Driver hooks must not see its raw
+	// routing markers through ctx.body, even when ctx.requestBody is decoded.
+	videoRequest *pluginruntime.RouteRequestContext
 	// Only the selected attempt's driver and usage hooks see measured inputs.
 	meteredBody map[string]any
 	// hookRequestBody is hookRequestSource as hooks receive it.
@@ -84,10 +87,43 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo)   { a.info = info }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	c.Set(pluginruntime.ContextKeyEffectiveImageRequest, nil)
+	protocolValue, _ := c.Get(pluginruntime.ContextKeyProtocolRequest)
+	original, _ := protocolValue.(pluginruntime.ProtocolRequestContext)
+	videoInput := standardVideoInput(original)
+	if videoInput == nil && c.Request != nil && c.Request.URL.Path == "/v1/videos" {
+		// A fallback may have an already-parsed task_request but no protocol
+		// pin. It cannot safely identify the original plugin or contract.
+		if task, exists := c.Get("task_request"); exists {
+			body, _ := task.(map[string]any)
+			_, version := body["magi_contract_version"]
+			_, mode := body["magi_video_mode"]
+			if version || mode {
+				return service.TaskErrorWrapperLocal(errors.New("standard video requires a pinned protocol request"), "plugin_request_invalid", http.StatusBadRequest)
+			}
+		}
+	}
+	if videoInput != nil {
+		pinnedValue, _ := c.Get(pluginruntime.ContextKeyPinnedEndpoint)
+		pinned, _ := pinnedValue.(pluginruntime.PinnedEndpoint)
+		if pinned.Plugin != a.plugin || a.plugin == nil || pinned.Protocol != "openai_video" || pinned.Model != original.Model {
+			return service.TaskErrorWrapperLocal(errors.New("standard video requires a matching pinned plugin"), "plugin_request_invalid", http.StatusBadRequest)
+		}
+	}
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && pinned.Plugin == a.plugin {
 			if protocolValue, present := c.Get(pluginruntime.ContextKeyProtocolRequest); present {
 				if protocolContext, valid := protocolValue.(pluginruntime.ProtocolRequestContext); valid {
+					if videoInput != nil {
+						if mapped := info.GetUpstreamModelName(); mapped != "" {
+							protocolContext.UpstreamModel = mapped
+						}
+						var err error
+						protocolContext, err = PrepareStandardVideoRequest(a.plugin.Meta.Key, protocolContext)
+						if err != nil {
+							return service.TaskErrorWrapperLocal(err, "plugin_request_invalid", http.StatusBadRequest)
+						}
+						a.videoRequest = &protocolContext.RouteRequestContext
+					}
 					if pinned.Protocol == pluginruntime.ProtocolOpenAIImage {
 						var err error
 						protocolContext, err = applyImageProtocolParamOverride(protocolContext, info)
@@ -111,10 +147,19 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					if _, forbidden := resolved["renderer"]; forbidden {
 						return service.TaskErrorWrapperLocal(fmt.Errorf("decoder must not return renderer"), "plugin_request_invalid", http.StatusBadRequest)
 					}
+					if videoInput != nil {
+						body, _ := resolved["requestBody"].(map[string]any)
+						if resolved["kind"] != "submit" || body == nil {
+							return service.TaskErrorWrapperLocal(errors.New("invalid standard video submit intent"), "plugin_request_invalid", http.StatusBadRequest)
+						}
+						if err := a.prepareVideoDriverInput(c.Request.Context(), videoInput, body, service.DownloadOpenAIImage); err != nil {
+							return service.TaskErrorWrapperLocal(err, "plugin_request_invalid", http.StatusBadRequest)
+						}
+					}
 					if body, present := resolved["requestBody"]; present {
 						c.Set("task_request", body)
 					}
-					if requestBodyText != nil {
+					if requestBodyText != nil || videoInput != nil {
 						c.Set(pluginruntime.ContextKeyRequestBodyText, requestBodyText)
 					}
 					if action, valid := resolved["action"].(string); valid && strings.TrimSpace(action) != "" {
@@ -168,7 +213,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 			return taskErr
 		}
 	}
-	if a.plugin.Meta.Key == "relay-808" || a.plugin.Meta.Key == "relay-kazang" {
+	if a.plugin.Meta.Key == "relay-808" || a.plugin.Meta.Key == "relay-kazang" || a.plugin.Meta.Key == "manxiaobai-video" || videoInput != nil && a.plugin.Meta.Key == "relay-chipan" {
 		measured, err := a.measureVideoRequest(c, info, service.MeasureInputMedia)
 		if err != nil {
 			taskErr := service.TaskErrorWrapperLocal(err, "invalid_input_video", http.StatusBadRequest)
@@ -185,7 +230,17 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		taskErr.LocalError = true
 		return taskErr
 	}
-	if a.plugin.Meta.Key == "relay-808" && info.HasChannelMeta() && len(info.ParamOverride) != 0 && kivoTool(info) != "" {
+	if videoInput != nil {
+		if err := a.validateStandardVideoSubmit(c, info, videoInput); err != nil {
+			taskErr := service.TaskErrorWrapperLocal(err, "plugin_request_invalid", http.StatusBadRequest)
+			if fixed, ok := relaycommon.AsParamOverrideReturnError(err); ok {
+				taskErr.Code, taskErr.Message = fixed.Code, fixed.Message
+				taskErr.StatusCode, taskErr.NoRetry = fixed.StatusCode, fixed.SkipRetry
+			}
+			return taskErr
+		}
+		c.Set("task_action", info.Action)
+	} else if a.plugin.Meta.Key == "relay-808" && info.HasChannelMeta() && len(info.ParamOverride) != 0 && kivoTool(info) != "" {
 		if err := a.freezeKivoSubmitBody(c, info); err != nil {
 			return service.TaskErrorWrapperLocal(err, "channel_param_override_invalid", http.StatusBadRequest)
 		}
@@ -274,6 +329,9 @@ func (a *TaskAdaptor) decodeUnpinnedOpenAIVideoRequest(c *gin.Context, info *rel
 		}
 	}
 
+	if standardVideoInput(protocolContext) != nil {
+		return service.TaskErrorWrapperLocal(errors.New("standard video requires a pinned plugin"), "plugin_request_invalid", http.StatusBadRequest)
+	}
 	decoded, callErr := a.plugin.CallProtocolDecode(context.WithoutCancel(c.Request.Context()), 0, "openai_video", protocolContext)
 	if callErr != nil || decoded.Result == nil {
 		err := callErr
@@ -617,8 +675,14 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	// keeps reading to the end and settles. Keep-alive comments reset the
 	// idle timeout, so the upstream request is bounded by the submission
 	// deadline of the host protocols (TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS).
+	// A numbered video order also has to reach the durable task barrier after
+	// dispatch, even if the client leaves before the receipt arrives.
+	numberedVideo := a.plugin.Meta.Key == "manxiaobai-video"
+	if numberedVideo && c.Request.Context().Err() != nil {
+		return nil, c.Request.Context().Err()
+	}
 	var release context.CancelFunc
-	if a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c) {
+	if numberedVideo || a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c) {
 		detached := c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 		timeout := time.Duration(constant.TaskPluginProtocolTimeoutSeconds) * time.Second
 		if timeout <= 0 {
@@ -694,7 +758,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			a.keepReservation = true
 			submitted = &channel.TaskSubmitResponse{UpstreamTaskID: info.PublicTaskID, Immediate: &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: taskcommon.ProgressComplete}}
 			taskErr = nil
-		case acceptedStream:
+		case acceptedStream || resp.StatusCode/100 == 2:
+			// A successful submission with an unreadable or invalid receipt is
+			// not a rejection. Even a clean EOF can end halfway through JSON.
 			taskErr.NoRetry = true
 		}
 	}()
@@ -730,9 +796,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		}
 	}
 	if err != nil {
-		failure := service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusBadGateway, common.UpstreamAddresses(c)...)
-		failure.NoRetry = streaming
-		return nil, failure
+		return nil, service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusBadGateway, common.UpstreamAddresses(c)...)
 	}
 	headers := make(map[string][]string, len(resp.Header))
 	maps.Copy(headers, resp.Header)
@@ -1723,7 +1787,9 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 	if c != nil {
 		requestHeaders = map[string]string{}
 		files = make([]map[string]any, 0)
-		if prepared, exists := c.Get(pluginruntime.ContextKeyRouteRequest); exists {
+		if a.videoRequest != nil {
+			routeRequest = *a.videoRequest
+		} else if prepared, exists := c.Get(pluginruntime.ContextKeyRouteRequest); exists {
 			if canonical, ok := prepared.(pluginruntime.RouteRequestContext); ok {
 				routeRequest = canonical
 			}
@@ -1797,6 +1863,11 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 		}
 	}
 	ctx["requestBody"] = requestBody
+	// A raw /v1/tasks body on older hosts can contain arbitrary fields. Only
+	// this attempt's host measurements, outside requestBody, prove their source.
+	if a.plugin.Meta.Key == "manxiaobai-video" && a.meteredBody != nil {
+		ctx["verifiedVideoDurations"] = a.meteredBody["reference_video_durations"]
+	}
 	ctx["requestHeaders"] = requestHeaders
 	ctx["files"] = files
 	ctx["action"] = info.Action

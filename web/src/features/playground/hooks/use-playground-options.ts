@@ -20,6 +20,7 @@ import { skipToken, useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import { useConfiguredGroupOrder } from '@/hooks/use-group-order'
+import { useModelContractEvents } from '@/hooks/use-model-contract-events'
 import { sortItemsByGroupOrder } from '@/lib/group-order'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -34,6 +35,7 @@ export function usePlaygroundOptions(props: UsePlaygroundOptionsParams) {
   const user = useAuthStore((state) => state.auth.user?.id)
   const selected = props.selectedKey
   const authoringGroup = props.authoringGroup
+  useModelContractEvents(!!user && (!!selected || authoringGroup !== undefined))
   const keyModels = useQuery({
     queryKey: ['playground-key-models', user, selected?.id, selected?.group],
     queryFn: selected

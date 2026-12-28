@@ -102,6 +102,13 @@ describe('resolveImageRoute', () => {
 })
 
 describe('extractImageReferenceCountFromPayload', () => {
+  it('counts valid inline URL objects on compatible image routes', () => {
+    const image = { type: 'image_url', url: 'https://example.test/a.png' }
+    expect(extractImageReferenceCountFromPayload({ image })).toBe(1)
+    expect(
+      extractImageReferenceCountFromPayload({ images: [image, { url: '  ' }] })
+    ).toBe(1)
+  })
   it('counts single string, string arrays, and ignores empty entries', () => {
     expect(extractImageReferenceCountFromPayload({})).toBe(0)
     expect(extractImageReferenceCountFromPayload({ image: '   ' })).toBe(0)
@@ -120,6 +127,7 @@ describe('extractImageReferenceCountFromPayload', () => {
         images: [
           { image_url: 'https://example.com/a.png' },
           { image_url: '   ' },
+          { url: '   ' },
           { file_id: 'file-123' },
         ],
       })

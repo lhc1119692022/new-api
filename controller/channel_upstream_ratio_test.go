@@ -136,6 +136,41 @@ func TestUpstreamPricesWithStructuredGroupDescriptions(t *testing.T) {
 	assert.Equal(t, 0.18, prices.UpstreamPrices["clip"].UpstreamValue)
 }
 
+func TestMossBridgeAdaMappedPurchase(t *testing.T) {
+	// The public catalog's ratio fields are placeholders, not the active tariff.
+	const group = "【openai】Ada"
+	var catalog upstreamPricingCatalog
+	require.True(t, catalog.indexModelPrices([]byte(`[{
+		"model_name":"GPT-Ada", "enable_groups":["【openai】Ada"],
+		"quota_type":0, "model_ratio":37.5, "completion_ratio":1,
+		"billing_mode":"tiered_expr", "billing_expr":"tier(\"base\", p * 5.4 + c * 20.3 + cr * 0.27 + cc * 9.5 + cc12h * 19)"
+	}]`)))
+	req := fetchChannelUpstreamRatiosRequest{
+		Models: []string{"gpt-ada"}, ModelMapping: map[string]string{"gpt-ada": "GPT-Ada"},
+		UpstreamGroupName: common.GetPointer(group), UpstreamGroupRatio: common.GetPointer(1.5),
+	}
+	prices := catalog.discoverChannelPrices(req).UpstreamPrices
+	require.Contains(t, prices, "gpt-ada")
+	price := prices["gpt-ada"]
+	assert.Equal(t, "GPT-Ada", price.UpstreamModel)
+	assert.Equal(t, operation_setting.ProfitPricingModeRatio, price.PricingMode)
+	input := price.UpstreamValue * 2 * *req.UpstreamGroupRatio
+	assert.InDelta(t, 8.10, input, 1e-9)
+	for _, lane := range []struct {
+		ratio *float64
+		want  float64
+	}{
+		{price.CompletionRatio, 30.45}, {price.CacheRatio, .405},
+		{price.CacheCreationRatio, 14.25}, {price.CacheLongRatio, 28.5},
+	} {
+		require.NotNil(t, lane.ratio)
+		actual := input * *lane.ratio
+		assert.InDelta(t, lane.want, actual, 1e-9)
+	}
+	req.UpstreamGroupName = common.GetPointer("【openai】Pro5x 免费fast")
+	assert.Empty(t, catalog.discoverChannelPrices(req).UpstreamPrices)
+}
+
 func TestFetchChannelUpstreamPrices(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	fetch := system_setting.GetFetchSetting()

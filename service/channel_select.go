@@ -488,6 +488,11 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					targetGroup = usingGroup
 				}
 				if targetGroup != "" {
+					if ok, _ := model.ChannelSatisfiesFilters(preferred, modelName, dto.FiltersForGroup(constraints.Filters, targetGroup)); !ok {
+						targetGroup = ""
+					}
+				}
+				if targetGroup != "" {
 					if RequestPolicy(c).SessionMode != "strict" && isStickyChannelUnhealthy(preferred.Id, modelName) {
 						excludeFilters := make([]dto.ChannelFilter, len(constraints.Filters), len(constraints.Filters)+1)
 						copy(excludeFilters, constraints.Filters)
@@ -591,7 +596,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 	}
-	if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {
+	if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, dto.FiltersForGroup(constraints.Filters, selectGroup)); !ok {
 		return nil, selectGroup, &ChannelSelectError{
 			StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
 			Params:     map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName},

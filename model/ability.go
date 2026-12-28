@@ -316,6 +316,7 @@ func GetChannel(
 }
 
 func (trace *ChannelSelectionTrace) getChannel(group, model string, retry int, filters []dto.ChannelFilter) (*Channel, error) {
+	filters = dto.FiltersForGroup(filters, group)
 	var abilities []Ability
 	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Order("priority DESC, weight DESC").Find(&abilities).Error
 	if err != nil {
@@ -374,8 +375,8 @@ func (trace *ChannelSelectionTrace) getChannel(group, model string, retry int, f
 }
 
 // filterAbilitiesByConstraints applies the same ChannelSatisfiesFilters
-// predicate used by the memory-cache path. A failed channel lookup fails
-// closed when a task-plugin identity is required and fails open otherwise.
+// predicate used by the memory-cache path. An ability alone cannot verify
+// file account affinity, video capability, or a required task-plugin key.
 func (trace *ChannelSelectionTrace) filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) []Ability {
 	if len(abilities) == 0 {
 		return nil
@@ -393,7 +394,7 @@ func (trace *ChannelSelectionTrace) filterAbilitiesByConstraints(abilities []Abi
 
 	var channels []*Channel
 	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
-		if identityFilterRequiresKey(filters) {
+		if requiresChannelLookup(filters) {
 			return nil
 		}
 		return abilities
@@ -414,9 +415,9 @@ func (trace *ChannelSelectionTrace) filterAbilitiesByConstraints(abilities []Abi
 	return filtered
 }
 
-func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {
+func requiresChannelLookup(filters []dto.ChannelFilter) bool {
 	for _, filter := range filters {
-		if filter.Kind == dto.FilterTaskPluginIdentity && filter.TaskPluginKey != "" {
+		if filter.Kind == dto.FilterModelContract || filter.Kind == dto.FilterRelayFile || (filter.Kind == dto.FilterTaskPluginIdentity && filter.TaskPluginKey != "") {
 			return true
 		}
 	}

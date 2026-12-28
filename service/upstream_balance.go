@@ -204,15 +204,19 @@ type UpstreamBalanceRefreshOptions struct {
 	SiteKey    string
 	ChannelID  int
 	SendAlerts bool
+	// ReadOnly requires one exact target. No alerts, stored snapshots or
+	// channel reconciliation; a failed probe never inherits a cached balance.
+	ReadOnly bool
 }
 
 type UpstreamBalanceRefreshSummary struct {
-	RefreshedSites    int      `json:"refreshed_sites"`
-	RefreshedChannels int      `json:"refreshed_channels"`
-	AlertsTriggered   int      `json:"alerts_triggered"`
-	AlertEmailSent    bool     `json:"alert_email_sent"`
-	AlertEmailError   string   `json:"alert_email_error,omitempty"`
-	TriggeredItems    []string `json:"triggered_items,omitempty"`
+	RefreshedSites    int                          `json:"refreshed_sites"`
+	RefreshedChannels int                          `json:"refreshed_channels"`
+	AlertsTriggered   int                          `json:"alerts_triggered"`
+	AlertEmailSent    bool                         `json:"alert_email_sent"`
+	AlertEmailError   string                       `json:"alert_email_error,omitempty"`
+	TriggeredItems    []string                     `json:"triggered_items,omitempty"`
+	Observation       *UpstreamBalanceSiteSnapshot `json:"observation,omitempty"`
 }
 
 type upstreamAlertItem struct {
@@ -1827,7 +1831,19 @@ func recomputeChannelEffectiveBalances(siteSnap UpstreamBalanceSiteSnapshot, cha
 }
 
 func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOptions) (UpstreamBalanceRefreshSummary, error) {
-	channels, err := model.GetAllChannels(0, 0, true, false)
+	targetSiteKey := operation_setting.NormalizeUpstreamSiteKey(opts.SiteKey)
+	if opts.ReadOnly && (opts.SendAlerts || (opts.SiteKey != "" && targetSiteKey == "") || (targetSiteKey == "" && opts.ChannelID <= 0)) {
+		return UpstreamBalanceRefreshSummary{}, errors.New("a read-only balance probe requires one supplier or channel and no alerts")
+	}
+	var channels []*model.Channel
+	var err error
+	if opts.ReadOnly && opts.ChannelID > 0 {
+		var channel *model.Channel
+		channel, err = model.GetChannelById(opts.ChannelID, true)
+		channels = []*model.Channel{channel}
+	} else {
+		channels, err = model.GetAllChannels(0, 0, true, false)
+	}
 	if err != nil {
 		return UpstreamBalanceRefreshSummary{}, err
 	}
@@ -1839,7 +1855,6 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 	defaultRate := operation_setting.EffectiveUSDExchangeRate()
 	groups := groupChannelsByUpstreamSite(channels)
 
-	targetSiteKey := operation_setting.NormalizeUpstreamSiteKey(opts.SiteKey)
 	targetGroups := make([]siteChannelGroup, 0, len(groups))
 	for _, group := range groups {
 		if targetSiteKey != "" && group.siteKey != targetSiteKey {
@@ -1860,11 +1875,28 @@ func RefreshUpstreamBalances(ctx context.Context, opts UpstreamBalanceRefreshOpt
 		targetGroups = append(targetGroups, group)
 	}
 
+	now := common.GetTimestamp()
+	if opts.ReadOnly {
+		if len(targetGroups) != 1 {
+			return UpstreamBalanceRefreshSummary{}, errors.New("balance target not found")
+		}
+		if err := ctx.Err(); err != nil {
+			return UpstreamBalanceRefreshSummary{}, err
+		}
+		// A manual site reports the ledger, not the supplier wallet. Callers
+		// must use BalanceSource to distinguish it from an account quote.
+		site, snapshots := probeSiteGroup(ctx, targetGroups[0], cfg, siteSpentCNY, channelSpentCNY, defaultRate, now, opts.ChannelID, UpstreamBalanceState{})
+		if err := ctx.Err(); err != nil {
+			return UpstreamBalanceRefreshSummary{}, err
+		}
+		if site.Status == UpstreamBalanceStatusError {
+			return UpstreamBalanceRefreshSummary{}, errors.New("supplier balance could not be confirmed")
+		}
+		return UpstreamBalanceRefreshSummary{Observation: &site, RefreshedSites: 1, RefreshedChannels: len(snapshots)}, nil
+	}
 	upstreamBalanceStateMu.Lock()
 	prevState := loadUpstreamBalanceState()
 	upstreamBalanceStateMu.Unlock()
-
-	now := common.GetTimestamp()
 	type probeOutcome struct {
 		siteKey  string
 		siteName string

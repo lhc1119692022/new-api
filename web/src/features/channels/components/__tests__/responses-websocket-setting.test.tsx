@@ -75,6 +75,21 @@ function SettingsForm(props: {
   )
 }
 
+test.each([1, CHANNEL_TYPE_NEW_API, 3])(
+  'provider %s saves Astra video verification separately from WebSocket',
+  (type) => {
+    const values = { ...CHANNEL_FORM_DEFAULT_VALUES, type }
+    expect(JSON.parse(buildSettingJSON(values)).astra_video_read_enabled).toBe(
+      false
+    )
+    const settings = JSON.parse(
+      buildSettingJSON({ ...values, astra_video_read_enabled: true })
+    )
+    expect(settings.astra_video_read_enabled).toBe(type !== 3)
+    expect(settings.responses_websocket_enabled).toBe(false)
+  }
+)
+
 describe('Responses WebSocket channel setting', () => {
   describe.each(supportedChannelTypes)('channel type %s', (channelType) => {
     test.each([undefined, false, true])(

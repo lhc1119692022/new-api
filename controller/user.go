@@ -827,6 +827,15 @@ func GetUserModels(c *gin.Context) {
 			}
 		}
 		response["chat_controls"] = visibleControls
+		contracts := make(map[string]*model.ModelContract)
+		declarations := model.ContractDeclarations()
+		allowUnset := operation_setting.SelfUseModeEnabled || user.GetSetting().AcceptUnsetRatioModel
+		for _, name := range modelNames {
+			if pricing, found := model.ContractPricing(name); found {
+				contracts[name] = pricing.ScopedContract(groupsToQuery, user.Group, declarations[name], allowUnset)
+			}
+		}
+		response["model_contracts"] = contracts
 	}
 	c.JSON(http.StatusOK, response)
 }

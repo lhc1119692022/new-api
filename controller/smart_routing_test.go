@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -63,6 +64,45 @@ func TestGetUserGroupsKeepsAutoDisabledGroupVisibleAsBackup(t *testing.T) {
 	assert.Equal(t, false, resp.Data["standard"]["has_models"])
 	assert.Equal(t, true, resp.Data["auto"]["has_models"])
 	assert.Equal(t, false, resp.Data["auto"]["has_active_channels"])
+}
+
+func TestModelContractSmartRoutingRefresh(t *testing.T) {
+	configureUserManagementGroupControllerTest(t)
+	db := setupModelListControllerTestDB(t)
+	withSelfUseModeEnabled(t)
+	require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+	original := setting.SmartRoutingConfig2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateSmartRoutingConfigByJSONString(original))
+		model.InvalidatePricingCache()
+	})
+	require.NoError(t, setting.UpdateSmartRoutingConfigByJSONString(`{"enabled":true}`))
+	var previousVersion string
+	for i, group := range []string{"standard", "fast"} {
+		name := []string{"gpt-5.2", "claude-sonnet-4-5"}[i]
+		require.NoError(t, db.Create(&model.Channel{Id: 31 + i, Type: constant.ChannelTypeOpenAI, Group: group, Models: name, Status: common.ChannelStatusEnabled}).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: group, Model: name, ChannelId: 31 + i, Enabled: true}).Error)
+		model.InvalidatePricingCache()
+		revision, _ := model.ContractRevision()
+		require.NotEqual(t, previousVersion, revision)
+		previousVersion = revision
+		// The first read after the notification must already include the new
+		// group. No cache reset or second notification is needed by the client.
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(ctx, constant.ContextKeyTokenGroup, "auto")
+		common.SetContextKey(ctx, constant.ContextKeyTokenRoutePolicy, model.TokenRoutePolicyCostFirst)
+		ListModels(ctx, constant.ChannelTypeOpenAI)
+		ids := decodeListModelsResponse(t, recorder)
+		require.Contains(t, ids, name)
+		require.Len(t, ids, i+1)
+		require.Contains(t, recorder.Body.String(), `"catalog_version":"`+revision+`"`)
+		groups := service.GetSmartRoutingEligibleGroups("default")
+		require.Contains(t, groups, "standard")
+		require.Equal(t, i == 1, slices.Contains(groups, "fast"))
+	}
 }
 
 func TestTokenAddUpdateAndListModelsWithSmartRoutePolicy(t *testing.T) {

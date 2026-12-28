@@ -7,6 +7,7 @@ import {
   pickDefaultBillingKey,
   readRecentBillingKeyUsage,
   recordRecentBillingKeyUsage,
+  resolveQuoteGroup,
 } from '../default-billing-key'
 
 const imageModel: PricingModel = {
@@ -63,6 +64,112 @@ function makeKey(
 
 afterEach(() => {
   localStorage.clear()
+})
+
+it('does not prefer a recent key when only another group offers the requested modality', () => {
+  const selected = pickDefaultBillingKey({
+    eligible: [
+      makeKey({ id: 1, name: 'recent', accessedTime: 3000 }),
+      makeKey({ id: 2, name: 'image', group: 'pro' }),
+    ],
+    activeMode: 'image',
+    userGroup: 'studio',
+    requestedModel: imageModel.model_name,
+    catalogModels: [
+      {
+        ...imageModel,
+        model_contract: {
+          version: 'v1',
+          variants: [
+            {
+              group: 'studio',
+              category: 'text',
+              protocol: 'messages',
+              endpoints: ['anthropic'],
+              capabilities: {},
+            },
+            {
+              group: 'pro',
+              category: 'image',
+              protocol: 'openai-images',
+              endpoints: ['image-generation'],
+              capabilities: {},
+            },
+          ],
+        },
+      },
+    ],
+  })
+  expect(selected?.id).toBe(2)
+})
+
+it('prefers the requested preset group over a newer key for the same model', () => {
+  const key = pickDefaultBillingKey({
+    eligible: [
+      makeKey({ id: 2, name: 'recent', accessedTime: 3000 }),
+      makeKey({ id: 1, name: 'target', group: 'pro' }),
+    ],
+    userGroup: 'studio',
+    activeMode: 'image',
+    requestedModel: imageModel.model_name,
+    requestedGroup: 'pro',
+    catalogModels,
+  })
+  expect(key?.id).toBe(1)
+})
+
+it.each([
+  { effective: ['studio'], expected: 1 },
+  { effective: [], expected: 1 },
+  { effective: ['pro'], expected: 2 },
+  { effective: null, expected: 2 },
+  { effective: undefined, expected: 2 },
+])(
+  'uses the effective auto groups $effective when selecting a default key',
+  ({ effective, expected }) => {
+    const key = pickDefaultBillingKey({
+      eligible: [
+        makeKey({
+          id: 2,
+          name: 'auto',
+          group: 'auto',
+          autoGroups: ['pro'],
+          tokenAutoGroups: effective,
+          accessedTime: 3000,
+        }),
+        makeKey({ id: 1, name: 'target', group: 'pro' }),
+      ],
+      userGroup: 'studio',
+      activeMode: 'image',
+      requestedModel: imageModel.model_name,
+      catalogModels: [{ ...imageModel, enable_groups: ['pro'] }],
+      autoGroups: ['pro'],
+    })
+    expect(key?.id).toBe(expected)
+  }
+)
+
+it('does not show the first auto price when routes can change with input', () => {
+  const key = makeKey({
+    id: 8,
+    name: 'auto',
+    group: 'auto',
+    tokenAutoGroups: ['studio', 'pro'],
+  })
+  const contract: NonNullable<PricingModel['model_contract']> = {
+    version: 'v1',
+    variants: ['studio', 'pro'].map((group) => ({
+      group,
+      category: 'image',
+      protocol: 'openai-images',
+      endpoints: ['image-generation'],
+      capabilities: {},
+    })),
+  }
+  const model = { ...imageModel, model_contract: contract }
+  expect(resolveQuoteGroup('auto', model, key, [], [])).toBe('auto')
+  contract.variants.shift()
+  expect(resolveQuoteGroup('auto', model, key, [], [])).toBe('pro')
 })
 
 describe('recent billing key usage storage', () => {

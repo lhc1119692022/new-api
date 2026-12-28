@@ -142,7 +142,7 @@ export function ModelsSection(props: ModelsSectionProps) {
   if (!props.isLoading && props.models.length === 0) return null
 
   return (
-    <section id='home-models' className='el-breakout-cream el-section-md'>
+    <section id='home-models' className='el-section-md'>
       <div className='el-container'>
         <div className='section-head'>
           <div>

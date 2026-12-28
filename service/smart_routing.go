@@ -41,6 +41,7 @@ var smartRoutingNonReasoningPathHints = []string{
 type smartRoutingTelemetryCache struct {
 	mu                   sync.RWMutex
 	expiresAt            time.Time
+	catalogChanged       <-chan struct{}
 	shortHours           int
 	longHours            int
 	shortSnap            perfmetrics.RoutingMetricsSnapshot
@@ -177,9 +178,11 @@ func getSmartRoutingTelemetry(cfg setting.SmartRoutingConfig) (
 	map[string][]string,
 	map[string]model.ModelCapabilityHint,
 ) {
+	// The telemetry TTL cannot extend membership past a channel catalog change.
+	changed := model.ContractInvalidation()
 	now := time.Now()
 	smartTelemetryCache.mu.RLock()
-	if now.Before(smartTelemetryCache.expiresAt) &&
+	if smartTelemetryCache.catalogChanged == changed && now.Before(smartTelemetryCache.expiresAt) &&
 		smartTelemetryCache.shortHours == cfg.ShortWindowHours &&
 		smartTelemetryCache.longHours == cfg.LongWindowHours {
 		shortSnap := smartTelemetryCache.shortSnap
@@ -219,6 +222,7 @@ func getSmartRoutingTelemetry(cfg setting.SmartRoutingConfig) (
 	smartTelemetryCache.longSnap = longSnap
 	smartTelemetryCache.enabledModelsByGroup = modelsByGroup
 	smartTelemetryCache.capabilityHints = hints
+	smartTelemetryCache.catalogChanged = changed
 	smartTelemetryCache.expiresAt = now.Add(smartRoutingSnapshotTTL)
 	smartTelemetryCache.mu.Unlock()
 

@@ -148,8 +148,17 @@ func stripDocumentedDateSuffix(name string) string {
 	return name
 }
 
-func documentedModelEfforts(name string) ([]string, string) {
+func documentedModelName(name string) string {
 	name = stripDocumentedDateSuffix(name)
+	switch name {
+	case "gemini-4-neon-time", "gemini-4-hydrogen-times", "gemini-helium-times":
+		return name[:strings.LastIndexByte(name, '-')]
+	}
+	return name
+}
+
+func documentedModelEfforts(name string) ([]string, string) {
+	name = documentedModelName(name)
 	standard := []string{"low", "medium", "high"}
 	switch name {
 	case "gpt-5", "gpt-5-mini", "gpt-5-nano":
@@ -177,6 +186,8 @@ func documentedModelEfforts(name string) ([]string, string) {
 		return append(standard, "xhigh", "max"), "high"
 	case "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5":
 		return append(standard, "xhigh", "max"), "medium"
+	case "gemini-helium", "gemini-4-helium":
+		return []string{"minimal", "low", "medium", "high", "xhigh"}, "high"
 	case "gemini-4-neon", "gemini-4-hydrogen":
 		return append(standard, "xhigh"), "high"
 	case "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash":
@@ -215,7 +226,7 @@ func documentedModelEfforts(name string) ([]string, string) {
 
 func documentedChatControls(kind int, name string, allowWebSearch bool, useResponses bool) PlaygroundChatControls {
 	controls := PlaygroundChatControls{Fields: []string{"max_tokens"}}
-	name = stripDocumentedDateSuffix(name)
+	name = documentedModelName(name)
 	efforts, defaultEffort := documentedModelEfforts(name)
 	switch kind {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure:
@@ -228,6 +239,12 @@ func documentedChatControls(kind int, name string, allowWebSearch bool, useRespo
 			return controls
 		}
 		switch name {
+		case "GPT-Ada", "gpt-ada":
+			// Only advertise the documented chat parameters, not Astra's Responses tools.
+			if useResponses || kind != constant.ChannelTypeOpenAI {
+				return PlaygroundChatControls{}
+			}
+			fallthrough
 		case "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano":
 			controls.Sampling = "always"
 			controls.Fields = append(controls.Fields, "frequency_penalty", "presence_penalty")
@@ -264,7 +281,7 @@ func documentedChatControls(kind int, name string, allowWebSearch bool, useRespo
 		switch name {
 		case "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite":
 			controls.Sampling = "always"
-		case "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash",
+		case "gemini-helium", "gemini-4-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash",
 			"gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
 			"gemini-3.1-pro-preview", "gemini-3-pro-preview", "gemini-3-flash-preview":
 		default:
@@ -281,7 +298,7 @@ func documentedChatControls(kind int, name string, allowWebSearch bool, useRespo
 	case constant.ChannelTypeAnthropic:
 		controls.ImageInput = slices.Contains([]string{"claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-5-5"}, name)
 	case constant.ChannelTypeGemini:
-		controls.ImageInput = slices.Contains([]string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-4-neon"}, name)
+		controls.ImageInput = slices.Contains([]string{"gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-helium", "gemini-4-helium"}, name)
 	}
 	return controls
 }

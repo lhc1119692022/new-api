@@ -3,7 +3,6 @@ package helper
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -284,46 +283,12 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	return priceData, nil
 }
 
-func hasDefaultModelBillingConfig(modelName string) bool {
-	if _, ok := ratio_setting.GetModelPrice(modelName, false); ok {
-		return true
-	}
-	if _, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
-		return true
-	}
-	if billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
-		return false
-	}
-	expr, ok := billing_setting.GetBillingExpr(modelName)
-	return ok && strings.TrimSpace(expr) != ""
-}
-
 func HasModelBillingConfig(modelName string) bool {
-	if hasDefaultModelBillingConfig(modelName) {
-		return true
-	}
-	return billing_setting.HasGroupBillingExprForModel(modelName)
+	return billing_setting.HasModelBillingConfig(modelName)
 }
 
 func HasModelBillingConfigForGroups(modelName string, groups []string) bool {
-	if hasDefaultModelBillingConfig(modelName) {
-		return true
-	}
-	if len(groups) == 0 {
-		return billing_setting.HasGroupBillingExprForModel(modelName)
-	}
-	billingModel := resolveBillingModelName(modelName)
-	for _, group := range groups {
-		if _, ok := billing_setting.ResolveGroupBillingExpr(group, modelName); ok {
-			return true
-		}
-		if billingModel != "" && billingModel != modelName {
-			if _, ok := billing_setting.ResolveGroupBillingExpr(group, billingModel); ok {
-				return true
-			}
-		}
-	}
-	return false
+	return billing_setting.HasModelBillingConfigForGroups(modelName, groups)
 }
 
 // HasPriceOrRatioEntry reports whether name has a configured price, ratio, or

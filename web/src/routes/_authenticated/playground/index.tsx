@@ -38,10 +38,11 @@ function PlaygroundPage() {
         <PresetWorkspace id={presetId} group={group} model={model} />
       ) : (
         <Playground
-          key={JSON.stringify([mode, model, editPreset])}
+          key={JSON.stringify([mode, model, group, editPreset])}
           editPreset={editPreset}
           initialMode={mode}
           initialModel={model}
+          initialGroup={group}
         />
       )}
       <BrandFooter />

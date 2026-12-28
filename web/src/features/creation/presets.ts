@@ -3,12 +3,29 @@ import { z } from 'zod'
 
 import { getUserGroups, getUserModels } from '@/features/playground/api'
 import {
+  createDefaultImageParams,
+  getActiveImageSize,
+  matchesImagePixelRatio,
+  resolveImageModelProfile,
+  validateImagePixelSize,
+} from '@/features/playground/lib/image-model-params'
+import { mediaVariantModel } from '@/features/playground/lib/media-contract'
+import {
+  createDefaultVideoParams,
+  resolveVideoModelProfile,
+} from '@/features/playground/lib/video-model-params'
+import {
   CHAT_REASONING_EFFORTS,
   type ModelOption,
 } from '@/features/playground/types'
 import { usePricingData } from '@/features/pricing/hooks'
 import type { PricingModel } from '@/features/pricing/types'
 import { api } from '@/lib/api'
+import {
+  supportsImageTask,
+  withGroupContract,
+  type ModelVariant,
+} from '@/lib/model-contract'
 import {
   getConfiguredTaskCapabilities,
   getModelCategories,
@@ -102,6 +119,7 @@ const video = z.strictObject({
       '3:2',
       '2:3',
       '21:9',
+      '9:21',
       '5:2',
       'adaptive',
     ])
@@ -274,7 +292,7 @@ export function useCreationModels(enabled: boolean) {
   const accountGroup = useAuthStore((state) => state.auth.user?.group)
   const models = useQuery({
     queryKey: ['creation-user-models', user],
-    queryFn: () => getUserModels(''),
+    queryFn: () => getUserModels('', undefined, true),
     enabled,
   })
   const groups = useQuery({
@@ -301,16 +319,27 @@ export function getPresetGroups(
   access: ReturnType<typeof useCreationModels>
 ) {
   if (!presetAvailable(item, access)) return []
-  const enabled =
-    access.catalog.find((model) => model.model_name === item.model)
-      ?.enable_groups ?? []
-  return access.groups.filter(
-    (group) =>
-      enabled.includes('all') ||
-      enabled.includes(group) ||
-      (group === 'auto' &&
-        access.autoGroups.some((name) => enabled.includes(name)))
-  )
+  const model = access.catalog.find((entry) => entry.model_name === item.model)
+  if (!model) return []
+  const allowed = access.allowed.find((option) => option.value === item.model)
+  const scoped = allowed?.modelContract
+    ? { ...model, model_contract: allowed.modelContract }
+    : model
+  const enabled = model.enable_groups ?? []
+  return access.groups.filter((group) => {
+    if (
+      !scoped.model_contract &&
+      (enabled.includes('all') || enabled.includes(group))
+    ) {
+      return true
+    }
+    const candidates = group === 'auto' ? access.autoGroups : [group]
+    return candidates.some(
+      (name) =>
+        (enabled.includes('all') || enabled.includes(name)) &&
+        supportsPreset(withGroupContract(scoped, name), item)
+    )
+  })
 }
 
 export function supportsStudioTask(
@@ -318,6 +347,23 @@ export function supportsStudioTask(
   mode: StudioMode,
   task?: string
 ): boolean {
+  if (model.model_contract) {
+    const category = mode === 'chat' ? 'text' : mode
+    return model.model_contract.variants.some((variant) => {
+      if (variant.category !== category) return false
+      const { modes } = variant.capabilities
+      if (mode === 'video') {
+        if (task === 'edit') return false
+        if (!modes?.length || !task) return true
+        if (task === 'i2v') {
+          return modes.includes('image') || modes.includes('frames')
+        }
+        return modes.includes(task === 'ref2v' ? 'reference' : 'text')
+      }
+      if (mode !== 'image' || !task) return true
+      return supportsImageTask(variant, task === 'edit' ? 'edit' : 'generate')
+    })
+  }
   if (mode === 'chat' && !getModelCategories(model).includes('text')) {
     return false
   }
@@ -406,17 +452,128 @@ export function presetAvailable(
   item: CreationPreset,
   models: { allowed: ModelOption[]; catalog: PricingModel[] }
 ): boolean {
-  if (!models.allowed.some((option) => option.value === item.model)) {
-    return false
-  }
+  const allowed = models.allowed.find((option) => option.value === item.model)
   const model = models.catalog.find(
     (option) => option.model_name === item.model
   )
-  if (!model?.enable_groups?.length) return false
-  let task: string | undefined
-  if (item.mode === 'image') task = item.parameters?.imageTask
-  if (item.mode === 'video') task = item.parameters?.videoTask
-  return supportsStudioTask(model, item.mode, task)
+  if (!allowed || !model?.enable_groups?.length) return false
+  if (model.model_contract && !allowed.modelContract) return false
+  const scoped = allowed.modelContract
+    ? { ...model, model_contract: allowed.modelContract }
+    : model
+  return supportsPreset(scoped, item)
+}
+
+function supportsPreset(model: PricingModel, item: CreationPreset): boolean {
+  if (
+    model.model_contract &&
+    (item.mode === 'image' || item.mode === 'video')
+  ) {
+    return !!resolveStudioPresetVariant(model, item)
+  }
+  return supportsStudioTask(model, item.mode, resolveItemTask(item))
+}
+
+/** 用表单实际采用的默认值和协议规格反查同一个变体，拒绝会丢失显式参数的候选。 */
+export function resolveStudioPresetVariant(
+  model: PricingModel,
+  item: CreationPreset
+): ModelVariant | undefined {
+  return model.model_contract?.variants.find((variant) => {
+    if (variant.category !== item.mode) return false
+    const scoped = mediaVariantModel(model, variant)
+    if (
+      !scoped ||
+      !supportsStudioTask(scoped, item.mode, resolveItemTask(item))
+    ) {
+      return false
+    }
+    if (item.mode === 'video') {
+      const seed = item.parameters
+      const profile = resolveVideoModelProfile(scoped)
+      const values = createDefaultVideoParams(profile, seed)
+      return (
+        profile.modes.includes(values.videoTask) &&
+        (!seed?.videoTask || seed.videoTask === values.videoTask) &&
+        (!seed?.resolution ||
+          (profile.resolutions.length > 0 &&
+            values.resolution.toLowerCase() ===
+              seed.resolution.toLowerCase())) &&
+        (!seed?.qualityMode ||
+          (profile.qualityModes?.includes(seed.qualityMode) &&
+            values.qualityMode === seed.qualityMode)) &&
+        (!seed?.aspectRatio ||
+          (profile.ratios.includes(seed.aspectRatio) &&
+            seed.aspectRatio === values.aspectRatio)) &&
+        (seed?.duration === undefined ||
+          seed.duration === (values.smartDuration ? -1 : values.duration)) &&
+        (seed?.nativeAudio === undefined ||
+          seed.nativeAudio === values.nativeAudio) &&
+        (seed?.cameraFixed === undefined ||
+          seed.cameraFixed === values.cameraFixed)
+      )
+    }
+    if (item.mode !== 'image') return true
+    const seed = item.parameters
+    const profile = resolveImageModelProfile(
+      model.model_name,
+      variant.group,
+      variant
+    )
+    const values = createDefaultImageParams(profile, seed)
+    if (seed?.imageTask === 'edit' && !profile.maxReferences) return false
+    if (
+      seed?.imageTask === 'generate' &&
+      variant.capabilities.modes &&
+      !variant.capabilities.modes.includes('text')
+    ) {
+      return false
+    }
+    const fixedRatio =
+      seed?.aspectRatio === 'auto' ? undefined : seed?.aspectRatio
+    if (
+      fixedRatio &&
+      variant.protocol === 'openai-images' &&
+      profile.sizeSpec.strategy === 'lookup_table' &&
+      ((values.sizeMode === 'tier' &&
+        !profile.sizeSpec.pixelTable?.[values.sizeTier]?.[fixedRatio]) ||
+        !matchesImagePixelRatio(
+          getActiveImageSize(profile, values),
+          fixedRatio,
+          profile.sizeSpec
+        ))
+    ) {
+      return false
+    }
+    if (fixedRatio && profile.sizeSpec.strategy === 'discrete_presets') {
+      const preset = profile.sizePresets.find(
+        (item) => item.value === values.pixelSize
+      )
+      if (preset?.ratioLabel !== fixedRatio) return false
+    }
+    if (seed?.imageSize && !(fixedRatio && seed.imageSize === 'auto')) {
+      const size = seed.imageSize.toLowerCase()
+      const exact = getActiveImageSize(profile, values).toLowerCase() === size
+      const tier =
+        values.sizeMode === 'tier' && values.sizeTier.toLowerCase() === size
+      if (!exact && !tier) return false
+      if (
+        values.sizeMode === 'pixels' &&
+        profile.sizeSpec.supportsCustomPixels &&
+        !validateImagePixelSize(values.pixelSize, profile).valid
+      ) {
+        return false
+      }
+    }
+    return (
+      (!seed?.aspectRatio ||
+        (profile.sizeSpec.aspectRatios.includes(seed.aspectRatio) &&
+          seed.aspectRatio === values.aspectRatio)) &&
+      (!seed?.quality || seed.quality === values.quality) &&
+      (!seed?.imageFormat || seed.imageFormat === values.outputFormat) &&
+      (!seed?.imageCount || seed.imageCount === values.imageCount)
+    )
+  })
 }
 
 function resolveItemTask(item: CreationPreset): string | undefined {
@@ -469,7 +626,6 @@ export function resolveCreationItemTarget(
         }
       : { available: false, supportedModels: [], supportedCount: 0 }
   }
-  const task = resolveItemTask(basePreset)
   const preferred = [item.model, ...(item.recommendedModels ?? [])]
   if (access.loading) {
     const fallbackModels = [...new Set(preferred)]
@@ -504,7 +660,6 @@ export function resolveCreationItemTarget(
       (row) => row.model_name === candidateModel
     )
     if (!pricing?.enable_groups?.length) continue
-    if (!supportsStudioTask(pricing, item.mode, task)) continue
     const candidatePreset = stripCatalogItemToPreset(item, candidateModel)
     const groups = getPresetGroups(candidatePreset, access)
     if (!groups[0]) continue

@@ -25,6 +25,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
+	kittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -466,30 +467,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, requestplugin.TaskError(apiErr)
 	}
 
-	// 9. 发送请求
+	// 9–10. Send and parse only. The controller presents the response after
+	// the durable task barrier and billing settlement.
 	resp, err := adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
+	if err == nil && resp != nil {
+		defer resp.Body.Close()
 	}
-	if resp == nil {
-		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
-	}
-	defer resp.Body.Close()
-	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
-	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
-	if resp.StatusCode/100 != 2 {
-		responseBody, _ := io.ReadAll(resp.Body)
-		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
-	}
-
-	// 10. Parse only. The controller presents the response after the durable
-	// task barrier and billing settlement.
-	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
+	parsed, taskErr := parseTaskSubmission(c, info, platform, adaptor, resp, err)
 	if taskErr != nil {
 		return nil, taskErr
-	}
-	if parsed == nil {
-		return nil, service.TaskErrorWrapperLocal(errors.New("task adaptor returned an empty response"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
 
 	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
@@ -536,6 +522,58 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		Immediate:      parsed.Immediate,
 		PluginState:    parsed.PluginState,
 	}, nil
+}
+
+func parseTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo, platform constant.TaskPlatform, adaptor channel.TaskAdaptor, resp *http.Response, sendErr error) (*channel.TaskSubmitResponse, *dto.TaskError) {
+	if platform == "manxiaobai-video" {
+		// The order number was assigned before dispatch. A lost reply, conflict
+		// or transient gateway error must be resolved by polling that receipt,
+		// not by submitting another paid request on this or a different channel.
+		pending := &channel.TaskSubmitResponse{UpstreamTaskID: info.PublicTaskID}
+		var transport *kittypes.NewAPIError
+		switch {
+		case sendErr != nil:
+			if errors.As(sendErr, &transport) && transport.GetErrorCode() == kittypes.ErrorCodeDoRequestFailed {
+				return pending, nil
+			}
+		case resp == nil, resp.StatusCode == http.StatusConflict, resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode >= 500:
+			return pending, nil
+		case resp.StatusCode/100 == 2:
+			parsed, err := adaptor.ParseResponse(c, resp, info)
+			if err != nil || parsed == nil {
+				return pending, nil
+			}
+			return parsed, nil
+		}
+		// Explicit rejections must not leak the upstream body or cause a retry.
+		status := http.StatusBadGateway
+		if resp != nil && resp.StatusCode/100 == 4 {
+			status = resp.StatusCode
+		}
+		failure := service.TaskErrorWrapper(errors.New("Video submission failed"), "fail_to_fetch_task", status)
+		failure.NoRetry = true
+		return nil, failure
+	}
+	if sendErr != nil {
+		return nil, service.TaskErrorWrapper(sendErr, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
+	}
+	if resp == nil {
+		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
+	}
+	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
+	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
+	if resp.StatusCode/100 != 2 {
+		responseBody, _ := io.ReadAll(resp.Body)
+		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
+	}
+	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	if parsed == nil {
+		return nil, service.TaskErrorWrapperLocal(errors.New("task adaptor returned an empty response"), "plugin_submit_response_invalid", http.StatusBadGateway)
+	}
+	return parsed, nil
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。

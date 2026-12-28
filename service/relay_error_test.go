@@ -221,6 +221,15 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 		{name: "status outside retry rules", err: upstream(http.StatusBadRequest), retries: 1, want: PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}},
 		{name: "attempt budget exhausted", err: upstream(http.StatusTooManyRequests), retries: 0, want: PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}},
 		{name: "always skipped status", err: upstream(http.StatusGatewayTimeout), retries: 1, want: PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}},
+		{name: "image reply interrupted", err: types.NewOpenAIError(io.ErrUnexpectedEOF, types.ErrorCodeReadResponseBodyFailed, 502), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		}, want: PolicyDecision{Action: "stop", Reason: "image_retry_blocked", Source: "upstream"}},
+		{name: "native image reply interrupted", err: types.NewOpenAIError(io.ErrUnexpectedEOF, types.ErrorCodeReadResponseBodyFailed, 502), retries: 1, setup: func(c *gin.Context) {
+			c.Set("original_model", "gemini-nano-banana-3")
+		}, want: PolicyDecision{Action: "stop", Reason: "image_retry_blocked", Source: "upstream"}},
+		{name: "chat read errors keep normal retry rules", err: types.NewOpenAIError(io.ErrUnexpectedEOF, types.ErrorCodeReadResponseBodyFailed, 502), retries: 1, setup: func(c *gin.Context) {
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		}, want: PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}},
 		{name: "image upstream 504 retries", err: upstream(http.StatusGatewayTimeout), retries: 1, setup: func(c *gin.Context) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
 		}, want: PolicyDecision{Action: "retry", Reason: "image_upstream_timeout", Source: "system"}},

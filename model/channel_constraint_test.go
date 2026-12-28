@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -174,6 +175,48 @@ func TestFilterCandidateIDs(t *testing.T) {
 			}
 			assert.Equal(t, testCase.wantEmpty, emptiedBy)
 		})
+	}
+}
+
+func TestVideoFileSelectionRequiresChannelLookup(t *testing.T) {
+	// Simulate a lookup failure after the group's abilities have been read.
+	previous := DB
+	t.Cleanup(func() { DB = previous })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	DB = previous.WithContext(ctx)
+	abilities := []Ability{{ChannelId: 5, Model: "gpt-6.3-astra", Enabled: true}}
+	trace := &ChannelSelectionTrace{}
+	for _, filter := range []dto.ChannelFilter{
+		{Kind: dto.FilterRelayFile, RequireAstraVideoRead: true},
+		{Kind: dto.FilterRelayFile, FileChannelID: 7},
+	} {
+		assert.Empty(t, trace.filterAbilitiesByConstraints(abilities, abilities[0].Model, []dto.ChannelFilter{filter}))
+	}
+	assert.Equal(t, abilities, trace.filterAbilitiesByConstraints(abilities, abilities[0].Model, nil))
+}
+
+func TestAstraVideoReadUploadFilter(t *testing.T) {
+	const name = "gpt-6.3-astra"
+	filter := dto.ChannelFilter{Kind: dto.FilterRelayFile, RequireAstraVideoRead: true}
+	for _, kind := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI} {
+		ch := &Channel{Id: 5, Type: kind, Name: "Pro"}
+		assert.True(t, channelMatchesFilter(ch, name, dto.ChannelFilter{Kind: dto.FilterRelayFile}))
+		ok, rejected := ChannelSatisfiesFilters(ch, name, []dto.ChannelFilter{filter})
+		assert.False(t, ok)
+		assert.Equal(t, dto.FilterRelayFile, rejected)
+		invalid := `{"astra_video_read_enabled":"true"}`
+		ch.Setting = &invalid
+		assert.False(t, channelMatchesFilter(ch, name, filter))
+		assert.Same(t, &invalid, ch.Setting)
+		assert.True(t, channelMatchesFilter(ch, name, dto.ChannelFilter{Kind: dto.FilterRelayFile}))
+		ch.SetSetting(kitdto.ChannelSettings{AstraVideoReadEnabled: true})
+		assert.True(t, channelMatchesFilter(ch, name, filter))
+		bound := filter
+		bound.FileChannelID = 6
+		assert.False(t, channelMatchesFilter(ch, name, bound))
+		ch.Type = constant.ChannelTypeGemini
+		assert.False(t, channelMatchesFilter(ch, name, filter))
 	}
 }
 

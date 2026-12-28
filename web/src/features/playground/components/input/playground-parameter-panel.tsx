@@ -61,6 +61,7 @@ type PlaygroundParameterProps = {
   config: PlaygroundConfig
   disabled?: boolean
   resolvedProtocol?: ResolvedChatApiProtocol
+  protocols?: ResolvedChatApiProtocol[]
   onProtocolChange?: (protocol: ChatApiProtocol) => void
   onConfigChange: (key: PlaygroundParameterKey, value: number | null) => void
   onParameterEnabledChange: (
@@ -157,10 +158,15 @@ export function PlaygroundParameterContent(props: PlaygroundParameterProps) {
     props.config.model,
     props.config.stream
   )
+  const options = CHAT_API_PROTOCOL_OPTIONS.filter(
+    ({ value }) =>
+      value === 'auto' ||
+      !props.protocols?.length ||
+      props.protocols.includes(value)
+  )
   const selectedProtocolOption =
-    CHAT_API_PROTOCOL_OPTIONS.find(
-      (option) => option.value === selectedProtocol
-    ) ?? CHAT_API_PROTOCOL_OPTIONS[0]
+    options.find((option) => option.value === selectedProtocol) ??
+    CHAT_API_PROTOCOL_OPTIONS[0]
 
   return (
     <>
@@ -173,7 +179,7 @@ export function PlaygroundParameterContent(props: PlaygroundParameterProps) {
               disabled={props.disabled}
               onValueChange={(value) => {
                 if (!value) return
-                const nextOption = CHAT_API_PROTOCOL_OPTIONS.find(
+                const nextOption = options.find(
                   (option) => option.value === value
                 )
                 if (nextOption) {
@@ -189,7 +195,7 @@ export function PlaygroundParameterContent(props: PlaygroundParameterProps) {
                 <SelectValue>{t(selectedProtocolOption.labelKey)}</SelectValue>
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
-                {CHAT_API_PROTOCOL_OPTIONS.map((option) => (
+                {options.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
                     <span className='pg-protocol-option'>
                       <span>{t(option.labelKey)}</span>

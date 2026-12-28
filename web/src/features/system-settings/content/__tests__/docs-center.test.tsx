@@ -122,7 +122,24 @@ test('saves example models, custom articles, and model overrides to console_sett
   await user.click(screen.getByRole('button', { name: 'Add Model Override' }))
   await user.type(screen.getByLabelText('Endpoint Path'), '/v1/videos')
   await user.type(screen.getByLabelText('Summary'), '高帧率视频模型')
-  await user.click(screen.getByRole('button', { name: 'Apply' }))
+  const contract = screen.getByRole('textbox', { name: /Capabilities/ })
+  const apply = screen.getByRole('button', { name: 'Apply' })
+  await user.click(contract)
+  await user.paste('{"variants":[{"summary":"No selector"}]}')
+  expect(contract).toHaveAttribute('aria-invalid', 'true')
+  expect(apply).toBeDisabled()
+  await user.clear(contract)
+  await user.paste('{"variants":[{"group":"a"},{"group":" a "}]}')
+  expect(screen.getByRole('alert')).toHaveTextContent('Duplicate')
+  expect(apply).toBeDisabled()
+  await user.clear(contract)
+  const declarations = {
+    capabilities: { modes: ['text'], native_audio: false },
+    variants: [{ group: 'a', channel_id: 7, capabilities: { max_images: 0 } }],
+  }
+  await user.paste(JSON.stringify(declarations))
+  expect(apply).toBeEnabled()
+  await user.click(apply)
 
   await user.click(saveButton)
 
@@ -142,6 +159,7 @@ test('saves example models, custom articles, and model overrides to console_sett
       model_overrides: [
         {
           model_id: 'video-pro-2',
+          ...declarations,
           summary: '高帧率视频模型',
           endpoint_path: '/v1/videos',
         },

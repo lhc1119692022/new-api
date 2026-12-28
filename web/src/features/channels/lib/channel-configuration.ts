@@ -20,6 +20,7 @@ import type { FieldErrors, FieldPath } from 'react-hook-form'
 
 import type { TaskPluginOption } from '../api'
 import {
+  CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_TASK_PLUGIN,
   MODEL_FETCHABLE_TYPES,
@@ -72,6 +73,7 @@ const CONFIGURATION_BLOCKS = {
       'pass_through_body_enabled',
       'disable_image_stream',
       'responses_websocket_enabled',
+      'astra_video_read_enabled',
       'ollama_openai_chat',
       'system_prompt',
       'system_prompt_override',
@@ -182,6 +184,8 @@ export function getChannelConfigurationState(
       ((supportsResponsesWebSocket(values.type) ||
         (pluginChannel && plugin?.responsesWebsocket === true)) &&
         values.responses_websocket_enabled) ||
+      ((values.type === 1 || values.type === CHANNEL_TYPE_NEW_API) &&
+        values.astra_video_read_enabled) ||
       (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
       values.system_prompt?.trim() ||
       values.system_prompt_override

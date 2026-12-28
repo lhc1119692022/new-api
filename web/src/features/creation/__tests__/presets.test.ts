@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 
 import {
+  buildImageRequestPayload,
   createDefaultImageParams,
   getActiveImageSize,
   resolveImageModelProfile,
@@ -9,7 +10,9 @@ import type { PricingModel } from '@/features/pricing/types'
 
 import {
   creationPresetList,
+  presetAvailable,
   presetCoverUrl,
+  resolveStudioPresetVariant,
   supportsStudioTask,
 } from '../presets'
 
@@ -24,11 +27,13 @@ it('accepts typed controls, rejects duplicate IDs, unknown fields and cross-mode
   expect(
     creationPresetList.parse([{ ...base, parameters: { imageCount: 2 } }])
   ).toHaveLength(1)
-  expect(
-    creationPresetList.parse([
-      { ...base, mode: 'video', parameters: { aspectRatio: '5:2' } },
-    ])
-  ).toHaveLength(1)
+  for (const aspectRatio of ['5:2', '9:21']) {
+    expect(
+      creationPresetList.parse([
+        { ...base, mode: 'video', parameters: { aspectRatio } },
+      ])
+    ).toHaveLength(1)
+  }
   expect(presetCoverUrl.safeParse('/creation-covers/tryon.jpg').success).toBe(
     true
   )
@@ -81,6 +86,152 @@ it.each([
     expect(values.imageCount).toBe(count)
   }
 )
+
+it('selects the variant that can encode the requested aspect ratio instead of auto framing', () => {
+  const name = 'gpt-image-2.6-flare'
+  const [preset] = creationPresetList.parse([
+    { ...base, model: name, parameters: { aspectRatio: '4:3' } },
+  ])
+  for (const resolutions of [['auto'], ['auto', '2K']]) {
+    const modelContract = {
+      version: 'v1',
+      variants: [
+        {
+          group: 'default',
+          category: 'image' as const,
+          protocol: 'openai-images' as const,
+          endpoints: ['image-generation'],
+          capabilities: { resolutions, aspect_ratios: ['1:1', '4:3'] },
+        },
+      ],
+    }
+    expect(
+      presetAvailable(preset, {
+        catalog: [
+          {
+            model_name: name,
+            enable_groups: ['default'],
+            model_contract: modelContract,
+          } as PricingModel,
+        ],
+        allowed: [{ value: name, label: name, modelContract }],
+      })
+    ).toBe(resolutions.includes('2K'))
+  }
+})
+
+it.each([
+  ['auto', '4:3', '2368x1776'],
+  ['2304x2304', '4:3', undefined],
+  ['2304x1728', '4:3', '2304x1728'],
+  ['1424x800', '16:9', '1424x800'],
+])(
+  'matches the actual Seedream pixels for %s and %s',
+  (imageSize, aspectRatio, expected) => {
+    const name = 'seedream-5.5'
+    const [preset] = creationPresetList.parse([
+      { ...base, model: name, parameters: { imageSize, aspectRatio } },
+    ])
+    if (preset.mode !== 'image') throw new Error('Expected image preset')
+    const variant = {
+      category: 'image' as const,
+      protocol: 'openai-images' as const,
+      group: 'default',
+      endpoints: ['image-generation'],
+      capabilities: {
+        resolutions: ['1K', '2K'],
+        aspect_ratios: ['4:3', '16:9'],
+        custom_pixels: true,
+      },
+    }
+    const model = {
+      model_name: name,
+      enable_groups: ['default'],
+      model_contract: { version: 'v1', variants: [variant] },
+    } as PricingModel
+    const selected = resolveStudioPresetVariant(model, preset)
+    if (!expected) {
+      expect(selected).toBeUndefined()
+      return
+    }
+    expect(selected).toEqual(variant)
+    const profile = resolveImageModelProfile(name, 'default', selected)
+    const payload = buildImageRequestPayload({
+      model: name,
+      prompt: preset.prompt,
+      references: [],
+      params: createDefaultImageParams(profile, preset.parameters),
+      profile,
+    })
+    expect(payload.size).toBe(expected)
+  }
+)
+
+it('only offers a preset when one authorized variant accepts the complete task, size, duration and audio intent', () => {
+  const [preset] = creationPresetList.parse([
+    {
+      ...base,
+      mode: 'video',
+      parameters: {
+        videoTask: 'i2v',
+        resolution: '1080p',
+        duration: 5,
+        nativeAudio: true,
+      },
+    },
+  ])
+  const route = {
+    category: 'video' as const,
+    protocol: 'video-api' as const,
+    group: 'default',
+    endpoints: ['openai-video'],
+    video_profile: 'flat-media',
+    capabilities: {
+      modes: ['image'],
+      durations: [5],
+      resolutions: ['1080p'],
+      native_audio: true,
+    },
+  }
+  const catalog = [
+    {
+      model_name: base.model,
+      enable_groups: ['default'],
+      model_contract: { version: 'v1', variants: [route] },
+    } as PricingModel,
+  ]
+  const limited = [
+    { ...route, capabilities: { ...route.capabilities, modes: ['text'] } },
+    {
+      ...route,
+      capabilities: { ...route.capabilities, resolutions: ['720p'] },
+    },
+    { ...route, capabilities: { ...route.capabilities, durations: [8] } },
+    { ...route, capabilities: { ...route.capabilities, native_audio: false } },
+  ]
+  const option = { value: base.model, label: base.model }
+  expect(presetAvailable(preset, { catalog, allowed: [option] })).toBe(false)
+  expect(
+    presetAvailable(preset, {
+      catalog,
+      allowed: [
+        { ...option, modelContract: { version: 'v2', variants: limited } },
+      ],
+    })
+  ).toBe(false)
+  expect(
+    presetAvailable(preset, {
+      catalog,
+      allowed: [
+        {
+          ...option,
+          modelContract: { version: 'v2', variants: [...limited, route] },
+        },
+      ],
+    })
+  ).toBe(true)
+  expect(presetAvailable(preset, { catalog, allowed: [] })).toBe(false)
+})
 
 it('requires both a supported operation and an actual compatible endpoint; never guesses from a model name', () => {
   const model = {

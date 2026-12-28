@@ -31,7 +31,7 @@ def allowed(name):
         return False
     if parts[0] in GO_DIRS and path.suffix == '.go':
         return True
-    if name in {'relaykit/go.mod', 'relaykit/go.sum', 'tokenkit/go.mod', 'tokenkit/go.sum', 'pluginkit/go.mod', 'pluginkit/go.sum', 'pluginkit/v1.schema.json', 'pluginkit/v1.d.ts', 'common/log_text.zh-CN.json', 'common/limiter/lua/rate_limit.lua'}:
+    if name in {'relaykit/go.mod', 'relaykit/go.sum', 'tokenkit/go.mod', 'tokenkit/go.sum', 'pluginkit/go.mod', 'pluginkit/go.sum', 'pluginkit/v1.schema.json', 'pluginkit/v1.d.ts', 'common/log_text.zh-CN.json', 'common/limiter/lua/rate_limit.lua', 'model/creation_defaults.json'}:
         return True
     if re.fullmatch(r'i18n/locales/(?:en|zh-CN)\.yaml|plugins/tasks/[\w-]+/(?:plugin\.js|icon\.svg)', name):
         return True

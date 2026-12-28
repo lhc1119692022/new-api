@@ -1,13 +1,17 @@
 import { t } from 'i18next'
 
 import type { BillingUsageSchema, PricingModel } from '@/features/pricing/types'
+import type { ModelCapabilities } from '@/lib/model-contract'
 import { getConfiguredTaskCapabilities } from '@/lib/model-task-capabilities'
 import {
   getConfiguredVideoConstraints,
+  VIDEO_CONSTRAINT_RATIOS,
   type VideoConstraintMode,
   type VideoConstraintRatio,
   type VideoModelConstraints,
 } from '@/lib/video-model-constraints'
+
+import { isPublicMediaLink } from './public-media-url'
 
 export type VideoModelFamily =
   | 'seedance-2.6'
@@ -44,6 +48,7 @@ export type VideoModelFamily =
   | 'veo-3.0'
   | 'veo-2.0'
   | 'gemini-omni'
+  | 'gemini-omni-edit'
   | 'kling-4.5'
   | 'kling-4.5-draft'
   | 'kling-4.0'
@@ -119,7 +124,7 @@ export type VideoResolutionOption =
   | '2K'
   | '4K'
 
-export type VideoAspectRatioOption = VideoConstraintRatio | '5:2'
+export type VideoAspectRatioOption = VideoConstraintRatio | '5:2' | '9:21'
 
 export type VideoQualityMode = 'std' | 'pro' | '4k'
 
@@ -213,11 +218,15 @@ export interface VideoModelProfile {
   supportsNegativePrompt: boolean
   promptOptionalWithMedia: boolean
   requiresAudioWithImage?: boolean
+  requiresLastFrame?: boolean
+  minRefImages?: number
+  minRefAudios?: number
   requiresSourceVideo?: boolean
   maxTotalImages?: number
   requiresMediaForHighRes?: VideoResolutionOption[]
   disallowFirstFrameWithRefs?: boolean
   maxTotalMedia?: number
+  maxVideoAudioReferences?: number
   audioNeedsVisual?: boolean
   exclusiveFrames?: boolean
   withVideo?: Partial<VideoMediaCaps>
@@ -238,6 +247,8 @@ export interface VideoModelProfile {
   supportsOmniReferenceTaskType?: boolean
   supportsReturnLastFrame?: boolean
   supportsReasoningEffort?: boolean
+  reasoningEfforts?: ('low' | 'high')[]
+  defaultReasoningEffort?: 'low' | 'high'
   hideDurationControl?: boolean
   toolEngines?: readonly string[]
   defaultToolEngine?: string
@@ -630,6 +641,25 @@ function createWanLegacyBase(
   }
 }
 
+const WAN_SPEECH_BASE = createWanLegacyBase('wan-2.2-s2v', 'Wan 2.2 S2V', {
+  modes: ['ref2v'],
+  resolutions: ['480P', '720P'],
+  defaultResolution: '480P',
+  allowedDurations: [5],
+  supportsPromptExtend: false,
+  promptOptionalWithMedia: true,
+  requiresAudioWithImage: true,
+  mediaCaps: {
+    firstFrame: 0,
+    lastFrame: 0,
+    refImages: 1,
+    refVideos: 0,
+    refAudios: 1,
+  },
+  mediaNote:
+    '语音驱动视频需提供 1 张人物参考图与 1 段音频链接，输出时长跟随音频。',
+})
+
 function createSoraBase(
   family: 'sora-2' | 'sora-2-pro',
   displayName: string,
@@ -749,6 +779,7 @@ function createGeminiOmniBase(maxDuration: number): BaseVideoProfile {
     supportsNegativePrompt: false,
     promptOptionalWithMedia: true,
     imageUploadFormat: 'data-url',
+    minRefImages: 3,
     mediaCaps: {
       firstFrame: 1,
       lastFrame: 1,
@@ -1248,13 +1279,31 @@ function normalizeModelIdentifier(rawName?: string): string {
   return bare.replaceAll(/[\s_]+/g, '-').replaceAll(/-+/g, '-')
 }
 
+function singleVideoProfile(model?: PricingModel): string | undefined {
+  const variants = model?.model_contract?.variants
+  return variants?.length === 1 ? variants[0].video_profile : undefined
+}
+
 function matchPluginFallbackProfile(
   pricingModel?: PricingModel
 ): BaseVideoProfile | undefined {
   // Anonymous catalog entries carry only the request shape. Older servers
   // supplied a provider key, which remains usable during a rolling upgrade.
-  for (const variant of pricingModel?.billing_plugin_variants ?? []) {
-    const key = variant.video_profile ?? variant.plugin_key.trim().toLowerCase()
+  const profile = singleVideoProfile(pricingModel)
+  const keys = profile
+    ? [profile]
+    : (pricingModel?.billing_plugin_variants ?? []).map(
+        (variant) =>
+          variant.video_profile ?? variant.plugin_key.trim().toLowerCase()
+      )
+  for (const key of keys) {
+    if (profile?.startsWith('flat-media')) {
+      return {
+        ...cloneBaseProfile(GENERIC_BASE),
+        protocol: 'relay-video',
+        supportsCameraFixed: false,
+      }
+    }
     if (key === 'pixel-size' || key === 'sora') {
       return createSoraBase('sora-2-pro', 'Sora 2', ['720p', '1080p'])
     }
@@ -1386,6 +1435,8 @@ function isUnifiedRelayVideoModel(
   normalized: string,
   pricingModel?: PricingModel
 ): boolean {
+  const profile = singleVideoProfile(pricingModel)
+  if (profile) return profile.startsWith('flat-media')
   const variants = pricingModel?.billing_plugin_variants ?? []
   if (
     variants.some(
@@ -1599,6 +1650,8 @@ function orbisVideoProfile(
   const magi = model === 'magi-2'
   const kling = model === 'kling-4.5'
   if (!wan && !happy && !magi && !kling) return
+  const profile = singleVideoProfile(pricing)
+  if (profile && profile !== 'flat-media-duration') return
   const variants = pricing?.billing_plugin_variants ?? []
   if (
     variants.some((v) => RELAY_PLUGIN_KEYS.has(v.plugin_key)) &&
@@ -1882,6 +1935,22 @@ function matchBaseProfile(
 
   // Video processing tools
   const toolModelName = stripLegacyKivoPrefix(normalized)
+  if (toolModelName === 'gemini-omni-1.2-edit') {
+    return {
+      ...createVideoToolBase('gemini-omni-edit', 'Gemini Omni 1.2 Edit', {
+        resolutions: ['720p', '1080p', '4k'],
+        hideDurationControl: true,
+        mediaCaps: {
+          firstFrame: 0,
+          lastFrame: 0,
+          refImages: 5,
+          refVideos: 1,
+          refAudios: 0,
+        },
+      }),
+      ratios: [...TWO_RATIOS],
+    }
+  }
   if (toolModelName === 'erase-subtitles') {
     return createVideoToolBase('erase-subtitles', '字幕擦除', {
       // The decoder only forwards the source URL and optional regions.
@@ -2709,26 +2778,7 @@ function matchBaseProfile(
       mediaNote: '支持首帧图（必填）与可选尾帧图（公网 URL），固定 5 秒。',
     })
   }
-  if (/wan[-.]?2[-.]?2[-.]?s2v/.test(normalized)) {
-    return createWanLegacyBase('wan-2.2-s2v', 'Wan 2.2 S2V', {
-      modes: ['ref2v'],
-      resolutions: ['480P', '720P'],
-      defaultResolution: '480P',
-      allowedDurations: [5],
-      supportsPromptExtend: false,
-      promptOptionalWithMedia: true,
-      requiresAudioWithImage: true,
-      mediaCaps: {
-        firstFrame: 0,
-        lastFrame: 0,
-        refImages: 1,
-        refVideos: 0,
-        refAudios: 1,
-      },
-      mediaNote:
-        '语音驱动视频需提供 1 张人物参考图与 1 段音频链接，输出时长跟随音频。',
-    })
-  }
+  if (/wan[-.]?2[-.]?2[-.]?s2v/.test(normalized)) return WAN_SPEECH_BASE
   if (/wan[-.]?2[-.]?2[-.]?i2v[-.]?flash/.test(normalized)) {
     return createWanLegacyBase('wan-2.2-i2v', 'Wan 2.2 I2V Flash', {
       modes: ['i2v'],
@@ -3293,7 +3343,9 @@ function matchBaseProfile(
 
 const VIDEO_TASK_MODE_ORDER: readonly VideoTaskMode[] = ['ref2v', 't2v', 'i2v']
 
-function orderVideoTaskModes(modes: readonly VideoTaskMode[]): VideoTaskMode[] {
+export function orderVideoTaskModes(
+  modes: readonly VideoTaskMode[]
+): VideoTaskMode[] {
   const unique = new Set(modes)
   return VIDEO_TASK_MODE_ORDER.filter((mode) => unique.has(mode))
 }
@@ -3600,6 +3652,8 @@ function hasVideoVariant(
   profile: string,
   legacyKey: string
 ): boolean {
+  const shape = singleVideoProfile(pricingModel)
+  if (shape) return shape === profile
   return Boolean(
     pricingModel?.billing_plugin_variants?.some(
       (variant) =>
@@ -3609,12 +3663,169 @@ function hasVideoVariant(
   )
 }
 
+function applyVideoContract(
+  profile: BaseVideoProfile,
+  caps: ModelCapabilities
+): void {
+  if (caps.modes) {
+    const modes: VideoTaskMode[] = []
+    if (caps.modes.includes('text')) modes.push('t2v')
+    if (caps.modes.includes('image') || caps.modes.includes('frames')) {
+      modes.push('i2v')
+      profile.mediaCaps.firstFrame = 1
+      profile.mediaCaps.lastFrame = caps.modes.includes('frames') ? 1 : 0
+      profile.requiresLastFrame = !caps.modes.includes('image')
+    } else {
+      profile.mediaCaps.firstFrame = 0
+      profile.mediaCaps.lastFrame = 0
+    }
+    if (caps.modes.includes('reference')) modes.push('ref2v')
+    profile.modes = modes
+  }
+  // 同一变体已声明文生档位时，不再套用旧目录跨线路的高清素材限制。
+  if (caps.modes?.includes('text') && caps.resolutions?.length) {
+    profile.requiresMediaForHighRes = undefined
+  }
+  if (caps.resolutions?.length && profile.protocol === 'kling') {
+    const modes: VideoQualityMode[] = ['std', 'pro', '4k']
+    profile.qualityModes = modes.filter((mode) =>
+      caps.resolutions?.includes(mode)
+    )
+    profile.defaultQualityMode = profile.qualityModes[0]
+  } else if (caps.resolutions?.length) {
+    profile.resolutions = caps.resolutions.flatMap(
+      (value) => formatResolutionForProtocol(value, profile.protocol) ?? []
+    )
+  }
+  if (caps.aspect_ratios?.length) {
+    const ratios: VideoAspectRatioOption[] = [
+      ...VIDEO_CONSTRAINT_RATIOS,
+      '5:2',
+      '9:21',
+    ]
+    profile.ratios = ratios.filter((value) =>
+      caps.aspect_ratios?.includes(value)
+    )
+  }
+  if (caps.durations?.length) {
+    profile.allowedDurations = [...caps.durations].sort((a, b) => a - b)
+    profile.supportsSmartDuration = false
+  }
+  profile.maxVideoAudioReferences = caps.max_video_audio_references
+  const total = caps.max_references ?? Infinity
+  if (caps.max_references !== undefined) {
+    profile.maxTotalMedia = Math.min(total, profile.maxTotalMedia ?? Infinity)
+  }
+  const images = Math.min(caps.max_images ?? Infinity, total)
+  const media = profile.mediaCaps
+  media.firstFrame = Math.min(media.firstFrame, images)
+  media.lastFrame = Math.min(
+    media.lastFrame,
+    Math.max(images - media.firstFrame, 0)
+  )
+  profile.minRefImages =
+    profile.protocol === 'gemini-omni'
+      ? Math.max(3, caps.min_images ?? 0)
+      : caps.min_images
+  profile.minRefAudios = caps.min_audios
+  media.refImages = Math.min(
+    caps.max_images ?? Math.max(media.refImages, caps.min_images ?? 0),
+    total
+  )
+  media.refVideos = Math.min(caps.max_videos ?? media.refVideos, total)
+  media.refAudios = Math.min(
+    caps.max_audios ?? Math.max(media.refAudios, caps.min_audios ?? 0),
+    total
+  )
+  if (profile.protocol === 'gemini-omni') {
+    media.refImages = Math.min(media.refImages, 4)
+    media.refVideos = 0
+    media.refAudios = 0
+  }
+  if (profile.protocol === 'taco') {
+    media.refImages = Math.min(media.refImages, TACO_2_BASE.mediaCaps.refImages)
+    media.refVideos = Math.min(media.refVideos, TACO_2_BASE.mediaCaps.refVideos)
+    media.refAudios = Math.min(media.refAudios, TACO_2_BASE.mediaCaps.refAudios)
+  }
+  if (caps.modes && !profile.modes.includes('ref2v')) {
+    media.refImages = 0
+    media.refVideos = 0
+    media.refAudios = 0
+  }
+  if (caps.efforts && profile.protocol === 'relay-video') {
+    const efforts = (['low', 'high'] as const).filter((value) =>
+      caps.efforts?.includes(value)
+    )
+    profile.reasoningEfforts = efforts
+    profile.defaultReasoningEffort =
+      efforts.find((value) => value === caps.default_effort) ?? efforts[0]
+    profile.supportsReasoningEffort = efforts.length > 0
+  }
+  profile.supportsSmartDuration =
+    caps.smart_duration ?? profile.supportsSmartDuration
+  profile.supportsPromptExtend =
+    caps.prompt_extend ?? profile.supportsPromptExtend
+  if (!profile.supportsPromptExtend) profile.defaultPromptExtend = false
+  profile.audioRequired = caps.audio_required ?? profile.audioRequired
+  profile.supportsAudio =
+    caps.native_audio ?? (profile.audioRequired || profile.supportsAudio)
+  if (profile.audioRequired) profile.defaultAudio = true
+  profile.supportsCameraFixed = caps.camera_fixed ?? profile.supportsCameraFixed
+  profile.supportsWatermark = caps.watermark ?? profile.supportsWatermark
+  if (!profile.supportsAudio) {
+    profile.defaultAudio = false
+    profile.audioRequired = false
+  }
+  if (!profile.supportsCameraFixed) profile.defaultCameraFixed = false
+  if (!profile.supportsWatermark) profile.defaultWatermark = false
+}
+
 export function resolveVideoModelProfile(
   model?: PricingModel | string
 ): VideoModelProfile {
   const modelName = typeof model === 'string' ? model : model?.model_name
   const pricingModel = typeof model === 'string' ? undefined : model
-  const base = cloneBaseProfile(matchBaseProfile(modelName, pricingModel))
+  const variants = pricingModel?.model_contract?.variants
+  const variant =
+    variants?.length === 1 && variants[0].category === 'video'
+      ? variants[0]
+      : undefined
+  let base = cloneBaseProfile(matchBaseProfile(modelName, pricingModel))
+  const caps = variant?.capabilities
+  // 别名可映射到语音驱动接口；该格式用两个独立 URL，不发送通用的 media 数组。
+  if (
+    variant?.video_profile === 'multishot' &&
+    (variant.duration_source === 'audio' ||
+      (caps?.min_images === 1 &&
+        caps.max_images === 1 &&
+        caps.min_audios === 1 &&
+        caps.max_audios === 1 &&
+        caps.max_videos === 0 &&
+        caps.native_audio === false))
+  ) {
+    base = cloneBaseProfile(WAN_SPEECH_BASE)
+  } else if (
+    variant?.video_profile === 'inline-frame-audio' &&
+    (caps?.modes?.includes('reference') || caps?.modes?.includes('frames'))
+  ) {
+    // Veo 只发首帧；共享协议族中的多图别名必须走 Omni 编码器。
+    base = createGeminiOmniBase(
+      Math.max(...(caps.durations ?? [base.maxDuration]))
+    )
+  } else if (variant?.video_profile) {
+    // 公开格式只区分协议族，不能用通用别名模板替换族内的专用编码器。
+    const wire = matchPluginFallbackProfile(pricingModel)
+    const compatible =
+      wire?.protocol === base.protocol ||
+      base.protocol === 'video-tool' ||
+      (wire?.protocol === 'kling' && base.protocol === 'kling4') ||
+      (wire?.protocol === 'veo' && base.protocol === 'gemini-omni') ||
+      (wire?.protocol === 'wan3' && base.protocol === 'wan') ||
+      (wire?.protocol === 'hailuo-v1' &&
+        base.protocol === 'hailuo-h3' &&
+        !variant.ratio_locked)
+    if (wire && !compatible) base = cloneBaseProfile(wire)
+  }
   const narrowed = cloneBaseProfile(base)
 
   const configuredConstraints = getConfiguredVideoConstraints(
@@ -3805,6 +4016,8 @@ export function resolveVideoModelProfile(
     }
   }
 
+  if (variant) applyVideoContract(narrowed, variant.capabilities)
+  if (variant?.ratio_locked) narrowed.ratios = []
   if (!hasAnyRefCapability(narrowed.mediaCaps)) {
     narrowed.modes = narrowed.modes.filter((mode) => mode !== 'ref2v')
   }
@@ -3812,7 +4025,7 @@ export function resolveVideoModelProfile(
     narrowed.modes = narrowed.modes.filter((mode) => mode !== 'i2v')
   }
   narrowed.modes = orderVideoTaskModes(narrowed.modes)
-  if (narrowed.modes.length === 0) {
+  if (narrowed.modes.length === 0 && !variant?.capabilities.modes) {
     narrowed.modes = [base.defaultMode]
   }
 
@@ -3906,6 +4119,7 @@ export function getEffectiveVideoDurations(
     const hasLastFrame = media.some((item) => item.role === 'last_frame')
     if (hasLastFrame && maxDuration > 10) {
       maxDuration = 10
+      allowedDurations = allowedDurations?.filter((sec) => sec <= maxDuration)
     }
   }
 
@@ -3929,8 +4143,8 @@ export function getEffectiveVideoResolutions(
 
   if (
     profile.requiresMediaForHighRes &&
-    !getActiveVideoMedia(media, params.videoTask, profile.mediaCaps).some(
-      (item) => item.url.trim()
+    !getActiveVideoMedia(media, params.videoTask).some((item) =>
+      item.url.trim()
     )
   ) {
     list = list.filter((res) => !profile.requiresMediaForHighRes?.includes(res))
@@ -4264,6 +4478,12 @@ export function reconcileVideoParams(
     resolution,
     aspectRatio,
     qualityMode,
+    ...(profile.reasoningEfforts && {
+      reasoningEffort:
+        profile.reasoningEfforts.find(
+          (item) => item === prev.reasoningEffort
+        ) ?? profile.defaultReasoningEffort,
+    }),
     duration,
     smartDuration: profile.supportsSmartDuration ? prev.smartDuration : false,
     nativeAudio,
@@ -4331,34 +4551,138 @@ export function getEffectiveVideoMediaCaps(
   return caps
 }
 
+/** 只按模式选择槽位。切换变体后超额的素材必须仍可见、可删除，不能先截断再校验。 */
 export function getActiveVideoMedia(
   media: VideoMediaItem[],
-  mode: VideoTaskMode,
-  caps: VideoMediaCaps
+  mode: VideoTaskMode
 ): VideoMediaItem[] {
   if (mode === 't2v') return []
-  if (mode === 'i2v') {
-    const first = media
-      .filter((item) => item.role === 'first_frame')
-      .slice(0, caps.firstFrame)
-    const last =
-      first.length > 0
-        ? media
-            .filter((item) => item.role === 'last_frame')
-            .slice(0, caps.lastFrame)
-        : []
-    return [...first, ...last]
+  const roles: VideoMediaRole[] =
+    mode === 'i2v'
+      ? ['first_frame', 'last_frame']
+      : ['reference_image', 'reference_video', 'reference_audio']
+  return roles.flatMap((role) => media.filter((item) => item.role === role))
+}
+
+/** 外链没有本地元数据，交给接收端检测；本地文件一旦测得就必须满足同一上限。 */
+export function validOmniEditSourceMetadata(
+  durationSeconds?: number,
+  sizeBytes?: number
+): boolean {
+  return (
+    (durationSeconds === undefined ||
+      (Number.isFinite(durationSeconds) &&
+        durationSeconds >= 3 &&
+        durationSeconds <= 15)) &&
+    (sizeBytes === undefined || sizeBytes <= 100 * 1024 * 1024)
+  )
+}
+
+function isOmniEditSource(url: unknown): boolean {
+  return (
+    isPublicMediaLink(url, 'omni-edit') && /\.mp4$/i.test(url.split('?')[0])
+  )
+}
+
+export function videoMediaLimitError(
+  profile: VideoModelProfile,
+  params: VideoStudioParams,
+  media: VideoMediaItem[]
+): string | undefined {
+  if (profile.family === 'gemini-omni-edit') {
+    const videos = media.filter((item) => item.role === 'reference_video')
+    const source = videos[0]
+    if (
+      videos.length !== 1 ||
+      !isOmniEditSource(source.url) ||
+      media.some(
+        (item) =>
+          item.role !== 'reference_video' &&
+          !isPublicMediaLink(item.url, 'omni-edit')
+      ) ||
+      !validOmniEditSourceMetadata(source.durationSeconds, source.sizeBytes)
+    ) {
+      return 'reference_videos: 1 HTTPS MP4 (3–15 s, ≤ 100 MiB)'
+    }
   }
-  const images = media
-    .filter((item) => item.role === 'reference_image')
-    .slice(0, caps.refImages)
-  const videos = media
-    .filter((item) => item.role === 'reference_video')
-    .slice(0, caps.refVideos)
-  const audios = media
-    .filter((item) => item.role === 'reference_audio')
-    .slice(0, caps.refAudios)
-  return [...images, ...videos, ...audios]
+  if (profile.audioRequired && !params.nativeAudio) return 'audio_required'
+  if (
+    params.videoTask === 'i2v' &&
+    profile.requiresLastFrame &&
+    !media.some((item) => item.role === 'last_frame' && item.url.trim())
+  ) {
+    return 'last_frame'
+  }
+  // 原生 images 按数量解释：1 张是首帧，2 张是首尾帧，只有 3–4 张可表示主体参考。
+  const inlineOmni = profile.protocol === 'gemini-omni'
+  if (
+    inlineOmni &&
+    media.some((item) => item.role === 'last_frame') &&
+    params.duration > 10
+  ) {
+    return 'duration'
+  }
+  const paired = profile.requiresAudioWithImage ? 1 : 0
+  const minImages =
+    inlineOmni &&
+    params.videoTask !== 'ref2v' &&
+    !media.some((item) => item.role === 'reference_image')
+      ? 0
+      : (profile.minRefImages ?? paired)
+  for (const [role, min, key] of [
+    ['reference_image', minImages, 'min_images'],
+    ['reference_audio', profile.minRefAudios ?? paired, 'min_audios'],
+  ] as const) {
+    if (
+      min > 0 &&
+      (params.videoTask !== 'ref2v' ||
+        media.filter((item) => item.role === role && item.url.trim()).length <
+          min)
+    ) {
+      return key
+    }
+  }
+  const caps = getEffectiveVideoMediaCaps(
+    profile,
+    params,
+    media.some((item) => item.role === 'reference_video')
+  )
+  if (
+    profile.maxVideoAudioReferences !== undefined &&
+    media.filter(
+      (item) =>
+        item.role === 'reference_video' || item.role === 'reference_audio'
+    ).length > profile.maxVideoAudioReferences
+  ) {
+    return 'max_video_audio_references'
+  }
+  if (
+    profile.maxTotalMedia !== undefined &&
+    media.length > profile.maxTotalMedia
+  ) {
+    return `media ≤ ${profile.maxTotalMedia}`
+  }
+  if (
+    profile.maxTotalImages !== undefined &&
+    media.filter(
+      (item) =>
+        item.role !== 'reference_video' && item.role !== 'reference_audio'
+    ).length > profile.maxTotalImages
+  ) {
+    return `first_frame_url + last_frame_url + reference_images ≤ ${profile.maxTotalImages}`
+  }
+  for (const [role, max] of [
+    ['first_frame', caps.firstFrame],
+    ['last_frame', caps.lastFrame],
+    ['reference_image', caps.refImages],
+    ['reference_video', caps.refVideos],
+    ['reference_audio', caps.refAudios],
+  ] as const) {
+    if (media.filter((item) => item.role === role).length > max) {
+      return `${role} ≤ ${max}`
+    }
+  }
+  return undefined
 }
 
 export function buildVideoRequestPayload(input: {
@@ -4370,11 +4694,7 @@ export function buildVideoRequestPayload(input: {
 }): Record<string, unknown> {
   const { model, prompt, profile, params, media } = input
   const cleanedPrompt = prompt.trim()
-  const activeMedia = getActiveVideoMedia(
-    media,
-    params.videoTask,
-    profile.mediaCaps
-  )
+  const activeMedia = getActiveVideoMedia(media, params.videoTask)
   const effectiveDuration =
     profile.supportsSmartDuration && params.smartDuration ? -1 : params.duration
   const parsedSeed = profile.supportsSeed
@@ -4403,7 +4723,9 @@ export function buildVideoRequestPayload(input: {
     }
     if (
       profile.ratios.length > 0 &&
-      (params.aspectRatio !== 'adaptive' || profile.orbisModelId)
+      (params.aspectRatio !== 'adaptive' ||
+        profile.orbisModelId ||
+        model === 'happywan-按条')
     ) {
       payload.aspect_ratio = params.aspectRatio
     }
@@ -4414,6 +4736,7 @@ export function buildVideoRequestPayload(input: {
     else if (profile.supportsAudio) payload.generate_audio = params.nativeAudio
     if (parsedSeed !== undefined) payload.seed = parsedSeed
     if (profile.supportsWatermark) payload.watermark = params.watermark
+    if (profile.supportsCameraFixed) payload.camera_fixed = params.cameraFixed
     if (profile.supportsPromptExtend) {
       payload.prompt_enhance = params.promptExtend
     }
@@ -4456,6 +4779,16 @@ export function buildVideoRequestPayload(input: {
       .filter((item) => item.role === 'reference_audio')
       .map((item) => item.url)
     const sourceVideo = refVideos[0]
+    if (profile.family === 'gemini-omni-edit') {
+      return {
+        model,
+        prompt: cleanedPrompt,
+        resolution: params.resolution.toLowerCase(),
+        aspect_ratio: params.aspectRatio,
+        reference_videos: refVideos,
+        ...(refImages.length && { reference_images: refImages }),
+      }
+    }
     const sourceTask = params.sourceTaskId?.trim()
     const source: Record<string, unknown> = {}
     if (sourceTask) source.source_task_id = sourceTask
@@ -4605,8 +4938,10 @@ export function buildVideoRequestPayload(input: {
       // This relay expects flat URL fields instead of the Wan media array.
       payload.seconds = effectiveDuration
       payload.resolution = params.resolution.toLowerCase()
-      payload.aspect_ratio =
-        params.aspectRatio === 'adaptive' ? 'auto' : params.aspectRatio
+      if (profile.ratios.length > 0) {
+        payload.aspect_ratio =
+          params.aspectRatio === 'adaptive' ? 'auto' : params.aspectRatio
+      }
       const references: Record<string, string[]> = {}
       for (const { role, url } of activeMedia) {
         if (role === 'first_frame' || role === 'last_frame') {
@@ -4620,7 +4955,7 @@ export function buildVideoRequestPayload(input: {
       Object.assign(payload, references)
     } else {
       payload.resolution = params.resolution
-      payload.ratio = params.aspectRatio
+      if (profile.ratios.length > 0) payload.ratio = params.aspectRatio
       payload.duration = effectiveDuration
       if (activeMedia.length > 0) {
         payload.media = activeMedia.map((item) => ({
@@ -4991,14 +5326,18 @@ export function buildVideoRequestPayload(input: {
   if (profile.protocol === 'taco') {
     const firstFrame = activeMedia.find((item) => item.role === 'first_frame')
     const lastFrame = activeMedia.find((item) => item.role === 'last_frame')
+    // Preserve the legacy wire cap without clipping a narrower variant's draft before validation.
     const refImages = activeMedia
       .filter((item) => item.role === 'reference_image')
+      .slice(0, TACO_2_BASE.mediaCaps.refImages)
       .map((item) => item.url)
     const refVideos = activeMedia
       .filter((item) => item.role === 'reference_video')
+      .slice(0, TACO_2_BASE.mediaCaps.refVideos)
       .map((item) => item.url)
     const refAudios = activeMedia
       .filter((item) => item.role === 'reference_audio')
+      .slice(0, TACO_2_BASE.mediaCaps.refAudios)
       .map((item) => item.url)
     return {
       model,
@@ -5038,6 +5377,7 @@ export function buildVideoRequestPayload(input: {
     ...(profile.supportsCameraFixed
       ? { camera_fixed: params.cameraFixed }
       : {}),
+    ...(profile.supportsWatermark ? { watermark: params.watermark } : {}),
     ...(firstFrame ? { image: firstFrame.url } : {}),
     ...(lastFrame ? { last_frame: lastFrame.url } : {}),
     ...(refImages.length > 0 ? { reference_images: refImages } : {}),
@@ -5048,7 +5388,8 @@ export function buildVideoRequestPayload(input: {
 
 export function extractVideoMediaFromPayload(
   record: Record<string, unknown>,
-  profile: VideoModelProfile
+  profile: VideoModelProfile,
+  currentTask?: VideoTaskMode
 ): VideoMediaItem[] {
   const items: VideoMediaItem[] = []
   const pushItem = (role: VideoMediaRole, url: unknown) => {
@@ -5079,7 +5420,10 @@ export function extractVideoMediaFromPayload(
     // Flat video requests treat image/input_reference as ordinary references.
     // Motion has only one target slot: its first frame and image are aliases.
     const motion = profile.family === 'minimax-h3-motion'
-    const sourceAlias = profile.protocol === 'video-tool' && !motion
+    const sourceAlias =
+      profile.protocol === 'video-tool' &&
+      !motion &&
+      profile.family !== 'gemini-omni-edit'
     if (!profile.firstFrameOnly) {
       pushItem(
         motion ? 'reference_image' : 'first_frame',
@@ -5098,6 +5442,9 @@ export function extractVideoMediaFromPayload(
         'reference_image',
         [
           record.reference_images,
+          ...(profile.family === 'gemini-omni-edit'
+            ? [record['input_reference[image_url]']]
+            : []),
           record.referenceImages,
           record.images,
           record.image_urls,
@@ -5111,6 +5458,9 @@ export function extractVideoMediaFromPayload(
         'reference_video',
         [
           record.video_url,
+          profile.family === 'gemini-omni-edit'
+            ? record.input_video
+            : undefined,
           record.reference_videos,
           record.referenceVideos,
           record.videos,
@@ -5140,7 +5490,10 @@ export function extractVideoMediaFromPayload(
         }
         if (
           typeof url !== 'string' ||
-          (!getUrlOnlyRelayModelId(profile) && seen.has(url.trim()))
+          (!getUrlOnlyRelayModelId(profile) &&
+            profile.family !== 'gemini-omni-edit' &&
+            profile.maxVideoAudioReferences === undefined &&
+            seen.has(url.trim()))
         ) {
           continue
         }
@@ -5218,10 +5571,17 @@ export function extractVideoMediaFromPayload(
     pushItem('reference_audio', record.audio_url)
   }
   if (Array.isArray(record.images)) {
+    // Omni 复用 images；先按变体可用槽位区分，歧义时保留当前表单任务。
+    const omniReferences =
+      profile.protocol === 'gemini-omni' &&
+      profile.modes.includes('ref2v') &&
+      ((record.task ?? currentTask) === 'ref2v' ||
+        record.images.length >
+          profile.mediaCaps.firstFrame + profile.mediaCaps.lastFrame)
     const isRef =
       metadata?.action === 'reference_to_video' ||
       profile.protocol === 'taco' ||
-      (profile.protocol === 'gemini-omni' && record.images.length > 2) ||
+      omniReferences ||
       (profile.protocol === 'vidu' &&
         record.images.length > 2 &&
         metadata?.action !== 'first_tail_to_video')
@@ -5309,6 +5669,9 @@ export function syncVideoParamsFromJson(
   const rawResolution =
     (typeof metadata?.resolution === 'string' && metadata.resolution) ||
     (typeof record.resolution === 'string' && record.resolution) ||
+    (profile.family === 'gemini-omni-edit' &&
+      typeof record.video_resolution === 'string' &&
+      record.video_resolution) ||
     undefined
   if (rawResolution) {
     const matchedRes = profile.resolutions.find(
@@ -5392,6 +5755,8 @@ export function syncVideoParamsFromJson(
     rawAudio = record.generate_audio
   } else if (typeof record.generateAudio === 'boolean') {
     rawAudio = record.generateAudio
+  } else if (typeof record.enable_audio === 'boolean') {
+    rawAudio = record.enable_audio
   } else if (typeof record.audio === 'boolean') {
     rawAudio = record.audio
   }
@@ -5554,7 +5919,11 @@ export function syncVideoParamsFromJson(
     if (matchedFps !== undefined) next.upscaleFps = matchedFps
   }
 
-  const extracted = extractVideoMediaFromPayload(record, profile)
+  const extracted = extractVideoMediaFromPayload(
+    record,
+    profile,
+    prev.videoTask
+  )
   if (
     (record.task === 't2v' ||
       record.task === 'i2v' ||
@@ -5650,12 +6019,117 @@ function meteredVideoUrlError(
   }
 }
 
+const omniEditImageFields = [
+  'images',
+  'reference_images',
+  'image',
+  'input_reference',
+  'input_reference[image_url]',
+]
+const omniEditFields = new Set([
+  'model',
+  'prompt',
+  'mode',
+  'input_video',
+  'reference_videos',
+  'size',
+  'resolution',
+  'video_resolution',
+  'aspect_ratio',
+  ...omniEditImageFields,
+])
+
+/** 校验原始字段再回填。通用素材提取会合并别名、扁平化数组，不能用它确定源片数。 */
+export function omniEditParameterError(
+  record: Record<string, unknown>,
+  profile: VideoModelProfile
+): string | undefined {
+  const unsupported = Object.keys(record).find(
+    (key) => !omniEditFields.has(key)
+  )
+  if (unsupported !== undefined) return unsupported || 'field'
+  if ('model' in record && record.model !== 'gemini-omni-1.2-edit') {
+    return 'model'
+  }
+  if ('mode' in record && record.mode !== 'edit') return 'mode'
+  if (typeof record.prompt !== 'string' || !record.prompt.trim()) {
+    return 'prompt'
+  }
+  if ('input_video' in record && 'reference_videos' in record) {
+    return 'input_video + reference_videos'
+  }
+  const videos =
+    'input_video' in record ? [record.input_video] : record.reference_videos
+  if (
+    !Array.isArray(videos) ||
+    videos.length !== 1 ||
+    !isOmniEditSource(videos[0])
+  ) {
+    return 'reference_videos'
+  }
+
+  const fields = omniEditImageFields.filter((key) => key in record)
+  if (fields.length > 1) return 'images'
+  if (fields.length) {
+    const field = fields[0]
+    const images =
+      field === 'images' || field === 'reference_images'
+        ? record[field]
+        : [record[field]]
+    if (
+      !Array.isArray(images) ||
+      images.length > Math.min(5, profile.mediaCaps.refImages)
+    ) {
+      return field
+    }
+    for (const image of images) {
+      let url: unknown = image
+      if (image && typeof image === 'object' && !Array.isArray(image)) {
+        const keys = Object.keys(image)
+        if (keys.length !== 1 || !['url', 'image_url'].includes(keys[0])) {
+          return field
+        }
+        url = image[keys[0]]
+      }
+      if (!isPublicMediaLink(url, 'omni-edit')) return field
+    }
+  }
+
+  if ('resolution' in record && 'video_resolution' in record) {
+    return 'resolution'
+  }
+  const resolution =
+    'resolution' in record ? record.resolution : record.video_resolution
+  if (resolution !== undefined && typeof resolution !== 'string') {
+    return 'resolution'
+  }
+  const tier = profile.resolutions.find(
+    (value) => value.toLowerCase() === resolution?.toLowerCase()
+  )
+  if (resolution !== undefined && !tier) return 'resolution'
+  const ratio = profile.ratios.find((value) => value === record.aspect_ratio)
+  if ('aspect_ratio' in record && !ratio) return 'aspect_ratio'
+  if (
+    'size' in record &&
+    !(tier ? [tier] : profile.resolutions).some((res) =>
+      (ratio ? [ratio] : profile.ratios).some(
+        (aspect) => resolvePixelSizeForRatio(res, aspect) === record.size
+      )
+    )
+  ) {
+    return 'size'
+  }
+}
+
 // JSON input must be checked before the form reconciles invalid enums,
 // rounds durations, or drops references that do not fit an active slot.
 export function orbisVideoParameterError(
   record: Record<string, unknown>,
   profile: VideoModelProfile
 ): string | undefined {
+  if (profile.family === 'gemini-omni-edit') {
+    return omniEditParameterError(record, profile)
+  }
   // JSON edits can switch between tiers without changing the form selection.
   // Keep the exact-ID constraint on URL-only routes.
   if (!getUrlOnlyRelayModelId(profile) && typeof record.model === 'string') {
@@ -5759,7 +6233,7 @@ export function orbisVideoParameterError(
   return validateRelayInput(profile, params, media, prompt)
 }
 
-// Check explicit input before the form's active-slot projection truncates it.
+// Explicit relay inputs also need cross-role and URL checks.
 function validateRelayInput(
   profile: VideoModelProfile,
   params: VideoStudioParams,
@@ -5887,11 +6361,10 @@ function validateRelayInput(
       'reference_videos'
     )
   }
-  if (profile.audioRequired && !params.nativeAudio) {
-    return 'generate_audio: true'
-  }
   const urlOnly = getUrlOnlyRelayModelId(profile)
-  if (params.videoTask === 't2v' && !urlOnly) return undefined
+  if (params.videoTask === 't2v' && !urlOnly) {
+    return videoMediaLimitError(profile, params, [])
+  }
   const probeError = meteredVideoUrlError(profile, params.resolution, media)
   if (probeError) return probeError
   if (urlOnly) {
@@ -5948,9 +6421,6 @@ function validateRelayInput(
   ) {
     return 'reference_audios: reference_images / reference_videos'
   }
-  if (profile.maxTotalMedia && media.length > profile.maxTotalMedia) {
-    return `media ≤ ${profile.maxTotalMedia}`
-  }
   if (
     profile.disallowFirstFrameWithRefs &&
     counts.first_frame &&
@@ -5958,27 +6428,8 @@ function validateRelayInput(
   ) {
     return 'first_frame_url + reference_images'
   }
-  const {
-    refImages: maxImages,
-    refVideos: maxVideos,
-    refAudios: maxAudios,
-  } = getEffectiveVideoMediaCaps(profile, params, counts.reference_video > 0)
-  if (
-    profile.maxTotalImages !== undefined &&
-    counts.first_frame + counts.last_frame + counts.reference_image >
-      profile.maxTotalImages
-  ) {
-    return `first_frame_url + last_frame_url + reference_images ≤ ${profile.maxTotalImages}`
-  }
-  for (const [role, max] of [
-    ['first_frame', profile.mediaCaps.firstFrame],
-    ['last_frame', profile.mediaCaps.lastFrame],
-    ['reference_image', maxImages],
-    ['reference_video', maxVideos],
-    ['reference_audio', maxAudios],
-  ] as const) {
-    if (counts[role] > max) return `${role} ≤ ${max}`
-  }
+  const limitError = videoMediaLimitError(profile, params, media)
+  if (limitError) return limitError
   const durations = params.referenceVideoDurations
   if (durations?.length) {
     if (
@@ -6010,19 +6461,16 @@ export function validateVideoParams(input: {
   prompt: string
 }): VideoParamValidation {
   const { profile, params, media, prompt } = input
-  const activeMedia = getActiveVideoMedia(
-    media,
-    params.videoTask,
-    profile.mediaCaps
-  )
+  const activeMedia = getActiveVideoMedia(media, params.videoTask)
 
-  if (profile.protocol === 'relay-video' || profile.protocol === 'video-tool') {
-    const error = validateRelayInput(profile, params, media, prompt.trim())
-    if (error) {
-      return {
-        valid: false,
-        reason: t('Invalid request parameters: {{error}}', { error }) || error,
-      }
+  const error =
+    profile.protocol === 'relay-video' || profile.protocol === 'video-tool'
+      ? validateRelayInput(profile, params, media, prompt.trim())
+      : videoMediaLimitError(profile, params, activeMedia)
+  if (error) {
+    return {
+      valid: false,
+      reason: t('Invalid request parameters: {{error}}', { error }) || error,
     }
   }
 
@@ -6071,17 +6519,6 @@ export function validateVideoParams(input: {
       reason: profile.modes.includes('t2v')
         ? '参考生成模式请至少添加 1 个参考素材，或切换为「文生视频」模式直接生成。'
         : '参考生成模式请至少添加 1 个参考素材。',
-    }
-  }
-
-  if (params.videoTask === 'ref2v' && profile.requiresAudioWithImage) {
-    const hasImage = activeMedia.some((item) => item.role === 'reference_image')
-    const hasAudio = activeMedia.some((item) => item.role === 'reference_audio')
-    if (!hasImage || !hasAudio) {
-      return {
-        valid: false,
-        reason: '该模型需同时提供 1 张参考图与 1 段参考音频。',
-      }
     }
   }
 

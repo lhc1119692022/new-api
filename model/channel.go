@@ -839,6 +839,56 @@ func GetChannelById(id int, selectAll bool) (*Channel, error) {
 	return channel, nil
 }
 
+// ChannelModelRoute separates a configured provider mapping from the enabled
+// routing rows. A disabled draft can be provisioned without receiving traffic.
+type ChannelModelRoute struct {
+	ChannelID  int      `json:"channel_id"`
+	Status     int      `json:"status"`
+	Model      string   `json:"model"`
+	Upstream   string   `json:"upstream,omitempty"`
+	Configured bool     `json:"configured"`
+	Groups     []string `json:"groups"`
+	Enabled    []string `json:"enabled_groups"`
+}
+
+// GetChannelModelRoute is the non-secret, fresh-state variant of GetChannelById
+// for a single exact public ID. It never trusts a cached alias as an ability.
+func GetChannelModelRoute(channelID int, name string) (ChannelModelRoute, error) {
+	channel, err := GetChannelById(channelID, false)
+	if err != nil {
+		return ChannelModelRoute{}, err
+	}
+	route := ChannelModelRoute{ChannelID: channel.Id, Status: channel.Status, Model: name,
+		Configured: slices.Contains(channel.GetModels(), name), Groups: channel.GetGroups(), Enabled: []string{}}
+	if !route.Configured {
+		return route, nil
+	}
+	var mapping map[string]string
+	if raw := channel.GetModelMapping(); raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &mapping); err != nil {
+			return ChannelModelRoute{}, errors.New("invalid channel model mapping")
+		}
+	}
+	upstream, cycle := FollowChannelModelMapping(mapping, name)
+	if cycle {
+		return ChannelModelRoute{}, errors.New("cyclic channel model mapping")
+	}
+	route.Upstream = upstream
+	if channel.Status == common.ChannelStatusEnabled {
+		var rows []Ability
+		if err := DB.Where("channel_id = ? AND model = ? AND enabled = ?", channelID, name, true).Find(&rows).Error; err != nil {
+			return ChannelModelRoute{}, err
+		}
+		for _, row := range rows {
+			if slices.Contains(route.Groups, row.Group) {
+				route.Enabled = append(route.Enabled, row.Group)
+			}
+		}
+		slices.Sort(route.Enabled)
+	}
+	return route, nil
+}
+
 func BatchInsertChannels(channels []Channel) error {
 	for i := range channels {
 		if err := channels[i].ValidateSettings(); err != nil {
@@ -1278,6 +1328,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	// Runs after the ability update deferred below.
 	defer func() {
 		if changed && bump {
+			InvalidatePricingCache()
 			BumpSyncTopic(SyncTopicChannels)
 		}
 	}()

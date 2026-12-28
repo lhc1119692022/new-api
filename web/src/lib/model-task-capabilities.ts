@@ -1,3 +1,4 @@
+import type { ModelContract } from './model-contract'
 import {
   encodeVideoConstraintDeclaration,
   isVideoConstraintDeclaration,
@@ -152,8 +153,17 @@ export function encodeModelTaskTags(
 }
 
 export function getConfiguredModelCategories(
-  tags?: string
+  tags?: string,
+  contract?: ModelContract
 ): ModelCapabilityCategory[] | undefined {
+  if (contract) {
+    const categories = new Set<ModelCapabilityCategory>(
+      contract.variants.map((variant) => variant.category)
+    )
+    return MODEL_CAPABILITY_CATEGORIES.filter((category) =>
+      categories.has(category)
+    )
+  }
   const declaration = tags
     ?.split(TAG_DELIMITER)
     .map((tag) => tag.trim())
@@ -225,6 +235,7 @@ export function encodeModelCategoryTags(
 }
 
 type ModelTaskMetadata = {
+  model_contract?: ModelContract
   tags?: string
   supported_endpoint_types?: readonly string[]
   input_modalities?: readonly string[]
@@ -234,7 +245,10 @@ type ModelTaskMetadata = {
 export function getModelCategories(
   model: ModelTaskMetadata
 ): ModelCapabilityCategory[] {
-  const configured = getConfiguredModelCategories(model.tags)
+  const configured = getConfiguredModelCategories(
+    model.tags,
+    model.model_contract
+  )
   if (configured !== undefined) return configured
   const inferred = getModelTaskCapabilities({ ...model, tags: undefined })
   const detected = new Set(inferred.map((task) => TASK_CATEGORIES[task]))

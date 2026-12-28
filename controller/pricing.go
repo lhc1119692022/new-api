@@ -20,26 +20,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Stable client request shapes keep custom aliases usable without sending
-// registry identities. Never pass through unknown or administrator-defined keys.
-var videoRequestProfiles = map[string]string{
-	"sora":         "pixel-size",
-	"google":       "inline-frame",
-	"vertex-ai":    "inline-frame-audio",
-	"kling":        "quality-mode",
-	"vidu":         "action-images",
-	"xai":          "image-objects",
-	"hailuo":       "subject-reference",
-	"jimeng":       "image-sequence",
-	"doubao":       "structured-media",
-	"alibaba":      "multishot",
-	"relay-video":  "flat-media",
-	"relay-kazang": "flat-media",
-	"relay-808":    "flat-media-smart",
-	"yy-video":     "flat-media",
-	"relay-chipan": "flat-media-capped",
-}
-
 func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string) []model.Pricing {
 	return pricingForViewer(pricing, usableGroup, false)
 }
@@ -80,7 +60,7 @@ func pricingForViewer(pricing []model.Pricing, usableGroup map[string]string, ad
 						}
 						variant.EnableGroups = visible
 					}
-					variant.VideoProfile = videoRequestProfiles[variant.PluginKey]
+					variant.VideoProfile = model.VideoRequestProfile(variant.PluginKey)
 					variant.PluginKey = "variant-" + strconv.Itoa(len(variants)+1)
 					variant.PluginName = ""
 					variant.Icon = ""
@@ -214,7 +194,10 @@ func GetPricing(c *gin.Context) {
 		byGroup = nil
 	}
 
+	declarations := model.ContractDeclarations()
 	for index := range pricing {
+		item := &pricing[index]
+		item.ModelContract = item.ScopedContract(item.EnableGroup, userGroup, declarations[item.ModelName], true)
 		if preferences.AcceptUnsetRatioModel {
 			pricing[index].PriceUnconfigured = false
 		}

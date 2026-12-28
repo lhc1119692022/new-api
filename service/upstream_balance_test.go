@@ -568,6 +568,33 @@ func TestUpstreamBalanceOfficialChannelsShareProviderWithoutRemoteQueries(t *tes
 	assert.Zero(t, overview.Summary.TotalBalanceCNY)
 }
 
+func TestUpstreamBalanceReadOnlyScope(t *testing.T) {
+	setupUpstreamBalanceServiceTest(t)
+	ctx := t.Context()
+	site := "https://single.example.com"
+	amount := 5.39
+	ch := &model.Channel{Name: "Observed", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, BaseURL: &site, Models: "model", Group: "default"}
+	require.NoError(t, model.DB.Create(ch).Error)
+	saveTestUpstreamSetting(t, operation_setting.UpstreamBalanceSetting{Sites: map[string]operation_setting.UpstreamBalanceSiteConfig{
+		site: {ProviderType: operation_setting.UpstreamBalanceProviderManual, ManualBalanceCNY: &amount},
+	}})
+	for _, opts := range []UpstreamBalanceRefreshOptions{{ReadOnly: true}, {ReadOnly: true, SiteKey: site, SendAlerts: true}, {ReadOnly: true, ChannelID: ch.Id, SiteKey: "https://different.example.com"}} {
+		_, err := RefreshUpstreamBalances(ctx, opts)
+		require.Error(t, err)
+	}
+	for _, opts := range []UpstreamBalanceRefreshOptions{{ReadOnly: true, SiteKey: site}, {ReadOnly: true, ChannelID: ch.Id}} {
+		summary, err := RefreshUpstreamBalances(ctx, opts)
+		require.NoError(t, err)
+		require.NotNil(t, summary.Observation)
+		require.Equal(t, UpstreamBalanceSourceManual, summary.Observation.BalanceSource)
+		require.NotNil(t, summary.Observation.BalanceCNY)
+		require.InDelta(t, amount, *summary.Observation.BalanceCNY, 0.000001)
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Option{}).Where(&model.Option{Key: operation_setting.UpstreamBalanceStateOptionKey}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
 func TestUpstreamBalanceManualBalanceSite(t *testing.T) {
 	setupUpstreamBalanceServiceTest(t)
 

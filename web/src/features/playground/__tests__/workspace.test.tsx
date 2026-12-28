@@ -22,6 +22,7 @@ import {
   type CreationPreset,
 } from '@/features/creation/presets'
 import { api } from '@/lib/api'
+import type { ModelContract } from '@/lib/model-contract'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Playground } from '..'
@@ -55,6 +56,7 @@ async function renderPlayground(
     models?: string[]
     echo?: number | null
     controls?: Record<string, ChatControls>
+    contracts?: Record<string, ModelContract>
     editPreset?: boolean
     priced?: boolean
     extraPricing?: Array<Record<string, unknown>>
@@ -93,6 +95,7 @@ async function renderPlayground(
             initialModel && keyAccess?.alias
               ? { [initialModel]: [keyAccess.alias] }
               : {},
+          model_contracts: keyAccess?.contracts,
           chat_controls: billingKeyId
             ? (keyAccess?.controls ?? chatControls)
             : chatControls,
@@ -306,6 +309,602 @@ async function openGenerationWorkspace(
   )
   return user
 }
+
+it.each<[string, Record<string, ModelContract>]>([
+  ['missing', {}],
+  ['empty', { 'restricted-chat': { version: 'key-v1', variants: [] } }],
+])(
+  'never borrows public capabilities when the key contract is %s',
+  async (_, contracts) => {
+    const user = userEvent.setup()
+    await renderPlayground(
+      'restricted-chat',
+      undefined,
+      ['restricted-chat'],
+      undefined,
+      { contracts },
+      'chat'
+    )
+    await chooseWorkspaceOption(user, 'API Key', 'Test key')
+    expect(
+      await screen.findByText(
+        'Selected key (Test key) has no available models for Text Chat.'
+      )
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        'Requested model is unavailable in this group: restricted-chat'
+      )
+    ).toBeVisible()
+    expect(screen.queryByRole('textbox', { name: 'Ask anything' })).toBeNull()
+  }
+)
+
+it('does not turn a public contract into key permissions when a legacy response has only the model name', async () => {
+  const user = userEvent.setup()
+  const name = 'public-image'
+  await renderPlayground(name, undefined, [name], undefined, {
+    extraPricing: [
+      {
+        model_name: name,
+        enable_groups: ['default'],
+        model_contract: {
+          version: 'public',
+          variants: [
+            {
+              group: 'default',
+              category: 'image',
+              protocol: 'openai-images',
+              endpoints: ['image-generation'],
+              capabilities: {},
+            },
+          ],
+        },
+      },
+    ],
+  })
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  expect(
+    await screen.findByText(
+      /Requested model is unavailable in this group: public-image/
+    )
+  ).toBeVisible()
+  expect(screen.queryByRole('option', { name })).toBeNull()
+})
+
+it('only offers a key contract for the selected group when public chat models overlap', async () => {
+  const user = userEvent.setup()
+  const route: ModelContract['variants'][number] = {
+    group: 'default',
+    category: 'text',
+    protocol: 'chatCompletions',
+    endpoints: ['openai'],
+    capabilities: {},
+  }
+  await renderPlayground(
+    'restricted-chat',
+    undefined,
+    ['restricted-chat', 'allowed-chat'],
+    undefined,
+    {
+      contracts: {
+        'restricted-chat': {
+          version: 'vip-v1',
+          variants: [{ ...route, group: 'vip' }],
+        },
+        'allowed-chat': { version: 'default-v1', variants: [route] },
+      },
+    },
+    'chat'
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  expect(
+    await screen.findByText(
+      'Selected key (Test key) does not support model restricted-chat.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Ask anything' })).toBeNull()
+  const chatShell = screen
+    .getByRole('region', { name: 'Billing' })
+    .closest('.pg-chat-shell') as HTMLElement
+  await user.click(
+    within(chatShell).getByRole('button', { name: 'Switch to allowed-chat' })
+  )
+  expect(
+    await screen.findByRole('textbox', { name: 'Ask anything' })
+  ).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Select model' })).toHaveValue(
+    'allowed-chat'
+  )
+})
+
+it('submits the non-square image preset and selected compatible effort as shown in the form', async () => {
+  const user = userEvent.setup()
+  const name = 'gpt-image-2.6-flare'
+  const variant = {
+    group: 'default',
+    category: 'image' as const,
+    protocol: 'openai-images' as const,
+    endpoints: ['image-generation'],
+    capabilities: {
+      max_images: 0,
+      resolutions: ['auto', '2K'],
+      aspect_ratios: ['1:1', '4:3'],
+      efforts: ['none', 'low', 'max'],
+      default_effort: 'low',
+    },
+  }
+  await renderPlayground(
+    name,
+    {
+      id: 'landscape',
+      title: 'Landscape',
+      prompt: 'Wide field',
+      mode: 'image',
+      model: name,
+      parameters: { aspectRatio: '4:3', imageTask: 'generate' },
+    },
+    [name],
+    undefined,
+    { contracts: { [name]: { version: 'v1', variants: [variant] } } }
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  expect(await screen.findByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+    '2048 × 1536 px'
+  )
+  const levels = within(screen.getByRole('group', { name: 'Thinking level' }))
+  expect(levels.getByRole('button', { name: 'Low' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await user.click(levels.getByRole('button', { name: 'Off' }))
+  const gateway = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ data: [{ url: 'https://example.test/p.png' }] })
+    )
+  vi.stubGlobal('fetch', gateway)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'stub' } },
+  })
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await waitFor(() => expect(gateway).toHaveBeenCalledTimes(1))
+  const [url, options] = gateway.mock.calls[0]
+  expect(url).toBe('/v1/images/generations')
+  expect(JSON.parse(options.body)).toMatchObject({
+    size: '2048x1536',
+    thinking_level: 'none',
+  })
+})
+
+it('keeps same-group parameter sets separate when switching image capabilities and does not offer a different group', async () => {
+  const user = userEvent.setup()
+  const route = {
+    group: 'default',
+    category: 'image',
+    protocol: 'google-images',
+    endpoints: ['gemini'],
+  } as const
+  await renderPlayground('alias', undefined, ['alias'], undefined, {
+    contracts: {
+      alias: {
+        version: 'key-v1',
+        variants: [
+          {
+            ...route,
+            endpoints: ['gemini'],
+            summary: 'Portrait',
+            capabilities: {
+              aspect_ratios: ['9:16'],
+              resolutions: ['1K'],
+              max_images: 0,
+            },
+          },
+          {
+            ...route,
+            endpoints: ['gemini'],
+            summary: 'Square',
+            variant_id: 'square',
+            capabilities: {
+              aspect_ratios: ['1:1'],
+              resolutions: ['2K'],
+              max_images: 2,
+            },
+          },
+          {
+            ...route,
+            endpoints: ['gemini'],
+            group: 'vip',
+            summary: 'Private',
+            capabilities: { aspect_ratios: ['3:2'] },
+          },
+        ],
+      },
+    },
+  })
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  const picker = await screen.findByRole('combobox', { name: 'Capabilities' })
+  expect(picker).toHaveTextContent('Portrait')
+  expect(
+    screen.getByRole('combobox', { name: 'Aspect ratio' })
+  ).toHaveTextContent('9:16')
+  await user.click(picker)
+  expect(screen.queryByRole('option', { name: /Private/ })).toBeNull()
+  await user.click(await screen.findByRole('option', { name: /Square/ }))
+  await waitFor(() =>
+    expect(
+      screen.getByRole('combobox', { name: 'Aspect ratio' })
+    ).toHaveTextContent('1:1')
+  )
+  expect(picker).toHaveTextContent('2K')
+  expect(
+    screen.getByText('POST /v1beta/models/alias:generateContent')
+  ).toBeVisible()
+  const send = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ data: [{ url: 'https://example.com/image.png' }] })
+    )
+  vi.stubGlobal('fetch', send)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'stub' } },
+  })
+  await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Still life')
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+  const [url, options] = send.mock.calls[0]
+  expect(url).toBe('/v1beta/models/alias:generateContent')
+  expect(options.headers['X-Magi-Contract-Version']).toBe('key-v1')
+  expect(options.headers['X-Magi-Contract-Variant']).toBe('square')
+  expect(JSON.parse(options.body).generationConfig.imageConfig).toMatchObject({
+    aspectRatio: '1:1',
+    imageSize: '2K',
+  })
+})
+
+it('opens an image-to-video preset on the complete parameter variant, without disabling other modes', async () => {
+  const user = userEvent.setup()
+  const name = 'Hailuo-02'
+  const route = {
+    group: 'default',
+    category: 'video' as const,
+    protocol: 'video-api' as const,
+    endpoints: ['openai-video'],
+    video_profile: 'subject-reference',
+  }
+  const preset: CreationPreset = {
+    id: 'frames',
+    title: 'Moving scene',
+    model: name,
+    prompt: 'A moving scene',
+    mode: 'video',
+    parameters: { videoTask: 'i2v', resolution: '512p', duration: 6 },
+  }
+  await renderPlayground(name, preset, [name], undefined, {
+    contracts: {
+      [name]: {
+        version: 'key-v2',
+        variants: [
+          {
+            ...route,
+            summary: 'Text',
+            capabilities: {
+              modes: ['text'],
+              resolutions: ['768p'],
+              durations: [6],
+            },
+          },
+          {
+            ...route,
+            summary: 'Frames',
+            capabilities: {
+              modes: ['frames'],
+              resolutions: ['768p'],
+              durations: [6],
+            },
+          },
+          {
+            ...route,
+            summary: 'Single',
+            capabilities: {
+              modes: ['image'],
+              resolutions: ['512p'],
+              durations: [6],
+            },
+          },
+        ],
+      },
+    },
+  })
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  const picker = await screen.findByRole('combobox', { name: 'Capabilities' })
+  expect(picker).toHaveTextContent('Single')
+  expect(screen.getByText('首帧图 0/1')).toBeVisible()
+  expect(screen.queryByText(/尾帧图/)).toBeNull()
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Form' }))
+  await user.click(screen.getByRole('button', { name: '文生视频' }))
+  expect(picker).toHaveTextContent('Text')
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: '首尾帧' }))
+  expect(picker).toHaveTextContent('Frames')
+  expect(screen.getByText('尾帧图 0/1')).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+})
+
+it('switches Vidu between text and reference variants without offering the other mode’s first resolution', async () => {
+  const user = userEvent.setup()
+  const name = 'vidu-q3-turbo'
+  const variants = ['text', 'reference'].map((mode) => ({
+    group: 'default',
+    category: 'video' as const,
+    protocol: 'video-api' as const,
+    endpoints: ['openai-video'],
+    video_profile: 'action-images',
+    capabilities: {
+      modes: [mode],
+      max_images: mode === 'reference' ? 3 : 0,
+      resolutions: [mode === 'reference' ? '540p' : '360p', '720p'],
+      durations: [5],
+    },
+  }))
+  await renderPlayground(
+    name,
+    undefined,
+    [name],
+    undefined,
+    {
+      contracts: { [name]: { version: 'v1', variants } },
+    },
+    'video'
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  await user.click(await screen.findByRole('button', { name: '360p' }))
+  expect(screen.queryByRole('button', { name: '540p' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '参考生成' }))
+  expect(screen.queryByRole('button', { name: '360p' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '540p' }))
+  expect(screen.getByText('参考图 0/3')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '文生视频' }))
+  expect(screen.queryByRole('button', { name: '540p' })).toBeNull()
+  expect(screen.getByRole('button', { name: '360p' })).toBeEnabled()
+})
+
+it('keeps all video references visible and blocks sending after a three-to-one variant change until removed', async () => {
+  const user = userEvent.setup()
+  const name = 'vidu-q3'
+  const variants = [3, 1].map((max_images) => ({
+    group: 'default',
+    category: 'video' as const,
+    protocol: 'video-api' as const,
+    endpoints: ['openai-video'],
+    video_profile: 'action-images',
+    summary: max_images === 1 ? 'One' : 'Three',
+    capabilities: {
+      modes: ['reference'],
+      max_images,
+      resolutions: ['720p'],
+      durations: [5],
+    },
+  }))
+  await renderPlayground(
+    name,
+    undefined,
+    [name],
+    undefined,
+    {
+      contracts: { [name]: { version: 'key-v2', variants } },
+    },
+    'video'
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  const picker = await screen.findByRole('combobox', { name: 'Capabilities' })
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const editor = screen.getByRole('textbox', {
+    name: 'Request body JSON',
+  }) as HTMLTextAreaElement
+  const images = ['a', 'b', 'c'].map(
+    (file) => `https://example.test/${file}.png`
+  )
+  fireEvent.input(editor, {
+    target: {
+      value: JSON.stringify({
+        ...JSON.parse(editor.value),
+        prompt: 'A scene',
+        images,
+        metadata: { action: 'reference_to_video' },
+      }),
+    },
+  })
+  await user.click(screen.getByRole('tab', { name: 'Form' }))
+  const generate = screen.getByRole('button', { name: /^Generate/ })
+  expect(generate).toBeEnabled()
+  await user.click(picker)
+  await user.click(await screen.findByRole('option', { name: /One/ }))
+  expect(generate).toBeDisabled()
+  expect(screen.getByText('参考图 3/1')).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const overLimitJson = screen.getByRole('textbox', {
+    name: 'Request body JSON',
+  }) as HTMLTextAreaElement
+  expect(JSON.parse(overLimitJson.value).images).toEqual(images)
+  fireEvent.input(overLimitJson, {
+    target: {
+      value: JSON.stringify({
+        ...JSON.parse(overLimitJson.value),
+        prompt: 'A new scene',
+      }),
+    },
+  })
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Form' }))
+  await user.click(screen.getAllByRole('button', { name: '删除' })[2])
+  expect(generate).toBeDisabled()
+  await user.click(screen.getAllByRole('button', { name: '删除' })[1])
+  expect(generate).toBeEnabled()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  expect(
+    JSON.parse(
+      (
+        screen.getByRole('textbox', {
+          name: 'Request body JSON',
+        }) as HTMLTextAreaElement
+      ).value
+    ).images
+  ).toEqual([images[0]])
+})
+
+it('keeps an incompatible key preset blocked instead of falling back to the first text variant', async () => {
+  const user = userEvent.setup()
+  const name = 'video-alias'
+  await renderPlayground(
+    name,
+    {
+      id: 'frames',
+      title: 'Moving scene',
+      model: name,
+      prompt: 'A moving scene',
+      mode: 'video',
+      parameters: { videoTask: 'i2v', resolution: '1080p' },
+    },
+    [name],
+    undefined,
+    {
+      contracts: {
+        [name]: {
+          version: 'v1',
+          variants: [
+            {
+              group: 'default',
+              category: 'video',
+              protocol: 'video-api',
+              endpoints: ['openai-video'],
+              capabilities: { modes: ['text'], resolutions: ['720p'] },
+            },
+          ],
+        },
+      },
+    }
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  expect(
+    await screen.findByText('This model is not available for this preset.')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+})
+
+it('switches between Kling std and pro without offering sound on std or accepting it in JSON', async () => {
+  const user = userEvent.setup()
+  const name = 'kling-v2-6'
+  const variants = ['std', 'pro'].map((quality) => ({
+    group: 'default',
+    category: 'video' as const,
+    protocol: 'video-api' as const,
+    endpoints: ['openai-video'],
+    video_profile: 'quality-mode',
+    capabilities: {
+      modes: ['text'],
+      resolutions: [quality],
+      native_audio: quality === 'pro',
+    },
+  }))
+  await renderPlayground(
+    name,
+    undefined,
+    [name],
+    undefined,
+    {
+      contracts: { [name]: { version: 'v1', variants } },
+    },
+    'video'
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  await user.type(
+    await screen.findByRole('textbox', { name: /Prompt/ }),
+    'Lake'
+  )
+  expect(screen.queryByLabelText('生成原生音频')).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const editor = screen.getByRole('textbox', {
+    name: 'Request body JSON',
+  }) as HTMLTextAreaElement
+  fireEvent.input(editor, {
+    target: {
+      value: JSON.stringify({
+        ...JSON.parse(editor.value),
+        metadata: { sound: 'on' },
+      }),
+    },
+  })
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Form' }))
+  await user.click(screen.getByRole('button', { name: '高品质 (pro)' }))
+  expect(screen.getByLabelText('生成原生音频')).toBeEnabled()
+  expect(screen.getByRole('button', { name: '高品质 (pro)' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await user.click(screen.getByRole('button', { name: '标准 (std)' }))
+  expect(screen.queryByLabelText('生成原生音频')).toBeNull()
+})
+
+it('opens an inline edit preset with its old custom size on the generation-only variant and waits for an image', async () => {
+  const user = userEvent.setup()
+  const name = 'gpt-image-2.5-flare'
+  const variants = [false, true].map((custom_pixels) => ({
+    group: 'default',
+    category: 'image' as const,
+    protocol: 'openai-images' as const,
+    endpoints: ['image-generation'],
+    summary: custom_pixels ? 'Custom' : 'Tiers',
+    capabilities: {
+      modes: ['text', 'image'],
+      max_images: 2,
+      resolutions: ['auto', '1K', '2K'],
+      custom_pixels,
+    },
+  }))
+  await renderPlayground(
+    name,
+    {
+      id: 'legacy',
+      title: 'Repaint',
+      model: name,
+      prompt: 'Remove background',
+      mode: 'image',
+      parameters: { imageTask: 'edit', imageSize: '1440x1440' },
+    },
+    [name],
+    undefined,
+    { contracts: { [name]: { version: 'v1', variants } } }
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  expect(
+    await screen.findByRole('combobox', { name: 'Capabilities' })
+  ).toHaveTextContent('Custom')
+  expect(
+    screen.getByRole('textbox', { name: 'Custom pixel size' })
+  ).toHaveValue('1440x1440')
+  const generate = screen.getByRole('button', { name: /^Generate/ })
+  expect(generate).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+  await user.type(
+    screen.getByPlaceholderText('Paste image URL and press Enter'),
+    'https://example.test/a.png{Enter}'
+  )
+  expect(generate).toBeEnabled()
+  expect(screen.getByText('POST /v1/images/generations')).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const editor = screen.getByRole('textbox', {
+    name: 'Request body JSON',
+  }) as HTMLTextAreaElement
+  expect(JSON.parse(editor.value)).toMatchObject({
+    size: '1440x1440',
+    images: [{ image_url: 'https://example.test/a.png' }],
+  })
+})
 
 const pendingImageModel = 'gpt-image-2.5-flare'
 const pendingImageStorageKey = `playground.imageTask:37:["image",42,"${pendingImageModel}"]`
@@ -1974,6 +2573,92 @@ it('syncs the composer and topbar model selectors, displays Details after Model,
   await waitFor(() =>
     expect(screen.getByRole('combobox', { name: 'Switch model' })).toHaveValue(
       'alpha-chat'
+    )
+  )
+})
+
+it('preserves the authorized per-request Neon search and token controls in native previews and submissions', async () => {
+  const user = userEvent.setup()
+  useAuthStore.getState().auth.setUser({
+    id: 37,
+    username: 'billing-fixture',
+    role: 1,
+    group: 'default',
+  })
+  saveConfig({ stream: false })
+  const name = 'gemini-4-neon-time'
+  const contract: ModelContract = {
+    version: 'v1',
+    variants: [
+      {
+        group: 'fast',
+        category: 'text',
+        protocol: 'gemini',
+        endpoints: ['gemini'],
+        capabilities: {
+          efforts: ['low', 'medium', 'high', 'xhigh'],
+          default_effort: 'high',
+        },
+      },
+    ],
+  }
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'stub' } },
+  })
+  const gateway = vi
+    .fn()
+    .mockResolvedValue(
+      Response.json({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] })
+    )
+  vi.stubGlobal('fetch', gateway)
+  await renderPlayground(
+    name,
+    undefined,
+    [name],
+    undefined,
+    {
+      group: 'fast',
+      contracts: { [name]: contract },
+      controls: { [name]: { web_search: true, fields: ['max_tokens'] } },
+      extraPricing: [
+        {
+          model_name: name,
+          enable_groups: ['fast'],
+          quota_type: 1,
+          model_price: 0.05,
+          model_contract: contract,
+        },
+      ],
+    },
+    'chat'
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  const search = await screen.findByRole('button', { name: 'Online search' })
+  await waitFor(() => expect(search).toBeEnabled())
+  await user.click(search)
+  await user.type(
+    screen.getByRole('textbox', { name: 'Ask anything' }),
+    'Latest news'
+  )
+  await user.click(screen.getByRole('button', { name: 'Parameters' }))
+  await user.click(screen.getByRole('switch', { name: 'Enable Max Tokens' }))
+  const max = screen.getByRole('spinbutton', { name: 'Max Tokens' })
+  await user.clear(max)
+  await user.type(max, '64')
+  await user.click(screen.getByRole('button', { name: 'Request preview' }))
+  const preview = JSON.parse(
+    screen.getByText(/"maxOutputTokens"/, { selector: 'code' }).textContent ??
+      'null'
+  )
+  expect(preview).toMatchObject({
+    generationConfig: { maxOutputTokens: 64 },
+    tools: [{ googleSearch: {} }],
+  })
+  await user.click(screen.getByRole('button', { name: /^Send/ }))
+  await waitFor(() =>
+    expect(gateway).toHaveBeenCalledWith(
+      `/v1beta/models/${name}:generateContent`,
+      expect.objectContaining({ body: JSON.stringify(preview) })
     )
   )
 })

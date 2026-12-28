@@ -32,6 +32,11 @@ type geminiCapabilities struct {
 	maxBudget               int
 }
 
+// Per-request aliases change the upstream price, not the thinking dialect.
+func isGeminiHelium(model string) bool {
+	return model == "gemini-helium" || model == "gemini-4-helium" || model == "gemini-helium-times"
+}
+
 func geminiCapabilitiesFor(model string) geminiCapabilities {
 	model = strings.ToLower(model)
 	switch {
@@ -56,7 +61,7 @@ func geminiCapabilitiesFor(model string) geminiCapabilities {
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, minBudget: 512, maxBudget: 24576}
 	case strings.HasPrefix(model, "gemini-2.5-"):
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, maxBudget: 24576}
-	case strings.HasPrefix(model, "gemini-3"), strings.HasPrefix(model, "gemini-4-"):
+	case isGeminiHelium(model), strings.HasPrefix(model, "gemini-3"), strings.HasPrefix(model, "gemini-4-"):
 		return geminiCapabilities{kind: geminiThinkingLevel}
 	case strings.HasPrefix(model, "gemini-nano-banana-3"),
 		strings.HasPrefix(model, "nano-banana-3"),
@@ -241,7 +246,7 @@ func geminiDefaultEffort(model string) Effort {
 		strings.HasPrefix(model, "gemini-nano-banana-2"),
 		strings.HasPrefix(model, "nano-banana-2"):
 		return EffortMinimal
-	case model == "gemini-pro-latest",
+	case isGeminiHelium(model), model == "gemini-pro-latest",
 		strings.HasPrefix(model, "gemini-3.1-pro"),
 		strings.HasPrefix(model, "gemini-3-pro"),
 		strings.HasPrefix(model, "gemini-3-flash"):
@@ -537,6 +542,11 @@ func geminiLevelForEffort(model string, effort Effort) (string, error) {
 			return string(EffortLow), nil
 		}
 		return string(EffortHigh), nil
+	// Some providers use the 4-series alias, but Helium also accepts minimal.
+	case isGeminiHelium(model):
+		if effort == EffortXHigh || effort == EffortMax {
+			return string(EffortXHigh), nil
+		}
 	case strings.HasPrefix(model, "gemini-4-"):
 		switch effort {
 		case EffortMinimal:

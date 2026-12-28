@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -62,8 +63,29 @@ func fileModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	// The Files API has no model field. The optional gateway-only query
 	// parameter chooses an eligible group/channel for subsequent inference.
 	name := c.DefaultQuery("model", "gpt-6.3-astra")
-	service.GetChannelConstraints(c).AddFilter(dto.ChannelFilter{Kind: dto.FilterRelayFile})
+	// Choose a verified account before upload: a file ID cannot move between upstreams.
+	videoRead := c.Query("tool") == "video_read"
+	if videoRead && (name != "gpt-6.3-astra" || purposes[0] != "user_data") {
+		return nil, false, errors.New("video_read requires model=gpt-6.3-astra and purpose=user_data")
+	}
+	service.GetChannelConstraints(c).AddFilter(dto.ChannelFilter{
+		Kind: dto.FilterRelayFile, RequireAstraVideoRead: videoRead,
+	})
 	return &ModelRequest{Model: name}, true, nil
+}
+
+// RelayFileUploadPath forwards the validated routing constraint only to New API.
+// Direct providers do not accept gateway parameters or arbitrary client queries.
+func RelayFileUploadPath(c *gin.Context, channelType int) string {
+	const path = "/v1/files"
+	if channelType == constant.ChannelTypeNewAPI && c.Request.Method == http.MethodPost {
+		for _, filter := range service.GetChannelConstraints(c).Filters {
+			if filter.Kind == dto.FilterRelayFile && filter.RequireAstraVideoRead {
+				return path + "?model=gpt-6.3-astra&tool=video_read"
+			}
+		}
+	}
+	return path
 }
 
 func bindRelayFile(c *gin.Context, file *model.RelayFile, err error) error {

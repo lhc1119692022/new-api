@@ -264,6 +264,48 @@ func PreviewModelPricing(name string, draft PricingValues) (PricingValues, error
 	return effectiveModelPricing(values, name), nil
 }
 
+// GroupExpressionPatch changes selected group prices, optionally keeping the
+// unscoped catalog quote aligned with a new base expression.
+type GroupExpressionPatch struct {
+	Base   string
+	Groups map[string]string
+}
+
+// UpdateGroupExpressions applies only the selected expressions of a pricing
+// snapshot. UpdateModelPricing validates and checks every version atomically.
+func (snapshot *ModelPricingSnapshot) UpdateGroupExpressions(updates map[string]GroupExpressionPatch) error {
+	changes := make([]ModelPricingChange, 0, len(updates))
+	for _, entry := range snapshot.Entries {
+		patch, selected := updates[entry.ModelName]
+		if !selected {
+			continue
+		}
+		if len(patch.Groups) == 0 || entry.Configured["billing_setting.billing_mode"] != billing_setting.BillingModeTieredExpr {
+			return fmt.Errorf("expected group prices for tiered model %s", entry.ModelName)
+		}
+		values := maps.Clone(entry.Configured)
+		if patch.Base != "" {
+			values["billing_setting.billing_expr"] = patch.Base
+		}
+		groups, _ := values[billing_setting.GroupBillingExprOption].(map[string]any)
+		groups = maps.Clone(groups)
+		if groups == nil {
+			groups = make(map[string]any, len(patch.Groups))
+		}
+		for group, expression := range patch.Groups {
+			groups[group] = expression
+		}
+		values[billing_setting.GroupBillingExprOption] = groups
+		changes = append(changes, ModelPricingChange{ModelName: entry.ModelName, ExpectedVersion: entry.Version, Pricing: values})
+	}
+	if len(changes) != len(updates) {
+		return ErrModelPricingConflict
+	}
+	return UpdateModelPricing(changes)
+}
+
+// GetModelPricingSnapshot returns versioned drafts. Group-only edits can be
+// committed with UpdateGroupExpressions without reconstructing other fields.
 func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 	values, _, _, err := readModelPricingMaps(DB)
 	if err != nil {

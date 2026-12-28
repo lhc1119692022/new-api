@@ -25,6 +25,42 @@ function makeModel(overrides: Partial<PricingModel>): PricingModel {
 }
 
 describe('Playground comparison metadata auto-recognition', () => {
+  it.each([0, 1])(
+    'respects max_images=%i over stale image endpoints and input modalities',
+    (max_images) => {
+      const endpoints = ['image-generation', 'image-edits']
+      const model = makeModel({
+        model_name: 'gpt-image-2.6-flare',
+        input_modalities: ['text', 'image'],
+        output_modalities: ['image'],
+        supported_endpoint_types: endpoints,
+        model_contract: {
+          version: 'v1',
+          variants: [
+            {
+              category: 'image',
+              protocol: 'openai-images',
+              group: 'default',
+              endpoints,
+              capabilities: {
+                max_images,
+                modes: max_images ? ['text', 'image'] : ['text'],
+              },
+            },
+          ],
+        },
+      })
+      const [inputs, , tasks] = resolveComparisonFacts(model, 'image', {
+        t: identityT,
+      })
+      expect(inputs).toBe(max_images ? 'Text · Image' : 'Text')
+      expect(tasks?.includes('Image to image')).toBe(Boolean(max_images))
+      expect(resolveComparisonFormats(model, 'image', {})).toBe(
+        max_images ? 'Images · Image edits' : 'Images'
+      )
+    }
+  )
+
   it('derives image inputs, outputs, capabilities, and clean request formats for gpt-image families even without backend modality fields', () => {
     const pollutedEndpoints = [
       'image-generation',

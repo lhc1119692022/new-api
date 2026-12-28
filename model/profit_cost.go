@@ -830,12 +830,36 @@ type UpstreamCostEvent struct {
 	IsRefund         bool
 }
 
-// CalculateChannelUpstreamCostCNY computes the procurement cost delta in CNY for a
-// single request or refund event using the same rule precedence as profit analytics.
-// Returns known=false when pricing is pending, invalid, or does not represent an
-// upstream bill (such as a local violation fee).
-func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent) (float64, bool) {
-	return calculateUpstreamCost(ch, event, nil, nil)
+// SellingCostBasis is opt-in for quotes only. NetFraction is the share of the
+// selling price actually collected, before the additional cost of one order.
+type SellingCostBasis struct {
+	NetFraction float64
+	ExtraCNY    float64
+}
+
+// CalculateChannelUpstreamCostCNY normally returns the procurement delta,
+// including negative refunds. With a selling basis it returns the break-even
+// charge for the same purchase instead. Unknown prices are never free quotes.
+func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent, basis ...SellingCostBasis) (float64, bool) {
+	if len(basis) == 0 {
+		return calculateUpstreamCost(ch, event, nil, nil)
+	}
+	if len(basis) != 1 || ch == nil || ch.Id != event.ChannelID || event.IsRefund {
+		return 0, false
+	}
+	b := basis[0]
+	if !(b.NetFraction > 0 && b.NetFraction <= 1) || b.ExtraCNY < 0 || math.IsNaN(b.ExtraCNY) || math.IsInf(b.ExtraCNY, 0) {
+		return 0, false
+	}
+	cost, known := calculateUpstreamCost(ch, event, nil, nil)
+	if !known || cost < 0 {
+		return 0, false
+	}
+	floor := (cost + b.ExtraCNY) / b.NetFraction
+	if math.IsInf(floor, 0) || math.IsNaN(floor) {
+		return 0, false
+	}
+	return floor, true
 }
 
 // A free cash purchase can still consume a finite grant. Only the manual

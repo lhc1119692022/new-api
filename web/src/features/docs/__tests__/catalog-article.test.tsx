@@ -12,8 +12,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { buildDocsModelFamilies, buildModelDocArticle } from '../data/docs-data'
+import {
+  buildDocMarkdown,
+  buildDocsModelFamilies,
+  buildModelDocArticle,
+} from '../data/docs-data'
 import { DocsCenter } from '../index'
+import { renderSectionsToMarkdown } from '../lib/docs-config'
 
 async function showDocs(
   doc: string | undefined,
@@ -1081,6 +1086,92 @@ it('documents V9-单张 as one synchronous image without candidate actions', () 
   expect(JSON.stringify(fast.sections)).toContain('Fast V9 不支持付费续作')
   expect(JSON.stringify(fast.sections)).not.toContain('custom_id')
 })
+
+it('documents verified Astra video uploads separately from text requests', () => {
+  const model = 'gpt-6.3-astra'
+  const family = { name: 'GPT', vendor: 'OpenAI', cap: 'text' as const, models: [model] }
+  const article = buildModelDocArticle(model, 'https://example.com/v1', family)
+  const section = article.sections.find((s) => s.id === 'astra-video-read')
+  expect(section?.paragraphs.join(' ')).toContain(
+    'https://example.com/v1/files?tool=video_read'
+  )
+  expect(section?.paragraphs.join(' ')).toContain('purpose=user_data')
+  for (const field of ['call_id', 'video_read_call_output', 'output.frames', 'timestamp_seconds']) {
+    expect(section?.paragraphs.join(' ')).toContain(field)
+  }
+  const body = JSON.parse(section?.codeBlocks?.[0].code ?? '{}')
+  expect(body.model).toBe(model)
+  expect(body.tools).toEqual([{ type: 'video_read', execution: 'server' }])
+  expect(body.input[0].content[0]).toMatchObject({
+    type: 'input_video_reference',
+    execution: 'server',
+    file_id: expect.any(String),
+  })
+  expect(article.snippets.json).not.toContain('input_video_reference')
+  const custom = buildModelDocArticle(model, 'https://example.com', family, undefined, {
+    override: { model_id: model, markdown: '## Overview\n\nText example' },
+  })
+  expect(custom.markdown).toContain('Text example')
+  const exported = buildDocMarkdown(custom)
+  expect(exported).toContain('input_video_reference')
+  expect(exported).toContain('DELETE https://example.com/v1/files/{file_id}')
+  const other = buildModelDocArticle('gpt-6.2-astra', 'https://example.com', family)
+  expect(JSON.stringify(other.sections)).not.toContain('video_read')
+})
+
+it.each(['kling-4.5-多图', 'kling-4.5-样片-多图'])(
+  'documents ordered Kling references for %s without mixing frames',
+  (model) => {
+    const article = buildModelDocArticle(model, 'https://example.com', {
+      name: 'Kling',
+      vendor: 'Kling',
+      cap: 'video',
+      models: [model],
+    })
+    const body = JSON.parse(article.snippets.json)
+    expect(body.reference_images).toHaveLength(1)
+    expect(body.prompt).toContain('@Image1')
+    expect(body).not.toHaveProperty('first_frame_url')
+    expect(body).not.toHaveProperty('last_frame_url')
+    const text = JSON.stringify(article.sections)
+    expect(text).toContain('1–9')
+    expect(text).toContain('m2v')
+    expect(text).toContain('@Image9')
+  }
+)
+
+it.each(['kling-4.5-多图', 'kling-4.5-样片-多图'])(
+  'keeps ordered references visible with the deployed video override for %s',
+  (model) => {
+    const family = {
+      name: 'Kling',
+      vendor: 'Kling',
+      cap: 'video' as const,
+      models: [model],
+    }
+    const override = {
+      model_id: model,
+      endpoint_path: '/v1/videos',
+      markdown: '## Guide\n\nExisting instructions',
+      snippets: { json: '{"prompt":"Custom example"}' },
+    }
+    const article = (markdown: string, endpoint = override.endpoint_path) =>
+      buildModelDocArticle(model, 'https://example.com', family, undefined, {
+        override: { ...override, markdown, endpoint_path: endpoint },
+      })
+    const custom = article(override.markdown)
+    expect(custom.markdown).toContain('Existing instructions')
+    expect(custom.snippets.json).toBe(override.snippets.json)
+    expect(custom.markdown).toContain('@Image9')
+    expect(buildDocMarkdown(custom)).toContain('mode=m2v')
+    expect(article(custom.markdown!).markdown).toBe(custom.markdown)
+    const fromEditor = renderSectionsToMarkdown(custom.sections)
+    expect(article(fromEditor).markdown).toBe(fromEditor)
+    expect(article(override.markdown, '/custom/generate').markdown).toBe(
+      override.markdown
+    )
+  }
+)
 
 it('documents actual input requirements for processing tools and the long clip template', () => {
   function video(id: string) {

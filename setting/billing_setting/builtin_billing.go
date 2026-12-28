@@ -18,9 +18,12 @@ const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 +
 const (
 	astraStandard = `len <= 272000 ? tier("standard", p * 8 + cr * 0.4 + cc * 10 + cc12h * 20 + c * 40) : tier("long", p * 16 + cr * 0.8 + cc * 20 + cc12h * 40 + c * 60)`
 	solStandard   = `len <= 272000 ? tier("standard", p * 2 + cr * 0.1 + cc * 2.5 + cc12h * 5 + c * 10) : tier("long", p * 4 + cr * 0.2 + cc * 5 + cc12h * 10 + c * 15)`
+	// https://ai.google.dev/gemini-api/docs/models/gemini-helium
+	// Audio is part of p at the same rate; splitting out ai would count cached audio twice.
+	heliumStandard = `tier("standard", p * 1.5 + cr * 0.075 + c * 7.5)`
 )
 
-// GetReferenceExpr returns the publisher's standard USD rate (2026-12-14).
+// GetReferenceExpr returns the publisher's standard USD rate.
 // Missing reference data must never silently select the site's selling price.
 func GetReferenceExpr(name string, createdAt int64) string {
 	switch name {
@@ -59,6 +62,8 @@ func GetReferenceExpr(name string, createdAt int64) string {
 	// https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1
 	case "gemini-nano-banana-3", "gemini-nano-banana-2.1":
 		return `tier("standard", p * 1.5 + c * 7.5 + img_o * 30)`
+	case "gemini-helium":
+		return heliumStandard
 	case "gemini-4-carbon", "gemini-4-argon":
 		return `tier("standard", p * 4 + cr * 0.2 + c * 20)`
 	case "gemini-4-neon":
@@ -97,6 +102,7 @@ func GetReferenceExpr(name string, createdAt int64) string {
 // Built-in token prices use actual USD per million tokens. Keep new model
 // defaults here instead of splitting them across the legacy ratio tables.
 var builtinBillingExpr = map[string]string{
+	"gemini-helium": heliumStandard,
 	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
 	// The Images API reports image output in output_tokens, normalized to c.
 	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,

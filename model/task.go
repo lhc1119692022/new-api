@@ -187,9 +187,10 @@ type TaskRequestPlugins struct {
 }
 
 type TaskExecutionSnapshot struct {
-	RequestID   string              `json:"request_id,omitempty"`
-	RequestPath string              `json:"request_path,omitempty"`
-	TaskPlugin  *TaskPluginSnapshot `json:"task_plugin,omitempty"`
+	ContractVersion string              `json:"contract_version,omitempty"`
+	RequestID       string              `json:"request_id,omitempty"`
+	RequestPath     string              `json:"request_path,omitempty"`
+	TaskPlugin      *TaskPluginSnapshot `json:"task_plugin,omitempty"`
 }
 
 // TaskPluginSnapshot contains credential-free identity only. Plugin source,
@@ -713,7 +714,12 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	// A stale poll must neither reopen a settled job nor take over another
+	// task's row. TaskID alone is not unique across owners or platforms.
+	if t.ID == 0 || fromStatus == TaskStatusSuccess || fromStatus == TaskStatusFailure {
+		return false, nil
+	}
+	result := DB.Model(t).Where("status = ? AND task_id = ? AND user_id = ?", fromStatus, t.TaskID, t.UserId).Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}

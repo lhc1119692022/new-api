@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -693,6 +694,49 @@ func TestImageTaskFailureSwitchesOnceWithoutExposingTheFirstAttempt(t *testing.T
 			}
 		})
 	}
+}
+
+func TestAcceptedImageChainTransportFailureDoesNotResubmit(t *testing.T) {
+	db, _ := setupRelayLoopErrorLogTestEnv(t, "https://unused.example")
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.MediaRelayObject{}, &model.MediaDailyTraffic{}, &model.MediaTrafficOverride{}, &model.QuotaData{}, &model.Option{}))
+	common.RetryTimes = 1
+	oldPrices := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"kolors-4-0":0.04}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices)) })
+	var primary *model.Channel
+	for i := range 2 {
+		ch := &model.Channel{Id: 830 + i, Name: fmt.Sprintf("images-%d", i), Status: common.ChannelStatusEnabled,
+			Type: constant.ChannelTypeTaskPlugin, Key: "fixture", Group: "测试", Models: "kolors-4-0",
+			BaseURL: common.GetPointer(fmt.Sprintf("https://media%d.example", i)), Priority: common.GetPointer(int64(20 - 10*i))}
+		ch.SetSetting(dto.ChannelSettings{TaskPluginKey: "manxiaobai-image"})
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, ch.AddAbilities(db))
+		if i == 0 {
+			primary = ch
+		}
+	}
+	model.InitChannelCache()
+	client, err := service.GetHttpClientWithProxy("")
+	require.NoError(t, err)
+	previous := client.Transport
+	t.Cleanup(func() { client.Transport = previous })
+	var calls []string
+	client.Transport = emailHTTPTransport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Method+" "+r.URL.Host)
+		if len(calls) == 1 {
+			return &http.Response{Request: r, StatusCode: http.StatusAccepted, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"id":"order-9","status":"queued"}`))}, nil
+		}
+		return nil, context.DeadlineExceeded
+	})
+	c, _ := newRelayImageEditContext(t, t.Context(), primary)
+	defer common.CleanupBodyStorage(c)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, primary.Models)
+	c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"kolors-4-0","prompt":"a dot"}`))
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, primary, primary.Models))
+	Relay(c, types.RelayFormatOpenAIImage)
+	require.NoError(t, service.WaitPendingBillingRefunds(t.Context()))
+	require.Equal(t, []string{"POST media0.example", "GET media0.example"}, calls)
 }
 
 func TestRelayDoesNotDoubleOrderWhenAcceptedAsyncTaskIsUnqueryable(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -22,7 +23,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -190,7 +190,8 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 	if owner, ok := ownerByModel[modelName]; ok && owner != "" {
 		oaiModel.OwnedBy = owner
 	}
-	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+	// ListModels sets the authorized endpoints after applying the key scope.
+	oaiModel.SupportedEndpointTypes = []constant.EndpointType{}
 	return oaiModel
 }
 
@@ -242,6 +243,12 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 	}
 
+	// Snapshot before resolving permissions: a change during this read must still
+	// invalidate the result on replay, never label an older view as current.
+	var catalogVersion string
+	if modelType != constant.ChannelTypeAnthropic && modelType != constant.ChannelTypeGemini {
+		catalogVersion, _ = model.ContractRevision()
+	}
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
@@ -264,18 +271,26 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 	}
 	models := service.GetGroupsEnabledModels(ownerGroups)
+	declarations := model.ContractDeclarations()
+	contracts := make(map[string]*model.ModelContract, len(models))
+	tags := make(map[string]string, len(models))
 	routePolicy := service.GetRequestRoutePolicy(c)
 	for _, modelName := range models {
 		if routePolicy != "" && !service.IsReasoningModelForSmartPolicy(modelName, "") {
 			continue
 		}
-		if modelLimitEnable {
-			matchingName := ratio_setting.RoutingMatchModelName(modelName)
-			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
-				continue
-			}
+		if modelLimitEnable && !middleware.TokenModelLimitAllows(tokenModelLimit, modelName) {
+			continue
 		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfigForGroups(modelName, ownerGroups) {
+		// An enabled ability can outlive its catalog entry. A disabled model
+		// must not reappear as an unversioned fallback, even in self-use mode.
+		pricing, found := model.ContractPricing(modelName)
+		if !found {
+			continue
+		}
+		contracts[modelName] = pricing.ScopedContract(ownerGroups, groups.userGroup, declarations[modelName], acceptUnsetRatioModel)
+		tags[modelName] = pricing.Tags
+		if !acceptUnsetRatioModel && len(contracts[modelName].Variants) == 0 && !helper.HasModelBillingConfigForGroups(modelName, ownerGroups) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)
@@ -285,9 +300,22 @@ func ListModels(c *gin.Context, modelType int) {
 	if len(ownerGroups) > 0 {
 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)
 	}
-	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
+	type catalogModel struct {
+		dto.OpenAIModels
+		Tags     string               `json:"tags,omitempty"`
+		Contract *model.ModelContract `json:"model_contract,omitempty"`
+	}
+	userOpenAiModels := make([]catalogModel, 0, len(userModelNames))
 	for _, modelName := range userModelNames {
-		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
+		row := catalogModel{OpenAIModels: buildOpenAIModel(modelName, ownerByModel)}
+		row.Tags, row.Contract = tags[modelName], contracts[modelName]
+		if row.Contract != nil {
+			row.SupportedEndpointTypes = row.Contract.Endpoints()
+		} else {
+			// No permission-scoped metadata: never borrow another group's endpoint list.
+			row.SupportedEndpointTypes = []constant.EndpointType{}
+		}
+		userOpenAiModels = append(userOpenAiModels, row)
 	}
 
 	switch modelType {
@@ -327,9 +355,10 @@ func ListModels(c *gin.Context, modelType int) {
 		})
 	default:
 		c.JSON(200, gin.H{
-			"success": true,
-			"data":    userOpenAiModels,
-			"object":  "list",
+			"success":         true,
+			"data":            userOpenAiModels,
+			"object":          "list",
+			"catalog_version": catalogVersion,
 		})
 	}
 }

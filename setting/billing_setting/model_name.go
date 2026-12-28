@@ -1,6 +1,8 @@
 package billing_setting
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -46,4 +48,46 @@ func ResolveOrdinaryBillingModel(origin string) string {
 		}
 	}
 	return base
+}
+
+func hasDefaultModelBillingConfig(modelName string) bool {
+	if _, ok := ratio_setting.GetModelPrice(modelName, false); ok {
+		return true
+	}
+	if _, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
+		return true
+	}
+	if GetBillingMode(modelName) != BillingModeTieredExpr {
+		return false
+	}
+	expr, ok := GetBillingExpr(modelName)
+	return ok && strings.TrimSpace(expr) != ""
+}
+
+func HasModelBillingConfig(modelName string) bool {
+	if hasDefaultModelBillingConfig(modelName) {
+		return true
+	}
+	return HasGroupBillingExprForModel(modelName)
+}
+
+func HasModelBillingConfigForGroups(modelName string, groups []string) bool {
+	if hasDefaultModelBillingConfig(modelName) {
+		return true
+	}
+	if len(groups) == 0 {
+		return HasGroupBillingExprForModel(modelName)
+	}
+	billingModel := ResolveOrdinaryBillingModel(modelName)
+	for _, group := range groups {
+		if _, ok := ResolveGroupBillingExpr(group, modelName); ok {
+			return true
+		}
+		if billingModel != "" && billingModel != modelName {
+			if _, ok := ResolveGroupBillingExpr(group, billingModel); ok {
+				return true
+			}
+		}
+	}
+	return false
 }

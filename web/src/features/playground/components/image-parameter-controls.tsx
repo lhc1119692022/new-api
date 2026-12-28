@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { REQUEST_PLUGIN_EFFORT_LABELS } from '@/features/task-plugins/lib/request-plugins'
 import { cn } from '@/lib/utils'
 
 import {
@@ -49,12 +50,6 @@ function getBackgroundLabelKey(mode: ImageBackgroundMode): string {
   return 'Auto'
 }
 
-function getThinkingLevelLabelKey(level: GeminiThinkingLevel): string {
-  if (level === 'high') return 'High'
-  if (level === 'medium') return 'Medium'
-  return 'Minimal'
-}
-
 function getGeminiImageTaskLabelKey(task: GeminiImageTask): string {
   if (task === 'upscale') return 'Direct upscale'
   if (task === 'svg_layering') return 'Layered SVG'
@@ -73,7 +68,10 @@ function getDeliveryModeLabelKey(mode: Exclude<ImageDeliveryMode, ''>): string {
 
 export function ImageParameterControls(props: ImageParameterControlsProps) {
   const { t } = useTranslation()
-  const isGeminiNative = props.useGeminiNative ?? props.profile.isGeminiImage
+  const isGeminiNative =
+    props.useGeminiNative ??
+    props.profile.useGeminiNative ??
+    props.profile.isGeminiImage
   const layerMode =
     props.profile.supportsLayerDecomposition && props.params.layerDecomposition
   const showGeminiImageTaskControl =
@@ -164,7 +162,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     props.profile.supportsGeminiResponseModalities && isGeminiNative
   const showThinkingLevelControl =
     props.profile.thinkingLevelOptions.length > 0 &&
-    isGeminiNative &&
+    (isGeminiNative || props.profile.compatibleThinking) &&
     !geminiUpscaleMode
   const showIncludeThoughtsControl =
     props.profile.supportsIncludeThoughts && isGeminiNative
@@ -203,7 +201,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     if (nextMode === props.params.sizeMode) return
     if (nextMode === 'pixels') {
       const seedPixels =
-        resolvedTierPixels === 'auto'
+        resolvedTierPixels === 'auto' || isTierAndRatio
           ? props.profile.defaultPixelSize
           : resolvedTierPixels
       props.onChange({
@@ -1221,7 +1219,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                     props.params.thinkingLevel === level && 'is-active'
                   )}
                 >
-                  {t(getThinkingLevelLabelKey(level))}
+                  {t(REQUEST_PLUGIN_EFFORT_LABELS[level])}
                 </button>
               )
             )}

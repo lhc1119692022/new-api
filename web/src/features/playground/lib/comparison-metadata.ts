@@ -4,6 +4,7 @@ import type { StudioMode } from '@/features/creation/presets'
 import type { ModelCapability, PricingModel } from '@/features/pricing/types'
 import { REQUEST_PLUGIN_EFFORT_LABELS } from '@/features/task-plugins/lib/request-plugins'
 import { formatNumber } from '@/lib/format'
+import { supportsImageTask, variantEndpoints } from '@/lib/model-contract'
 import {
   getModelCategories,
   getModelTaskCapabilities,
@@ -20,6 +21,7 @@ import {
   type ImageModelProfile,
 } from './image-model-params'
 import { resolveChatControls } from './parameters/playground-parameters'
+import { resolveContractChat } from './streaming/protocol'
 import {
   resolveVideoEndpointPath,
   resolveVideoModelProfile,
@@ -216,19 +218,30 @@ function resolveImageComparisonFacts(
   model: PricingModel,
   t: TFunction
 ): Array<string | undefined> {
+  const variant = model.model_contract?.variants.find(
+    (item) => item.category === 'image'
+  )
   const profile = resolveImageModelProfile(
     model.model_name,
-    model.enable_groups?.length === 1 ? model.enable_groups[0] : undefined
+    model.enable_groups?.length === 1 ? model.enable_groups[0] : undefined,
+    variant
   )
   const knownProfile = isKnownImageProfile(profile)
   const tasks = getModelTaskCapabilities(model)
   const endpoints = normalizedEndpointSet(model.supported_endpoint_types)
-  const supportsEdit =
-    tasks.includes('image-to-image') ||
-    hasImageEditEndpoint(endpoints) ||
-    (knownProfile && profile.maxReferences > 0)
+  const supportsEdit = variant
+    ? supportsImageTask(variant, 'edit') && profile.maxReferences > 0
+    : tasks.includes('image-to-image') ||
+      hasImageEditEndpoint(endpoints) ||
+      (knownProfile && profile.maxReferences > 0)
+  const supportsGenerate = variant
+    ? supportsImageTask(variant, 'generate')
+    : tasks.includes('text-to-image') ||
+      knownProfile ||
+      endpoints.has('image-generation') ||
+      endpoints.has('/v1/images/generations')
 
-  let inputs = localizeModalities(model.input_modalities, t)
+  let inputs = variant ? [] : localizeModalities(model.input_modalities, t)
   if (inputs.length === 0) {
     inputs = [t('Text')]
     if (supportsEdit) {
@@ -253,15 +266,10 @@ function resolveImageComparisonFacts(
     outputText = `${outputText} (${visibleTiers.join(' / ')})`
   }
 
-  let capabilities = localizeCapabilities(model.capabilities, t)
+  let capabilities = variant ? [] : localizeCapabilities(model.capabilities, t)
   if (capabilities.length === 0) {
     capabilities = []
-    if (
-      tasks.includes('text-to-image') ||
-      knownProfile ||
-      endpoints.has('image-generation') ||
-      endpoints.has('/v1/images/generations')
-    ) {
+    if (supportsGenerate) {
       addUnique(capabilities, t('Text to Image'))
     }
     if (supportsEdit) {
@@ -274,7 +282,7 @@ function resolveImageComparisonFacts(
       if (profile.backgroundOptions.includes('transparent')) {
         addUnique(capabilities, t('Background alpha'))
       }
-      if (profile.geminiImageTaskOptions.includes('upscale')) {
+      if (supportsEdit && profile.geminiImageTaskOptions.includes('upscale')) {
         addUnique(capabilities, t('Direct upscale'))
       }
       if (profile.geminiImageTaskOptions.includes('svg_layering')) {
@@ -464,11 +472,27 @@ export function resolveComparisonFacts(
   if (mode === 'chat') {
     const { efforts } = resolveChatControls(
       DEFAULT_CONFIG,
-      options.chatControls
+      resolveContractChat(
+        'auto',
+        model.model_name,
+        model.supported_endpoint_types,
+        model.model_contract,
+        options.chatControls
+      ).controls
     )
     return [
       resolveComparisonContextWindow(model, options.locale),
       efforts.map((effort) => REQUEST_PLUGIN_EFFORT_LABELS[effort]).join(' · '),
+    ]
+  }
+  const variants = model.model_contract?.variants.filter(
+    (item) => item.category === mode
+  )
+  if (variants && variants.length > 1) {
+    return [
+      undefined,
+      options.t(MODALITY_LABEL_KEYS[mode]),
+      options.t('Partially available'),
     ]
   }
   if (mode === 'image') {
@@ -485,6 +509,13 @@ export function resolveComparisonFormats(
   mode: StudioMode,
   endpointMap: Record<string, EndpointInfo>
 ): string {
+  const category = mode === 'chat' ? 'text' : mode
+  const variants = model.model_contract?.variants.filter(
+    (item) => item.category === category
+  )
+  if (variants?.length) {
+    return getComparisonFormats(variants.flatMap(variantEndpoints), endpointMap)
+  }
   if (mode === 'chat') {
     return getComparisonFormats(model.supported_endpoint_types, endpointMap)
   }

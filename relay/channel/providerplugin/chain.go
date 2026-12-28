@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -73,6 +74,11 @@ func (a *Adaptor) runChain(c *gin.Context, info *relaycommon.RelayInfo, first js
 		a.addTools(outcome.tools)
 		if outcome.next == nil {
 			return outcome.response, nil
+		}
+		// The next step may fail before returning any response. A successful
+		// image submission must not be replayed to recover a poll or download.
+		if resp.StatusCode/100 == 2 && service.IsImageGenerationRequest(c) {
+			service.RequestPolicy(c).BlockImageRetry()
 		}
 		if followUps++; followUps > MaxFollowUps {
 			return nil, types.NewError(fmt.Errorf("plugin %s chained more than %d requests", a.plugin.Meta.Key, MaxFollowUps), types.ErrorCodeBadResponse)
@@ -219,6 +225,11 @@ func (a *Adaptor) readStep(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		_ = resp.Body.Close()
+		// A successful image submission, or any later polling/download step,
+		// may already represent paid work. Do not replay the initial POST.
+		if (success || !first) && service.IsImageGenerationRequest(c) {
+			return stepOutcome{}, types.NewErrorWithStatusCode(errors.New("image delivery could not be confirmed"), types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+		}
 		return stepOutcome{}, err
 	}
 	if int64(len(raw)) > limit {

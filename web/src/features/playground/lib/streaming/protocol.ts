@@ -16,12 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type {
-  ChatApiProtocol,
-  ChatCompletionMessage,
-  ChatCompletionRequest,
-  ContentPart,
-  ResolvedChatApiProtocol,
+import type { ModelContract, ModelProtocol } from '@/lib/model-contract'
+
+import {
+  CHAT_REASONING_EFFORTS,
+  type ChatApiProtocol,
+  type ChatControls,
+  type ChatCompletionMessage,
+  type ChatCompletionRequest,
+  type ContentPart,
+  type ResolvedChatApiProtocol,
 } from '../../types'
 import {
   isStreamDoneMessage,
@@ -81,6 +85,77 @@ const CLAUDE_MODEL_PATTERN = /(^|[/:])claude\b/i
 const OPENAI_RESPONSES_MODEL_PATTERN =
   /(^|[/:])(gpt-[56]($|[-._])|o[134]($|[-._])|codex\b)|codex/i
 const GEMINI_MODEL_PATTERN = /(^|[/:])gemini\b/i
+
+export function toChatProtocol(
+  protocol?: ModelProtocol
+): ResolvedChatApiProtocol | undefined {
+  switch (protocol) {
+    case 'chatCompletions':
+      return 'openai_chat'
+    case 'responses':
+      return 'openai_responses'
+    case 'messages':
+      return 'anthropic_messages'
+    case 'gemini':
+      return 'gemini_v1beta'
+  }
+}
+
+/** 当前协议的推理档位由实际线路决定，不沿用其他协议的默认值。 */
+export function resolveContractChat(
+  selected: ChatApiProtocol,
+  model: string,
+  endpoints?: readonly string[],
+  contract?: ModelContract,
+  controls?: ChatControls
+) {
+  const variants =
+    contract?.variants.filter((item) => item.category === 'text') ?? []
+  const protocols = [
+    ...new Set(variants.flatMap((item) => toChatProtocol(item.protocol) ?? [])),
+  ]
+  const protocol: ChatApiProtocol =
+    selected !== 'auto' && protocols.length && !protocols.includes(selected)
+      ? 'auto'
+      : selected
+  const preferred = resolveChatApiProtocol(protocol, model, endpoints)
+  const resolved =
+    protocols.length && !protocols.includes(preferred)
+      ? protocols[0]
+      : preferred
+  const matching = variants.filter(
+    (item) => toChatProtocol(item.protocol) === resolved
+  )
+  const declared = matching.filter(
+    (item) =>
+      item.group === matching[0]?.group &&
+      item.capabilities.efforts !== undefined
+  )
+  if (!declared.length) {
+    const otherDeclaration = variants.some(
+      (item) => item.capabilities.efforts !== undefined
+    )
+    const fallback = otherDeclaration
+      ? { ...controls, efforts: undefined, default_effort: undefined }
+      : controls
+    return { protocol, resolved, protocols, controls: fallback }
+  }
+  const efforts = CHAT_REASONING_EFFORTS.filter((effort) =>
+    declared.some((item) => item.capabilities.efforts?.includes(effort))
+  )
+  const firstDefault = declared[0].capabilities.default_effort
+  const defaultEffort = efforts.find(
+    (effort) =>
+      firstDefault === effort &&
+      declared.every((item) => item.capabilities.default_effort === effort)
+  )
+  return {
+    protocol,
+    resolved,
+    protocols,
+    controls: { ...controls, efforts, default_effort: defaultEffort },
+  }
+}
 
 export function resolveChatApiProtocol(
   selected: ChatApiProtocol | undefined,

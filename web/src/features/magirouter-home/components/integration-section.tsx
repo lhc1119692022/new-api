@@ -49,7 +49,7 @@ export function IntegrationSection(props: IntegrationSectionProps) {
   return (
     <section
       id='home-integration'
-      className='el-breakout-cream el-section-md'
+      className='el-section-md'
       aria-labelledby='home-integration-title'
     >
       <div className='el-container'>

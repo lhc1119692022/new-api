@@ -148,6 +148,14 @@ export interface VideoGuide {
   notes: string[]
 }
 
+// 内联协议的示例使用可解码的 16:9 PNG，而非会被拒绝的外链或截断的 Base64。
+const inlineExampleImages = [
+  'iVBORw0KGgoAAAANSUhEUgAAAIAAAABICAAAAAAb7qLOAAAAPklEQVR4nO3OsQAAAAACsFDzpwijZyNYehYBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgXdgfpSAxNfQNYEAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAIAAAABICAAAAAAb7qLOAAAAPklEQVR4nO3OsQAAAAACsPwpQg2jZyNYehYBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgXdgECaBS6msiP0AAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAIAAAABICAAAAAAb7qLOAAAAPklEQVR4nO3OsQAAAAACsPypQgujZyNYehYBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgXdg2OABlmsmbKUAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAIAAAABICAAAAAAb7qLOAAAAPklEQVR4nO3OsQAAAAACsPw5AwmjZyNYehYBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgXdgesQR4UjMDrEAAAAASUVORK5CYII=',
+]
+
 /** Use the same defaults, wire fields and media limits as the creation form. */
 export function buildVideoGuide(
   model: PricingModel | string,
@@ -159,27 +167,52 @@ export function buildVideoGuide(
   const tool = protocol === 'video-tool'
   const motion = family === 'minimax-h3-motion'
   const extension = family === 'video-extend'
-  const processing = tool && !extension && family !== 'video-edit'
+  const omniEdit = family === 'gemini-omni-edit'
+  const processing = tool && !extension && family !== 'video-edit' && !omniEdit
   const params = createDefaultVideoParams(profile, { videoTask: 't2v' })
   const media: VideoMediaItem[] = []
   function add(role: VideoMediaItem['role'], filename: string) {
-    media.push({ id: role, role, url: `https://example.com/${filename}` })
+    const inline =
+      profile.imageUploadFormat === 'data-url' &&
+      role !== 'reference_video' &&
+      role !== 'reference_audio'
+    const url = inline
+      ? `data:image/png;base64,${inlineExampleImages[media.length]}`
+      : `https://example.com/${filename}`
+    media.push({ id: role, role, url })
   }
-  if (params.videoTask === 'i2v') add('first_frame', 'start.jpg')
+  if (params.videoTask === 'i2v') {
+    add('first_frame', 'start.jpg')
+    if (profile.requiresLastFrame) add('last_frame', 'end.jpg')
+  }
   if (params.videoTask === 'ref2v') {
     if (motion || (!profile.requiresSourceVideo && caps.refImages)) {
       add('reference_image', 'subject.jpg')
+      for (let index = 1; index < (profile.minRefImages ?? 1); index++) {
+        add('reference_image', `subject-${index + 1}.jpg`)
+      }
     }
     if (profile.requiresSourceVideo || (!media.length && caps.refVideos)) {
       add('reference_video', 'source.mp4')
     }
-    if (profile.requiresAudioWithImage || (!media.length && caps.refAudios)) {
+    if (
+      profile.requiresAudioWithImage ||
+      profile.minRefAudios ||
+      (!media.length && caps.refAudios)
+    ) {
       add('reference_audio', 'sound.mp3')
+      for (let index = 1; index < (profile.minRefAudios ?? 1); index++) {
+        add('reference_audio', `sound-${index + 1}.mp3`)
+      }
     }
   }
   let prompt = processing
     ? ''
     : t('A slow tracking shot over a misty mountain lake at sunrise.')
+  const klingMulti = id === 'kling-4.5-多图' || id === 'kling-4.5-样片-多图'
+  if (klingMulti) {
+    prompt = t('Track the subject from @Image1 along the lakeshore at sunrise.')
+  }
   if (profile.h3Templates && params.duration > 15) {
     prompt = `${prompt}\n-------\n${t('The camera rises above the lake.')}`
   }
@@ -211,6 +244,14 @@ export function buildVideoGuide(
       notes: [t('This model has no published parameter limits.')],
     }
   }
+  if (profile.requiresAudioWithImage) {
+    rows.push(['image_url', 'URL', required], ['audio_url', 'URL', required])
+    notes.push(
+      t(
+        'The input audio determines the video duration. Omit duration and seconds.'
+      )
+    )
+  }
   if (!processing) {
     const requirement = profile.promptOptionalWithMedia
       ? t('Required without media')
@@ -227,7 +268,17 @@ export function buildVideoGuide(
       t('Provide one subject image and one motion video.'),
     ])
   }
-  if (tool && !motion) {
+  if (omniEdit) {
+    rows.push(
+      ['reference_videos', '1 HTTPS MP4', required],
+      ['reference_images', limit(caps.refImages), optional]
+    )
+    notes.push(
+      t(
+        'Use one public HTTPS MP4 (3–15 s, up to 100 MiB). Omit duration and seconds.'
+      )
+    )
+  } else if (tool && !motion) {
     const allowTask =
       extension || family === 'video-edit' || family === 'video-upscale'
     rows.push([
@@ -357,7 +408,9 @@ export function buildVideoGuide(
       if (profile.modes.includes('i2v')) {
         rows.push([
           'images',
-          `1–${caps.firstFrame + caps.lastFrame} URL`,
+          profile.requiresLastFrame
+            ? '2 URL'
+            : `1–${caps.firstFrame + caps.lastFrame} URL`,
           'i2v',
         ])
       }
@@ -478,8 +531,13 @@ export function buildVideoGuide(
     const img = refs ? caps.refImages : 0
     const vid = refs ? caps.refVideos : 0
     const aud = refs ? caps.refAudios : 0
+    const referenceImageFormat = img ? format : '—'
     rows.push(
-      ['reference_images', limit(img), img ? format : '—'],
+      [
+        'reference_images',
+        klingMulti ? `1–${img}` : limit(img),
+        klingMulti ? `${required} · HTTPS URL[]` : referenceImageFormat,
+      ],
       ['reference_videos', limit(vid), vid ? urls : '—'],
       ['reference_audios', limit(aud), aud ? format : '—']
     )
@@ -539,6 +597,14 @@ export function buildVideoGuide(
     if (profile.firstFrameOnly) {
       notes.push(t('Only one first frame is accepted.'))
     }
+    if (klingMulti) {
+      notes.push(
+        t(
+          'Refer to images in upload order using @Image1 through @Image9. The gateway sets mode=m2v even for one or two images.'
+        ),
+        t('Do not mix frame inputs with reference media.')
+      )
+    }
     if (profile.exclusiveFrames && frames && refs) {
       notes.push(t('Do not mix frame inputs with reference media.'))
     }
@@ -553,6 +619,11 @@ export function buildVideoGuide(
     }
     if (profile.maxTotalImages) {
       notes.push(`${t('Images including frames')}: ≤ ${profile.maxTotalImages}`)
+    }
+    if (profile.maxVideoAudioReferences !== undefined) {
+      notes.push(
+        `reference_videos + reference_audios ≤ ${profile.maxVideoAudioReferences}`
+      )
     }
     if (profile.maxTotalMedia) {
       notes.push(`${t('Total media items')}: ≤ ${profile.maxTotalMedia}`)
@@ -626,8 +697,11 @@ export function buildVideoGuide(
 export function videoSnippets(
   payload: Record<string, unknown>,
   url: string,
-  compact = false
+  compact = false,
+  geminiNative = false
 ) {
+  const auth = geminiNative ? 'x-goog-api-key' : 'Authorization'
+  const prefix = geminiNative ? '' : 'Bearer '
   const json = JSON.stringify(payload, null, compact ? 0 : 2)
   const body = json.replaceAll("'", "'\\''")
   const python = JSON.stringify(payload, null, 2)
@@ -635,8 +709,8 @@ export function videoSnippets(
     .replaceAll(': false', ': False')
   return {
     json,
-    curl: `curl '${url}' \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`,
-    python: `import os, requests\n\nres = requests.post(\n    "${url}",\n    headers={"Authorization": "Bearer " + os.environ["MAGIROUTER_API_KEY"]},\n    json=${python},\n)\nprint(res.json())`,
-    node: `const res = await fetch('${url}', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${process.env.MAGIROUTER_API_KEY}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify(${json}),\n})\nconsole.log(await res.json())`,
+    curl: `curl '${url}' \\\n  -H "${auth}: ${prefix}$MAGIROUTER_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`,
+    python: `import os, requests\n\nres = requests.post(\n    "${url}",\n    headers={"${auth}": "${prefix}" + os.environ["MAGIROUTER_API_KEY"]},\n    json=${python},\n)\nprint(res.json())`,
+    node: `const res = await fetch('${url}', {\n  method: 'POST',\n  headers: { '${auth}': \`${prefix}\${process.env.MAGIROUTER_API_KEY}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify(${json}),\n})\nconsole.log(await res.json())`,
   }
 }

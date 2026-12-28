@@ -158,6 +158,22 @@ async function openDiscovery(
   return get
 }
 
+it('limits public group options to the selected key and never restores a missing key variant', async () => {
+  await openDiscovery('default', [
+    { value: current, label: current },
+    {
+      value: alternate,
+      label: alternate,
+      modelContract: { version: 'v1', variants: [] },
+    },
+  ])
+  const table = await screen.findByRole('table')
+  expect(within(table).getByText(current)).toBeVisible()
+  expect(within(table).queryByText(alternate)).toBeNull()
+  expect(within(table).queryByText('forbidden')).toBeNull()
+  expect(screen.queryByText(published.title)).toBeNull()
+})
+
 it('shows scoped effort metadata and monitored availability separately from selection', async () => {
   const get = await openDiscovery('default', [
     {

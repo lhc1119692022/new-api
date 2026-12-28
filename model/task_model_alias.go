@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +18,8 @@ type TaskAliasTarget struct {
 	Alias     string
 	Declared  string
 	PluginKey string
+	// A catalogue ID is neither a plugin declaration nor a public name.
+	PreflightUpstreamID string `json:"-"`
 }
 
 type taskAliasView struct {
@@ -35,9 +38,31 @@ var (
 // ResolveTaskModelAlias returns the mapping-derived alias target for name
 // (exact or ASCII-folded). g is the caller's routing generation: a Number
 // mismatch or TTL expiry rebuilds the view against that generation.
-func ResolveTaskModelAlias(g *jsplugin.RoutingGeneration, name string) (TaskAliasTarget, bool) {
-	if g == nil || name == "" {
+// Only (nil, name, channelMapping, approvedIDs) opts into catalogue preflight.
+// That lookup never accesses the live alias view and cannot supply a pin.
+func ResolveTaskModelAlias(g *jsplugin.RoutingGeneration, name string, channelMapping ...map[string]string) (TaskAliasTarget, bool) {
+	if name == "" {
 		return TaskAliasTarget{}, false
+	}
+	if g == nil && len(channelMapping) == 2 {
+		return preflightTaskAlias(name, channelMapping[0], channelMapping[1])
+	}
+	if g == nil || len(channelMapping) > 1 {
+		return TaskAliasTarget{}, false
+	}
+	// A scoped declaration must agree with the public alias used by the
+	// protocol decoder. Never borrow a different channel's mapping.
+	if len(channelMapping) != 0 {
+		tail, cycle := FollowChannelModelMapping(channelMapping[0], name)
+		if cycle || tail == name {
+			return TaskAliasTarget{}, false
+		}
+		declared, ok := g.CanonicalModel(tail)
+		if !ok {
+			return TaskAliasTarget{}, false
+		}
+		target, found := ResolveTaskModelAlias(g, name)
+		return target, found && target.Declared == declared
 	}
 	view := loadFreshTaskAliasView(g)
 	if view == nil {
@@ -45,6 +70,35 @@ func ResolveTaskModelAlias(g *jsplugin.RoutingGeneration, name string) (TaskAlia
 	}
 	target, ok := view.byFold[jsplugin.ASCIIFold(name)]
 	return target, ok
+}
+
+// A proposed public name and its exact terminal ID must be independently
+// approved. Fold only to detect collisions, never to guess a vendor ID.
+func preflightTaskAlias(name string, mapping, approvedIDs map[string]string) (TaskAliasTarget, bool) {
+	id := approvedIDs[name]
+	if id == "" || strings.TrimSpace(id) != id || strings.TrimSpace(name) != name {
+		return TaskAliasTarget{}, false
+	}
+	tail, cycle := FollowChannelModelMapping(mapping, name)
+	if cycle || tail != id {
+		return TaskAliasTarget{}, false
+	}
+	public, private := jsplugin.ASCIIFold(name), jsplugin.ASCIIFold(id)
+	for alias, raw := range approvedIDs {
+		a, r := jsplugin.ASCIIFold(alias), jsplugin.ASCIIFold(raw)
+		if a == private || r == public || (alias != name && (a == public || r == private)) {
+			return TaskAliasTarget{}, false
+		}
+	}
+	keys := make(map[string]bool, len(mapping))
+	for from, to := range mapping {
+		key := jsplugin.ASCIIFold(strings.TrimSpace(from))
+		if keys[key] || key == private || jsplugin.ASCIIFold(strings.TrimSpace(to)) == public {
+			return TaskAliasTarget{}, false
+		}
+		keys[key] = true
+	}
+	return TaskAliasTarget{Alias: name, PreflightUpstreamID: id}, true
 }
 
 // ResolveTaskPluginModel matches a client model name against a plugin's

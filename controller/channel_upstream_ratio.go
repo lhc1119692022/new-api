@@ -32,6 +32,21 @@ type fetchChannelUpstreamRatiosRequest struct {
 	UpstreamGroupName  *string           `json:"upstream_group_name"`
 	UpstreamGroupRatio *float64          `json:"upstream_group_ratio"`
 	discoverGroups     bool
+	selection          *upstreamPriceSelection
+}
+
+// Internal to catalogue review. A normal channel sync or HTTP request must
+// not inherit a shortlist, a purchase exclusion or a proposed alias.
+type upstreamPriceSelection struct {
+	priority   int // zero selects all tiers
+	priorities map[string]int
+	// Public name or terminal ID to excluded purchase groups; empty means all.
+	excluded map[string][]string
+}
+
+func (s upstreamPriceSelection) excludes(name, group string) bool {
+	groups, restricted := s.excluded[name]
+	return restricted && (len(groups) == 0 || group == "" || group == "auto" || group == "all" || slices.Contains(groups, group))
 }
 
 type UpstreamGroupRatioOption struct {
@@ -244,6 +259,11 @@ func (req *fetchChannelUpstreamRatiosRequest) resolveSource(existing *model.Chan
 		return source, err
 	}
 
+	// The inference host is not the console. Its anonymous catalogue has
+	// different prices even when the public catalogue revision is identical.
+	if !useBinding && (strings.TrimRight(baseURL, "/") == holoGateway || candidates[0] == holoCatalog) {
+		return source, nil
+	}
 	source.endpoint = candidates[0]
 	if useBinding && (!req.discoverGroups || channelSettings.UpstreamGroupSource == modelPlazaURL(source.endpoint)) {
 		// Never fetch a URL supplied by the binding. Re-derive the public

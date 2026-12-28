@@ -29,6 +29,8 @@ async function renderImagePlayground(
   options?: {
     role?: number
     group?: string
+    initialGroup?: string
+    keyContract?: PricingModel['model_contract']
     autoGroups?: string[] | null
     tokenAutoGroups?: string[] | null
     omitFirstGroup?: boolean
@@ -41,6 +43,8 @@ async function renderImagePlayground(
   }
 ) {
   const group = options?.group ?? 'default'
+  const keyContract =
+    options?.keyContract ?? options?.pricingOverride?.model_contract
   const initialMode = options?.initialMode ?? 'image'
   const outputModalities = initialMode === 'video' ? ['video'] : ['image']
   const defaultEndpoints =
@@ -65,6 +69,9 @@ async function renderImagePlayground(
           success: true,
           group,
           billing_key_id: 42,
+          model_contracts: keyContract
+            ? { [modelName]: keyContract }
+            : undefined,
           data: [modelName],
         },
       }
@@ -143,7 +150,11 @@ async function renderImagePlayground(
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => (
-        <Playground initialMode={initialMode} initialModel={modelName} />
+        <Playground
+          initialMode={initialMode}
+          initialModel={modelName}
+          initialGroup={options?.initialGroup}
+        />
       ),
     }),
     history: createMemoryHistory({ initialEntries: ['/'] }),
@@ -180,6 +191,61 @@ afterEach(() => {
 })
 
 describe('Image Playground Studio', () => {
+  it('shows all seven authorized native levels and submits the selected level', async () => {
+    const user = await renderImagePlayground('nano-banana-3', {
+      supportedEndpointTypes: ['gemini'],
+      pricingOverride: {
+        model_contract: {
+          version: 'v1',
+          variants: [
+            {
+              group: 'default',
+              category: 'image',
+              protocol: 'google-images',
+              endpoints: ['gemini'],
+              capabilities: {
+                efforts: [
+                  'none',
+                  'minimal',
+                  'low',
+                  'medium',
+                  'high',
+                  'xhigh',
+                  'max',
+                ],
+                default_effort: 'xhigh',
+              },
+            },
+          ],
+        },
+      },
+    })
+    const levels = within(
+      await screen.findByRole('group', { name: 'Thinking level' })
+    )
+    expect(
+      levels.getAllByRole('button').map((button) => button.textContent)
+    ).toEqual(['Off', 'Minimal', 'Low', 'Medium', 'High', 'Extra high', 'Max'])
+    expect(levels.getByRole('button', { name: 'Extra high' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    await user.click(levels.getByRole('button', { name: 'Max' }))
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'test' } },
+    })
+    const gateway = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ candidates: [] })))
+    vi.stubGlobal('fetch', gateway)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(gateway).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(String(gateway.mock.calls[0]?.[1]?.body))).toMatchObject({
+      generationConfig: { thinkingConfig: { thinkingLevel: 'max' } },
+    })
+  })
+
   it.each([
     {
       autoGroups: ['first', 'cheap'],
@@ -242,6 +308,88 @@ describe('Image Playground Studio', () => {
     }
   )
 
+  it.each(['allowed', 'missing', 'unaddressable'])(
+    'pins the initial Auto-key request to the pricing group only when authorized (%s)',
+    async (access) => {
+      const name = 'seedream-5.5'
+      const first = {
+        group: 'first',
+        variant_id: 'key-first',
+        category: 'image' as const,
+        protocol: 'openai-images' as const,
+        endpoints: ['image-generation'],
+        capabilities: { resolutions: ['1K'], aspect_ratios: ['1:1'] },
+      }
+      const target = {
+        ...first,
+        group: 'cheap',
+        variant_id: access === 'unaddressable' ? undefined : 'key-cheap',
+        capabilities: { resolutions: ['2K'], aspect_ratios: ['4:3'] },
+      }
+      const user = await renderImagePlayground(name, {
+        group: 'auto',
+        initialGroup: 'cheap',
+        tokenAutoGroups: ['first', 'cheap'],
+        autoSelectKey: false,
+        keyContract: {
+          version: 'key-complete',
+          variants: access === 'missing' ? [first] : [first, target],
+        },
+        pricingOverride: {
+          enable_groups: ['first', 'cheap'],
+          model_contract: {
+            version: 'catalog',
+            variants: [first, { ...target, variant_id: 'public' }],
+          },
+        },
+      })
+      if (access !== 'allowed') {
+        expect(
+          await screen.findByText(
+            `Requested model is unavailable in this group: ${name}`
+          )
+        ).toBeVisible()
+        expect(
+          screen.queryByRole('combobox', { name: 'Capabilities' })
+        ).toBeNull()
+        return
+      }
+      await waitFor(() =>
+        expect(
+          screen.getByRole('combobox', { name: 'Select model' })
+        ).toHaveValue(name)
+      )
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+      vi.stubGlobal('fetch', send)
+      await user.type(
+        screen.getByRole('textbox', { name: /Prompt/ }),
+        'Still life'
+      )
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      const [, options] = send.mock.calls[0]
+      expect(options.headers['X-Magi-Contract-Version']).toBe('key-complete')
+      expect(options.headers['X-Magi-Contract-Variant']).toBe('key-cheap')
+      expect(JSON.parse(options.body).size).toBe('2368x1776')
+      const picker = screen.getByRole('combobox', { name: 'API Key' })
+      await waitFor(() => expect(picker).toBeEnabled())
+      await user.click(picker)
+      await user.click(
+        await screen.findByRole('option', { name: 'Clear selection' })
+      )
+      await user.click(picker)
+      await user.click(
+        await screen.findByRole('option', { name: 'Studio key' })
+      )
+      expect(
+        await screen.findByRole('combobox', { name: 'Capabilities' })
+      ).toHaveTextContent('first')
+    }
+  )
+
   it('does not switch to a cheaper group when the first effective candidate lacks a rate', async () => {
     await renderImagePlayground('gpt-image-2.6-sunburst', {
       group: 'auto',
@@ -254,6 +402,35 @@ describe('Image Playground Studio', () => {
     expect(screen.getByLabelText('Reference price')).toHaveTextContent(
       'Unset price'
     )
+  })
+
+  it('offers only public HTTPS links for Kolors and blocks inline JSON edits', async () => {
+    const user = await renderImagePlayground('kolors-4-0', {
+      supportedEndpointTypes: ['image-generation'],
+    })
+    expect(screen.queryByLabelText('Upload reference image')).toBeNull()
+    const url = screen.getByRole('textbox', { name: 'Reference image URL' })
+    await user.type(url, 'data:image/png;base64,AAAA{Enter}')
+    expect(screen.getByRole('alert')).toHaveTextContent('HTTPS')
+    expect(screen.queryByTestId('pg-ref-slot-filled')).toBeNull()
+    await user.clear(url)
+    const image = 'https://cdn.example/poster.png'
+    await user.type(url, `${image}{Enter}`)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const body = JSON.parse(editor.value)
+    expect(body.image).toBe(image)
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    expect(generate).toBeEnabled()
+    fireEvent.input(editor, {
+      target: {
+        value: JSON.stringify({ ...body, image: 'data:image/png;base64,AAAA' }),
+      },
+    })
+    expect(generate).toBeDisabled()
   })
 
   it('selects the synchronous four-image contract from the V8.2 billing group', async () => {

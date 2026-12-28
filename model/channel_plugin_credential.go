@@ -40,6 +40,33 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 	return lock.(*sync.Mutex)
 }
 
+// BindUpstreamToken fills only an empty, manually disabled, single-key draft.
+// Compare the entire reviewed destination while holding its key lock; a model,
+// proxy, plugin or endpoint change must never redirect a new credential.
+func BindUpstreamToken(channelID int, expected Channel, group, key string) error {
+	if channelID <= 0 || expected.Id != channelID || group == "" || expected.Group == "" || expected.Models == "" ||
+		!strings.HasPrefix(expected.GetBaseURL(), "https://") || strings.TrimSpace(key) == "" || strings.ContainsAny(key, " \r\n\t") {
+		return errors.New("invalid upstream binding")
+	}
+	_, err := UpdateChannelLocked(channelID, func(ch *Channel) error {
+		if ch.Status != common.ChannelStatusManuallyDisabled || ch.Key != "" || ch.ChannelInfo.IsMultiKey ||
+			ch.Type != expected.Type || ch.Name != expected.Name || ch.Group != expected.Group || ch.Models != expected.Models ||
+			ch.GetBaseURL() != expected.GetBaseURL() || ch.GetModelMapping() != expected.GetModelMapping() ||
+			ch.Setting == nil || expected.Setting == nil || *ch.Setting != *expected.Setting || ch.OtherSettings != expected.OtherSettings ||
+			(ch.ParamOverride != nil && *ch.ParamOverride != "") || (ch.HeaderOverride != nil && *ch.HeaderOverride != "") {
+			return errors.New("upstream draft changed or already bound")
+		}
+		var setting dto.ChannelSettings
+		if common.UnmarshalJsonStr(*ch.Setting, &setting) != nil || setting.UpstreamGroupName != group || setting.UpstreamGroupRatio == nil ||
+			setting.ValidateUpstreamGroupRatio() != nil || setting.Proxy != "" || setting.TLSInsecureSkipVerify {
+			return errors.New("upstream purchase group or transport mismatch")
+		}
+		ch.Key = key
+		return nil
+	})
+	return err
+}
+
 // UpdateChannelLocked lets update change a channel's key while no other node
 // or goroutine can: MySQL and PostgreSQL hold the channel row lock across
 // update, and SQLite holds a process lock. update must not wait on the
@@ -83,11 +110,13 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 		}
 		return updates, nil
 	}
+	// Never interpolate the key into SQL logs, even on a failed write.
+	db := DB.Session(&gorm.Session{Logger: logger.Discard})
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		lock := sqliteChannelKeyLock(channelID)
 		lock.Lock()
 		defer lock.Unlock()
-		if err := DB.Where("id = ?", channelID).First(&channel).Error; err != nil {
+		if err := db.Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return nil, err
 		}
 		stored := channel.Key
@@ -96,7 +125,7 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			return nil, err
 		}
 		if len(updates) > 0 {
-			result := DB.Model(&Channel{}).Where("id = ?", channelID).Where(map[string]any{"key": stored}).Updates(updates)
+			result := db.Model(&Channel{}).Where("id = ?", channelID).Where(map[string]any{"key": stored}).Updates(updates)
 			if result.Error != nil {
 				return nil, result.Error
 			}
@@ -106,7 +135,7 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			written = true
 		}
 	} else {
-		err := DB.Transaction(func(tx *gorm.DB) error {
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
 				return err
 			}

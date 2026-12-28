@@ -1,3 +1,5 @@
+import { withGroupContract } from '@/lib/model-contract'
+
 import type { PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { withBasePricing, withPluginPricing } from './plugin-pricing'
@@ -60,6 +62,7 @@ export function withGroupPricing(
   model: PricingModel,
   group: string | undefined
 ): PricingModel {
+  model = withGroupContract(model, group)
   const expr = getGroupBillingExpr(model, group)
   // 只汇总本组能执行的任务线路，不能把其他组的价格当成本组起价。
   const variants = model.billing_plugin_variants

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"math"
 	"mime"
@@ -1522,6 +1524,484 @@ export function extractUsageOnComplete() { return {units: 3.5}; }
 	})
 }
 
+func TestStandardVideoAttempts(t *testing.T) {
+	// Every attempt uses the same client bytes, not the previous plugin's
+	// requestBody. In particular, a Wan media array is not a relay frame.
+	const raw = `{"model":"wan-3.0","magi_contract_version":"v1","magi_video_mode":"image","prompt":"go","seconds":6,"resolution":"720p","aspect_ratio":"9:16","first_frame_url":"https://cdn.example/f","generate_audio":false}`
+	var input map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(raw, &input))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(raw))
+	c.Request.Header.Set("Content-Type", "application/json")
+	request := pluginruntime.ProtocolRequestContext{
+		RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}, BodyText: json.RawMessage(raw)},
+		Protocol:            "openai_video", Operation: "create", Model: "wan-3.0",
+	}
+	c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+	c.Set(pluginruntime.ContextKeyRouteRequest, request.RouteRequestContext)
+	c.Set("resolved_task_model", request.Model)
+	generation := pluginruntime.DefaultRegistry.Generation()
+	info := &relaycommon.RelayInfo{OriginModelName: request.Model, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	for _, tc := range []struct{ key, target, wire, facts string }{
+		{"alibaba", "wan3.0-video", `{"model":"wan3.0-video","input":{"prompt":"go","media":[{"type":"first_frame","url":"https://cdn.example/f"}]},"parameters":{"resolution":"720P","ratio":"9:16","duration":6,"audio":false,"prompt_extend":true}}`, `{"seconds":6,"resolution":"720P"}`},
+		{"relay-808", "wan3.0-官key", `{"model":"wan3.0-官key","prompt":"go","first_frame_url":"https://cdn.example/f","seconds":6,"resolution":"720p","aspect_ratio":"9:16","generate_audio":false}`, `{"seconds":6,"resolution":"720p","input_video_seconds":0}`},
+		{"relay-chipan", "wan-3.0", `{"model":"wan-3.0-720p-官","prompt":"go","first_frame_url":"https://cdn.example/f","duration":6,"resolution":"720p","aspect_ratio":"9:16","generateAudio":false}`, `{"seconds":6,"resolution":"720p","input_video_seconds":0}`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			plugin, ok := generation.Get(tc.key)
+			require.True(t, ok)
+			c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Generation: generation, Plugin: plugin, Protocol: request.Protocol, Model: request.Model})
+			prepared, err := PrepareStandardVideoRequest(tc.key, request)
+			require.NoError(t, err)
+			_, err = plugin.CallProtocolDecode(t.Context(), 0, request.Protocol, prepared)
+			require.NoError(t, err)
+			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", UpstreamModelName: tc.target}
+			a := New(plugin)
+			a.Init(info)
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			assert.Equal(t, "image_to_video", info.Action)
+			assert.Equal(t, info.Action, c.GetString("task_action"))
+			facts, err := a.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			encoded, err := common.Marshal(facts)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.facts, string(encoded))
+			body, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.wire, string(wire))
+			assert.Equal(t, request, c.MustGet(pluginruntime.ContextKeyProtocolRequest))
+			unchanged, err := common.Marshal(input)
+			require.NoError(t, err)
+			assert.JSONEq(t, raw, string(unchanged))
+		})
+	}
+}
+
+func TestStandardVideoPluginContracts(t *testing.T) {
+	for _, tc := range []struct {
+		plugin, model, target, mode, action string
+		params, wire, facts                 string
+	}{
+		{
+			"alibaba", "wan2.2-s2v", "wan2.2-s2v", "reference", "image_to_video",
+			`{"seconds":5,"resolution":"480p","reference_images":["https://cdn.example/i"],"reference_audios":["https://cdn.example/a"],"watermark":false}`,
+			`{"model":"wan2.2-s2v","input":{"prompt":"go","image_url":"https://cdn.example/i","audio_url":"https://cdn.example/a"},"parameters":{"resolution":"480P","watermark":false}}`,
+			`{"seconds":20,"resolution":"480P"}`,
+		},
+		{
+			"hailuo", "MiniMax-H3", "MiniMax-H3", "reference", "image_to_video",
+			`{"seconds":6,"resolution":"768p","aspect_ratio":"9:16","reference_images":["https://cdn.example/i"],"reference_videos":["https://cdn.example/v"],"reference_video_durations":[1.25],"reference_audios":["https://cdn.example/a"],"watermark":false}`,
+			`{"model":"MiniMax-H3","content":[{"type":"text","text":"go"},{"type":"image_url","role":"reference_image","image_url":{"url":"https://cdn.example/i"}},{"type":"video_url","role":"reference_video","video_url":{"url":"https://cdn.example/v"}},{"type":"audio_url","role":"reference_audio","audio_url":{"url":"https://cdn.example/a"}}],"duration":6,"resolution":"768P","ratio":"9:16","aigc_watermark":false}`,
+			`{"seconds":6,"resolution":"768P","input_images":1,"input_video_seconds":15}`,
+		},
+		{
+			"relay-kazang", "MiniMax-H3", "minimax_h3", "reference", "image_to_video",
+			`{"seconds":6,"resolution":"768p","aspect_ratio":"9:16","reference_images":["https://cdn.example/i"],"watermark":false,"prompt_extend":false}`,
+			`{"version":"video.v1","model":"minimax_h3","resolution":"768","duration_seconds":6,"prompt":"go","aspect_ratio":"9:16","media_inputs":[{"kind":"image","role":"reference","url":"https://cdn.example/i"}],"watermark":false,"prompt_enhance":false}`,
+			`{"seconds":6,"resolution":"768p","input_video_seconds":0,"extra_reference_images":0}`,
+		},
+		{
+			"doubao", "doubao-seedance-2-0-260128", "doubao-seedance-2-0-260128", "reference", "image_to_video",
+			`{"seconds":6,"resolution":"720p","aspect_ratio":"16:9","reference_images":["https://cdn.example/i","https://cdn.example/j"],"reference_videos":["https://cdn.example/v"],"reference_audios":["https://cdn.example/a"],"generate_audio":false,"camera_fixed":false,"watermark":false}`,
+			`{"model":"doubao-seedance-2-0-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cdn.example/i"}},{"type":"image_url","role":"reference_image","image_url":{"url":"https://cdn.example/j"}},{"type":"video_url","role":"reference_video","video_url":{"url":"https://cdn.example/v"}},{"type":"audio_url","role":"reference_audio","audio_url":{"url":"https://cdn.example/a"}},{"type":"text","text":"go"}],"resolution":"720p","ratio":"16:9","generate_audio":false,"camera_fixed":false,"watermark":false,"duration":6}`,
+			`{"tokens":129600,"resolution":"720p","video_input":"video"}`,
+		},
+		{
+			"relay-808", "seedance-2-6-畅享", "seedance-2.6-畅享", "reference", "image_to_video",
+			`{"seconds":6,"resolution":"720p","reference_videos":["https://cdn.example/a","https://cdn.example/b"],"reference_video_durations":[4,5.25]}`,
+			`{"model":"seedance-2.6-畅享","prompt":"go","seconds":6,"resolution":"720p","video_urls":["https://cdn.example/a","https://cdn.example/b"]}`, `{"seconds":6,"resolution":"720p"}`,
+		},
+		{
+			"relay-808", "seedance-2-6-轻享", "seedance-2.6-轻享", "text", "text_to_video",
+			`{"resolution":"1080p","seconds":6}`, `{"model":"seedance-2.6-轻享","prompt":"go","seconds":6,"resolution":"1080p"}`, `{"seconds":6,"resolution":"1080p"}`,
+		},
+		{
+			"kling", "kling-4.0", "kling-4.0", "frames", "image_to_video",
+			`{"seconds":6,"resolution":"720p","first_frame_url":"https://cdn.example/f","last_frame_url":"https://cdn.example/l"}`,
+			`{"settings":{"duration":6,"resolution":"720p"},"contents":[{"type":"prompt","text":"go"},{"type":"first_frame","url":"https://cdn.example/f"},{"type":"last_frame","url":"https://cdn.example/l"}]}`, `{"units":6}`,
+		},
+		{
+			"kling", "kling-v3", "kling-v3", "text", "text_to_video",
+			`{"seconds":5,"resolution":"pro","aspect_ratio":"9:16","generate_audio":true}`,
+			`{"prompt":"go","model_name":"kling-v3","mode":"pro","duration":"5","aspect_ratio":"9:16","sound":"on"}`, `{"units":6}`,
+		},
+		{
+			"xai", "grok-imagine-video-1.5", "grok-imagine-video-1.5", "frames", "image_to_video",
+			`{"seconds":6,"resolution":"720p","first_frame_url":"https://cdn.example/f","last_frame_url":"https://cdn.example/l","aspect_ratio":"5:2","generate_audio":false}`,
+			`{"model":"grok-imagine-video-1.5","duration":6,"resolution":"720p","prompt":"go","image":{"url":"https://cdn.example/f"},"last_frame":{"url":"https://cdn.example/l"},"aspect_ratio":"5:2","generate_audio":false}`,
+			`{"seconds":6,"resolution":"720p","input_images":2,"moderated":false}`,
+		},
+		{
+			"google", "veo-3.1-generate-preview", "veo-3.1-generate-preview", "text", "text_to_video",
+			`{"seconds":6,"resolution":"720p","aspect_ratio":"9:16"}`,
+			`{"instances":[{"prompt":"go"}],"parameters":{"resolution":"720p","aspectRatio":"9:16","durationSeconds":6,"numberOfVideos":1}}`, `{"seconds":6,"resolution":"720p"}`,
+		},
+		{
+			"vertex-ai", "veo-3.1-generate-preview", "veo-3.1-generate-preview", "text", "text_to_video",
+			`{"seconds":8,"resolution":"1080p","aspect_ratio":"9:16","generate_audio":false}`,
+			`{"instances":[{"prompt":"go"}],"parameters":{"resolution":"1080p","aspectRatio":"9:16","durationSeconds":8,"sampleCount":1,"generateAudio":false}}`, `{"seconds":8,"resolution":"1080p","generate_audio":false}`,
+		},
+		{
+			"vidu", "viduq3-turbo", "viduq3-turbo", "reference", "reference_to_video",
+			`{"seconds":6,"resolution":"720p","reference_images":["https://cdn.example/i"],"aspect_ratio":"16:9","generate_audio":false,"watermark":false}`,
+			`{"model":"viduq3-turbo","prompt":"go","duration":6,"resolution":"720p","aspect_ratio":"16:9","audio":false,"watermark":false,"images":["https://cdn.example/i"]}`, `{"duration":6,"resolution":"720p"}`,
+		},
+		{
+			"orbis-video", "kling-4.5", "kling-4.5", "frames", "image_to_video",
+			`{"seconds":6,"resolution":"1080p","first_frame_url":"https://cdn.example/f","last_frame_url":"https://cdn.example/l"}`,
+			`{"model":"kling-4.5","duration_sec":6,"resolution":"1080p","prompt":"go","aspect_ratio":"16:9","image_url":"https://cdn.example/f","last_image_url":"https://cdn.example/l"}`, `{"seconds":6,"resolution":"1080p"}`,
+		},
+		{
+			"yy-video", "seedance-2-0-mini-特惠", "官网GW-低价-seedance-2.0-mini", "text", "text_to_video",
+			`{"seconds":5,"resolution":"480p"}`,
+			`{"version":"video.v1","model":"官网GW-低价-seedance-2.0-mini","duration_seconds":5,"resolution":"480p","prompt":"go","aspect_ratio":"16:9"}`, `{"seconds":5,"resolution":"480p"}`,
+		},
+		{
+			"sora", "sora-2-pro", "sora-2-pro", "image", "image_to_video",
+			`{"seconds":8,"resolution":"1080p","aspect_ratio":"9:16","first_frame_url":"https://cdn.example/f"}`,
+			`{"model":"sora-2-pro","prompt":"go","seconds":8,"size":"1024x1792","input_reference":"https://cdn.example/f"}`, `{"seconds":8,"size":"1024x1792"}`,
+		},
+		{
+			"jimeng", "jimeng_vgfm_t2v_l20", "jimeng_vgfm_t2v_l20", "image", "image_to_video",
+			`{"seconds":5,"first_frame_url":"https://cdn.example/f"}`,
+			`{"req_key":"jimeng_vgfm_i2v_l20","prompt":"go","image_urls":["https://cdn.example/f"]}`, `{"seconds":5,"product":"s2_pro"}`,
+		},
+		{
+			"openai-video", "openai-video", "wan-3.0", "image", "image_to_video",
+			`{"seconds":6,"resolution":"720p","first_frame_url":"https://cdn.example/f"}`,
+			`{"model":"wan-3.0","prompt":"go","seconds":6,"resolution":"720p","first_frame_url":"https://cdn.example/f"}`, `{"seconds":6,"resolution":"720p"}`,
+		},
+	} {
+		t.Run(tc.plugin+"/"+tc.model, func(t *testing.T) {
+			generation := pluginruntime.DefaultRegistry.Generation()
+			plugin, ok := generation.Get(tc.plugin)
+			require.True(t, ok)
+			var input map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(tc.params, &input))
+			input["model"], input["prompt"] = tc.model, "go"
+			input["magi_contract_version"], input["magi_video_mode"] = "v1", tc.mode
+			raw, err := common.Marshal(input)
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			request := pluginruntime.ProtocolRequestContext{
+				RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}, BodyText: raw},
+				Protocol:            "openai_video", Operation: "create", Model: tc.model,
+			}
+			prepared, err := PrepareStandardVideoRequest(tc.plugin, request)
+			require.NoError(t, err)
+			_, err = plugin.CallProtocolDecode(t.Context(), 0, request.Protocol, prepared)
+			require.NoError(t, err)
+			c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+			c.Set(pluginruntime.ContextKeyRouteRequest, request.RouteRequestContext)
+			c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Generation: generation, Plugin: plugin, Protocol: request.Protocol, Model: tc.model})
+			c.Set("resolved_task_model", tc.model)
+			info := &relaycommon.RelayInfo{
+				OriginModelName: tc.model, TaskRelayInfo: &relaycommon.TaskRelayInfo{},
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", UpstreamModelName: tc.target, ApiKey: "fixture"},
+			}
+			if tc.plugin == "relay-808" && tc.mode == "reference" {
+				useCredentialTestDB(t, &model.Channel{})
+				stored := &model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Models: tc.model, Group: "default"}
+				stored.SetSetting(dto.ChannelSettings{TaskPluginKey: tc.plugin})
+				stored.SetOtherSettings(dto.ChannelOtherSettings{PluginConfig: json.RawMessage(`{"seedanceTextOnly":false}`)})
+				require.NoError(t, model.DB.Create(stored).Error)
+				info.ChannelType, info.ChannelId = stored.Type, stored.Id
+			}
+			if tc.plugin == "vertex-ai" || tc.plugin == "jimeng" {
+				info.ChannelType = constant.ChannelTypeNewAPI
+			}
+			a := New(plugin)
+			a.Init(info)
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			assert.Equal(t, tc.action, info.Action)
+			facts, err := a.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			encoded, err := common.Marshal(facts)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.facts, string(encoded))
+			body, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.wire, string(wire))
+		})
+	}
+}
+
+func TestTaskSubmitAmbiguousReceiptCannotRetry(t *testing.T) {
+	plugin, ok := pluginruntime.DefaultRegistry.Get("relay-808")
+	require.True(t, ok)
+	info := &relaycommon.RelayInfo{OriginModelName: "wan-3.0", ChannelMeta: &relaycommon.ChannelMeta{}, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public"}}
+	adaptor := New(plugin)
+	adaptor.Init(info)
+	for _, raw := range []string{`{"task_id":"accepted`, `{"status":"queued"}`, `{"task_id":"order-9","status":"queued"}`} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		resp := &http.Response{StatusCode: http.StatusAccepted, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(raw))}
+		result, taskErr := adaptor.ParseResponse(c, resp, info)
+		if strings.Contains(raw, "order-9") {
+			require.Nil(t, taskErr)
+			require.Equal(t, "order-9", result.UpstreamTaskID)
+			continue
+		}
+		require.NotNil(t, taskErr)
+		assert.True(t, taskErr.NoRetry, raw)
+	}
+}
+
+func TestTaskSubmitInterruptedJSONCannotRetry(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	resp := &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(io.MultiReader(
+		strings.NewReader(`{"task_id":"accepted`), iotest.ErrReader(io.ErrUnexpectedEOF)))}
+	_, taskErr := (&TaskAdaptor{}).ParseResponse(c, resp, &relaycommon.RelayInfo{})
+	require.NotNil(t, taskErr)
+	require.Equal(t, "read_response_body_failed", taskErr.Code)
+	require.True(t, taskErr.NoRetry)
+}
+
+func TestStandardVideoOmni(t *testing.T) {
+	const name = "gemini-omni-1.2"
+	generation := pluginruntime.DefaultRegistry.Generation()
+	plugin, ok := generation.Get("holo-omni")
+	require.True(t, ok)
+	for _, mode := range []string{"frames", "reference"} {
+		input := map[string]any{"model": name, "magi_contract_version": "v1", "magi_video_mode": mode, "prompt": "boat", "seconds": 10, "resolution": "1080p"}
+		pair := []any{"https://cdn.example/a.png", "https://cdn.example/b.png"}
+		want := "r2v"
+		if mode == "frames" {
+			input["first_frame_url"], input["last_frame_url"] = pair[0], pair[1]
+			want = "i2v_fl"
+		} else {
+			input["reference_images"] = pair
+		}
+		request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Operation: "create", Model: name,
+			RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}}}
+		prepared, err := PrepareStandardVideoRequest(plugin.Meta.Key, request)
+		require.NoError(t, err)
+		_, err = plugin.CallProtocolDecode(t.Context(), 0, request.Protocol, prepared)
+		require.NoError(t, err)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+		c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Generation: generation, Plugin: plugin, Protocol: request.Protocol, Model: name})
+		info := &relaycommon.RelayInfo{OriginModelName: name, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public_12345"},
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: plugin.Meta.BaseURL, ApiKey: "fixture", UpstreamModelName: "omni-1.2"}}
+		a := New(plugin)
+		a.Init(info)
+		require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+		facts, err := a.ExtractUsageFactsValidated(c, info)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"seconds": float64(10), "resolution": "1080p"}, facts)
+		wire, err := a.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		var sent map[string]any
+		require.NoError(t, common.DecodeJson(wire, &sent))
+		require.Equal(t, want, sent["mode"])
+		require.Equal(t, pair, sent["images"])
+		require.NotContains(t, sent, "magi_contract_version")
+	}
+}
+
+func TestStandardVideoManxiaobaiMagi(t *testing.T) {
+	const name = "magi-2-1080p-按条"
+	const image = "https://cdn.example.com/boat.jpg"
+	generation := pluginruntime.DefaultRegistry.Generation()
+	plugin, ok := generation.Get("manxiaobai-video")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		mode  string
+		media map[string]any
+		valid bool
+	}{
+		{"text", nil, true},
+		{"reference", map[string]any{"reference_images": []any{image}}, true},
+		{"image", map[string]any{"first_frame_url": image}, false},
+		{"frames", map[string]any{"first_frame_url": image, "last_frame_url": image}, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			input := map[string]any{"model": name, "magi_contract_version": "v1", "magi_video_mode": tc.mode, "prompt": "boat", "seconds": 28, "resolution": "1080p", "generate_audio": false}
+			for key, value := range tc.media {
+				input[key] = value
+			}
+			request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Operation: "create", Model: name,
+				RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}}}
+			prepared, err := PrepareStandardVideoRequest(plugin.Meta.Key, request)
+			require.NoError(t, err)
+			_, err = plugin.CallProtocolDecode(t.Context(), 0, request.Protocol, prepared)
+			if !tc.valid {
+				require.ErrorContains(t, err, "frame")
+				return
+			}
+			require.NoError(t, err)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+			c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Generation: generation, Plugin: plugin, Protocol: request.Protocol, Model: name})
+			info := &relaycommon.RelayInfo{OriginModelName: name, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public_12345"},
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: plugin.Meta.BaseURL, ApiKey: "fixture", UpstreamModelName: "magi-2-line-t"}}
+			a := New(plugin)
+			a.Init(info)
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			facts, err := a.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"calls": float64(1)}, facts)
+			wire, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			var sent map[string]any
+			require.NoError(t, common.DecodeJson(wire, &sent))
+			assert.Equal(t, "magi-2-line-t", sent["model"])
+			assert.Equal(t, false, sent["generate_audio"])
+			assert.NotContains(t, sent, "magi_video_mode")
+			assert.NotContains(t, sent, "magi_contract_version")
+			if tc.mode == "reference" {
+				assert.Equal(t, []any{map[string]any{"role": "reference_image", "url": image}}, sent["media"])
+			} else {
+				assert.NotContains(t, sent, "media")
+			}
+		})
+	}
+}
+
+func TestStandardVideoInlineFrame(t *testing.T) {
+	settings := system_setting.GetFetchSetting()
+	previous, insecure := *settings, common.TLSInsecureSkipVerify
+	t.Cleanup(func() { *settings, common.TLSInsecureSkipVerify = previous, insecure })
+	settings.EnableSSRFProtection, settings.ApplyIPFilterForDomain, settings.AllowPrivateIp = true, true, false
+	common.TLSInsecureSkipVerify = false
+	var frame bytes.Buffer
+	require.NoError(t, png.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	const address = "https://cdn.example/frame.png"
+	const model = "veo-3.1-generate-preview"
+	for _, key := range []string{"google", "vertex-ai"} {
+		t.Run(key, func(t *testing.T) {
+			plugin, ok := pluginruntime.DefaultRegistry.Generation().Get(key)
+			require.True(t, ok)
+			input := map[string]any{"model": model, "magi_contract_version": "v1", "magi_video_mode": "image", "first_frame_url": address, "prompt": "go"}
+			request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Model: model, RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}}}
+			prepared, err := PrepareStandardVideoRequest(key, request)
+			require.NoError(t, err)
+			decoded, err := plugin.CallProtocolDecode(t.Context(), 0, request.Protocol, prepared)
+			require.NoError(t, err)
+			body := decoded.Result["requestBody"].(map[string]any)
+			info := &relaycommon.RelayInfo{OriginModelName: model, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", UpstreamModelName: model, ChannelType: constant.ChannelTypeNewAPI}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Set("task_request", body)
+			a := New(plugin)
+			a.Init(info)
+			err = a.prepareVideoDriverInput(t.Context(), input, body, func(context.Context, string, int) ([]byte, int, string) {
+				return []byte("not an image"), http.StatusOK, ""
+			})
+			require.Error(t, err)
+			err = a.prepareVideoDriverInput(t.Context(), input, body, func(_ context.Context, url string, limit int) ([]byte, int, string) {
+				assert.Equal(t, address, url)
+				assert.LessOrEqual(t, limit, 20<<20)
+				return frame.Bytes(), http.StatusOK, ""
+			})
+			require.NoError(t, err)
+			reader, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			wire, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			assert.Equal(t, "image_to_video", info.Action)
+			assert.Contains(t, string(wire), base64.StdEncoding.EncodeToString(frame.Bytes()))
+			assert.Contains(t, string(wire), "image/png")
+			assert.NotContains(t, string(wire), address)
+			assert.Equal(t, []any{address}, body["images"])
+		})
+	}
+}
+
+func TestStandardVideoReferenceDurationHints(t *testing.T) {
+	v := standardVideo{model: "seedance-2-6-畅享", mode: "reference", videos: []any{"https://cdn.example/v"}, durations: []any{5.25}}
+	for _, name := range []string{"seedance-2-6-畅享", "seedance-2.6-畅享"} {
+		body, err := v.pluginBody("relay-808", name)
+		require.NoError(t, err)
+		assert.NotContains(t, body, "reference_video_durations")
+		assert.Equal(t, v.videos, body["reference_videos"])
+	}
+	v.model = "seedance-2-6-flash-特惠"
+	body, err := v.pluginBody("relay-808", v.model)
+	require.NoError(t, err)
+	assert.Equal(t, []any{5.25}, body["reference_video_durations"])
+}
+
+func TestStandardVideoRejectionsAndLegacyInput(t *testing.T) {
+	for _, tc := range []struct{ plugin, model, params string }{
+		{"alibaba", "wan3.0-video", `{"magi_video_mode":"image"}`},
+		{"alibaba", "wan2.2-s2v", `{"magi_video_mode":"reference","reference_images":["https://cdn.example/i"]}`},
+		{"alibaba", "wan2.2-s2v", `{"magi_video_mode":"reference","reference_audios":["https://cdn.example/a"]}`},
+		{"alibaba", "wan2.2-s2v", `{"magi_video_mode":"reference","seconds":20,"reference_images":["https://cdn.example/i"],"reference_audios":["https://cdn.example/a"]}`},
+		{"relay-808", "wan-3.0", `{"magi_video_mode":"text","first_frame_url":"https://cdn.example/f"}`},
+		{"relay-808", "wan-3.0", `{"magi_video_mode":"text","watermark":false}`},
+		{"relay-808", "wan-3.0", `{"magi_video_mode":"reference","reference_videos":["https://cdn.example/v"],"reference_video_durations":[1,2]}`},
+		{"relay-chipan", "wan-3.0", `{"magi_video_mode":"reference","reference_images":["https://cdn.example/f","https://cdn.example/f"]}`},
+		{"relay-808", "seedance-2-6-轻享", `{"magi_video_mode":"text","metadata":{"resolution":"720p"}}`},
+		{"doubao", "doubao-seedance-2-0-260128", `{"magi_video_mode":"text","seconds":3601}`},
+		{"xai", "grok-imagine-video", `{"magi_video_mode":"reference","reference_videos":["https://cdn.example/v"]}`},
+		{"google", "veo-3.1-generate-preview", `{"magi_video_mode":"image","first_frame_url":"https://127.0.0.1/f"}`},
+		{"unknown", "wan-3.0", `{"magi_video_mode":"text"}`},
+	} {
+		var input map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(tc.params, &input))
+		input["model"], input["prompt"], input["magi_contract_version"] = tc.model, "go", "v1"
+		request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Model: tc.model, RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}}}
+		_, err := PrepareStandardVideoRequest(tc.plugin, request)
+		assert.Error(t, err, tc.params)
+	}
+	const legacy = `{"model":"wan-3.0","metadata":{"old":true},"first_frame_url":"https://cdn.example/f"}`
+	var value map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(legacy, &value))
+	request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Model: "wan-3.0", RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": value}, BodyText: json.RawMessage(legacy)}}
+	prepared, err := PrepareStandardVideoRequest("unknown", request)
+	require.NoError(t, err)
+	assert.Equal(t, request, prepared)
+	request.Body = map[string]any{"kind": "multipart", "fields": map[string][]string{"magi_video_mode": {"text"}}}
+	_, err = PrepareStandardVideoRequest("openai-video", request)
+	assert.Error(t, err)
+}
+
+func TestStandardVideoRejectsBillingDrift(t *testing.T) {
+	plugin, ok := pluginruntime.DefaultRegistry.Generation().Get("relay-chipan")
+	require.True(t, ok)
+	info := &relaycommon.RelayInfo{OriginModelName: "wan-3.0", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "wan-3.0", ChannelBaseUrl: "https://provider.example"}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	input := map[string]any{"model": "wan-3.0", "seconds": 6, "resolution": "720p", "prompt": "go", "magi_video_mode": "text", "magi_contract_version": "v1"}
+	request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Model: "wan-3.0", RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}}}
+	c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+	c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Plugin: plugin, Protocol: request.Protocol, Model: request.Model})
+	info.ParamOverride = map[string]any{"duration": 30}
+	a := New(plugin)
+	a.Init(info)
+	taskErr := a.ValidateRequestAndSetAction(c, info)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+	assert.Contains(t, taskErr.Message, "cannot change")
+
+	info.ParamOverride = nil
+	body := map[string]any{"model": "wan-3.0", "duration": 6, "resolution": "720p", "reference_videos": []any{"https://cdn.example/one", "https://cdn.example/two"}, "reference_video_durations": []any{1, 1}}
+	c.Set("task_request", body)
+	a = New(plugin)
+	a.Init(info)
+	a.videoRequest = &request.RouteRequestContext
+	var err error
+	a.meteredBody, err = a.measureVideoRequest(c, info, func(_ context.Context, address string, kind service.InputMediaProbe) (service.InputMediaInfo, error) {
+		assert.Equal(t, service.InputVideoTimeline, kind)
+		return service.InputMediaInfo{Seconds: map[string]float64{"https://cdn.example/one": 1.25, "https://cdn.example/two": 2.875}[address]}, nil
+	})
+	require.NoError(t, err)
+	facts, err := a.ExtractUsageFactsValidated(c, info)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, facts["input_video_seconds"])
+	assert.Equal(t, []any{1, 1}, body["reference_video_durations"])
+}
+
 func TestTaskInputDurationBeforeReservation(t *testing.T) {
 	const source = "https://media.example/source.mp4"
 	const extra = "https://media.example/extra.mp4"
@@ -1617,6 +2097,72 @@ func TestTaskInputDurationBeforeReservation(t *testing.T) {
 			return service.InputMediaInfo{Seconds: bad}, nil
 		})
 		require.Error(t, err)
+	}
+}
+
+func TestManxiaobaiFlashVerifiedMedia(t *testing.T) {
+	plugin, ok := pluginruntime.DefaultRegistry.Generation().Get("manxiaobai-video")
+	require.True(t, ok)
+	const name = "seedance-2-6-flash-速享"
+	const clip = "https://cdn.example.com/clip.mp4"
+	for _, tc := range []struct {
+		label      string
+		measured   []float64
+		wantBilled float64
+	}{
+		{"round total once", []float64{2.4, 2.4}, 9},
+		{"round half up", []float64{1.8, 2.7}, 9},
+		{"lower limit", []float64{1.8}, 6},
+		{"upper limit", []float64{30.2}, 34},
+		{"too short", []float64{1.79}, 0},
+		{"too long", []float64{30.21}, 0},
+		{"over combined limit", []float64{15.1, 15.11}, 0},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{OriginModelName: name, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public_12345"},
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: plugin.Meta.BaseURL, ApiKey: "fixture", UpstreamModelName: "seedance-2.6-flash-line-p"}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tasks/manxiaobai-video", nil)
+			urls, hints := make([]any, len(tc.measured)), make([]any, len(tc.measured))
+			for i := range tc.measured {
+				urls[i], hints[i] = clip, 1
+			}
+			raw := map[string]any{"model": name, "prompt": "boat", "duration": 4, "video_urls": urls, "reference_video_durations": hints}
+			c.Set("task_request", raw)
+			a := New(plugin)
+			a.Init(info)
+			calls := 0
+			var err error
+			a.meteredBody, err = a.measureVideoRequest(c, info, func(_ context.Context, address string, probe service.InputMediaProbe) (service.InputMediaInfo, error) {
+				assert.Equal(t, clip, address)
+				assert.Equal(t, service.InputVideoTimeline, probe)
+				calls++
+				return service.InputMediaInfo{Seconds: tc.measured[calls-1]}, nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, len(tc.measured), calls)
+			assert.Equal(t, 1, hints[0])
+			facts, usageErr := a.ExtractUsageFactsValidated(c, info)
+			wire, submitErr := a.BuildRequestBody(c, info)
+			if tc.wantBilled == 0 {
+				require.Error(t, usageErr)
+				require.Error(t, submitErr)
+				return
+			}
+			require.NoError(t, usageErr)
+			require.NoError(t, submitErr)
+			assert.Equal(t, map[string]any{"seconds": tc.wantBilled, "resolution": "720p"}, facts)
+			var sent map[string]any
+			require.NoError(t, common.DecodeJson(wire, &sent))
+			assert.NotContains(t, sent, "reference_video_durations")
+			assert.NotContains(t, sent, "verifiedVideoDurations")
+			assert.EqualValues(t, 4, sent["duration"])
+			media := sent["media"].([]any)
+			require.Len(t, media, len(tc.measured))
+			for i, seconds := range tc.measured {
+				assert.Equal(t, map[string]any{"role": "reference_video", "url": clip, "seconds": seconds}, media[i])
+			}
+		})
 	}
 }
 

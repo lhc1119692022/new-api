@@ -280,6 +280,21 @@ it('sends a saved banner to the general workspace once its model leaves the cata
   expect(router.state.location.search).toEqual({})
 })
 
+it('opens a featured model excluded by search without changing the catalog filter', async () => {
+  await renderCatalog([runnable])
+  const user = userEvent.setup()
+  const search = await screen.findByRole('searchbox', {
+    name: '按名称筛选模型',
+  })
+  await user.type(search, 'no-match')
+  expect(await screen.findByText('0 models')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '立即体验' }))
+  expect(await screen.findByRole('dialog')).toHaveTextContent(
+    runnable.model_name
+  )
+  expect(search).toHaveValue('no-match')
+})
+
 it('opens the model details in place from the featured model banner', async () => {
   const router = await renderCatalog([runnable])
   await userEvent

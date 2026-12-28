@@ -41,7 +41,10 @@ func InitChannelCache() {
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	newChannelUsedGroups := make(map[string]struct{})
 	var channels []*Channel
-	DB.Find(&channels)
+	if err := DB.Find(&channels).Error; err != nil {
+		common.SysError(common.LogText("failed to reload channels: %v", err))
+		return
+	}
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
 		for _, group := range channel.GetGroups() {
@@ -56,25 +59,34 @@ func InitChannelCache() {
 		}
 	}
 	var abilities []*Ability
-	DB.Find(&abilities)
-	groups := make(map[string]bool)
+	if err := DB.Find(&abilities).Error; err != nil {
+		common.SysError(common.LogText("failed to reload channel abilities: %v", err))
+		return
+	}
+	// Require an enabled (group, model, channel) row as well as the channel
+	// declaration. A Cartesian product alone would revive removed routes.
+	enabled := make(map[int]map[[2]string]bool)
 	for _, ability := range abilities {
-		groups[ability.Group] = true
+		if ability.Enabled {
+			if enabled[ability.ChannelId] == nil {
+				enabled[ability.ChannelId] = make(map[[2]string]bool)
+			}
+			enabled[ability.ChannelId][[2]string{ability.Group, ability.Model}] = true
+		}
 	}
 	newGroup2model2channels := make(map[string]map[string][]int)
-	for group := range groups {
-		newGroup2model2channels[group] = make(map[string][]int)
-	}
 	for _, channel := range channels {
 		if channel.Status != common.ChannelStatusEnabled {
-			continue // skip disabled channels
+			continue
 		}
-		groups := strings.SplitSeq(channel.Group, ",")
-		for group := range groups {
-			models := channel.GetModels()
+		models := channel.GetModels()
+		for _, group := range channel.GetGroups() {
 			for _, model := range models {
-				if _, ok := newGroup2model2channels[group][model]; !ok {
-					newGroup2model2channels[group][model] = make([]int, 0)
+				if !enabled[channel.Id][[2]string{group, model}] {
+					continue
+				}
+				if newGroup2model2channels[group] == nil {
+					newGroup2model2channels[group] = make(map[string][]int)
 				}
 				newGroup2model2channels[group][model] = append(newGroup2model2channels[group][model], channel.Id)
 			}
@@ -171,6 +183,7 @@ func (trace *ChannelSelectionTrace) GetRandomSatisfiedChannel(group, model strin
 		}
 	}()
 
+	filters = dto.FiltersForGroup(filters, group)
 	// First, try to find channels with the exact model name.
 	channels, _ := trace.filterCandidateIDs(group2model2channels[group][model], model, filters)
 

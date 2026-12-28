@@ -74,11 +74,23 @@ export async function getTokenAutoGroups(): Promise<
   return res.data
 }
 
+// Only a local invalidation crosses tabs. The reader must recover its own
+// authorized data, including when a key changes groups or is disabled.
+function notifyKeyChange(result: { success?: boolean }) {
+  if (!result.success || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem('magirouter:key-scope:v1', crypto.randomUUID())
+  } catch {
+    // Restricted storage: existing focus checks still reconcile the catalog.
+  }
+}
+
 // Create a new API key
 export async function createApiKey(
   data: ApiKeyFormData
 ): Promise<ApiResponse<{ id: number }>> {
   const res = await api.post('/api/token/', data)
+  notifyKeyChange(res.data)
   return res.data
 }
 
@@ -87,12 +99,14 @@ export async function updateApiKey(
   data: ApiKeyFormData & { id: number }
 ): Promise<ApiResponse<ApiKey>> {
   const res = await api.put('/api/token/', data)
+  notifyKeyChange(res.data)
   return res.data
 }
 
 // Delete a single API key
 export async function deleteApiKey(id: number): Promise<ApiResponse> {
   const res = await api.delete(`/api/token/${id}/`)
+  notifyKeyChange(res.data)
   return res.data
 }
 
@@ -101,6 +115,7 @@ export async function batchDeleteApiKeys(
   ids: number[]
 ): Promise<ApiResponse<number>> {
   const res = await api.post('/api/token/batch', { ids })
+  notifyKeyChange(res.data)
   return res.data
 }
 
@@ -110,6 +125,7 @@ export async function updateApiKeyStatus(
   status: number
 ): Promise<ApiResponse<ApiKey>> {
   const res = await api.put('/api/token/?status_only=true', { id, status })
+  notifyKeyChange(res.data)
   return res.data
 }
 

@@ -134,6 +134,9 @@ func Distribute() func(c *gin.Context) {
 					return
 				}
 			}
+			if shouldSelectChannel && !applyModelContract(c, modelRequest.Model, usingGroup) {
+				return
+			}
 			var selectErr *service.ChannelSelectError
 			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
 				if selected, ok := value.(taskPluginEndpointSelection); ok && selected.Model == modelRequest.Model && selected.Channel != nil && selected.Channel.Status == common.ChannelStatusEnabled {

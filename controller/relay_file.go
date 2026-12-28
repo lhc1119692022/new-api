@@ -69,7 +69,7 @@ func RelayFile(c *gin.Context) {
 	file := middleware.BoundRelayFile(c)
 	info := relaycommon.GenRelayInfoOpenAI(c, nil)
 	info.InitChannelMeta(c)
-	info.RequestURLPath = "/v1/files"
+	info.RequestURLPath = middleware.RelayFileUploadPath(c, info.ChannelType)
 	info.ChannelBaseUrl = strings.TrimRight(info.ChannelBaseUrl, "/")
 	var body io.Reader
 	download := strings.HasSuffix(c.FullPath(), "/content")

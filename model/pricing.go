@@ -19,6 +19,32 @@ import (
 	"github.com/QuantumNous/new-api/types"
 )
 
+// Stable client request shapes keep custom aliases usable without sending
+// registry identities. Never pass through unknown or administrator-defined keys.
+var videoRequestProfiles = map[string]string{
+	"orbis-video":      "flat-media-duration",
+	"openai-video":     "flat-media",
+	"sora":             "pixel-size",
+	"google":           "inline-frame",
+	"vertex-ai":        "inline-frame-audio",
+	"kling":            "quality-mode",
+	"vidu":             "action-images",
+	"xai":              "image-objects",
+	"hailuo":           "subject-reference",
+	"jimeng":           "image-sequence",
+	"doubao":           "structured-media",
+	"alibaba":          "multishot",
+	"relay-video":      "flat-media",
+	"relay-kazang":     "flat-media",
+	"relay-808":        "flat-media-smart",
+	"yy-video":         "flat-media",
+	"relay-chipan":     "flat-media-capped",
+	"holo-omni":        "flat-media",
+	"manxiaobai-video": "flat-media",
+}
+
+func VideoRequestProfile(key string) string { return videoRequestProfiles[key] }
+
 type PricingPluginVariant struct {
 	// Nil means no explicit routing metadata; an empty scope means installed but not routed.
 	EnableGroups          []string                             `json:"enable_groups,omitempty"`
@@ -34,6 +60,8 @@ type PricingPluginVariant struct {
 }
 
 type Pricing struct {
+	ModelContract          *ModelContract `json:"model_contract,omitempty"`
+	contractRoutes         []contractRoute
 	OfficialPrice          *console_setting.OfficialModelPrice  `json:"official_price,omitempty"`
 	PriceUnconfigured      bool                                 `json:"price_unconfigured,omitempty"`
 	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
@@ -95,17 +123,18 @@ var (
 )
 
 func GetPricing() []Pricing {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing()
-		}
-	}
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	ensurePricingLocked()
 	return pricingMap
+}
+
+func ensurePricingLocked() {
+	if time.Since(lastGetPricingTime) > time.Minute || pricingMap == nil {
+		modelSupportEndpointsLock.Lock()
+		defer modelSupportEndpointsLock.Unlock()
+		updatePricing()
+	}
 }
 
 func InvalidatePricingCache() {
@@ -113,16 +142,17 @@ func InvalidatePricingCache() {
 	defer updatePricingLock.Unlock()
 
 	pricingMap = nil
+	contractIndex = nil
+	invalidateContractViews()
 	vendorsList = nil
 	lastGetPricingTime = time.Time{}
 }
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
-	}
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	ensurePricingLocked()
 	return vendorsList
 }
 
@@ -317,18 +347,33 @@ func inferEndpointsFromDeclaredCapabilities(modelName string, tags string) []str
 
 // Registry membership alone does not make a task price available. Read only
 // binding metadata once per catalog refresh, never a channel key or one query per model.
-func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.RoutingGeneration) map[string]map[string][]string {
+func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.RoutingGeneration) (map[string]map[string][]string, map[int]contractBinding) {
 	var channels []Channel
-	if err := DB.Select("id", "setting").Where("status = ? AND type IN ?", common.ChannelStatusEnabled, []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeNewAPI}).Find(&channels).Error; err != nil {
+	if err := DB.Select("id", "type", "setting", "settings", "model_mapping").Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
 		common.SysLog(common.LogText("load pricing channel bindings error: %v", err))
-		return nil
+		return nil, nil
 	}
-	bindings := make(map[int]dto.ChannelSettings, len(channels))
+	bindings := make(map[int]contractBinding, len(channels))
 	for _, ch := range channels {
-		var setting dto.ChannelSettings
-		if ch.Setting != nil && common.UnmarshalJsonStr(*ch.Setting, &setting) == nil {
-			bindings[ch.Id] = setting
+		var binding contractBinding
+		if ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &binding.settings) != nil {
+			continue
 		}
+		if raw := ch.GetModelMapping(); raw != "" && common.UnmarshalJsonStr(raw, &binding.mapping) != nil {
+			continue
+		}
+		// Only a type-61 plugin receives channel config. Do not use the
+		// self-healing settings getter during a read-only catalog refresh.
+		if ch.Type == constant.ChannelTypeTaskPlugin && ch.OtherSettings != "" {
+			var other struct {
+				PluginConfig json.RawMessage `json:"plugin_config"`
+			}
+			if common.UnmarshalJsonStr(ch.OtherSettings, &other) != nil {
+				continue
+			}
+			binding.pluginConfig = other.PluginConfig
+		}
+		bindings[ch.Id] = binding
 	}
 	groups := make(map[string]map[string][]string)
 	for _, ability := range abilities {
@@ -336,7 +381,7 @@ func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.Rout
 			key := provider.Meta.Key
 			bound := slices.Contains(provider.Meta.ChannelTypes, ability.ChannelType)
 			if ability.ChannelType == constant.ChannelTypeTaskPlugin || ability.ChannelType == constant.ChannelTypeNewAPI {
-				bound = bindings[ability.ChannelId].BindsTaskPlugin(key)
+				bound = bindings[ability.ChannelId].settings.BindsTaskPlugin(key)
 			}
 			if !bound {
 				continue
@@ -350,7 +395,7 @@ func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.Rout
 			}
 		}
 	}
-	return groups
+	return groups, bindings
 }
 
 func updatePricing() {
@@ -402,7 +447,7 @@ func updatePricing() {
 
 	modelGroupsMap := make(map[string]*types.Set[string])
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()
-	taskGroups := pricingTaskGroups(enableAbilities, pluginGeneration)
+	taskGroups, bindings := pricingTaskGroups(enableAbilities, pluginGeneration)
 	// Models an ordinary channel serves: neither a task plugin channel nor a
 	// legacy channel type that one of the model's plugins claims.
 	ordinaryChannelModels := make(map[string]bool)
@@ -543,6 +588,8 @@ func updatePricing() {
 		}
 	}
 
+	routes := buildContractRoutes(enableAbilities, bindings, advancedCustomConfigs, metaMap, pluginGeneration)
+	contractIndex = make(map[string]int, len(routes))
 	pricingMap = make([]Pricing, 0)
 	for model, groups := range modelGroupsMap {
 		pricing := Pricing{
@@ -689,6 +736,8 @@ func updatePricing() {
 			// reject it.
 			pricing.OrdinaryPricing = (relayed || ordinaryChannelModels[model]) && !(tieredModel && billingexpr.UsedVars(pricing.BillingExpr)["u"])
 		}
+		pricing.contractRoutes = routes[model]
+		contractIndex[model] = len(pricingMap)
 		pricingMap = append(pricingMap, pricing)
 	}
 
@@ -708,9 +757,12 @@ func updatePricing() {
 	modelEnableGroupsLock.Unlock()
 
 	lastGetPricingTime = time.Now()
+	cacheContractRevision(pricingMap)
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射
 func GetSupportedEndpointMap() map[string]common.EndpointInfo {
+	modelSupportEndpointsLock.RLock()
+	defer modelSupportEndpointsLock.RUnlock()
 	return supportedEndpointMap
 }

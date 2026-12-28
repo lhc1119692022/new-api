@@ -236,10 +236,14 @@ const ZmModelCardItem = memo(function ZmModelCardItem(
       if (!mode) return
       void navigate({
         to: '/playground',
-        search: { mode, model: props.model.model_name },
+        search: {
+          mode,
+          model: props.model.model_name,
+          ...(displayGroup.isSelectedGroup && { group: displayGroup.group }),
+        },
       })
     },
-    [navigate, props.model]
+    [navigate, props.model, displayGroup]
   )
 
   const remarkText =

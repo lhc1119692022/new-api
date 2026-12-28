@@ -26,8 +26,16 @@ import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  resolveStudioPresetVariant,
   supportsStudioTask,
   type CreationPreset,
   audioVoices,
@@ -38,6 +46,7 @@ import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import type { ModelVariant } from '@/lib/model-contract'
 import { getRetryAfterSeconds } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -79,6 +88,7 @@ import {
   resolveImageRoute,
   type ImageRouteResolution,
 } from '../lib/image-routing'
+import { mediaContractError, mediaVariantModel } from '../lib/media-contract'
 import {
   imageTaskStorageKey,
   loadPendingImageTask,
@@ -93,6 +103,7 @@ import {
   getActiveVideoMedia,
   isVideoPromptOptional,
   orbisVideoParameterError,
+  orderVideoTaskModes,
   parseVideoTaskStatusResponse,
   reconcileVideoParams,
   resolveVideoDownloadTarget,
@@ -121,6 +132,8 @@ export type MultimodalMode = 'video' | 'image' | 'audio'
 
 interface MultimodalStudioProps {
   sessionKey: string
+  contractVersion?: string
+  busy?: boolean
   canSavePresets?: boolean
   mode: MultimodalMode
   currentModel?: PricingModel
@@ -951,17 +964,77 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
   const promptOptional =
     (props.mode === 'image' || props.mode === 'video') &&
     promptOptionalMode !== 'none'
+  const [capabilityChoice, setCapabilityChoice] = useState('')
+  const variants = useMemo(
+    () =>
+      props.currentModel?.model_contract?.variants.filter(
+        (item) => item.category === props.mode
+      ) ?? [],
+    [props.currentModel, props.mode]
+  )
+  const choiceKey = (item: ModelVariant) =>
+    JSON.stringify([props.sessionKey, props.preset?.id, item])
+  const chosen = variants.find((item) => choiceKey(item) === capabilityChoice)
+  const presetVariant = useMemo(() => {
+    if (
+      !props.currentModel ||
+      !props.preset ||
+      props.preset.mode !== props.mode
+    ) {
+      return undefined
+    }
+    return resolveStudioPresetVariant(props.currentModel, props.preset)
+  }, [props.currentModel, props.preset, props.mode])
+  const presetUnavailable =
+    !!props.preset &&
+    !!props.currentModel?.model_contract &&
+    !presetVariant &&
+    !chosen
+  const variant = chosen ?? presetVariant ?? variants[0]
+  const videoVariants = useMemo(() => {
+    if (props.mode !== 'video' || variants.length < 2) return []
+    return variants.map((item) => ({
+      variant: item,
+      profile: resolveVideoModelProfile(
+        mediaVariantModel(props.currentModel, item)
+      ),
+    }))
+  }, [props.mode, props.currentModel, variants])
+  const variantLabel = (item: ModelVariant, index: number) =>
+    [
+      item.group,
+      item.protocol,
+      item.summary || `${t('Route')} ${index + 1}`,
+      item.capabilities.modes?.join('/'),
+      item.capabilities.resolutions?.join('/'),
+      item.capabilities.aspect_ratios?.join('/'),
+      !item.duration_source &&
+        item.capabilities.durations?.length &&
+        item.capabilities.durations.length <= 8 &&
+        item.capabilities.durations.map((sec) => `${sec}s`).join('/'),
+      item.capabilities.max_images !== undefined &&
+        `${t('Reference images')} ≤ ${item.capabilities.max_images}`,
+      item.capabilities.native_audio !== undefined &&
+        `${t('Generate Native Audio')}: ${item.capabilities.native_audio ? t('Available') : t('Not supported')}`,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  const currentModel = useMemo(
+    () => mediaVariantModel(props.currentModel, variant),
+    [props.currentModel, variant]
+  )
   const videoProfile = useMemo(
-    () => resolveVideoModelProfile(props.currentModel),
-    [props.currentModel]
+    () => resolveVideoModelProfile(currentModel),
+    [currentModel]
   )
   const hidePrompt =
     props.mode === 'video' &&
     videoProfile.protocol === 'video-tool' &&
     videoProfile.promptOptionalWithMedia
   const imageProfile = useMemo(
-    () => resolveImageModelProfile(props.currentModel?.model_name, props.group),
-    [props.currentModel?.model_name, props.group]
+    () =>
+      resolveImageModelProfile(currentModel?.model_name, props.group, variant),
+    [currentModel?.model_name, props.group, variant]
   )
   let promptMaxLength: number | undefined = 2000
   if (props.mode === 'image') promptMaxLength = imageProfile.maxPromptLength
@@ -1005,6 +1078,34 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
         <div className='pg-panel-scroll'>
           <div hidden={inputView === 'json'} className='pg-studio-top-fields'>
             {props.billing}
+            {variant && variants.length > 1 && (
+              <div className='pg-field'>
+                <span className='pg-field-label'>{t('Capabilities')}</span>
+                <Select
+                  value={choiceKey(variant)}
+                  disabled={props.busy}
+                  onValueChange={(value) => {
+                    if (value) setCapabilityChoice(value)
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label={t('Capabilities')}
+                    className='w-full'
+                  >
+                    <SelectValue>
+                      {variantLabel(variant, variants.indexOf(variant))}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {variants.map((item, index) => (
+                      <SelectItem key={choiceKey(item)} value={choiceKey(item)}>
+                        {variantLabel(item, index)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             {props.mode === 'video' && (
               <div ref={setVideoModeSlot} className='pg-studio-mode-slot' />
             )}
@@ -1053,7 +1154,12 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               }
               canSavePresets={props.canSavePresets}
               mode={props.mode}
-              currentModel={props.currentModel}
+              currentModel={currentModel}
+              variant={variant}
+              presetUnavailable={presetUnavailable}
+              videoVariants={videoVariants}
+              onSelectVariant={(item) => setCapabilityChoice(choiceKey(item))}
+              contractVersion={props.contractVersion}
               imageProfile={imageProfile}
               videoProfile={videoProfile}
               draft={hidePrompt ? '' : props.draft}
@@ -1093,6 +1199,10 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
 function MediaSession(
   props: Omit<MultimodalStudioProps, 'billing' | 'sessionKey'> & {
     imageTaskKey: string | null
+    variant?: ModelVariant
+    presetUnavailable: boolean
+    videoVariants: { variant: ModelVariant; profile: VideoModelProfile }[]
+    onSelectVariant: (item: ModelVariant) => void
     imageProfile: ImageModelProfile
     videoProfile: VideoModelProfile
     inputView: 'form' | 'json'
@@ -1127,11 +1237,13 @@ function MediaSession(
   const useGeminiNative = useMemo(
     () =>
       mode === 'image' &&
-      usesGeminiNativeImageEndpoint(
-        imageProfile,
-        current?.supported_endpoint_types
-      ),
-    [current?.supported_endpoint_types, imageProfile, mode]
+      (props.variant
+        ? props.variant.protocol === 'google-images'
+        : usesGeminiNativeImageEndpoint(
+            imageProfile,
+            current?.supported_endpoint_types
+          )),
+    [current?.supported_endpoint_types, imageProfile, mode, props.variant]
   )
   const imagePreset =
     props.preset?.mode === 'image' ? props.preset.parameters : undefined
@@ -1182,6 +1294,34 @@ function MediaSession(
     mode,
     useGeminiNative,
   ])
+  useEffect(() => {
+    if (!props.variant || mode !== 'image') return
+    setImageParams((prev) => ({
+      ...prev,
+      sizeTier: imageProfile.resolutionTiers.includes(prev.sizeTier)
+        ? prev.sizeTier
+        : imageProfile.defaultSizeTier,
+      aspectRatio: imageProfile.sizeSpec.aspectRatios.includes(prev.aspectRatio)
+        ? prev.aspectRatio
+        : imageProfile.defaultAspectRatio,
+      sizeMode: imageProfile.sizeSpec.supportsCustomPixels
+        ? prev.sizeMode
+        : imageProfile.defaultSizeMode,
+      thinkingLevel: imageProfile.thinkingLevelOptions.includes(
+        prev.thinkingLevel
+      )
+        ? prev.thinkingLevel
+        : imageProfile.defaultThinkingLevel,
+      pixelSize:
+        imageProfile.sizeSpec.strategy === 'discrete_presets' &&
+        !imageProfile.sizePresets.some(
+          (preset) => preset.value === prev.pixelSize
+        )
+          ? imageProfile.defaultPixelSize
+          : prev.pixelSize,
+      watermark: imageProfile.supportsWatermark && prev.watermark,
+    }))
+  }, [imageProfile, mode, props.variant])
   const [voice, setVoice] = useState(audioPreset?.voice ?? 'marin')
   const [audioFormat, setAudioFormat] = useState<
     'mp3' | 'wav' | 'opus' | 'aac' | 'flac'
@@ -1205,13 +1345,8 @@ function MediaSession(
     imageProfile.geminiImageTaskOptions.includes('upscale') &&
     imageParams.geminiImageTask === 'upscale'
   const activeVideoMedia = useMemo(
-    () =>
-      getActiveVideoMedia(
-        videoMedia,
-        videoParams.videoTask,
-        videoProfile.mediaCaps
-      ),
-    [videoMedia, videoParams.videoTask, videoProfile.mediaCaps]
+    () => getActiveVideoMedia(videoMedia, videoParams.videoTask),
+    [videoMedia, videoParams.videoTask]
   )
   const videoPromptOptional =
     mode === 'video' &&
@@ -1487,7 +1622,13 @@ function MediaSession(
       setVideoParams((prev) =>
         syncVideoParamsFromJson(record, videoProfile, prev)
       )
-      setVideoMedia(extractVideoMediaFromPayload(record, videoProfile))
+      setVideoMedia(
+        extractVideoMediaFromPayload(
+          record,
+          videoProfile,
+          videoParams.videoTask
+        )
+      )
     } else {
       if (typeof record.input === 'string') setPrompt(record.input)
       const nextVoice = audioVoices.find((item) => item === record.voice)
@@ -1507,7 +1648,12 @@ function MediaSession(
     setJsonDraft('')
   }
 
-  const effectiveImageTask: 'generate' | 'edit' = effectiveImageRoute.task
+  const effectiveImageTask: 'generate' | 'edit' =
+    props.variant &&
+    (effectiveImageRoute.intent === 'reference-generation' ||
+      effectiveImageRoute.intent === 'layer-decomposition')
+      ? 'edit'
+      : effectiveImageRoute.task
 
   const layerNeedsSingleReference =
     mode === 'image' &&
@@ -1521,19 +1667,20 @@ function MediaSession(
     references.length === 0
   const videoValidation = useMemo(
     () =>
-      mode === 'video' && props.inputView === 'form'
+      mode === 'video' && (props.inputView === 'form' || !jsonDirty)
         ? validateVideoParams({
             profile: videoProfile,
             params: videoParams,
-            media: videoMedia,
+            media: activeVideoMedia,
             prompt: effectivePrompt,
           })
         : null,
     [
       effectivePrompt,
+      jsonDirty,
       mode,
       props.inputView,
-      videoMedia,
+      activeVideoMedia,
       videoParams,
       videoProfile,
     ]
@@ -1543,7 +1690,13 @@ function MediaSession(
     !videoValidation.valid &&
     videoValidation.reason !== '请输入视频提示词。'
   )
+  const editPresetNeedsReference =
+    mode === 'image' &&
+    !!props.variant &&
+    imagePreset?.imageTask === 'edit' &&
+    effectiveImageRoute.intent === 'text-to-image'
   const insufficientReferences =
+    editPresetNeedsReference ||
     layerNeedsSingleReference ||
     geminiUpscaleNeedsReference ||
     videoParamBlocked
@@ -1560,8 +1713,25 @@ function MediaSession(
     customPixelValidation && !customPixelValidation.valid
   )
 
+  const checkPayload =
+    (mode === 'image' && imageProfile.publicHttpsReferencesOnly) ||
+    (props.inputView === 'json' && jsonDirty && parsedJson.ok)
+  const contractError = mediaContractError({
+    model: current,
+    variant: props.variant,
+    image: imageParams,
+    imageProfile,
+    imageReferences: references.length,
+    video: videoParams,
+    videoProfile,
+    videoMedia: activeVideoMedia,
+    edited:
+      checkPayload && activePayloadForSend ? activePayloadForSend : undefined,
+  })
   const supportedSceneModel =
     !!current &&
+    !props.presetUnavailable &&
+    !contractError &&
     supportsStudioTask(
       current,
       mode,
@@ -1603,7 +1773,8 @@ function MediaSession(
     }
     const extractedJsonMedia = extractVideoMediaFromPayload(
       parsedJson.value,
-      videoProfile
+      videoProfile,
+      videoParams.videoTask
     )
     if (isVideoPromptOptional(videoProfile, videoParams, extractedJsonMedia)) {
       return true
@@ -1625,9 +1796,15 @@ function MediaSession(
   let blockingReason: string | undefined
   if (jsonInvalid) {
     blockingReason = t(parsedJson.errorKey, { error: parsedJson.error })
-  } else if (imageParamError) {
+  } else if (props.presetUnavailable) {
+    blockingReason = t('This model is not available for this preset.')
+  } else if (editPresetNeedsReference) {
+    blockingReason = t('Add reference materials first ({{count}} required).', {
+      count: 1,
+    })
+  } else if (imageParamError || contractError) {
     blockingReason = t('Invalid request parameters: {{error}}', {
-      error: imageParamError,
+      error: imageParamError || contractError,
     })
   } else if (!supportedSceneModel) {
     if (mode === 'image' || mode === 'video') {
@@ -1676,11 +1853,24 @@ function MediaSession(
   }
 
   const curlCommand = useMemo(() => {
+    const variantLine = props.variant?.variant_id
+      ? `  -H "X-Magi-Contract-Variant: ${props.variant.variant_id}" \\\n`
+      : ''
+    const versionLine = props.contractVersion
+      ? `  -H "X-Magi-Contract-Version: ${props.contractVersion}" \\\n${variantLine}`
+      : ''
     const authHeaderLine = useGeminiNative
       ? '  -H "x-goog-api-key: $MAGIROUTER_API_KEY"'
       : '  -H "Authorization: Bearer $MAGIROUTER_API_KEY"'
-    return `curl ${baseUrl}${endpointPath} \\\n${authHeaderLine} \\\n  -H "Content-Type: application/json" \\\n  -d '${activePayloadJson}'`
-  }, [activePayloadJson, baseUrl, endpointPath, useGeminiNative])
+    return `curl ${baseUrl}${endpointPath} \\\n${authHeaderLine} \\\n${versionLine}  -H "Content-Type: application/json" \\\n  -d '${activePayloadJson}'`
+  }, [
+    activePayloadJson,
+    baseUrl,
+    endpointPath,
+    useGeminiNative,
+    props.contractVersion,
+    props.variant?.variant_id,
+  ])
 
   const copyWithFeedback = async (key: string, value: string) => {
     const copied = await copyToClipboard(value)
@@ -1692,7 +1882,7 @@ function MediaSession(
   }
 
   const maxImageReferences = layerDecompositionEnabled
-    ? 1
+    ? Math.min(1, imageProfile.maxReferences)
     : imageProfile.maxReferences
 
   const appendReferenceItem = (url: string, name?: string) => {
@@ -1737,9 +1927,52 @@ function MediaSession(
     setReferences((prev) => prev.filter((_, itemIdx) => itemIdx !== index))
   }
 
+  // 模式和画质是选择器入口，不合并不同变体的参数或素材上限。
+  const videoModes = orderVideoTaskModes(
+    props.videoVariants.flatMap(({ profile }) => profile.modes)
+  )
+  const qualityModes = [
+    ...new Set(
+      props.videoVariants.flatMap(({ profile }) =>
+        profile.protocol === videoProfile.protocol &&
+        profile.modes.includes(videoParams.videoTask)
+          ? (profile.qualityModes ?? [])
+          : []
+      )
+    ),
+  ]
   const handlePatchVideoParams = (patch: Partial<VideoStudioParams>) => {
+    let targetProfile = videoProfile
+    if (
+      (patch.videoTask && !videoProfile.modes.includes(patch.videoTask)) ||
+      (patch.qualityMode &&
+        !videoProfile.qualityModes?.includes(patch.qualityMode))
+    ) {
+      const task = patch.videoTask ?? videoParams.videoTask
+      const candidates = props.videoVariants.filter(
+        ({ profile }) =>
+          profile.modes.includes(task) &&
+          (!patch.qualityMode ||
+            (profile.protocol === videoProfile.protocol &&
+              profile.qualityModes?.includes(patch.qualityMode)))
+      )
+      const target =
+        candidates.find(
+          ({ profile }) =>
+            profile.protocol === videoProfile.protocol &&
+            (!profile.resolutions.length ||
+              profile.resolutions.includes(videoParams.resolution)) &&
+            (!profile.qualityModes ||
+              profile.qualityModes.includes(
+                patch.qualityMode ?? videoParams.qualityMode
+              ))
+        ) ?? candidates[0]
+      if (!target) return
+      props.onSelectVariant(target.variant)
+      targetProfile = target.profile
+    }
     setVideoParams((prev) =>
-      reconcileVideoParams({ ...prev, ...patch }, videoProfile, videoMedia)
+      reconcileVideoParams({ ...prev, ...patch }, targetProfile, videoMedia)
     )
   }
 
@@ -1747,14 +1980,15 @@ function MediaSession(
     role: VideoMediaRole,
     url: string,
     name?: string,
-    durationSeconds?: number
+    durationSeconds?: number,
+    sizeBytes?: number
   ) => {
     const cleaned = url.trim()
     if (!cleaned) return
     const entryId = `vmedia-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     setVideoMedia((prev) => [
       ...prev,
-      { id: entryId, role, url: cleaned, name, durationSeconds },
+      { id: entryId, role, url: cleaned, name, durationSeconds, sizeBytes },
     ])
   }
 
@@ -1764,11 +1998,7 @@ function MediaSession(
 
   const handleMoveVideoMedia = (id: string, direction: -1 | 1) => {
     setVideoMedia((prev) => {
-      const visible = getActiveVideoMedia(
-        prev,
-        videoParams.videoTask,
-        videoProfile.mediaCaps
-      )
+      const visible = getActiveVideoMedia(prev, videoParams.videoTask)
       const visibleIdx = visible.findIndex((item) => item.id === id)
       const swapVisibleIdx = visibleIdx + direction
       if (
@@ -1908,6 +2138,16 @@ function MediaSession(
       return changed ? next : prev
     })
   }, [generatedImageBatch, generatedImages, t])
+
+  const recordCompletedVideo = (runStartedAt: number) => {
+    // 音驱与源片处理不提交时长，调用记录不能展示表单内部的占位秒数。
+    const spec = formatVideoStageSpec(videoProfile, videoParams, videoMedia)
+    const elapsed = formatElapsedDuration(Date.now() - runStartedAt, 'video')
+    appendRunRecord(
+      'done',
+      ['视频生成完成', spec, elapsed].filter(Boolean).join(' · ')
+    )
+  }
 
   const downloadCompletedVideo = async (options: {
     taskId: string
@@ -2051,18 +2291,7 @@ function MediaSession(
         if (request.signal.aborted) return
         setGeneratedVideoUrl(playableUrl)
         setRunStatus('done')
-        const durationLabel = formatElapsedDuration(
-          Date.now() - runStartedAt,
-          'video'
-        )
-        const targetDurationLabel =
-          videoProfile.supportsSmartDuration && videoParams.smartDuration
-            ? '智能'
-            : `${videoParams.duration}s`
-        appendRunRecord(
-          'done',
-          `视频生成完成 · ${videoParams.resolution} · ${targetDurationLabel} · ${durationLabel}`
-        )
+        recordCompletedVideo(runStartedAt)
         return
       }
     }
@@ -2325,6 +2554,14 @@ function MediaSession(
       const apiKeyValue = await resolveApiKeyValue(selectedKey)
       const authHeader = `Bearer ${apiKeyValue}`
       if (request.signal.aborted) return
+      const contractHeader = props.contractVersion
+        ? {
+            'X-Magi-Contract-Version': props.contractVersion,
+            ...(props.variant?.variant_id && {
+              'X-Magi-Contract-Variant': props.variant.variant_id,
+            }),
+          }
+        : undefined
       if (props.mode === 'image') {
         const requestHeaders: Record<string, string> = useGeminiNative
           ? {
@@ -2340,7 +2577,7 @@ function MediaSession(
           redirect: 'error',
           credentials: 'omit',
           method: 'POST',
-          headers: requestHeaders,
+          headers: { ...requestHeaders, ...contractHeader },
           body: JSON.stringify(activePayloadForSend),
         })
         const contentType = response.headers.get('content-type') ?? ''
@@ -2505,6 +2742,7 @@ function MediaSession(
           headers: {
             Authorization: authHeader,
             'Content-Type': 'application/json',
+            ...contractHeader,
           },
           body: JSON.stringify(activePayloadForSend),
         })
@@ -2536,6 +2774,7 @@ function MediaSession(
         headers: {
           Authorization: authHeader,
           'Content-Type': 'application/json',
+          ...contractHeader,
         },
         body: JSON.stringify(activePayloadForSend),
       })
@@ -2547,10 +2786,6 @@ function MediaSession(
         )
       }
       const created = parseVideoTaskStatusResponse(json)
-      const targetDurationLabel =
-        videoProfile.supportsSmartDuration && videoParams.smartDuration
-          ? '智能'
-          : `${videoParams.duration}s`
       if (created.state === 'failed') {
         throw new Error(created.errorMessage || '视频生成任务失败')
       }
@@ -2584,14 +2819,7 @@ function MediaSession(
             : null
         )
         setRunStatus('done')
-        const durationLabel = formatElapsedDuration(
-          Date.now() - runStartedAt,
-          'video'
-        )
-        appendRunRecord(
-          'done',
-          `视频生成完成 · ${videoParams.resolution} · ${targetDurationLabel} · ${durationLabel}`
-        )
+        recordCompletedVideo(runStartedAt)
       } else if (created.taskId) {
         setGeneratedVideoUrl(null)
         setVideoTaskInfo({
@@ -2715,7 +2943,7 @@ function MediaSession(
   }
   const taskLabel =
     videoParams.videoTask === 'i2v' &&
-    videoProfile.protocol === 'relay-video' &&
+    (videoProfile.protocol === 'relay-video' || videoModes.length > 0) &&
     !videoProfile.mediaCaps.lastFrame
       ? t('First frame')
       : getVideoTaskLabel(videoParams.videoTask)
@@ -2739,10 +2967,12 @@ function MediaSession(
       imageProfile.geminiImageTaskOptions.includes(imageParams.geminiImageTask)
         ? imageParams.geminiImageTask
         : imageProfile.defaultGeminiImageTask
-    const ratioDisplay =
-      imageParams.aspectRatio === 'auto'
-        ? t('Auto')
-        : `${imageParams.aspectRatio} · ${formatPixelDisplay(activeImageSize)}`
+    let ratioDisplay: string = imageParams.aspectRatio
+    if (imageParams.aspectRatio === 'auto') {
+      ratioDisplay = t('Auto')
+    } else if (imageProfile.sizeSpec.strategy !== 'tier_and_ratio') {
+      ratioDisplay = `${imageParams.aspectRatio} · ${formatPixelDisplay(activeImageSize)}`
+    }
     let effectiveFormat = imageParams.outputFormat
     if (geminiTask === 'generate' && imageParams.background === 'transparent') {
       effectiveFormat = 'png'
@@ -3051,7 +3281,9 @@ function MediaSession(
       const image = edited
         ? syncImageParamsFromJson(edited, imageProfile, imageParams)
         : imageParams
-      const tierAndRatio = imageProfile.sizeSpec.strategy === 'tier_and_ratio'
+      const tierAndRatio =
+        image.sizeMode === 'tier' &&
+        imageProfile.sizeSpec.strategy === 'tier_and_ratio'
       let imageSize = getActiveImageSize(imageProfile, image)
       if (tierAndRatio) {
         imageSize = image.sizeTier
@@ -3066,7 +3298,9 @@ function MediaSession(
         parameters: {
           imageTask: effectiveImageTask,
           ...(imageSize ? { imageSize } : {}),
-          ...(tierAndRatio ? { aspectRatio: image.aspectRatio } : {}),
+          ...(tierAndRatio && imageProfile.sizeSpec.aspectRatios.length
+            ? { aspectRatio: image.aspectRatio }
+            : {}),
           quality: image.quality,
           imageCount: typeof count === 'number' ? count : image.imageCount,
           imageFormat: image.outputFormat,
@@ -3110,10 +3344,13 @@ function MediaSession(
         ...(videoProfile.qualityModes?.length
           ? { qualityMode: video.qualityMode }
           : {}),
-        duration:
-          videoProfile.supportsSmartDuration && video.smartDuration
-            ? -1
-            : video.duration,
+        ...(!videoProfile.requiresAudioWithImage &&
+          !videoProfile.hideDurationControl && {
+            duration:
+              videoProfile.supportsSmartDuration && video.smartDuration
+                ? -1
+                : video.duration,
+          }),
         nativeAudio: video.nativeAudio,
         cameraFixed: video.cameraFixed,
       },
@@ -3124,17 +3361,19 @@ function MediaSession(
     <>
       {props.inputView === 'form' ? (
         <div className='pg-form-body'>
-          {props.mode === 'image' && maxImageReferences > 0 && (
-            <ImageReferenceSlots
-              references={references}
-              maxReferences={maxImageReferences}
-              layerDecomposition={layerDecompositionEnabled}
-              disabled={runStatus === 'running'}
-              onAddUrl={appendReferenceItem}
-              onReorder={reorderReference}
-              onRemove={removeReference}
-            />
-          )}
+          {props.mode === 'image' &&
+            (maxImageReferences > 0 || references.length > 0) && (
+              <ImageReferenceSlots
+                references={references}
+                maxReferences={maxImageReferences}
+                publicHttpsOnly={imageProfile.publicHttpsReferencesOnly}
+                layerDecomposition={layerDecompositionEnabled}
+                disabled={runStatus === 'running'}
+                onAddUrl={appendReferenceItem}
+                onReorder={reorderReference}
+                onRemove={removeReference}
+              />
+            )}
 
           <div className='pg-params-stack'>
             {props.mode === 'video' && (
@@ -3144,6 +3383,15 @@ function MediaSession(
                 media={videoMedia}
                 disabled={runStatus === 'running'}
                 modeSlot={props.videoModeSlot}
+                selectableModes={videoModes.length ? videoModes : undefined}
+                selectableQualityModes={
+                  qualityModes.length ? qualityModes : undefined
+                }
+                canSelectLastFrame={props.videoVariants.some(
+                  ({ profile }) =>
+                    profile.modes.includes('i2v') &&
+                    profile.mediaCaps.lastFrame > 0
+                )}
                 onChangeParams={handlePatchVideoParams}
                 onAddMedia={handleAddVideoMedia}
                 onRemoveMedia={handleRemoveVideoMedia}

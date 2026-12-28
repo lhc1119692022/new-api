@@ -595,6 +595,68 @@ func TestMediaPurchaseMatchesActualUnitsAndTiers(t *testing.T) {
 	}
 }
 
+func TestGeminiPerRequestGroupBilling(t *testing.T) {
+	previous := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(previous)) })
+	const group = "Gemini「按次」"
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"general_setting.quota_display_type": "CNY",
+		"group_ratio_setting.group_ratio":    `{"Gemini「按次」":1,"Gemini「特惠」":0.3}`,
+		"billing_setting.billing_mode":       `{"gemini-4-neon":"tiered_expr"}`,
+		"billing_setting.billing_expr":       `{"gemini-4-neon":"tier(\"base\",p * 3 + c * 15)"}`,
+		"billing_setting.group_billing_expr": `{
+			"Gemini「按次」::gemini-4-hydrogen":"tier(\"request\", fixed(0.008))",
+			"Gemini「按次」::gemini-helium":"tier(\"request\", fixed(0.008))",
+			"Gemini「按次」::gemini-4-neon":"tier(\"request\", fixed(0.04))"}`,
+		"profit_analytics_setting.route_costs": `[
+			{"channel_id":504,"use_group":"Gemini「按次」","model_name":"gemini-4-hydrogen","pricing_mode":"per_request","upstream_value":0.006},
+			{"channel_id":504,"use_group":"Gemini「按次」","model_name":"gemini-helium","pricing_mode":"per_request","upstream_value":0.006},
+			{"channel_id":504,"use_group":"Gemini「按次」","model_name":"gemini-4-neon","pricing_mode":"per_request","upstream_value":0.03}]`,
+	}))
+	for _, tc := range []struct {
+		name     string
+		quota    int
+		purchase float64
+	}{
+		{"gemini-4-hydrogen", 4000, 0.006},
+		{"gemini-helium", 4000, 0.006},
+		{"gemini-4-neon", 20000, 0.03},
+	} {
+		for _, tokens := range []int{20, 192588} {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/"+tc.name+":generateContent", nil)
+			info := &relaycommon.RelayInfo{OriginModelName: tc.name, UserGroup: "default", UsingGroup: group, BillingRequestInput: &billingexpr.RequestInput{}}
+			price, err := helper.ModelPriceHelper(ctx, info, tokens, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.quota, price.QuotaToPreConsume)
+			ok, settled, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: float64(tokens), C: 85, Len: float64(tokens)})
+			require.True(t, ok)
+			require.NotNil(t, result)
+			assert.Equal(t, billingexpr.BillingUnitRequest, result.BillingUnit)
+			assert.Equal(t, tc.quota, settled)
+			ch := &model.Channel{Id: 504, Group: group, Models: tc.name}
+			event := model.UpstreamCostEvent{ChannelID: ch.Id, ModelName: tc.name, UseGroup: group, Quota: settled}
+			cost, known := model.CalculateChannelUpstreamCostCNY(ch, event)
+			require.True(t, known)
+			assert.InDelta(t, tc.purchase, cost, 1e-8)
+			event.IsRefund = true
+			refund, known := model.CalculateChannelUpstreamCostCNY(ch, event)
+			require.True(t, known)
+			assert.InDelta(t, -tc.purchase, refund, 1e-8)
+		}
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{OriginModelName: "gemini-4-neon", UserGroup: "default", UsingGroup: "Gemini「特惠」", BillingRequestInput: &billingexpr.RequestInput{}}
+	_, err := helper.ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	ok, settled, result := service.TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 1000, Len: 1000})
+	require.True(t, ok)
+	require.NotNil(t, result)
+	assert.Equal(t, billingexpr.BillingUnitToken, result.BillingUnit)
+	assert.Equal(t, 2700, settled)
+}
+
 func TestGroupBillingExprRuntimeMultiModeAutoRetryAndAlias(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := modelManagementDB(t, "sqlite", "")

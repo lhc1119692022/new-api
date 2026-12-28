@@ -37,6 +37,8 @@ import {
 } from '@/features/creation/presets'
 import { usePricingData } from '@/features/pricing/hooks'
 import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
+import type { PricingModel } from '@/features/pricing/types'
+import { scopeModelContract, withGroupContract } from '@/lib/model-contract'
 import {
   getConfiguredModelCategories,
   getConfiguredTaskCapabilities,
@@ -84,7 +86,7 @@ import {
   buildProtocolRequestBody,
   getProtocolEndpointPath,
   getProtocolPreviewHeaders,
-  resolveChatApiProtocol,
+  resolveContractChat,
 } from './lib/streaming/protocol'
 import type { PlaygroundSearch } from './lib/workspace-search'
 import type { MessageAttachment, ModelOption } from './types'
@@ -209,13 +211,38 @@ export function Playground(props: {
     modelsError,
     retryModels,
   } = usePlaygroundOptions({ selectedKey, authoringGroup })
-  const catalogByName = useMemo(
-    () => new Map(catalog.models.map((model) => [model.model_name, model])),
-    [catalog.models]
-  )
+  const activeGroup = scope?.group ?? authoringGroup
+  const initialMediaGroup =
+    isAutoSelected &&
+    activeTab !== 'chat' &&
+    requestedModel &&
+    requestedModel === props.initialModel &&
+    props.initialGroup !== 'auto' &&
+    props.initialGroup !== 'all'
+      ? props.initialGroup
+      : undefined
+  const catalogByName = useMemo(() => {
+    // 分组目录只补充展示元数据；执行列表仍从当前密钥的 scope.models 逐项筛选。
+    const listed = new Map<string, PricingModel>(
+      catalog.models.map((model) => [model.model_name, model])
+    )
+    for (const model of catalog.modelsByGroup.get(activeGroup ?? '') ?? []) {
+      listed.set(model.model_name, model)
+    }
+    return listed
+  }, [catalog.models, catalog.modelsByGroup, activeGroup])
   const { executionModels, authoringModels } = useMemo(() => {
     const matchesMode = (option: ModelOption) => {
       const model = catalogByName.get(option.value)
+      if (model?.model_contract || option.modelContract) {
+        const category = activeTab === 'chat' ? 'text' : activeTab
+        return (
+          !!model &&
+          !!option.modelContract?.variants.some(
+            (item) => item.category === category
+          )
+        )
+      }
       if (activeTab === 'chat') {
         return Boolean(model && getModelCategories(model).includes('text'))
       }
@@ -231,11 +258,39 @@ export function Playground(props: {
       }
       return option.value === requestedModel
     }
+    // 价格页指定的是初始媒体请求的目标，不是额外的密钥授权。Auto 必须用密钥
+    // 返回的变体标识锁定组，版本仍是该密钥的完整版本；手动换密钥或模型后解除。
+    const executionModels = (scope?.models ?? []).flatMap((option) => {
+      if (!matchesMode(option)) return []
+      if (
+        !initialMediaGroup ||
+        option.value !== requestedModel ||
+        scope?.group === initialMediaGroup
+      ) {
+        return [option]
+      }
+      if (scope?.group !== 'auto') return []
+      const contract = scopeModelContract(
+        option.modelContract,
+        initialMediaGroup
+      )
+      if (!contract?.version) return []
+      const variants = contract.variants.filter((variant) => variant.variant_id)
+      if (!variants.some((variant) => variant.category === activeTab)) return []
+      return [{ ...option, modelContract: { ...contract, variants } }]
+    })
     return {
-      executionModels: (scope?.models ?? []).filter(matchesMode),
+      executionModels,
       authoringModels: (authorModels ?? []).filter(matchesMode),
     }
-  }, [scope, authorModels, catalogByName, activeTab, requestedModel])
+  }, [
+    scope,
+    authorModels,
+    catalogByName,
+    activeTab,
+    requestedModel,
+    initialMediaGroup,
+  ])
   const executionModel = requestedModel
     ? executionModels.find((option) => option.value === requestedModel)
     : executionModels[0]
@@ -245,7 +300,19 @@ export function Playground(props: {
   const selectedModel = executionModel ?? authoringModel
   const selectableModels = editingPreset ? authoringModels : executionModels
   const activeModel = selectedModel?.value ?? ''
-  const metadata = catalogByName.get(activeModel)
+  // 目录版本可能包含其他组，提交只携带当前密钥作用域对应的版本。
+  const contractVersion = executionModel?.modelContract?.variants.length
+    ? executionModel.modelContract.version
+    : undefined
+  const metadata = useMemo(() => {
+    const model = catalogByName.get(activeModel)
+    if (!model) return undefined
+    const contract = selectedModel?.modelContract
+    const scoped = contract?.variants.length
+      ? { ...model, model_contract: contract }
+      : model
+    return withGroupContract(scoped, activeGroup)
+  }, [activeGroup, activeModel, catalogByName, selectedModel])
   const canGenerate = !!scope && !!executionModel && !!selectedKey
   const sessionKey = JSON.stringify([activeTab, billingKeyId, activeModel])
   const activeImageSession =
@@ -284,31 +351,40 @@ export function Playground(props: {
       setCodeOpen(false)
     })
   }
+  const chat = useMemo(
+    () =>
+      resolveContractChat(
+        config.protocol,
+        activeModel,
+        metadata?.supported_endpoint_types,
+        metadata?.model_contract,
+        profile
+      ),
+    [activeModel, config.protocol, metadata, profile]
+  )
   const controls = useMemo(
     () =>
       resolveChatControls(
-        { ...config, model: activeModel, group: scope?.group ?? '' },
-        config.model === activeModel ? profile : undefined
+        {
+          ...config,
+          protocol: chat.protocol,
+          model: activeModel,
+          group: scope?.group ?? '',
+        },
+        config.model === activeModel ? chat.controls : undefined
       ),
-    [config, activeModel, profile, scope?.group]
+    [config, activeModel, chat, scope?.group]
   )
   const chatReady =
     activeTab === 'chat' && canGenerate && config.model === activeModel
   const acceptsAttachments = chatReady
-  const resolvedProtocol = useMemo(
-    () =>
-      resolveChatApiProtocol(
-        controls.config.protocol,
-        activeModel,
-        metadata?.supported_endpoint_types
-      ),
-    [controls.config.protocol, activeModel, metadata?.supported_endpoint_types]
-  )
+  const resolvedProtocol = chat.resolved
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config: controls.config,
     billingKeyId: chatReady ? scope?.keyId : null,
     acceptsAttachments,
     protocol: resolvedProtocol,
+    contractVersion,
     onMessageUpdate: updateMessages,
   })
 
@@ -373,8 +449,11 @@ export function Playground(props: {
     [resolvedProtocol, activeModel, controls.config.stream]
   )
   const requestPreviewHeaders = useMemo(
-    () => getProtocolPreviewHeaders(resolvedProtocol),
-    [resolvedProtocol]
+    () => ({
+      ...getProtocolPreviewHeaders(resolvedProtocol),
+      ...(contractVersion && { 'X-Magi-Contract-Version': contractVersion }),
+    }),
+    [resolvedProtocol, contractVersion]
   )
 
   let modelHint = executionModels.length
@@ -398,6 +477,7 @@ export function Playground(props: {
       : {
           mode: activeTab,
           model: requestedModel,
+          group: props.initialGroup,
           editPreset: canSavePresets && props.editPreset ? true : undefined,
         }
   const superadminAuthoringChat =
@@ -992,6 +1072,7 @@ export function Playground(props: {
                 <PlaygroundParameterContent
                   config={controls.config}
                   resolvedProtocol={resolvedProtocol}
+                  protocols={chat.protocols}
                   disabled={
                     isGenerating || !activeModel || activeModel !== config.model
                   }
@@ -1084,10 +1165,12 @@ export function Playground(props: {
         ) : (
           <MultimodalStudio
             sessionKey={sessionKey}
+            contractVersion={contractVersion}
+            busy={mediaRunning}
             canSavePresets={canSavePresets}
             mode={activeTab}
             currentModel={metadata}
-            group={scope?.group ?? authoringGroup}
+            group={initialMediaGroup ?? activeGroup}
             draft={
               mediaDrafts[activeTab] ??
               (props.preset?.mode === activeTab ? props.preset.prompt : '')
@@ -1126,11 +1209,11 @@ export function Playground(props: {
         currentPresetId={props.preset?.id}
         onSelectModel={selectModel}
       />
-      {detailsModel && detailsModel === activeModel && (
+      {detailsModel && detailsModel === activeModel && metadata && (
         <Suspense fallback={<p role='status'>{t('Loading')}</p>}>
           <PlaygroundModelDetails
             catalog={catalog}
-            modelName={detailsModel}
+            model={metadata}
             chatParameters={
               activeTab === 'chat' && detailsModel === config.model
                 ? controls.parameterInfo

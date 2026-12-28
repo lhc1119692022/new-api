@@ -1,4 +1,7 @@
 import type { ImageDeliveryMode } from '@/features/pricing/types'
+import type { ModelVariant } from '@/lib/model-contract'
+
+import { CHAT_REASONING_EFFORTS, type ChatReasoningEffort } from '../types.ts'
 
 export type { ImageDeliveryMode }
 
@@ -75,7 +78,7 @@ export type ImageResponseFormat = 'url' | 'b64_json'
 export type ImageOptimizePromptMode = 'standard' | 'fast'
 export type ImageSequentialMode = 'disabled' | 'auto'
 export type GeminiResponseModalitiesMode = 'text-and-image' | 'image-only'
-export type GeminiThinkingLevel = 'minimal' | 'medium' | 'high'
+export type GeminiThinkingLevel = ChatReasoningEffort
 export type GeminiImageTask = 'generate' | 'upscale' | 'svg_layering'
 export type ImageQuality =
   | 'auto'
@@ -139,6 +142,7 @@ export interface ImageModelProfile {
   isXaiImage: boolean
   maxPromptLength: number
   maxReferences: number
+  publicHttpsReferencesOnly?: boolean
   midjourneySyncGrid?: boolean
   maxStyleReferences?: number
   referenceRoutingMode: 'auto' | 'always-edits' | 'always-generations'
@@ -191,6 +195,8 @@ export interface ImageModelProfile {
   defaultGeminiImageTask: GeminiImageTask
   upscaleResolutionTiers: readonly string[]
   thinkingLevelOptions: readonly GeminiThinkingLevel[]
+  compatibleThinking?: boolean
+  useGeminiNative?: boolean
   defaultThinkingLevel: GeminiThinkingLevel
   supportsIncludeThoughts: boolean
 }
@@ -1022,6 +1028,22 @@ export function resolveTierRatioFromPixelSize(
   spec: ImageSizeSpec
 ): { sizeTier: string; aspectRatio: ImageAspectRatio } | null {
   const normalized = rawSize.trim().toLowerCase().replaceAll('×', 'x')
+  // 离散尺寸不一定具有档位，按当前变体过滤后的实际像素预设反查。
+  if (spec.strategy === 'discrete_presets') {
+    const preset = spec.sizePresets.find(
+      (item) => item.value.toLowerCase() === normalized
+    )
+    if (!preset) return null
+    return {
+      sizeTier:
+        spec.resolutionTiers.find(
+          (value) => value.toLowerCase() === normalized
+        ) ?? spec.defaultTier,
+      aspectRatio:
+        spec.aspectRatios.find((ratio) => ratio === preset.ratioLabel) ??
+        spec.defaultAspectRatio,
+    }
+  }
   if (normalized === 'auto' && spec.resolutionTiers.includes('auto')) {
     return { sizeTier: 'auto', aspectRatio: spec.defaultAspectRatio }
   }
@@ -1046,6 +1068,20 @@ export function resolveTierRatioFromPixelSize(
     }
   }
   return null
+}
+
+/** 表格中的尺寸可能为对齐边长而取整；只有自定义像素才直接按宽高比判断。 */
+export function matchesImagePixelRatio(
+  rawSize: string,
+  ratio: string,
+  spec: ImageSizeSpec
+): boolean {
+  if (rawSize === 'auto') return false
+  const preset = resolveTierRatioFromPixelSize(rawSize, spec)
+  if (preset) return preset.aspectRatio === ratio
+  const [width, height] = rawSize.split(/[xX×]/).map(Number)
+  const [x, y] = ratio.split(':').map(Number)
+  return width * y === height * x
 }
 
 export function formatPixelDisplay(rawSize: string): string {
@@ -2480,20 +2516,223 @@ export const DISCOUNT_IMAGE_GROUP = '「生图」特惠'
 
 export function resolveImageModelProfile(
   modelName?: string,
+  group?: string,
+  variant?: ModelVariant
+): ImageModelProfile {
+  const base = imageProfileForName(modelName, variant?.group ?? group)
+  if (!variant || variant.category !== 'image') return base
+  const caps = variant.capabilities
+  const native = variant.protocol === 'google-images'
+  const profile =
+    native && !base.isGeminiImage
+      ? {
+          ...base,
+          protocol: 'gemini-image' as const,
+          isGeminiImage: true,
+          supportsAsync: false,
+          supportsStream: false,
+          maxImageCount: 1,
+          imageCountPresets: [1],
+        }
+      : base
+  const compatibleGemini = !native && profile.isGeminiImage
+  const spec = profile.sizeSpec
+  const explicitSize =
+    (profile.family === 'openai' || (profile.isGeminiImage && !native)) &&
+    !!(caps.resolutions || caps.aspect_ratios)
+  // 直接编码档位的协议使用契约原值；像素协议只能提供实际可换算的档位。
+  const pixelLookup =
+    !native && !explicitSize && spec.strategy === 'lookup_table'
+  const tiers =
+    caps.resolutions?.flatMap((value) => {
+      const tier = spec.resolutionTiers.find(
+        (item) => item.toLowerCase() === value.toLowerCase()
+      )
+      if (pixelLookup && !tier) return []
+      return tier ?? value
+    }) ?? (explicitSize && !native ? [] : spec.resolutionTiers)
+  const ratios =
+    caps.aspect_ratios?.filter(
+      (ratio): ratio is ImageAspectRatio =>
+        ratio === 'auto' || /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
+    ) ?? (explicitSize && !native ? [] : spec.aspectRatios)
+  const defaultTier = tiers.includes(spec.defaultTier)
+    ? spec.defaultTier
+    : (tiers[0] ?? '')
+  const defaultRatio = ratios.includes(spec.defaultAspectRatio)
+    ? spec.defaultAspectRatio
+    : (ratios[0] ?? spec.defaultAspectRatio)
+  const discreteSizes =
+    spec.strategy === 'discrete_presets' &&
+    caps.resolutions?.some((choice) => /^\d+x\d+$/i.test(choice))
+  const presets = spec.sizePresets.filter(
+    (item) =>
+      (!caps.aspect_ratios || caps.aspect_ratios.includes(item.ratioLabel)) &&
+      (!discreteSizes ||
+        tiers.some((tier) => tier.toLowerCase() === item.value.toLowerCase()))
+  )
+  const sizeSpec: ImageSizeSpec = {
+    ...spec,
+    strategy: explicitSize ? 'tier_and_ratio' : spec.strategy,
+    resolutionTiers: tiers,
+    aspectRatios: ratios,
+    defaultTier,
+    defaultAspectRatio: defaultRatio,
+    sizePresets: presets,
+    supportsCustomPixels:
+      !native &&
+      spec.supportsCustomPixels &&
+      (caps.custom_pixels ?? (!caps.aspect_ratios && !caps.resolutions)),
+  }
+  const hasImages =
+    !caps.modes ||
+    caps.modes.some((mode) => mode === 'image' || mode === 'reference')
+  const maxReferences = hasImages
+    ? Math.min(
+        caps.max_images ?? profile.maxReferences,
+        caps.max_references ?? Infinity,
+        profile.maxReferences
+      )
+    : 0
+  const thinkingLevelOptions = CHAT_REASONING_EFFORTS.filter((choice) =>
+    caps.efforts?.includes(choice)
+  )
+  const defaultThinkingLevel =
+    thinkingLevelOptions.find((level) => level === caps.default_effort) ??
+    thinkingLevelOptions.find(
+      (level) => level === profile.defaultThinkingLevel
+    ) ??
+    thinkingLevelOptions[0] ??
+    profile.defaultThinkingLevel
+  const edits = variant.endpoints.some((endpoint) =>
+    ['image-edits', 'image-edit', '/v1/images/edits'].includes(endpoint)
+  )
+  const generations = variant.endpoints.some((endpoint) =>
+    ['image-generation', '/v1/images/generations'].includes(endpoint)
+  )
+  let referenceRoutingMode = profile.referenceRoutingMode
+  if (edits && !generations) referenceRoutingMode = 'always-edits'
+  if (generations && !edits) referenceRoutingMode = 'always-generations'
+  const upscaleResolutionTiers = profile.upscaleResolutionTiers.filter((tier) =>
+    tiers.includes(tier)
+  )
+  const layerResolutionTiers = profile.layerResolutionTiers.filter(
+    (tier) => !caps.resolutions || tiers.includes(tier)
+  )
+  return {
+    ...profile,
+    sizeSpec,
+    thinkingLevelOptions,
+    compatibleThinking: !native && thinkingLevelOptions.length > 0,
+    useGeminiNative: native,
+    defaultThinkingLevel,
+    resolutionTiers: tiers,
+    defaultSizeTier: defaultTier,
+    defaultAspectRatio: defaultRatio,
+    defaultPixelSize:
+      (caps.aspect_ratios || caps.resolutions) &&
+      !explicitSize &&
+      !native &&
+      defaultTier !== 'auto'
+        ? resolveSizeFromSpec(sizeSpec, defaultTier, defaultRatio)
+        : profile.defaultPixelSize,
+    upscaleResolutionTiers,
+    geminiImageTaskOptions: profile.geminiImageTaskOptions.filter(
+      (task) =>
+        native &&
+        (task !== 'upscale' ||
+          (maxReferences > 0 && upscaleResolutionTiers.length > 0))
+    ),
+    supportsWebSearch: !compatibleGemini && profile.supportsWebSearch,
+    supportsImageSearch: !compatibleGemini && profile.supportsImageSearch,
+    backgroundOptions: compatibleGemini ? [] : profile.backgroundOptions,
+    outputFormats: compatibleGemini ? [] : profile.outputFormats,
+    supportsAsync: compatibleGemini ? false : profile.supportsAsync,
+    layerResolutionTiers,
+    defaultLayerSizeTier: layerResolutionTiers.includes(
+      profile.defaultLayerSizeTier
+    )
+      ? profile.defaultLayerSizeTier
+      : (layerResolutionTiers[0] ?? ''),
+    sizePresets: presets,
+    maxReferences,
+    supportsLayerDecomposition:
+      maxReferences > 0 &&
+      profile.supportsLayerDecomposition &&
+      layerResolutionTiers.length > 0,
+    referenceRoutingMode,
+    supportsWatermark: caps.watermark ?? profile.supportsWatermark,
+  }
+}
+
+// Seedream 4.5 和 4.0 共用像素表，但 4.5 的最低面积为 3,686,400 像素。
+const seedream45Range = { ...SEEDREAM_40_PIXEL_RANGE, minPixels: 3686400 }
+const seedream45Spec: ImageSizeSpec = {
+  ...SEEDREAM_40_SIZE_SPEC,
+  resolutionTiers: ['2K', '4K'],
+  pixelRange: seedream45Range,
+}
+const seedream45Profile: ImageModelProfile = {
+  ...PROFILES['seedream-4'],
+  resolutionTiers: seedream45Spec.resolutionTiers,
+  sizeSpec: seedream45Spec,
+  pixelRange: seedream45Range,
+  optimizePromptModes: ['standard'],
+}
+
+// Kolors 的兼容接口只有自动构图、单张 2K PNG，不接受通用 OpenAI 像素和质量参数。
+const kolorsProfile: ImageModelProfile = {
+  ...PROFILES.openai,
+  publicHttpsReferencesOnly: true,
+  sizeSpec: {
+    strategy: 'tier_and_ratio',
+    resolutionTiers: ['2K'],
+    defaultTier: '2K',
+    aspectRatios: [],
+    defaultAspectRatio: 'auto',
+    sizePresets: [],
+    supportsCustomPixels: false,
+  },
+  resolutionTiers: ['2K'],
+  defaultSizeTier: '2K',
+  defaultAspectRatio: 'auto',
+  defaultPixelSize: '',
+  sizePresets: [],
+  referenceRoutingMode: 'always-generations',
+  qualityOptions: [],
+  defaultQuality: 'auto',
+  maxImageCount: 1,
+  imageCountPresets: [1],
+  outputFormats: ['png'],
+  supportsAsync: false,
+}
+
+function imageProfileForName(
+  modelName?: string,
   group?: string
 ): ImageModelProfile {
   const normalized = (modelName ?? '').trim().toLowerCase()
+  if (normalized === 'kolors-4-0' || normalized === 'kolors-4.0') {
+    return kolorsProfile
+  }
   if (/seedream[-_.\s]*5[._-]?5/.test(normalized)) {
     return PROFILES['seedream-5.5']
   }
   if (/seedream[-_.\s]*5[._-]?0[-_.\s]*flash/.test(normalized)) {
     return PROFILES['seedream-5.0-flash']
   }
-  if (/seedream[-_.\s]*5[-_.\s]*0(?:[-_.\s]*lite|[-_.\s]*260128)(?:[-_.]|$)/.test(normalized)) {
+  if (
+    /seedream[-_.\s]*5[-_.\s]*0(?:[-_.\s]*lite|[-_.\s]*260128)(?:[-_.]|$)/.test(
+      normalized
+    )
+  ) {
     return PROFILES['seedream-5.0-lite']
   }
   if (/seedream[-_.\s]*5([._-]?0([-_.\s]*pro)?)?/.test(normalized)) {
     return PROFILES['seedream-5.0-pro']
+  }
+  if (/seedream[-_.\s]*4[._-]5(?:[-_.]|$)/.test(normalized)) {
+    return seedream45Profile
   }
   if (/seedream/.test(normalized)) {
     return PROFILES['seedream-4']
@@ -2592,6 +2831,7 @@ export function usesGeminiNativeImageEndpoint(
   supportedEndpointTypes?: readonly string[]
 ): boolean {
   if (profile.protocol !== 'gemini-image') return false
+  if (profile.useGeminiNative !== undefined) return profile.useGeminiNative
   if (!supportedEndpointTypes || supportedEndpointTypes.length === 0) {
     return true
   }
@@ -2640,18 +2880,23 @@ export function createDefaultImageParams(
       : resolveSizeFromSpec(
           profile.sizeSpec,
           profile.defaultSizeTier,
-          profile.defaultAspectRatio
+          aspectRatio
         )
 
   if (presetSize) {
+    const matchedTier = profile.resolutionTiers.find(
+      (tier) => tier.toLowerCase() === presetSize.trim().toLowerCase()
+    )
     if (profile.sizeSpec.strategy === 'tier_and_ratio') {
-      const normalizedPreset = presetSize.trim().toLowerCase()
-      const matchedTier = profile.resolutionTiers.find(
-        (tier) => tier.toLowerCase() === normalizedPreset
-      )
       if (matchedTier) {
         sizeMode = 'tier'
         sizeTier = matchedTier
+      } else if (
+        profile.sizeSpec.supportsCustomPixels &&
+        validateImagePixelSize(presetSize, profile).valid
+      ) {
+        sizeMode = 'pixels'
+        pixelSize = presetSize
       }
     } else if (profile.sizeSpec.strategy === 'discrete_presets') {
       const matchedPreset = profile.sizePresets.find(
@@ -2676,23 +2921,52 @@ export function createDefaultImageParams(
           aspectRatio
         )
         pixelSize = resolved === 'auto' ? profile.defaultPixelSize : resolved
-      } else if (profile.resolutionTiers.includes(presetSize)) {
+      } else if (matchedTier) {
         sizeMode = 'tier'
-        sizeTier = presetSize
+        sizeTier = matchedTier
         const resolved = resolveSizeFromSpec(
           profile.sizeSpec,
           sizeTier,
           aspectRatio
         )
         pixelSize = resolved === 'auto' ? profile.defaultPixelSize : resolved
-      } else if (profile.sizeSpec.supportsCustomPixels) {
+      } else if (
+        presetSize !== 'auto' &&
+        profile.sizeSpec.supportsCustomPixels
+      ) {
         sizeMode = 'pixels'
         pixelSize = presetSize
       }
     }
   }
 
-  const isGeminiNative = options?.useGeminiNative ?? profile.isGeminiImage
+  // 自动档不编码比例；显式比例必须落到当前变体能实际发送的像素上。
+  if (
+    preset?.aspectRatio &&
+    preset.aspectRatio !== 'auto' &&
+    profile.sizeSpec.aspectRatios.includes(preset.aspectRatio) &&
+    (!presetSize || presetSize === 'auto')
+  ) {
+    const ratio = preset.aspectRatio
+    if (profile.sizeSpec.strategy === 'lookup_table' && sizeTier === 'auto') {
+      const tier = profile.resolutionTiers.find(
+        (value) => profile.sizeSpec.pixelTable?.[value]?.[ratio]
+      )
+      if (tier) {
+        sizeTier = tier
+        aspectRatio = ratio
+        pixelSize = resolveSizeFromSpec(profile.sizeSpec, tier, ratio)
+      }
+    } else if (profile.sizeSpec.strategy === 'discrete_presets') {
+      const preset = profile.sizePresets.find(
+        (item) => item.ratioLabel === ratio
+      )
+      if (preset) pixelSize = preset.value
+    }
+  }
+
+  const isGeminiNative =
+    options?.useGeminiNative ?? profile.useGeminiNative ?? profile.isGeminiImage
   const canStream =
     profile.supportsStream && presetFormat !== 'gif' && presetFormat !== 'svg'
   const canAsync =
@@ -2961,27 +3235,70 @@ function parseGeminiResponseFormatMimeType(
   return null
 }
 
-export function buildImageRequestPayload(options: {
+function compatibleImageSize(
+  profile: ImageModelProfile,
+  params: ImageStudioParams
+) {
+  if (
+    profile.sizeSpec.strategy === 'tier_and_ratio' &&
+    params.sizeMode === 'tier'
+  ) {
+    return {
+      ...(profile.resolutionTiers.length > 0 && {
+        resolution: params.sizeTier,
+      }),
+      ...(profile.sizeSpec.aspectRatios.length > 0 && {
+        aspect_ratio: params.aspectRatio,
+      }),
+    }
+  }
+  const size = getActiveImageSize(profile, params)
+  return {
+    size:
+      size === 'auto' && profile.isGeminiImage
+        ? profile.defaultPixelSize
+        : size,
+  }
+}
+
+interface ImageRequestOptions {
   model: string
   prompt: string
   references: readonly string[]
   profile: ImageModelProfile
   params: ImageStudioParams
   useGeminiNative?: boolean
-}): Record<string, unknown> {
+}
+
+export function buildImageRequestPayload(
+  options: ImageRequestOptions
+): Record<string, unknown> {
+  const { profile, params } = options
+  const payload = buildImageBody(options)
+  // 所有兼容协议共用思考字段，避免各模型的提前返回分支漏传。
+  if (profile.compatibleThinking) {
+    payload.thinking_level = profile.thinkingLevelOptions.includes(
+      params.thinkingLevel
+    )
+      ? params.thinkingLevel
+      : profile.defaultThinkingLevel
+  }
+  return payload
+}
+
+function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
   const { model, prompt, references, profile, params, useGeminiNative } =
     options
   const trimmedPrompt = prompt.trim()
 
   if (profile.protocol === 'gemini-image') {
-    const nativeMode = useGeminiNative ?? true
+    const nativeMode = useGeminiNative ?? profile.useGeminiNative ?? true
     if (!nativeMode) {
       const imageField = formatImageReferenceField(references)
-      const resolvedSize = getActiveImageSize(profile, params)
       return {
         model,
         prompt: trimmedPrompt,
-        size: resolvedSize === 'auto' ? profile.defaultPixelSize : resolvedSize,
+        ...compatibleImageSize(profile, params),
         n: 1,
         ...(imageField !== undefined ? { image: imageField } : {}),
       }
@@ -3390,8 +3707,8 @@ export function buildImageRequestPayload(options: {
     return {
       model,
       prompt: trimmedPrompt,
-      size: getActiveImageSize(profile, params),
-      quality: params.quality,
+      ...compatibleImageSize(profile, params),
+      ...(profile.qualityOptions.length > 0 && { quality: params.quality }),
       n: params.imageCount,
       output_format: params.outputFormat,
       ...(imageField !== undefined ? { image: imageField } : {}),
@@ -3501,6 +3818,12 @@ export function midjourneyParameterError(
   }
   for (const [key, value] of Object.entries(payload)) {
     if (key === 'model' || key === 'prompt') continue
+    if (key === 'thinking_level' && profile.compatibleThinking) {
+      if (!profile.thinkingLevelOptions.some((level) => level === value)) {
+        return key
+      }
+      continue
+    }
     if (key === 'n') {
       if (value !== 1) return 'n = 1'
     } else if (key === 'async' || key === 'stream') {
@@ -3548,6 +3871,14 @@ function flux3ParameterError(
     switch (key) {
       case 'model':
       case 'prompt':
+        break
+      case 'thinking_level':
+        if (
+          !profile.compatibleThinking ||
+          !profile.thinkingLevelOptions.some((level) => level === value)
+        ) {
+          return key
+        }
         break
       case 'resolution':
         if (
@@ -3735,17 +4066,41 @@ export function extractPromptFromImagePayload(
   return undefined
 }
 
+/** Gemini 原生请求可写 512；只映射到当前线路已声明的档位，不替换原始请求。 */
+export function resolveGeminiImageTier(
+  profile: ImageModelProfile,
+  value: unknown
+): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const key = value.trim().toLowerCase()
+  const tiers = profile.resolutionTiers
+  return (
+    tiers.find((tier) => tier.toLowerCase() === key) ??
+    (key === '512'
+      ? tiers.find((tier) => tier.toLowerCase() === '512px')
+      : undefined)
+  )
+}
+
 export function syncImageParamsFromJson(
   payload: Record<string, unknown>,
   profile: ImageModelProfile,
   current: ImageStudioParams
 ): ImageStudioParams {
+  const compatibleLevel =
+    profile.compatibleThinking && typeof payload.thinking_level === 'string'
+      ? payload.thinking_level.trim().toLowerCase()
+      : undefined
+  const thinkingLevel = profile.thinkingLevelOptions.find(
+    (choice) => choice === compatibleLevel
+  )
   if (profile.family === 'midjourney-niji-8' || profile.midjourneySyncGrid) {
     const ratio = profile.midjourneySyncGrid
       ? payload.size
       : payload.aspect_ratio
     return {
       ...createDefaultImageParams(profile),
+      thinkingLevel: thinkingLevel ?? profile.defaultThinkingLevel,
       aspectRatio:
         profile.sizeSpec.aspectRatios.find((choice) => choice === ratio) ??
         profile.defaultAspectRatio,
@@ -3761,6 +4116,7 @@ export function syncImageParamsFromJson(
     const ratio = payload.aspect_ratio ?? payload.aspectRatio ?? payload.ratio
     return {
       ...createDefaultImageParams(profile),
+      thinkingLevel: thinkingLevel ?? profile.defaultThinkingLevel,
       sizeTier:
         profile.resolutionTiers.find(
           (tier) =>
@@ -3834,16 +4190,13 @@ export function syncImageParamsFromJson(
         } else if (!('task' in rawImageConfig)) {
           next.geminiImageTask = profile.defaultGeminiImageTask
         }
-        const rawTier = rawImageConfig.imageSize ?? rawImageConfig.image_size
-        if (typeof rawTier === 'string') {
-          const normalizedTier = rawTier.trim().toLowerCase()
-          const matchedTier = profile.resolutionTiers.find(
-            (tier) => tier.toLowerCase() === normalizedTier
-          )
-          if (matchedTier) {
-            next.sizeMode = 'tier'
-            next.sizeTier = matchedTier
-          }
+        const matchedTier = resolveGeminiImageTier(
+          profile,
+          rawImageConfig.imageSize ?? rawImageConfig.image_size
+        )
+        if (matchedTier) {
+          next.sizeMode = 'tier'
+          next.sizeTier = matchedTier
         }
         if (
           next.geminiImageTask === 'upscale' &&
@@ -4012,7 +4365,9 @@ export function syncImageParamsFromJson(
     }
   }
 
+  if (thinkingLevel) next.thinkingLevel = thinkingLevel
   if (
+    profile.sizeSpec.strategy === 'tier_and_ratio' ||
     profile.protocol === 'xai-image' ||
     profile.protocol === 'midjourney' ||
     profile.protocol === 'flux'
@@ -4373,11 +4728,8 @@ export function resolveRequestedImageSize(options: {
     const rawImageSize = imageConfig.imageSize ?? imageConfig.image_size
     const imageSizeTrimmed =
       typeof rawImageSize === 'string' ? rawImageSize.trim() : ''
-    const imageSize = imageSizeTrimmed
-      ? (profile.resolutionTiers.find(
-          (tier) => tier.toLowerCase() === imageSizeTrimmed.toLowerCase()
-        ) ?? imageSizeTrimmed)
-      : ''
+    const imageSize =
+      resolveGeminiImageTier(profile, imageSizeTrimmed) ?? imageSizeTrimmed
     const rawAspectRatio = imageConfig.aspectRatio ?? imageConfig.aspect_ratio
     const aspectRatio =
       typeof rawAspectRatio === 'string' ? rawAspectRatio.trim() : ''

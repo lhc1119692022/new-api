@@ -109,9 +109,10 @@ export function Pricing() {
   const { status } = useStatus()
   const isAdmin = (auth.user?.role ?? 0) >= 10
 
-  const [selectedModelName, setSelectedModelName] = useState<string | null>(
-    null
-  )
+  const [selection, setSelection] = useState<{
+    name: string
+    fromBanner?: boolean
+  } | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false)
   const sidebarIsDrawer = useIsMobile(SIDEBAR_DRAWER_BREAKPOINT)
@@ -177,18 +178,18 @@ export function Pricing() {
   })
 
   const handleModelClick = useCallback((modelName: string) => {
-    setSelectedModelName(modelName)
+    setSelection({ name: modelName })
   }, [])
 
-  const selectedModel = useMemo(
-    () =>
-      selectedModelName
-        ? (models || []).find(
-            (model) => model.model_name === selectedModelName
-          ) || null
-        : null,
-    [models, selectedModelName]
-  )
+  const selectedModel = useMemo(() => {
+    if (!selection) return undefined
+    // 列表项保留分组、能力筛选后的契约；只有横幅能打开当前结果之外的目录项。
+    const visible = filteredModels.find(
+      (model) => model.model_name === selection.name
+    )
+    if (visible || !selection.fromBanner) return visible
+    return models.find((model) => model.model_name === selection.name)
+  }, [filteredModels, models, selection])
 
   const facets = useMemo(
     () =>
@@ -277,7 +278,7 @@ export function Pricing() {
               href === `/pricing/${encodeURIComponent(model.model_name)}`
           )
           if (linkedModel) {
-            setSelectedModelName(linkedModel.model_name)
+            setSelection({ name: linkedModel.model_name, fromBanner: true })
             return
           }
           void navigate({ href })
@@ -683,7 +684,7 @@ export function Pricing() {
           <ModelDetailsDrawer
             open={Boolean(selectedModel)}
             onOpenChange={(open) => {
-              if (!open) setSelectedModelName(null)
+              if (!open) setSelection(null)
             }}
             model={selectedModel}
             groupRatio={groupRatio || {}}

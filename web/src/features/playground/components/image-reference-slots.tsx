@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
+import { isPublicMediaLink } from '../lib/public-media-url'
+
 export interface ImageReferenceItem {
   id: string
   url: string
@@ -21,6 +23,7 @@ export interface ImageReferenceItem {
 interface ImageReferenceSlotsProps {
   references: readonly ImageReferenceItem[]
   maxReferences: number
+  publicHttpsOnly?: boolean
   layerDecomposition?: boolean
   disabled?: boolean
   onAddUrl: (url: string, name?: string) => void
@@ -84,7 +87,7 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
   const canReorder = props.references.length > 1 && !props.disabled
 
   const handleFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0 || props.disabled) return
+    if (!files?.length || props.disabled || props.publicHttpsOnly) return
     setUploadError(null)
     const remaining = Math.max(0, props.maxReferences - props.references.length)
     const accepted = [...files]
@@ -112,6 +115,10 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
   const handleSubmitUrl = () => {
     const cleaned = urlDraft.trim()
     if (!cleaned || !canAddMore || props.disabled) return
+    if (props.publicHttpsOnly && !isPublicMediaLink(cleaned, 'kolors')) {
+      setUploadError(t('Use public HTTPS URLs for all reference media.'))
+      return
+    }
     setUploadError(null)
     props.onAddUrl(cleaned)
     setUrlDraft('')
@@ -216,9 +223,13 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
           <span className='pg-field-label'>{t('Reference images')}</span>
           <span
             className='pg-upload-info'
-            title={t(
-              'Upload local images or paste image URLs. Drag the handle to reorder multiple references.'
-            )}
+            title={
+              props.publicHttpsOnly
+                ? t('Use public HTTPS URLs for all reference media.')
+                : t(
+                    'Upload local images or paste image URLs. Drag the handle to reorder multiple references.'
+                  )
+            }
           >
             ?
           </span>
@@ -303,33 +314,37 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
             onDragOver={(event) => {
               if (draggedIndex !== null) return
               event.preventDefault()
-              if (!props.disabled) setIsDragging(true)
+              if (!props.disabled && !props.publicHttpsOnly) setIsDragging(true)
             }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
           >
-            <input
-              ref={fileInputRef}
-              type='file'
-              accept='image/*'
-              multiple={props.maxReferences - props.references.length > 1}
-              className='sr-only'
-              tabIndex={-1}
-              aria-label={t('Upload reference image')}
-              disabled={props.disabled}
-              onChange={handleFileInputChange}
-            />
-            <button
-              type='button'
-              className='pg-ref-slot-thumb is-trigger'
-              disabled={props.disabled}
-              aria-label={t('Add reference image')}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <ImageIcon size={18} aria-hidden='true' />
-            </button>
+            {!props.publicHttpsOnly && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type='file'
+                  accept='image/*'
+                  multiple={props.maxReferences - props.references.length > 1}
+                  className='sr-only'
+                  tabIndex={-1}
+                  aria-label={t('Upload reference image')}
+                  disabled={props.disabled}
+                  onChange={handleFileInputChange}
+                />
+                <button
+                  type='button'
+                  className='pg-ref-slot-thumb is-trigger'
+                  disabled={props.disabled}
+                  aria-label={t('Add reference image')}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImageIcon size={18} aria-hidden='true' />
+                </button>
+              </>
+            )}
 
-            {urlInputOpen ? (
+            {props.publicHttpsOnly || urlInputOpen ? (
               <div className='pg-ref-slot-url-form'>
                 <Input
                   type='url'

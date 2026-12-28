@@ -2257,6 +2257,33 @@ test('request processing configuration does not mark the network category as con
   ).not.toHaveAccessibleName(/Configured/)
 })
 
+test.each([1, 60, 3])(
+  'provider %s limits verified Astra video reading to file-capable channels',
+  async (type) => {
+    editingChannel = {
+      ...editingChannel,
+      type,
+      setting: '{"astra_video_read_enabled":true}',
+    }
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const tab = screen.getByRole('tab', { name: /Request & Response/ })
+    await user.click(tab)
+    const toggle = screen.queryByRole('switch', {
+      name: 'Verified Astra video reading',
+    })
+    if (type === 3) {
+      expect(toggle).not.toBeInTheDocument()
+      return
+    }
+    expect(tab).toHaveAccessibleName(/Configured/)
+    expect(toggle).toBeChecked()
+    if (toggle) await user.click(toggle)
+    expect(tab).not.toHaveAccessibleName(/Configured/)
+  }
+)
+
 test.each([1, 57, 58, 59, 60])(
   'provider %s marks a saved Responses WebSocket setting in Request & Response and clears the mark when disabled',
   async (type) => {

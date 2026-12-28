@@ -27,6 +27,9 @@ func SetApiRouter(router *gin.Engine) {
 	privateContent := router.Group("/api/user/media/assets", middleware.RouteTag("api"), middleware.AccessTokenAudit(), middleware.GlobalAPIRateLimit(), middleware.DisableCache(), middleware.UserAuth())
 	privateContent.GET("/:id/content", controller.DownloadMediaAsset)
 	privateContent.HEAD("/:id/content", controller.DownloadMediaAsset)
+	// The stream carries only an opaque revision. Keep it outside JSON gzip so
+	// invalidations reach an open application without waiting for a full buffer.
+	router.GET("/api/model-contract/events", middleware.RouteTag("api"), middleware.CORS(), middleware.GlobalAPIRateLimit(), middleware.DisableCache(), controller.ModelContractEvents)
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))

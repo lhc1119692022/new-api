@@ -38,6 +38,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/about",
 	"GET /api/home_page_content",
 	"GET /api/docs_config",
+	"GET /api/model-contract/events",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
 

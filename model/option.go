@@ -368,7 +368,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 	return updateOptionsBulk(values, nil)
 }
 
-func updateOptionsBulk(values map[string]string, beforeWrite func(*gorm.DB) error) error {
+// When beforeWrite changes another synced resource, enqueue both its topics
+// and the options topic inside the write transaction, or roll back both.
+func updateOptionsBulk(values map[string]string, beforeWrite func(*gorm.DB) error, additionalSyncTopics ...string) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -446,12 +448,21 @@ func updateOptionsBulk(values map[string]string, beforeWrite func(*gorm.DB) erro
 				return err
 			}
 		}
+		if len(additionalSyncTopics) > 0 {
+			for _, topic := range append([]string{SyncTopicOptions}, additionalSyncTopics...) {
+				if err := bumpSyncTopic(tx, topic); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	BumpSyncTopic(SyncTopicOptions)
+	if len(additionalSyncTopics) == 0 {
+		BumpSyncTopic(SyncTopicOptions)
+	}
 	for k, v := range persistedValues {
 		if err := updateOptionMap(k, v); err != nil {
 			return err
@@ -461,6 +472,17 @@ func updateOptionsBulk(values map[string]string, beforeWrite func(*gorm.DB) erro
 		requestPolicySnapshot.Store(policySnapshot)
 	}
 	return nil
+}
+
+// Read only the settings that affect the public catalog or its permissions.
+func contractConfigDigest() string {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	var entries []string
+	for _, key := range []string{"console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "UserUsableGroups", "GroupRatio", "GroupGroupRatio", "group_ratio_setting.group_special_usable_group", "group_ratio_setting.user_management_groups"} {
+		entries = append(entries, common.OptionMap[key])
+	}
+	return contractDigest(entries)
 }
 
 func updateOptionMap(key string, value string) (err error) {
@@ -473,10 +495,28 @@ func updateOptionMap(key string, value string) (err error) {
 		common.OptionMapRWMutex.Unlock()
 		return nil
 	}
+	var refreshContract bool
 	common.OptionMapRWMutex.Lock()
-	defer common.OptionMapRWMutex.Unlock()
+	defer func() {
+		common.OptionMapRWMutex.Unlock()
+		// 先发布配置，再唤醒读取定价和文档的订阅端，避免反向拿锁。
+		if refreshContract {
+			InvalidatePricingCache()
+		}
+	}()
+	// Standalone maintenance commands may write before InitOptionMap.
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
 	prevValue, hadPrev := common.OptionMap[key]
 	common.OptionMap[key] = value
+	if !hadPrev || prevValue != value {
+		switch key {
+		case "console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "ModelRatio", "ModelPrice",
+			"CompletionRatio", "CacheRatio", "CreateCacheRatio", "ImageRatio", "AudioRatio", "AudioCompletionRatio":
+			refreshContract = true
+		}
+	}
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {

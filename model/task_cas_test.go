@@ -361,6 +361,34 @@ func TestUpdateWithStatus_Lose(t *testing.T) {
 	assert.EqualValues(t, TaskStatusFailure, reloaded.Status) // unchanged
 }
 
+func TestUpdateWithStatus_RejectsReplayedOrMismatchedReceipt(t *testing.T) {
+	truncateTables(t)
+	task := &Task{TaskID: "receipt", UserId: 7, Status: TaskStatusInProgress, Data: json.RawMessage(`{}`)}
+	insertTask(t, task)
+	for _, change := range []func(*Task){
+		func(stale *Task) { stale.TaskID = "other" },
+		func(stale *Task) { stale.UserId++ },
+		func(stale *Task) { stale.ID = 0 },
+	} {
+		stale := *task
+		change(&stale)
+		stale.Status = TaskStatusSuccess
+		won, err := stale.UpdateWithStatus(TaskStatusInProgress)
+		require.NoError(t, err)
+		require.False(t, won)
+	}
+	task.Status = TaskStatusSuccess
+	won, err := task.UpdateWithStatus(TaskStatusInProgress)
+	require.NoError(t, err)
+	require.True(t, won)
+	for _, status := range []TaskStatus{TaskStatusSuccess, TaskStatusInProgress, TaskStatusFailure} {
+		task.Status = status
+		won, err = task.UpdateWithStatus(TaskStatusSuccess)
+		require.NoError(t, err)
+		require.False(t, won)
+	}
+}
+
 func TestUpdateWithStatus_ConcurrentWinner(t *testing.T) {
 	truncateTables(t)
 

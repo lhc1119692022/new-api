@@ -115,6 +115,10 @@ function resolveEffectiveGroups(
   const effectiveGroup = key.group || userGroup
   if (!effectiveGroup) return []
   if (effectiveGroup === 'auto') {
+    if (!key.routePolicy && key.tokenAutoGroups !== undefined) {
+      const candidates = key.tokenAutoGroups ?? globalAutoGroups
+      return candidates.length ? ['auto', ...candidates] : []
+    }
     if (key.autoGroups?.length) return ['auto', ...key.autoGroups]
     if (globalAutoGroups.length) return ['auto', ...globalAutoGroups]
     return ['auto']
@@ -143,6 +147,11 @@ export function resolveQuoteGroup(
     : (key.tokenAutoGroups ?? globalAutoGroups)
   if (!Array.isArray(candidates)) return 'auto'
   const enabled = model.enable_groups ?? []
+  const contractGroups = new Set(
+    model.model_contract?.variants.map((item) => item.group)
+  )
+  // Auto 的不同能力组合可能落到不同组，不能沿用首组报价。
+  if (model.model_contract && contractGroups.size !== 1) return 'auto'
   return (
     candidates.find(
       (name) =>
@@ -150,6 +159,7 @@ export function resolveQuoteGroup(
         name !== 'auto' &&
         name !== 'all' &&
         (!legacy || availableGroups.some((option) => option.value === name)) &&
+        (!model.model_contract || contractGroups.has(name)) &&
         (enabled.includes('all') || enabled.includes(name))
     ) ?? 'auto'
   )
@@ -163,6 +173,8 @@ function groupMatchesModel(
 ): boolean {
   const enabled = model.enable_groups ?? []
   if (!enabled.length) return false
+  const groups = resolveEffectiveGroups(key, userGroup, globalAutoGroups)
+  if (!groups.length) return false
   if (enabled.includes('all')) return true
   const effectiveGroup = key.group || userGroup
   if (
@@ -172,7 +184,6 @@ function groupMatchesModel(
   ) {
     return true
   }
-  const groups = resolveEffectiveGroups(key, userGroup, globalAutoGroups)
   return groups.some((group) => enabled.includes(group))
 }
 
@@ -198,8 +209,25 @@ function keySupportsModel(
   model: PricingModel,
   userGroup: string,
   globalAutoGroups: readonly string[],
-  strictLimit: boolean
+  strictLimit: boolean,
+  mode: StudioMode
 ): boolean {
+  if (model.model_contract) {
+    const groups = resolveEffectiveGroups(key, userGroup, globalAutoGroups)
+    const category = mode === 'chat' ? 'text' : mode
+    if (
+      !model.model_contract.variants.some(
+        (item) =>
+          item.category === category &&
+          (model.enable_groups?.includes('all') ||
+            model.enable_groups?.includes(item.group)) &&
+          (groups.includes(item.group) ||
+            (groups.length === 1 && groups[0] === 'auto'))
+      )
+    ) {
+      return false
+    }
+  }
   return (
     groupMatchesModel(key, model, userGroup, globalAutoGroups) &&
     policySupportsModel(key, model) &&
@@ -212,6 +240,7 @@ function modelMatchesMode(model: PricingModel, mode: StudioMode): boolean {
     return getModelCategories(model).includes('text')
   }
   const hasMetadata = Boolean(
+    model.model_contract?.variants.length ||
     model.supported_endpoint_types?.length ||
     model.input_modalities?.length ||
     model.output_modalities?.length ||
@@ -229,10 +258,30 @@ export function pickDefaultBillingKey(
 
   const recentUsage = params.recentUsage ?? {}
   const globalAutoGroups = params.autoGroups ?? []
-  const validKeys = params.eligible.filter((key) => !key.groupInvalidReason)
-  const pool = validKeys.length > 0 ? validKeys : params.eligible
+  const candidates = params.eligible.filter(
+    (key) =>
+      (key.group || params.userGroup) !== 'auto' ||
+      key.routePolicy ||
+      resolveEffectiveGroups(key, params.userGroup, globalAutoGroups).length > 0
+  )
+  const validKeys = candidates.filter((key) => !key.groupInvalidReason)
+  const pool = validKeys.length > 0 ? validKeys : candidates
 
+  // 预设指定了模型和分组时，先在对应组内选密钥，再按最近使用时间排序。
+  const groupRank = (key: BillingKeySummary) => {
+    if (!params.requestedGroup) return 0
+    if ((key.group || params.userGroup) === params.requestedGroup) return 0
+    return resolveEffectiveGroups(
+      key,
+      params.userGroup,
+      globalAutoGroups
+    ).includes(params.requestedGroup)
+      ? 1
+      : 2
+  }
   const sorted = [...pool].sort((a, b) => {
+    const groupDiff = groupRank(a) - groupRank(b)
+    if (groupDiff) return groupDiff
     const activityDiff =
       getKeyActivityTimestamp(b, recentUsage) -
       getKeyActivityTimestamp(a, recentUsage)
@@ -255,7 +304,8 @@ export function pickDefaultBillingKey(
         requestedModel,
         params.userGroup,
         globalAutoGroups,
-        true
+        true,
+        params.activeMode
       )
     )
     if (exactMatch) return exactMatch
@@ -266,7 +316,8 @@ export function pickDefaultBillingKey(
         requestedModel,
         params.userGroup,
         globalAutoGroups,
-        false
+        false,
+        params.activeMode
       )
     )
     if (relaxedMatch) return relaxedMatch
@@ -285,14 +336,28 @@ export function pickDefaultBillingKey(
   if (modeModels.length > 0) {
     const strictModeMatch = sorted.find((key) =>
       modeModels.some((model) =>
-        keySupportsModel(key, model, params.userGroup, globalAutoGroups, true)
+        keySupportsModel(
+          key,
+          model,
+          params.userGroup,
+          globalAutoGroups,
+          true,
+          params.activeMode
+        )
       )
     )
     if (strictModeMatch) return strictModeMatch
 
     const relaxedModeMatch = sorted.find((key) =>
       modeModels.some((model) =>
-        keySupportsModel(key, model, params.userGroup, globalAutoGroups, false)
+        keySupportsModel(
+          key,
+          model,
+          params.userGroup,
+          globalAutoGroups,
+          false,
+          params.activeMode
+        )
       )
     )
     if (relaxedModeMatch) return relaxedModeMatch

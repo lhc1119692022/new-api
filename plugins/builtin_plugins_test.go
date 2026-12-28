@@ -13,11 +13,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "moss", "openai-video", "orbis-mj-four", "orbis-mj-single", "orbis-video", "relay-808", "relay-chipan", "relay-kazang", "relay-kazang-audio", "sora", "sunoapi", "vertex-ai", "vidu", "xai", "yy-mj-fast", "yy-video"}
+var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "holo-omni", "jimeng", "kling", "manxiaobai-image", "manxiaobai-video", "moss", "openai-video", "orbis-mj-four", "orbis-mj-single", "orbis-video", "relay-808", "relay-chipan", "relay-kazang", "relay-kazang-audio", "sora", "sunoapi", "vertex-ai", "vidu", "xai", "yy-mj-fast", "yy-video"}
 
-// Built-in provider-only or audio-hybrid plugins that intentionally do not
+// Built-in provider, video or audio plugins that intentionally do not
 // expose the openai_responses task protocol.
-var nonResponsesExpectedKeys = []string{"moss", "relay-kazang-audio", "orbis-mj-four", "orbis-mj-single", "orbis-video", "yy-mj-fast", "yy-video"}
+var nonResponsesExpectedKeys = []string{"holo-omni", "manxiaobai-image", "manxiaobai-video", "moss", "relay-kazang-audio", "orbis-mj-four", "orbis-mj-single", "orbis-video", "yy-mj-fast", "yy-video"}
 
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{

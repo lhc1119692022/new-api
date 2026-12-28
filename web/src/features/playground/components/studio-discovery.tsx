@@ -42,6 +42,7 @@ import { officialPrice } from '@/features/pricing/lib/official-price'
 import { withBasePricing } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
 import { toIntlLocale } from '@/i18n/languages'
+import { withGroupContract } from '@/lib/model-contract'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -279,26 +280,51 @@ export function StudioDiscovery(props: DiscoveryProps) {
   const catalog = usePricingData(!!props.group)
   const loading = catalog.isLoading || props.loadingModels
   const error = props.modelsError || catalog.error
+  const allowed = new Map(props.allowed.map((item) => [item.value, item]))
+  const groupOptions = new Map(
+    (
+      catalog.modelsByGroup.get(props.group) ??
+      catalog.modelsByGroup.get('all') ??
+      []
+    ).map((model) => [model.model_name, model])
+  )
+  // 自动分组的实际候选可能由密钥单独指定，不以全站默认候选替代。
+  const scopedModels = catalog.models.flatMap((model) => {
+    const option = allowed.get(model.model_name)
+    if (!option) return []
+    const contract = option.modelContract
+    if (!contract) {
+      const legacy = groupOptions.get(option.value)
+      return legacy && !model.model_contract ? [legacy] : []
+    }
+    const scoped = withGroupContract(
+      { ...model, model_contract: contract },
+      props.group
+    )
+    return scoped.model_contract.variants.length ? [scoped] : []
+  })
   const access = {
-    allowed: props.allowed,
-    catalog: catalog.models,
+    allowed: scopedModels.map((entry) => ({
+      value: entry.model_name,
+      label: entry.model_name,
+      modelContract: entry.model_contract,
+    })),
+    catalog: scopedModels,
     loading,
     error,
   }
   const presets = (published.data ?? []).filter(
     (item) => item.mode === props.mode && presetAvailable(item, access)
   )
-  const allowed = new Map(props.allowed.map((item) => [item.value, item]))
   const title = titles[props.mode]
   const columns =
     props.mode === 'chat'
       ? [t('Context window'), t('Supported efforts')]
       : [t('Input'), t('Output'), t('Capabilities')]
   const locale = toIntlLocale(i18n.language)
-  const models = catalog.models.filter(
+  const models = scopedModels.filter(
     (item) =>
       item.enable_groups?.length &&
-      allowed.has(item.model_name) &&
       (supportsStudioTask(item, props.mode) ||
         (props.mode === 'image' && supportsStudioTask(item, 'image', 'edit')) ||
         (props.mode === 'video' && supportsStudioTask(item, 'video', 'i2v')))

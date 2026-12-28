@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { withGroupContract } from '@/lib/model-contract'
 import {
   getConfiguredTaskCapabilities,
   getConfiguredModelCategories,
@@ -69,6 +70,7 @@ import { withGroupPricing } from './group-pricing'
 import {
   type DisplayGroupResolution,
   isTokenBasedModel,
+  pricingModelGroups,
   resolveDisplayGroup,
 } from './model-helpers'
 import { withBasePricing, withPluginPricing } from './plugin-pricing'
@@ -125,10 +127,10 @@ export function filterByGroup(
   group: string
 ): PricingModel[] {
   if (group === FILTER_ALL) return models
-  return models.filter(
-    (m) =>
-      m.enable_groups?.includes(group) || m.enable_groups?.includes(FILTER_ALL)
-  )
+  return models.filter((model) => {
+    const groups = pricingModelGroups(model)
+    return groups.includes(group) || groups.includes(FILTER_ALL)
+  })
 }
 
 /** Pricing category of the active configuration, shared by filters and counts. */
@@ -366,9 +368,10 @@ export function resolveCatalogGroup(
   }
   let best = initial
   let lowest = Number.POSITIVE_INFINITY
-  const groups = base.enable_groups?.includes(FILTER_ALL)
+  const enabled = pricingModelGroups(base)
+  const groups = enabled.includes(FILTER_ALL)
     ? Object.keys(base.group_ratio ?? {})
-    : (base.enable_groups ?? [])
+    : enabled
   for (const group of groups) {
     if (EXCLUDED_GROUPS.includes(group) || group === FILTER_ALL) continue
     const candidate = resolveDisplayGroup(base, group)
@@ -692,10 +695,13 @@ export function filterAndSortModels(
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
   result = filterByVendor(result, filters.vendor)
+  result = filterByGroup(result, filters.group)
+  if (filters.group && filters.group !== FILTER_ALL) {
+    result = result.map((model) => withGroupContract(model, filters.group))
+  }
   if (filters.tasks?.length) {
     result = filterByTasks(result, filters.tasks)
   }
-  result = filterByGroup(result, filters.group)
   result = filterByQuotaType(result, filters.quotaType, filters.group)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
@@ -812,9 +818,27 @@ export function filterByTasks(
 ): PricingModel[] {
   const selected = expandTaskFilters(tasks)
   if (!selected.length) return models
-  return models.filter((model) =>
-    getModelCategories(model).some((category) => selected.includes(category))
-  )
+  return models.flatMap((model) => {
+    const contract = model.model_contract
+    if (!contract) {
+      return getModelCategories(model).some((category) =>
+        selected.includes(category)
+      )
+        ? [model]
+        : []
+    }
+    const variants = contract.variants.filter((item) =>
+      selected.includes(item.category)
+    )
+    if (!variants.length) return []
+    // 同名模型在不同组可以有不同任务，后续端点、价格和分组列表都沿用此范围。
+    const scoped = withGroupContract({
+      ...model,
+      model_contract: { ...contract, variants },
+    })
+    const enabled = pricingModelGroups(scoped)
+    return enabled.length ? [{ ...scoped, enable_groups: enabled }] : []
+  })
 }
 
 const GROUP_SERIES_DELIMITER = /[\s\-_/「」【】[\]()（）·:：|]+/
@@ -874,7 +898,7 @@ export function sortCatalogGroups(
 
     if (!vendorKey) continue
 
-    for (const group of model.enable_groups ?? []) {
+    for (const group of pricingModelGroups(model)) {
       if (!visibleSet.has(group)) continue
       let vendorsForGroup = groupVendors.get(group)
       if (!vendorsForGroup) {
@@ -988,10 +1012,20 @@ export function getCatalogFacets(
   const groups = new Set<string>()
   const quotaTypes = new Set<QuotaTypeOption>()
   for (const model of models) {
-    for (const category of getModelCategories(model)) categories.add(category)
-    for (const group of model.enable_groups ?? []) groups.add(group)
+    const available = pricingModelGroups(model)
+    for (const group of available) groups.add(group)
+    if (
+      options?.selectedGroup &&
+      options.selectedGroup !== FILTER_ALL &&
+      !available.includes(FILTER_ALL) &&
+      !available.includes(options.selectedGroup)
+    ) {
+      continue
+    }
+    const scoped = withGroupContract(model, options?.selectedGroup)
+    for (const category of getModelCategories(scoped)) categories.add(category)
     for (const quota of getModelQuotaTypes(
-      model,
+      scoped,
       options?.selectedGroup ?? FILTER_ALL
     )) {
       quotaTypes.add(quota)
@@ -1031,8 +1065,11 @@ export function getModelPlaygroundModes(
   const hasCategoryDeclaration = hasConfiguredModelCategoryDeclaration(
     model.tags
   )
-  if (hasCategoryDeclaration) {
-    const configuredCategories = getConfiguredModelCategories(model.tags)
+  if (hasCategoryDeclaration || model.model_contract) {
+    const configuredCategories = getConfiguredModelCategories(
+      model.tags,
+      model.model_contract
+    )
     if (configuredCategories !== undefined) {
       const modes = new Set<ModelPlaygroundMode>()
       for (const category of configuredCategories) {

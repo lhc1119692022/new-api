@@ -1,6 +1,8 @@
 package model
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -505,10 +507,76 @@ func GetRecentPerfMetricSuccessGroupBuckets(modelName string, startTs int64, end
 	return buckets, err
 }
 
+// DirectGenerationEvidence is one real order, not a submission receipt or a
+// model-wide metric. Set DeliveryVerified only after checking the actual media.
+type DirectGenerationEvidence struct {
+	ChannelID        int
+	Supplier         string
+	ModelName        string
+	Group            string
+	TaskID           string
+	CompletedAt      int64
+	Succeeded        bool
+	DeliveryVerified bool
+}
+
+// GenerationScope pins a check to the intended channel and supplier. Evidence
+// records the independently observed source; nil means no direct test was run.
+type GenerationScope struct {
+	ChannelID int
+	Supplier  string
+	Evidence  *DirectGenerationEvidence
+}
+
+type GenerationDecision string
+
+const (
+	GenerationUnverified GenerationDecision = "unverified"
+	GenerationVerified   GenerationDecision = "verified"
+	GenerationExempt     GenerationDecision = "exempt"
+)
+
+// EvaluateGenerationAcceptance never records a waiver as a test. The caller
+// must explicitly name the exempt supplier; an empty string waives nothing.
+func EvaluateGenerationAcceptance(modelName string, startTs, endTs int64, scope GenerationScope, exemptSupplier string) (GenerationDecision, error) {
+	buckets, err := GetRecentPerfMetricSuccessBuckets(modelName, startTs, endTs, nil, 1, scope)
+	if err != nil {
+		return GenerationUnverified, err
+	}
+	if len(buckets) == 1 && buckets[0].SuccessCount == 1 {
+		return GenerationVerified, nil
+	}
+	if scope.Evidence == nil && exemptSupplier != "" && exemptSupplier == scope.Supplier {
+		return GenerationExempt, nil
+	}
+	return GenerationUnverified, nil
+}
+
 // GetRecentPerfMetricSuccessBuckets reads the latest nonempty hours within
 // the supplied history window, independently of the summary's reporting window.
-func GetRecentPerfMetricSuccessBuckets(modelName string, startTs int64, endTs int64, groups []string, limit int) ([]PerfMetricSummaryBucket, error) {
-	if modelName == "" || limit <= 0 || (groups != nil && len(groups) == 0) {
+// In scoped mode perf_metrics cannot establish provenance: its key is only
+// model/group/time. Project the one direct observation without reading or
+// writing the database, and never fall back to shared history on a miss.
+func GetRecentPerfMetricSuccessBuckets(modelName string, startTs int64, endTs int64, groups []string, limit int, scopes ...GenerationScope) ([]PerfMetricSummaryBucket, error) {
+	if len(scopes) > 0 {
+		scope := scopes[0]
+		if len(scopes) != 1 || scope.ChannelID <= 0 || strings.TrimSpace(scope.Supplier) == "" ||
+			strings.TrimSpace(modelName) == "" || startTs < 0 || endTs <= 0 || endTs < startTs {
+			return nil, errors.New("invalid generation scope or time window")
+		}
+		e := scope.Evidence
+		if limit <= 0 || e == nil || e.ChannelID != scope.ChannelID || e.Supplier != scope.Supplier || e.ModelName != modelName ||
+			strings.TrimSpace(e.TaskID) == "" || e.CompletedAt <= 0 || e.CompletedAt < startTs || e.CompletedAt > endTs ||
+			groups != nil && !slices.Contains(groups, e.Group) {
+			return nil, nil
+		}
+		bucket := PerfMetricSummaryBucket{ModelName: modelName, BucketTs: e.CompletedAt - e.CompletedAt%3600, RequestCount: 1}
+		if e.Succeeded && e.DeliveryVerified {
+			bucket.SuccessCount = 1
+		}
+		return []PerfMetricSummaryBucket{bucket}, nil
+	}
+	if DB == nil || modelName == "" || limit <= 0 || (groups != nil && len(groups) == 0) {
 		return nil, nil
 	}
 	const hourBucket = "bucket_ts - (bucket_ts % 3600)"
@@ -516,7 +584,7 @@ func GetRecentPerfMetricSuccessBuckets(modelName string, startTs int64, endTs in
 		Select("model_name, "+hourBucket+" AS bucket_ts, SUM(request_count) AS request_count, SUM(success_count) AS success_count").
 		Where("model_name = ? AND bucket_ts >= ? AND bucket_ts <= ? AND request_count > 0", modelName, startTs, endTs)
 	if groups != nil {
-		query = query.Where(commonGroupCol+" IN ?", groups)
+		query = query.Where(perfMetricGroupCol()+" IN ?", groups)
 	}
 	var buckets []PerfMetricSummaryBucket
 	err := query.Group("model_name, " + hourBucket).

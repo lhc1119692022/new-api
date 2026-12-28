@@ -8,7 +8,12 @@ import {
   getOrdinaryModelTags,
 } from '@/lib/model-task-capabilities'
 
-import { getCatalogFacets } from '../lib/filters'
+import {
+  filterAndSortModels,
+  filterByTasks,
+  getCatalogFacets,
+  resolveCatalogGroup,
+} from '../lib/filters'
 import type { PricingModel } from '../types'
 
 it('preserves legacy-only tags at the storage limit when the selected categories match their projection', () => {
@@ -72,6 +77,82 @@ it('distinguishes explicitly no labels, automatic recognition and uncategorized 
   expect(
     getModelCategories({ supported_endpoint_types: ['embedding'] })
   ).toEqual(['other'])
+})
+
+it('scopes the group picker, displayed price and endpoint options to the selected category', () => {
+  const model = {
+    id: 1,
+    model_ratio: 1,
+    completion_ratio: 1,
+    model_name: 'shared',
+    enable_groups: ['a', 'b', 'c'],
+    group_ratio: { a: 0.5, b: 2, c: 0.1 },
+    quota_type: 1,
+    model_price: 5,
+    supported_endpoint_types: ['image-generation', 'openai-video'],
+    model_contract: {
+      version: 'v1',
+      variants: [
+        {
+          group: 'a',
+          category: 'image',
+          protocol: 'openai-images',
+          endpoints: ['image-generation'],
+          capabilities: {},
+        },
+        {
+          group: 'b',
+          category: 'video',
+          protocol: 'video-api',
+          endpoints: ['openai-video'],
+          capabilities: {},
+        },
+      ],
+    },
+  } as PricingModel
+  expect(
+    getCatalogFacets([model], model.group_ratio ?? {}, { selectedGroup: 'a' })
+      .quotaTypes
+  ).toEqual(['request'])
+  expect(
+    getCatalogFacets([model], model.group_ratio ?? {}, { selectedGroup: 'b' })
+      .quotaTypes
+  ).toEqual(['request', 'video'])
+  const visible = filterByTasks([model], ['video'])
+  expect(getCatalogFacets(visible, model.group_ratio ?? {}).groups).toEqual([
+    'b',
+  ])
+  expect(resolveCatalogGroup(visible[0])).toMatchObject({
+    group: 'b',
+    ratio: 2,
+  })
+  const filters = {
+    search: '',
+    vendor: 'all',
+    group: 'all',
+    tasks: ['video'] as const,
+    quotaType: 'all',
+    endpointType: 'all',
+    tag: 'all',
+    sortBy: 'name',
+  }
+  expect(filterAndSortModels([model], { ...filters, group: 'b' })).toHaveLength(
+    1
+  )
+  expect(filterAndSortModels([model], { ...filters, group: 'a' })).toHaveLength(
+    0
+  )
+  expect(
+    filterAndSortModels([model], {
+      ...filters,
+      endpointType: 'image-generation',
+    })
+  ).toHaveLength(0)
+  expect(
+    filterAndSortModels([model], { ...filters, group: 'c', tasks: [] })
+  ).toHaveLength(0)
+  expect(model.model_contract?.variants).toHaveLength(2)
+  expect(model.enable_groups).toEqual(['a', 'b', 'c'])
 })
 
 it('offers only categories, groups and billing types present in the visible directory', () => {

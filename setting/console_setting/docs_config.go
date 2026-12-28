@@ -78,6 +78,8 @@ type DocsArticleOverride struct {
 
 type DocsModelOverride struct {
 	ModelID       string                `json:"model_id"`
+	Capabilities  *ModelCapabilities    `json:"capabilities,omitempty"`
+	Variants      []DocsModelVariant    `json:"variants,omitempty"`
 	FamilyName    string                `json:"family_name,omitempty"`
 	Cap           string                `json:"cap,omitempty"`
 	Hidden        bool                  `json:"hidden,omitempty"`
@@ -171,6 +173,10 @@ func normalizeDocsSnippets(snippets *DocsSnippetsOverride) (*DocsSnippetsOverrid
 }
 
 func ParseDocsConfig(raw string) (DocsConfig, error) {
+	return parseDocsConfig(raw, true)
+}
+
+func parseDocsConfig(raw string, validateEffective bool) (DocsConfig, error) {
 	invalid := common.NewMessage("Invalid docs configuration.")
 	if len(raw) > MaxDocsConfigBytes {
 		return DocsConfig{}, invalid
@@ -274,7 +280,7 @@ func ParseDocsConfig(raw string) (DocsConfig, error) {
 		item.ResponseTitle = strings.TrimSpace(item.ResponseTitle)
 		item.ResponseJSON = strings.TrimSpace(item.ResponseJSON)
 
-		if item.ModelID == "" || !isValidDocsSingleLine(item.ModelID, 256) {
+		if item.ModelID == "" || !isValidDocsSingleLine(item.ModelID, 256) || !normalizeModelVariants(&item, validateEffective) {
 			return DocsConfig{}, invalid
 		}
 		if _, duplicate := seenModels[item.ModelID]; duplicate {
@@ -321,7 +327,9 @@ func GetDocsConfig() DocsConfig {
 	docsConfigCache.Lock()
 	defer docsConfigCache.Unlock()
 	if raw != docsConfigCache.raw {
-		parsed, err := ParseDocsConfig(raw)
+		// Older saved selectors can conflict when merged. Keep unrelated rules
+		// in force; ScopedContract excludes each inconsistent route individually.
+		parsed, err := parseDocsConfig(raw, false)
 		if err != nil {
 			parsed = DocsConfig{}
 		}

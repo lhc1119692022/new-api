@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { resolveApiKeyValue } from '@/features/keys/api'
 import { api } from '@/lib/api'
+import { type ModelContract, scopeModelContract } from '@/lib/model-contract'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { API_ENDPOINTS } from './constants'
@@ -28,6 +29,7 @@ import {
 } from './lib/streaming/protocol'
 import type {
   ChatCompletionRequest,
+  ChatControls,
   ModelOption,
   GroupOption,
   ResolvedChatApiProtocol,
@@ -40,7 +42,8 @@ export async function sendChatCompletion(
   payload: ChatCompletionRequest,
   signal?: AbortSignal,
   keyId?: number | null,
-  protocol: ResolvedChatApiProtocol = 'openai_chat'
+  protocol: ResolvedChatApiProtocol = 'openai_chat',
+  contractVersion?: string
 ): Promise<unknown> {
   if (keyId == null || !Number.isSafeInteger(keyId) || keyId <= 0) {
     throw new Error('Select an API key')
@@ -56,7 +59,10 @@ export async function sendChatCompletion(
     redirect: 'error',
     credentials: 'omit',
     signal,
-    headers: getProtocolRequestHeaders(protocol, key),
+    headers: {
+      ...getProtocolRequestHeaders(protocol, key),
+      ...(contractVersion && { 'X-Magi-Contract-Version': contractVersion }),
+    },
     body: JSON.stringify(wireBody),
   })
   const result = await response.json()
@@ -64,6 +70,37 @@ export async function sendChatCompletion(
     throw new Error(result?.error?.message || `HTTP ${response.status}`)
   }
   return result
+}
+
+function modelOptionsForGroup(
+  data: {
+    data: string[]
+    chat_controls?: Record<string, ChatControls>
+    model_contracts?: Record<string, ModelContract>
+    model_limit_names?: Record<string, string[]>
+  },
+  group: string
+): ModelOption[] {
+  return data.data.flatMap((value) => {
+    const contract = data.model_contracts?.[value]
+    const modelContract = Array.isArray(contract?.variants)
+      ? scopeModelContract(contract, group)
+      : undefined
+    // Only legacy responses omit the contract map. A listed name alone is
+    // not permission to borrow capabilities from the public catalog.
+    if (data.model_contracts !== undefined && !modelContract?.variants.length) {
+      return []
+    }
+    return [
+      {
+        value,
+        label: value,
+        chatControls: data.chat_controls?.[value],
+        modelContract,
+        modelLimitNames: data.model_limit_names?.[value],
+      },
+    ]
+  })
 }
 
 /**
@@ -95,12 +132,7 @@ export async function getUserModels(
     return []
   }
 
-  return data.data.map((model: string) => ({
-    label: model,
-    value: model,
-    chatControls: data.chat_controls?.[model],
-    modelLimitNames: data.model_limit_names?.[model],
-  }))
+  return modelOptionsForGroup(data, group)
 }
 
 export async function getPlaygroundKeyScope(
@@ -125,11 +157,7 @@ export async function getPlaygroundKeyScope(
   ) {
     throw new Error('Selected key is unavailable')
   }
-  const models: ModelOption[] = data.data.map((value: string) => ({
-    value,
-    label: value,
-    chatControls: data.chat_controls?.[value],
-  }))
+  const models = modelOptionsForGroup(data, data.group)
   return { keyId, group: data.group as string, models }
 }
 

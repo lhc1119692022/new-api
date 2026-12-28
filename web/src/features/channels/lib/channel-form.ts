@@ -287,6 +287,7 @@ export const channelFormSchema = z
     pass_through_body_enabled: z.boolean().optional(),
     disable_image_stream: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
+    astra_video_read_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
     upstream_group_ratio: z
@@ -547,6 +548,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   disable_image_stream: false,
   responses_websocket_enabled: false,
+  astra_video_read_enabled: false,
   system_prompt: '',
   system_prompt_override: false,
   upstream_group_ratio: '',
@@ -604,6 +606,7 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     disable_image_stream: false,
     responses_websocket_enabled: false,
+    astra_video_read_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
     upstream_group_ratio: '',
@@ -635,6 +638,7 @@ export function transformChannelToFormDefaults(
         disable_image_stream: parsed.disable_image_stream === true,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
+        astra_video_read_enabled: parsed.astra_video_read_enabled === true,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
         upstream_group_ratio:
@@ -819,6 +823,9 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       (supportsResponsesWebSocket(formData.type) ||
         formData.type === CHANNEL_TYPE_TASK_PLUGIN) &&
       formData.responses_websocket_enabled === true,
+    astra_video_read_enabled:
+      (formData.type === 1 || formData.type === CHANNEL_TYPE_NEW_API) &&
+      formData.astra_video_read_enabled === true,
     system_prompt: formData.system_prompt || '',
     system_prompt_override: formData.system_prompt_override || false,
   }

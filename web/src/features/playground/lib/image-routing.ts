@@ -279,7 +279,9 @@ export function extractImageReferenceCountFromPayload(
         return (
           (typeof entry.image_url === 'string' &&
             entry.image_url.trim().length > 0) ||
-          (typeof entry.file_id === 'string' && entry.file_id.trim().length > 0)
+          (typeof entry.file_id === 'string' &&
+            entry.file_id.trim().length > 0) ||
+          (typeof entry.url === 'string' && entry.url.trim().length > 0)
         )
       }
       return false
@@ -288,6 +290,9 @@ export function extractImageReferenceCountFromPayload(
   const imageField = payload.image
   if (typeof imageField === 'string') {
     return imageField.trim() ? 1 : 0
+  }
+  if (imageField && typeof imageField === 'object' && 'url' in imageField) {
+    return typeof imageField.url === 'string' && imageField.url.trim() ? 1 : 0
   }
   if (Array.isArray(imageField)) {
     return imageField.filter(

@@ -52,6 +52,7 @@ interface UseChatHandlerOptions {
   acceptsAttachments?: boolean
   acceptsChatImages?: boolean
   protocol?: ResolvedChatApiProtocol
+  contractVersion?: string
   onMessageUpdate: (updater: (prev: Message[]) => Message[]) => void
 }
 
@@ -73,6 +74,7 @@ export function useChatHandler({
   acceptsAttachments,
   acceptsChatImages,
   protocol = 'openai_chat',
+  contractVersion,
   onMessageUpdate,
 }: UseChatHandlerOptions) {
   const { t } = useTranslation()
@@ -257,13 +259,15 @@ export function useChatHandler({
         () => handleStreamComplete(generation),
         (error, errorCode) => handleStreamError(generation, error, errorCode),
         billingKeyId,
-        protocol
+        protocol,
+        contractVersion
       )
     },
     [
       sendStreamRequest,
       billingKeyId,
       protocol,
+      contractVersion,
       discardPendingStreamUpdates,
       handleStreamUpdate,
       handleStreamComplete,
@@ -289,7 +293,8 @@ export function useChatHandler({
           payload,
           abortController.signal,
           billingKeyId,
-          protocol
+          protocol,
+          contractVersion
         )
         if (
           abortController.signal.aborted ||
@@ -337,6 +342,7 @@ export function useChatHandler({
       stopStream,
       billingKeyId,
       protocol,
+      contractVersion,
       discardPendingStreamUpdates,
       onMessageUpdate,
       handleStreamError,

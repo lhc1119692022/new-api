@@ -1,6 +1,20 @@
 import i18next from 'i18next'
 
-import { DISCOUNT_IMAGE_GROUP } from '@/features/playground/lib/image-model-params'
+import {
+  buildImageRequestPayload,
+  createDefaultImageParams,
+  DISCOUNT_IMAGE_GROUP,
+  getGeminiImageEndpointPath,
+  resolveImageModelProfile,
+} from '@/features/playground/lib/image-model-params'
+import { mediaVariantModel } from '@/features/playground/lib/media-contract'
+import { buildCurlPreview } from '@/features/playground/lib/request-preview'
+import {
+  buildProtocolRequestBody,
+  getProtocolEndpointPath,
+  getProtocolPreviewHeaders,
+  toChatProtocol,
+} from '@/features/playground/lib/streaming/protocol'
 import { sortCatalogVendors } from '@/features/pricing/lib/filter-order-config'
 import { buildFlux3Guide } from '@/features/pricing/lib/flux-image-guide'
 import {
@@ -10,6 +24,7 @@ import {
   type VideoGuide,
 } from '@/features/pricing/lib/video-guide'
 import type { PricingModel, PricingVendor } from '@/features/pricing/types'
+import { supportsImageTask, variantEndpoints } from '@/lib/model-contract'
 
 import type { CodeLanguage } from '../components/highlighted-code'
 import {
@@ -23,6 +38,7 @@ import {
   type DocsModelOverride,
   type ResolvedDocsExampleModels,
 } from '../lib/docs-config'
+import { modelContractSection } from '../lib/model-contract-section'
 
 export type DocsGroupName =
   | '快速开始'
@@ -463,7 +479,10 @@ export function buildDocsModelFamilies(
       rule?.name ??
       `${model.vendor_name || '其他'} 系列`
     const vendor = rule?.vendor ?? model.vendor_name ?? 'MagiRouter'
-    const cap = override?.cap ?? rule?.cap ?? inferDocsModality(model)
+    const defaultCap = model.model_contract?.variants.length
+      ? inferDocsModality(model)
+      : rule?.cap
+    const cap = override?.cap ?? defaultCap ?? inferDocsModality(model)
     const key = `${cap}:${name}`
     const vendorRank = resolveModelVendorRank(
       model,
@@ -2791,20 +2810,45 @@ export function buildModelDocArticle(
   const override = options?.override
   const vars = { baseUrl: root, v1Url: v1, model: modelId }
 
+  const variants = liveModel?.model_contract?.variants ?? []
+  const contractSection = modelContractSection(variants, override?.capabilities)
+  const example = variants.find((variant) => variant.category === cap)
+  const chat = toChatProtocol(example?.protocol)
+  const exampleEndpoints = example ? variantEndpoints(example) : []
+  let examplePath = exampleEndpoints
+    .find((path) => path.startsWith('/'))
+    ?.replace('{model}', encodeURIComponent(modelId))
+  if (chat) examplePath = getProtocolEndpointPath(chat, modelId, false)
+  if (example?.protocol === 'google-images') {
+    examplePath = getGeminiImageEndpointPath(modelId)
+  }
+  if (example?.protocol === 'openai-images' && !examplePath) {
+    examplePath =
+      exampleEndpoints.some((endpoint) =>
+        ['image-edits', 'image-edit'].includes(endpoint)
+      ) &&
+      (!exampleEndpoints.includes('image-generation') ||
+        !supportsImageTask(example, 'generate'))
+        ? '/v1/images/edits'
+        : '/v1/images/generations'
+  }
   const endpointPath =
-    override?.endpoint_path || getModelEndpointPath(cap, modelId, family.vendor)
+    override?.endpoint_path ||
+    examplePath ||
+    getModelEndpointPath(cap, modelId, family.vendor)
 
-  const groupsText =
-    liveModel?.enable_groups && liveModel.enable_groups.length > 0
-      ? liveModel.enable_groups.join(' / ')
-      : 'default'
+  const availableGroups = variants.length
+    ? [...new Set(variants.map((variant) => variant.group))]
+    : liveModel?.enable_groups
+  const groupsText = availableGroups?.join(' / ') || 'default'
 
   const targetUrl = endpointPath.startsWith('/v1beta/')
     ? `${root}${endpointPath}`
     : `${v1}${endpointPath.replace(/^\/v1/, '')}`
   const isVideoLike = cap === 'video' || isVideoToolModel(modelId)
+  const exampleModel = mediaVariantModel(liveModel, example)
   const video = isVideoLike
-    ? buildVideoGuide(liveModel ?? modelId, i18next.getFixedT('zhCN'))
+    ? buildVideoGuide(exampleModel ?? modelId, i18next.getFixedT('zhCN'))
     : undefined
   const v8 = modelId.toLowerCase() === 'midjourney-v8.2'
   const discountGridOnly =
@@ -2828,6 +2872,53 @@ export function buildModelDocArticle(
       targetUrl
     )
   }
+  if (
+    example &&
+    !override?.endpoint_path &&
+    (chat || example.category === 'image')
+  ) {
+    const native = example.protocol === 'google-images'
+    const headers = getProtocolPreviewHeaders(
+      chat ?? (native ? 'gemini_v1beta' : 'openai_chat')
+    )
+    let body: object
+    if (chat) {
+      body = buildProtocolRequestBody(chat, {
+        model: modelId,
+        messages: [{ role: 'user', content: 'Hello' }],
+        stream: false,
+      })
+    } else {
+      const profile = resolveImageModelProfile(modelId, example.group, example)
+      const needsImage =
+        endpointPath.endsWith('/edits') ||
+        !supportsImageTask(example, 'generate')
+      const count = needsImage
+        ? Math.max(example.capabilities.min_images ?? 0, 1)
+        : 0
+      body = buildImageRequestPayload({
+        model: modelId,
+        prompt: 'A ceramic vase in soft light',
+        references: Array.from(
+          { length: count },
+          (_, index) => `https://example.com/input${index || ''}.png`
+        ),
+        profile,
+        params: createDefaultImageParams(profile, undefined, undefined, {
+          useGeminiNative: native,
+        }),
+        useGeminiNative: native,
+      })
+    }
+    const headerJson = JSON.stringify(headers)
+    const json = JSON.stringify(body, null, 2)
+    snippets = {
+      json,
+      curl: buildCurlPreview(body, root, { path: endpointPath, headers }),
+      python: `import json, os, requests\n\nheaders = ${headerJson}\nheaders = {k: v.replace('$MAGIROUTER_API_KEY', os.environ['MAGIROUTER_API_KEY']) for k, v in headers.items()}\nres = requests.post(${JSON.stringify(targetUrl)}, headers=headers, json=json.loads(${JSON.stringify(json)}))\nprint(res.json())`,
+      node: `const headers = ${headerJson}\nfor (const key in headers) headers[key] = headers[key].replace('$MAGIROUTER_API_KEY', process.env.MAGIROUTER_API_KEY)\nconst res = await fetch(${JSON.stringify(targetUrl)}, { method: 'POST', headers, body: JSON.stringify(${json}) })\nconsole.log(await res.json())`,
+    }
+  }
   const curlSnippet =
     snippets?.curl ?? buildModelCurlSnippet(cap, root, v1, modelId)
   const pythonSnippet =
@@ -2849,7 +2940,7 @@ export function buildModelDocArticle(
   ]
   if (isVideoLike && !override?.endpoint_path) {
     defaultEndpoints = [
-      { method: 'POST', path: '/v1/videos' },
+      { method: 'POST', path: endpointPath },
       { method: 'GET', path: '/v1/videos/{task_id}' },
       { method: 'GET', path: '/v1/videos/{task_id}/content' },
     ]
@@ -2871,28 +2962,108 @@ export function buildModelDocArticle(
       { method: 'GET', path: '/v1/images/tasks/{task_id}' },
     ]
   }
-  const paramSection = buildModelParameterSection(
+  const astraVideo: DocsSection | undefined =
+    modelId === 'gpt-6.3-astra' &&
+    (endpointPath === '/v1/chat/completions' || endpointPath === '/v1/responses')
+      ? {
+          id: 'astra-video-read',
+          title: '整段视频理解（仅限已验证渠道）',
+          paragraphs: [
+            `使用同一把 API 密钥，以 multipart/form-data 向 POST ${v1}/files?tool=video_read 上传完整视频，字段为 file 和 purpose=user_data。tool 是网关选线参数；没有已验证渠道时上传失败，不会改用普通聊天渠道。`,
+            `将返回的文件 ID 填入下方 file_id，发送至 POST ${v1}/responses。网关绑定原上传账户，不在本地切片或抽帧；上游由模型按需读取视频。`,
+            '验收时按 call_id 将已完成的服务端 video_read_call 与 video_read_call_output 配对，核对 start_seconds、end_seconds 和 output.frames 中的 timestamp_seconds，再用原视频中的已知事件核对回答。只有文本、音频或诊断信息时，无法确认画面覆盖范围。',
+            `处理完毕后，用上传时的密钥调用 DELETE ${v1}/files/{file_id} 删除上游文件。`,
+          ],
+          codeBlocks: [
+            {
+              title: 'POST /v1/responses',
+              language: 'json',
+              code: JSON.stringify(
+                {
+                  model: modelId,
+                  tools: [{ type: 'video_read', execution: 'server' }],
+                  input: [
+                    {
+                      role: 'user',
+                      content: [
+                        {
+                          type: 'input_video_reference',
+                          execution: 'server',
+                          file_id: 'file-abc123',
+                        },
+                        { type: 'input_text', text: '球第一次落地在什么位置？请给出时间戳。' },
+                      ],
+                    },
+                  ],
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        }
+      : undefined
+  let paramSection = buildModelParameterSection(
     cap,
     modelId,
     video,
     discountGridOnly
   )
+  if (paramSection && example) {
+    // 参数示例只描述一条可执行线路，不把默认表格中的限制推广到其他组。
+    const label = `${example.group} · ${example.protocol}`
+    paramSection.title += ` (${label})`
+    if (cap === 'image') {
+      const caps = example.capabilities
+      if (paramSection.table) {
+        paramSection.table.rows = paramSection.table.rows.filter(([name]) => {
+          if (caps.max_images != null || caps.max_references != null) {
+            if (['image', 'images', 'input_images'].includes(name)) return false
+          }
+          if (caps.aspect_ratios && ['aspect_ratio', 'size'].includes(name)) {
+            return false
+          }
+          if (caps.resolutions && name === 'resolution') return false
+          return true
+        })
+      }
+      if (isGeminiNativeImageModel(modelId)) {
+        if (example.protocol === 'google-images') paramSection.table = undefined
+        else paramSection = null
+      } else if (
+        modelId.toLowerCase().startsWith('seedream') ||
+        modelId.toLowerCase() === 'flux-3-image'
+      ) {
+        if (caps.resolutions || caps.aspect_ratios || caps.max_images != null) {
+          paramSection = null
+        }
+      }
+    }
+  }
   let markdown = override?.markdown
     ? applyDocsPlaceholders(override.markdown, vars)
     : undefined
   // A custom introduction replaces the generated article, but cannot hide
   // the current request contract from readers or exported copies.
-  if (
-    markdown &&
-    (video || cap === 'image') &&
-    paramSection &&
-    !override?.endpoint_path
-  ) {
-    const limits = renderSectionsToMarkdown([
-      { ...paramSection, title: video ? '视频参数与限制' : '图片参数与限制' },
-    ])
-    if (!markdown.includes(limits)) {
-      markdown = `${markdown.trimEnd()}\n\n${limits}`
+  if (markdown) {
+    const standardMedia = video
+      ? endpointPath === '/v1/videos'
+      : cap === 'image' && !override?.endpoint_path
+    const contract = standardMedia && paramSection ? paramSection : astraVideo
+    if (contract) {
+      // The editor saves numbered headings; appended limits have no number.
+      const original = renderSectionsToMarkdown([contract])
+      const limits = original.replace(/^## \d+\. /, '## ')
+      const body = markdown.replaceAll('\r\n', '\n')
+      if (!body.includes(original) && !body.includes(limits)) {
+        markdown = `${markdown.trimEnd()}\n\n${limits}`
+      }
+    }
+  }
+  if (markdown && contractSection) {
+    const current = renderSectionsToMarkdown([contractSection])
+    if (!markdown.includes(current)) {
+      markdown = `${markdown.trimEnd()}\n\n${current}`
     }
   }
   const defaultResponseTitle =
@@ -2959,12 +3130,20 @@ export function buildModelDocArticle(
               `${liveModel?.vendor_name || family.vendor} · ${family.name}`,
               DOCS_MODALITY_TITLES[cap],
             ],
-            ['推荐端点', endpointPath, '兼容对应官方 SDK 与 HTTP 直调'],
+            [
+              '推荐端点',
+              endpointPath,
+              example
+                ? `${example.group} · ${example.protocol}`
+                : '兼容对应官方 SDK 与 HTTP 直调',
+            ],
             ['可用路由分组', groupsText, '可在 API 密钥配置中切换分组'],
           ],
         },
       },
+      ...(contractSection ? [contractSection] : []),
       ...(paramSection ? [paramSection] : []),
+      ...(astraVideo ? [astraVideo] : []),
       {
         id: 'model-routing',
         title: paramSection ? '3. 调试与上线建议' : '2. 调试与上线建议',
@@ -3033,32 +3212,8 @@ export function buildDocMarkdown(
   if (article.markdown) {
     lines.push(article.markdown, '')
   } else {
-    for (const section of article.sections) {
-      lines.push(`## ${section.title}`, '')
-      for (const paragraph of section.paragraphs) {
-        lines.push(paragraph, '')
-      }
-      if (section.table) {
-        lines.push(`| ${section.table.headers.join(' | ')} |`)
-        lines.push(`| ${section.table.headers.map(() => '---').join(' | ')} |`)
-        for (const row of section.table.rows) {
-          lines.push(`| ${row.join(' | ')} |`)
-        }
-        lines.push('')
-      }
-      if (section.codeBlocks && section.codeBlocks.length > 0) {
-        for (const block of section.codeBlocks) {
-          lines.push(
-            `### ${block.title}`,
-            '',
-            `\`\`\`${block.language}`,
-            block.code,
-            '```',
-            ''
-          )
-        }
-      }
-    }
+    const sections = renderSectionsToMarkdown(article.sections)
+    if (sections) lines.push(sections, '')
   }
   if (article.snippets.curl) {
     lines.push('## cURL 示例', '', '```bash', article.snippets.curl, '```', '')

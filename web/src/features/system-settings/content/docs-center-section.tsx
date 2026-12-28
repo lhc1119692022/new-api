@@ -6,7 +6,12 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
@@ -38,6 +43,7 @@ import {
   type DocsModelOverride,
   type DocsStaticGroupName,
 } from '@/features/docs/lib/docs-config'
+import { parseDocsContractDraft } from '@/features/docs/lib/docs-contract'
 import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import { usePricingData } from '@/features/pricing/hooks'
 import { useStatus } from '@/hooks/use-status'
@@ -87,6 +93,7 @@ type ModelOverrideDraft = {
   hidden: boolean
   summary: string
   endpointPath: string
+  contractText: string
   endpointsText: string
   markdown: string
   curl: string
@@ -204,6 +211,17 @@ function createModelOverrideDraft(
     hidden: Boolean(override?.hidden),
     summary: override?.summary ?? '',
     endpointPath: override?.endpoint_path ?? '',
+    contractText:
+      override?.capabilities || override?.variants
+        ? JSON.stringify(
+            {
+              capabilities: override.capabilities,
+              variants: override.variants,
+            },
+            null,
+            2
+          )
+        : '',
     endpointsText: formatEndpointsText(override?.endpoints),
     markdown: override?.markdown ?? '',
     curl: override?.snippets?.curl ?? '',
@@ -242,6 +260,10 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
   const [articleError, setArticleError] = useState('')
   const [modelDraft, setModelDraft] = useState<ModelOverrideDraft | null>(null)
   const [modelError, setModelError] = useState('')
+  const contractDraft = useMemo(
+    () => parseDocsContractDraft(modelDraft?.contractText ?? ''),
+    [modelDraft?.contractText]
+  )
   const [newModelId, setNewModelId] = useState('')
 
   const baseUrl = resolveBaseUrl(status?.server_address)
@@ -454,8 +476,10 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
       setModelError(t(parsedEndpoints.error))
       return
     }
+    if (!contractDraft.value) return
     const next: DocsModelOverride = {
       model_id: modelId,
+      ...contractDraft.value,
       family_name: modelDraft.familyName.trim() || undefined,
       cap: modelDraft.cap || undefined,
       hidden: modelDraft.hidden ? true : undefined,
@@ -506,11 +530,14 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
       modelId,
       baseUrl,
       family,
-      liveModel,
+      liveModel?.model_contract
+        ? { ...liveModel, model_contract: undefined, enable_groups: [] }
+        : liveModel,
       {
         recommendedEntry: apiEntries[1],
       }
     )
+    // 公开契约随账号和版本变化，不能把管理员可见的线路快照存进公共正文。
     return renderSectionsToMarkdown(generated.sections)
   }
 
@@ -1272,7 +1299,11 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
             >
               {t('Cancel')}
             </Button>
-            <Button type='button' onClick={handleApplyModelDraft}>
+            <Button
+              type='button'
+              disabled={!!contractDraft.error}
+              onClick={handleApplyModelDraft}
+            >
               {t('Apply')}
             </Button>
           </div>
@@ -1394,6 +1425,38 @@ function DocsCenterEditor({ initialConfig }: { initialConfig: DocsConfig }) {
                 }
               />
             </div>
+
+            <Field data-invalid={!!contractDraft.error}>
+              <FieldLabel htmlFor={`${fieldIdPrefix}-model-contract`}>
+                {t('Capabilities')} · {t('API routes')} (JSON)
+              </FieldLabel>
+              <Textarea
+                id={`${fieldIdPrefix}-model-contract`}
+                rows={5}
+                className='font-mono text-xs'
+                value={modelDraft.contractText}
+                onChange={(event) =>
+                  setModelDraft({
+                    ...modelDraft,
+                    contractText: event.target.value,
+                  })
+                }
+                aria-invalid={!!contractDraft.error}
+                aria-describedby={`${fieldIdPrefix}-contract-help`}
+                placeholder={
+                  '{\n  "capabilities": {"modes": ["text"], "durations": [5]},\n  "variants": [{"group": "default", "protocol": "video-api",\n    "capabilities": {"durations": [5, 10]}}]\n}'
+                }
+              />
+              <FieldDescription id={`${fieldIdPrefix}-contract-help`}>
+                {t('Base')}: capabilities · {t('API routes')}: variants ·{' '}
+                {t('Required')}: group / protocol / channel_id / video_profile
+              </FieldDescription>
+              {contractDraft.error && (
+                <FieldError role='alert'>
+                  {t(contractDraft.error)} {contractDraft.path}
+                </FieldError>
+              )}
+            </Field>
 
             <Field>
               <FieldLabel htmlFor={`${fieldIdPrefix}-model-summary`}>

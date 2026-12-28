@@ -23,6 +23,21 @@ import type { PricingModel } from '../types'
 // Model Helper Utilities
 // ----------------------------------------------------------------------------
 
+/** 目录声明的分组和当前任务可用的变体必须同时命中。 */
+export function pricingModelGroups(model: PricingModel): string[] {
+  const enabled = model.enable_groups ?? []
+  if (!model.model_contract) return enabled
+  return [
+    ...new Set(
+      model.model_contract.variants
+        .map((item) => item.group)
+        .filter(
+          (group) => enabled.includes(FILTER_ALL) || enabled.includes(group)
+        )
+    ),
+  ]
+}
+
 /**
  * Get available groups for a model
  */
@@ -30,9 +45,7 @@ export function getAvailableGroups(
   model: PricingModel,
   usableGroup: Record<string, { desc: string; ratio: number }>
 ): string[] {
-  const modelEnableGroups = Array.isArray(model.enable_groups)
-    ? model.enable_groups
-    : []
+  const modelEnableGroups = pricingModelGroups(model)
 
   return Object.keys(usableGroup)
     .filter((g) => g !== FILTER_ALL && !EXCLUDED_GROUPS.includes(g))
@@ -77,7 +90,7 @@ export function resolveDisplayGroup(
   model: PricingModel,
   selectedGroup?: string
 ): DisplayGroupResolution {
-  const enabled = model.enable_groups ?? []
+  const enabled = pricingModelGroups(model)
   const groupRatio = model.group_ratio ?? {}
   const modelEnableGroups = (
     enabled.includes(FILTER_ALL) ? Object.keys(groupRatio) : enabled

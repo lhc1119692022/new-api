@@ -51,8 +51,8 @@ func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.Rela
 	// JSON. Let the same decoder resolve URL aliases and engine limits so
 	// the usage hook cannot see fewer assets than the submission hook.
 	key := a.plugin.Meta.Key
-	needsDecode := key == "relay-808" && (kivoTool(info) != "" || is808Flash(info)) || key == "relay-kazang" && isKazangFlash(info)
-	if _, decoded := c.Get(pluginruntime.ContextKeyRouteRequest); !decoded && needsDecode {
+	needsDecode := key == "relay-808" && (kivoTool(info) != "" || is808Flash(info)) || key == "relay-kazang" && isKazangFlash(info) || key == "manxiaobai-video"
+	if _, decoded := c.Get(pluginruntime.ContextKeyRouteRequest); !decoded && a.videoRequest == nil && needsDecode {
 		intent, err := a.plugin.CallProtocolDecode(ctx, 0, "openai_video", pluginruntime.ProtocolRequestContext{
 			RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": body}},
 			Protocol:            "openai_video", Operation: "create", Model: info.OriginModelName, UpstreamModel: info.GetUpstreamModelName(),
@@ -62,7 +62,65 @@ func (a *TaskAdaptor) measureVideoRequest(c *gin.Context, info *relaycommon.Rela
 		}
 		body, _ = intent.Result["requestBody"].(map[string]any)
 	}
+	if key == "manxiaobai-video" {
+		// The decoder has resolved every alias into ordered media slots. Only
+		// Flash charges for input videos; other models bill output or calls.
+		const flash = "seedance-2-6-flash-速享"
+		if info.OriginModelName != flash && info.GetUpstreamModelName() != flash {
+			return body, nil
+		}
+		media, _ := body["media"].([]any)
+		var videos []any
+		for _, item := range media {
+			slot, _ := item.(map[string]any)
+			if slot["role"] == "reference_video" {
+				videos = append(videos, slot["url"])
+			}
+		}
+		if len(videos) == 0 {
+			return body, nil
+		}
+		return verifiedVideoReferences(ctx, body, videos, measure)
+	}
+	// Flash and Kazang's metered Seedance tiers already verify the request
+	// below (including byte limits and the resolution-dependent exemption).
+	// Other metered reference routes must not price a client duration hint.
+	if a.videoRequest != nil && !needsDecode && !(key == "relay-kazang" && (info.OriginModelName == "seedance-2-6" || info.GetUpstreamModelName() == "S-2.6-官转")) {
+		schema, _ := a.plugin.Meta.UsageForModels(info.GetUpstreamModelName(), info.OriginModelName)
+		refs, _ := body["reference_videos"].([]any)
+		if _, metered := schema["input_video_seconds"]; metered && len(refs) > 0 {
+			return verifiedVideoReferences(ctx, body, refs, measure)
+		}
+	}
 	return meteredVideoInput(ctx, a.plugin.Meta.Key, info, body, measure)
+}
+
+func verifiedVideoReferences(ctx context.Context, body map[string]any, refs []any, measure measureInput) (map[string]any, error) {
+	if len(refs) > 10 {
+		return nil, errors.New("too many reference videos")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	durations := make([]any, len(refs))
+	var total float64
+	for i, item := range refs {
+		address, _ := item.(string)
+		if !validVideoAssetURL(address) {
+			return nil, errors.New("reference videos require HTTPS URLs")
+		}
+		media, err := measure(ctx, address, service.InputVideoTimeline)
+		if err != nil {
+			return nil, err
+		}
+		if math.IsNaN(media.Seconds) || media.Seconds <= 0 || media.Seconds > relaycommon.MaxTaskDurationSeconds-total {
+			return nil, errors.New("invalid reference video duration")
+		}
+		durations[i] = media.Seconds
+		total += media.Seconds
+	}
+	out := maps.Clone(body)
+	out["reference_video_durations"] = durations
+	return out, nil
 }
 
 // Both the vendor price cap and the frozen billing snapshot must use the

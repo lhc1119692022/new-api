@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/base64"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -731,6 +733,92 @@ func TestRelayTaskSubmitPricesModelsAPluginAlsoRelays(t *testing.T) {
 // Issue #7478: task APIs answer 201 Created or 202 Accepted on submission.
 // Every 2xx must reach parseSubmitResponse; only other statuses are upstream
 // failures that keep the upstream status and body.
+type videoReceiptTransport func(*http.Request) (*http.Response, error)
+
+func (f videoReceiptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestRelayTaskSubmitVideoReceiptRecovery(t *testing.T) {
+	const name = "muse-video-2-720p"
+	plugin, ok := pluginruntime.DefaultRegistry.Get("manxiaobai-video")
+	require.True(t, ok)
+	saveBillingConfig(t)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"muse-video-2-720p":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"muse-video-2-720p":"tier(\"base\", u(\"seconds\") * 0.1)"}`,
+	}))
+	service.InitHttpClient()
+	client := service.GetHttpClient()
+	original := client.Transport
+	t.Cleanup(func() { client.Transport = original })
+	for _, tc := range []struct {
+		name   string
+		status int
+		reject bool
+	}{
+		{"transport timeout", 0, false}, {"interrupted receipt", 202, false}, {"unknown dispatch", 503, false},
+		{"receipt conflict", 409, false}, {"request timeout", 408, false}, {"explicit rejection", 422, true},
+		{"rate limited", 429, true}, {"redirect", 307, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info := newTaskSubmitContext(t, name, "")
+			ctx, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, plugin.Meta.BaseURL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeTaskPlugin)
+			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pluginruntime.DefaultRegistry.Generation(), Plugin: plugin})
+			c.Set("group", "default")
+			info.OriginModelName, info.UserGroup, info.UsingGroup = name, "default", "default"
+			info.Billing = &imageReservation{limit: 1 << 30}
+			var attempts []string
+			client.Transport = videoReceiptTransport(func(req *http.Request) (*http.Response, error) {
+				attempts = append(attempts, req.Method+" "+req.URL.Path)
+				assert.Equal(t, "Bearer fixture", req.Header.Get("Authorization"))
+				if req.Method == http.MethodGet {
+					return &http.Response{StatusCode: 200, Body: http.NoBody, Request: req}, nil
+				}
+				cancel() // The original client leaves after dispatch, before reading the receipt.
+				assert.NoError(t, req.Context().Err())
+				if tc.status == 0 {
+					return nil, context.DeadlineExceeded
+				}
+				var body io.Reader = strings.NewReader(`{"error":"private upstream error"}`)
+				if tc.status == 202 {
+					body = iotest.ErrReader(io.ErrUnexpectedEOF)
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(body), Header: http.Header{"Location": {"https://unrelated.example.com"}}, Request: req}, nil
+			})
+			result, failure := RelayTaskSubmit(c, info)
+			path := "/v1/videos/requests/" + info.PublicTaskID
+			require.Equal(t, []string{"POST " + path}, attempts)
+			require.NoError(t, c.Request.Context().Err())
+			if tc.reject {
+				require.NotNil(t, failure)
+				assert.True(t, failure.NoRetry)
+				assert.NotContains(t, failure.Message, "private upstream error")
+				assert.Nil(t, result)
+				return
+			}
+			require.Nil(t, failure)
+			require.NotNil(t, result)
+			require.Equal(t, info.PublicTaskID, result.UpstreamTaskID)
+			assert.Nil(t, result.Immediate)
+			assert.Positive(t, result.Quota)
+			task := model.InitTask(result.Platform, info)
+			task.PrivateData.UpstreamTaskID, task.PrivateData.PluginState = result.UpstreamTaskID, result.PluginState
+			a := GetTaskAdaptor(result.Platform)
+			a.Init(info)
+			resp, err := a.FetchTask(info.ChannelBaseUrl, info.ApiKey, task, "")
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			assert.Equal(t, []string{"POST " + path, "GET " + path}, attempts)
+		})
+	}
+}
+
 func TestRelayTaskSubmitAcceptsAnySuccessfulUpstreamStatus(t *testing.T) {
 	service.InitHttpClient()
 	const source = `

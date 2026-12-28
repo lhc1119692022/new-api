@@ -1321,6 +1321,10 @@ describe('video-model-params profiles', () => {
       })),
     ]
 
+    expect(
+      validateVideoParams({ profile, params: refParams, media, prompt: 'Pan' })
+        .valid
+    ).toBe(false)
     const refPayload = buildVideoRequestPayload({
       model: 'taco-2.0-per-second',
       prompt: 'A dog running through cherry blossoms',
@@ -2519,6 +2523,74 @@ describe('relay video protocol limits', () => {
 })
 
 describe('video tool request limits', () => {
+  it('keeps a declared 9:21 ratio when submitting HappyWan', () => {
+    const model = 'happywan-按条'
+    const profile = resolveVideoModelProfile(
+      makeModel(model, {
+        model_contract: {
+          version: 'v1',
+          variants: [
+            {
+              group: 'default',
+              category: 'video',
+              protocol: 'video-api',
+              endpoints: ['openai-video'],
+              video_profile: 'flat-media',
+              capabilities: {
+                modes: ['text'],
+                aspect_ratios: ['16:9', '9:21', 'adaptive'],
+              },
+            },
+          ],
+        },
+      })
+    )
+    for (const aspectRatio of ['9:21', 'adaptive'] as const) {
+      const params = createDefaultVideoParams(profile, { aspectRatio })
+      const input = { model, profile, params, prompt: 'Pan', media: [] }
+      expect(buildVideoRequestPayload(input).aspect_ratio).toBe(aspectRatio)
+    }
+  })
+
+  it('submits Omni edits only with one source MP4 and no generated duration', () => {
+    const model = 'gemini-omni-1.2-edit'
+    const profile = resolveVideoModelProfile(model)
+    const params = createDefaultVideoParams(profile)
+    const request = { model, profile, params, prompt: 'Remove the sign' }
+    const source = 'https://cdn.example.com/clip.mp4?version=1'
+    const image = 'https://cdn.example.com/ref.png'
+    const media: VideoMediaItem[] = [
+      { id: 'ref', role: 'reference_image', url: image },
+      { id: 'source', role: 'reference_video', url: source },
+    ]
+    expect(profile.modes).toEqual(['ref2v'])
+    expect(profile.hideDurationControl).toBe(true)
+    expect(validateVideoParams({ ...request, media }).valid).toBe(true)
+    for (const invalid of [
+      media.slice(0, 1),
+      [...media, media[1]],
+      [{ ...media[1], url: 'https://cdn.example.com/source.mov' }],
+      [{ ...media[1], durationSeconds: 16 }],
+      [{ ...media[1], sizeBytes: 101 * 1024 * 1024 }],
+    ]) {
+      expect(validateVideoParams({ ...request, media: invalid }).valid).toBe(
+        false
+      )
+    }
+    const payload = buildVideoRequestPayload({ ...request, media })
+    expect(payload).toEqual({
+      model,
+      prompt: request.prompt,
+      resolution: '720p',
+      aspect_ratio: '16:9',
+      reference_videos: [source],
+      reference_images: [image],
+    })
+    expect(
+      extractVideoMediaFromPayload(payload, profile).map((m) => m.url)
+    ).toEqual([image, source])
+  })
+
   const video: VideoMediaItem = {
     id: 'drive',
     role: 'reference_video',

@@ -35,7 +35,10 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 			return PolicyDecision{Action: "stop", Reason: "request_timeout", Source: "system"}
 		}
 	}
-	if c != nil && RequestPolicy(c).imageRetryBlocked {
+	// A body read failure happens after a reply has started. Image generation
+	// can be billable even when the client never receives the complete image.
+	if c != nil && (RequestPolicy(c).imageRetryBlocked ||
+		err.GetErrorCode() == types.ErrorCodeReadResponseBodyFailed && IsImageGenerationRequest(c)) {
 		return PolicyDecision{Action: "stop", Reason: "image_retry_blocked", Source: "upstream"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {

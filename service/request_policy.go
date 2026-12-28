@@ -76,6 +76,11 @@ func RequestPolicy(c *gin.Context) *RequestPolicyState {
 	return state
 }
 
+// BlockImageRetry prevents later polling or delivery errors from replaying a paid submission.
+func (s *RequestPolicyState) BlockImageRetry() {
+	s.imageRetryBlocked = true
+}
+
 func (s *RequestPolicyState) AddEvent(event PolicyEvent) {
 	event.Attempt, event.ElapsedMS = s.Attempts, time.Since(s.StartedAt).Milliseconds()
 	if event.Group == "" {
