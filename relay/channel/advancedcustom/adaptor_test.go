@@ -27,6 +27,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestImageProductTransferFields(t *testing.T) {
+	const path = "/v1/images/generations"
+	const target = "seedream-5.5-官转"
+	for _, tc := range []struct{ request, fields string }{
+		{`"n":16,"size":"1.5K","image":["https://cdn.example/a.png","https://cdn.example/b.png"]`, `"n":16,"resolution":"1.5K","images":["https://cdn.example/a.png","https://cdn.example/b.png"]`},
+		{`"n":1,"size":"2816x1584","image":"https://cdn.example/a.png","layer_decomposition":true,"layer_decomposition_options":{"max_images":6}`, `"n":1,"resolution":"2816x1584","images":["https://cdn.example/a.png"],"provider_options":{"layer":true,"layer_max_count":6}`},
+	} {
+		info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: path, UpstreamPath: path}}})
+		info.RequestURLPath, info.OriginModelName, info.UpstreamModelName = path, "seedream-5-5-官转", target
+		info.RelayMode = relayconstant.RelayModeImagesGenerations
+		adaptor := &Adaptor{}
+		adaptor.Init(info)
+		var request dto.ImageRequest
+		prefix := `{"model":"` + target + `","prompt":"lamp",`
+		require.NoError(t, common.UnmarshalJsonStr(prefix+tc.request+`}`, &request))
+		converted, err := adaptor.ConvertImageRequest(advancedCustomGinContext(path), info, request)
+		require.NoError(t, err)
+		raw, err := common.Marshal(converted)
+		require.NoError(t, err)
+		assert.JSONEq(t, prefix+tc.fields+`}`, string(raw))
+	}
+}
+
+func TestImageProductResolutionAfterChannelOverrides(t *testing.T) {
+	const path = "/v1/images/generations"
+	for _, tc := range []struct{ public, upstream, size, resolution string }{
+		{"seedream-5-5", "seedream-5.5-官转", "2816x1584", "2816x1584"},
+		{"seedream-5.0-pro", "seedream-5.0-pro-官转", "2048x2048", "2048x2048"},
+		{"seedream-5-5-官转", "seedream-5.5-官转", "2816x1584", "2816x1584"},
+		{"seedream-5.0-pro-官转", "seedream-5.0-pro-官转", "2048x2048", "2048x2048"},
+		{"seedream-5-5", "seedream-5.5", "2816x1584", "1K"},
+		{"seedream-5-5-官转", "seedream-5.5", "2816x1584", "1K"},
+		{"seedream-5.0-pro-官转", "seedream-5.0", "2048x2048", "1K"},
+	} {
+		t.Run(tc.public, func(t *testing.T) {
+			c := advancedCustomGinContext(path)
+			info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: path, UpstreamPath: path}}})
+			info.RequestURLPath, info.OriginModelName, info.UpstreamModelName = path, tc.public, tc.upstream
+			info.RelayMode = relayconstant.RelayModeImagesGenerations
+			require.NoError(t, common.UnmarshalJsonStr(`{"operations":[{"mode":"set","path":"resolution","value":"1K","keep_origin":true},{"mode":"set","path":"n","value":1},{"mode":"delete","path":"sequential_image_generation"},{"mode":"delete","path":"layer_decomposition"}]}`, &info.ParamOverride))
+			adaptor := &Adaptor{}
+			adaptor.Init(info)
+			request := dto.ImageRequest{Model: tc.upstream, Size: tc.size, Prompt: "test", Extra: map[string]common.RawMessage{"flag": []byte(`true`)}}
+			converted, err := adaptor.ConvertImageRequest(c, info, request)
+			require.NoError(t, err)
+			require.NotContains(t, request.Extra, "resolution", "a retry must still see the public DTO")
+			data, err := common.Marshal(converted)
+			require.NoError(t, err)
+			data, err = relaycommon.ApplyParamOverrideWithRelayInfo(data, info)
+			require.NoError(t, err)
+			wire := ojson.ParseBytes(data)
+			require.Equal(t, tc.upstream, wire.Get("model").String())
+			require.Equal(t, tc.resolution, wire.Get("resolution").String())
+			require.Equal(t, tc.resolution == "1K", wire.Get("size").Exists())
+		})
+	}
+}
+
 func TestAdaptorUsesExactRouteAndQueryAuth(t *testing.T) {
 	adaptor := &Adaptor{}
 	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{

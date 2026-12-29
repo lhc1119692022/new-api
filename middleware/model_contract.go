@@ -2,16 +2,21 @@ package middleware
 
 import (
 	"cmp"
+	"image"
+	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/service"
@@ -45,7 +50,37 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 			intent.Resolution, intent.Ratio = fields.Get("resolution"), fields.Get("aspect_ratio")
 			intent.Effort = strings.ToLower(fields.Get("thinking_level"))
 			intent.Watermark = fields.Get("watermark") == "true"
+			if protocol == "openai-images" {
+				intent.Mask = len(form.File["mask"]) > 0 || fields.Get("mask") != ""
+				for _, key := range []string{"images", "input_images", "image_url", "reference_images"} {
+					intent.Images += len(form.File[key]) + len(fields[key])
+				}
+				intent.NonInlineReference = intent.Images > 0 || intent.Mask
+				err := readContractImageOptions(&intent, func(key string) string {
+					if parent, field, nested := strings.Cut(key, "."); nested {
+						return ojson.Get(fields.Get(parent), field).String()
+					}
+					return fields.Get(key)
+				})
+				if err == nil && intent.Images == 1 && (intent.Ratio == "" || intent.Ratio == "auto") && intent.Resolution == "" && (intent.Size == "" || intent.Size == "auto") {
+					for _, key := range []string{"image", "image[]", "images"} {
+						if files := form.File[key]; len(files) == 1 {
+							file, openErr := files[0].Open()
+							if openErr != nil {
+								return intent, version, openErr
+							}
+							cfg, _, decodeErr := image.DecodeConfig(io.LimitReader(file, 96<<10))
+							_ = file.Close()
+							if decodeErr == nil {
+								intent.SourceWidth, intent.SourceHeight = cfg.Width, cfg.Height
+							}
+						}
+					}
+				}
+				return intent, version, err
+			}
 			if protocol == "video-api" {
+				intent.PromptLength = utf8.RuneCountInString(fields.Get("prompt"))
 				intent.Resolution = cmp.Or(intent.Resolution, fields.Get("video_resolution"))
 				intent.Ratio = cmp.Or(intent.Ratio, fields.Get("ratio"))
 				count := func(key string) int { return len(fields[key]) + len(form.File[key]) }
@@ -77,17 +112,75 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 	if err != nil {
 		return intent, version, err
 	}
+	if protocol == "audio-speech" {
+		fields, err := common.ReadBodyJSONFields(storage, "input", "instructions")
+		if err != nil {
+			return intent, version, err
+		}
+		intent.PromptLength = utf8.RuneCountInString(fields[0].String())
+		intent.VoiceInstructions = strings.TrimSpace(fields[1].String()) != ""
+		return intent, version, nil
+	}
 	if protocol == "openai-images" {
-		fields, err := common.ReadBodyJSONFields(storage, "aspect_ratio", "resolution", "thinking_level", "watermark", "image", "images", "input_images")
+		paths := []string{"aspect_ratio", "resolution", "thinking_level", "watermark", "image", "images", "input_images", "prompt", "size", "n", "output_format", "quality", "background", "complexity", "image_url", "mask", "sequential_image_generation", "layer_decomposition", "reference_images", "contents", "layer_decomposition_options", "sequential_image_generation_options", "provider_options", "task_id", "operation", "action", "button", "custom_id", "mode", "model", "version", "niji_version", "oref", "cref", "spec", "draft", "hd", "thinking", "profile", "p"}
+		flagEnd := len(paths)
+		paths = append(paths, "stream", "partial_images")
+		paths = append(paths, imageCountAliases...)
+		fields, err := common.ReadBodyJSONFields(storage, paths...)
 		if err != nil {
 			return intent, version, err
 		}
 		intent.Ratio, intent.Resolution = fields[0].String(), fields[1].String()
 		intent.Effort, intent.Watermark = strings.ToLower(fields[2].String()), fields[3].Type == ojson.True
-		for _, field := range fields[4:] {
-			intent.Images += contractInputCount(field)
+		intent.Mask = contractInputCount(fields[15]) > 0
+		intent.NonInlineReference = intent.Mask || fields[19].Exists()
+		// Provider receipts must never be resubmitted as new jobs elsewhere.
+		// Fast only offers V8.2 follow-ups. For prompt flags, leave the original
+		// decoder in charge rather than duplicating its option grammar here.
+		taskID := fields[23].String()
+		intent.FastTask = strings.HasPrefix(taskID, "yy82_") || strings.HasPrefix(taskID, "yy9_")
+		intent.OriginTask = slices.ContainsFunc(fields[23:28], func(f ojson.Result) bool { return f.Exists() })
+		intent.FastIncompatible = strings.HasPrefix(taskID, "yy9_") || (fields[28].Exists() && fields[28].String() != "fast") ||
+			(fields[30].Exists() && fields[29].String() != "midjourney-v"+fields[30].String()) ||
+			strings.Contains(fields[7].String(), "--") || slices.ContainsFunc(fields[31:flagEnd], func(f ojson.Result) bool { return f.Exists() })
+		for _, i := range []int{4, 5, 6, 14, 18} {
+			field := fields[i]
+			if !field.Exists() || field.Type == ojson.Null {
+				continue
+			}
+			// The Fast decoder reads only image/images and counts the entire
+			// encoded data URL. Do not retain the payload in the intent.
+			if i != 4 && i != 5 {
+				intent.NonInlineReference = true
+			}
+			for _, ref := range field.Array() {
+				intent.Images++
+				value := ref.String()
+				intent.ReferenceBytes += len(value)
+				if intent.Images == 1 && (fields[8].String() == "" || fields[8].String() == "auto") && intent.Resolution == "" && (intent.Ratio == "" || intent.Ratio == "auto") {
+					// The edits endpoint also accepts images: [{image_url: dataURL}].
+					// Inspect the raster without changing the reference format used for routing.
+					source := value
+					if ref.IsObject() {
+						source = ref.Get("image_url").String()
+					}
+					var sizes relaycommon.ImageSizes
+					if strings.HasPrefix(source, "data:image/") && service.ObserveImageSize(&sizes, source) {
+						w, h, _ := strings.Cut(sizes.Actual[0], "x")
+						intent.SourceWidth, _ = strconv.Atoi(w)
+						intent.SourceHeight, _ = strconv.Atoi(h)
+					}
+				}
+				if !intent.NonInlineReference {
+					inline := strings.HasPrefix(value, "data:image/png;base64,") || strings.HasPrefix(value, "data:image/jpeg;base64,") || strings.HasPrefix(value, "data:image/webp;base64,")
+					intent.NonInlineReference = !inline || !service.ValidImageBase64(value)
+				}
+			}
 		}
-		return intent, version, nil
+		err = readContractImageOptions(&intent, func(key string) string {
+			return fields[slices.Index(paths, key)].String()
+		})
+		return intent, version, err
 	}
 	if protocol == "chatCompletions" || protocol == "responses" || protocol == "messages" {
 		err := readChatContractIntent(c, &intent)
@@ -105,7 +198,7 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 		"metadata.subject_reference", "metadata.action", "metadata.aspect_ratio",
 		"input_video", "video_url", "video_urls", "videos", "audio_urls", "audios", "image_urls", "input_reference[image_url]", "video_resolution",
 		"model", "mode", "duration_seconds", "duration_sec", "first_frame", "firstFrameUrl", "lastFrameUrl", "last_image_url",
-		"referenceImages", "input_images", "referenceVideos", "input_videos", "video", "referenceAudios", "input_audios"}
+		"referenceImages", "input_images", "referenceVideos", "input_videos", "video", "referenceAudios", "input_audios", "prompt"}
 	values, err := common.ReadBodyJSONFields(storage, paths...)
 	if err != nil {
 		return intent, version, err
@@ -119,6 +212,7 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 		return ""
 	}
 	count := func(i int) int { return contractInputCount(values[i]) }
+	intent.PromptLength = utf8.RuneCountInString(values[len(paths)-1].String())
 	intent.Ratio, intent.Resolution = first(2, 14, 24, 45), first(3, 15)
 	if protocol == "video-api" {
 		if values[0].Exists() || values[1].Exists() {
@@ -311,6 +405,55 @@ func videoSlotCount(count func(string) int, keys ...string) int {
 	return total
 }
 
+// Both JSON and form uploads must describe the same intent. Only retain the
+// length, not the prompt; a pixel size is not an aspect ratio.
+// These names are the actual count fields used by provider adapters. Treat
+// them as one intention even if the request is routed to a different adapter.
+var imageCountAliases = []string{"parameters.n", "batch_size", "input.num_outputs", "parameters.sampleCount"}
+
+func readContractImageOptions(intent *model.ContractIntent, get func(string) string) error {
+	intent.PromptLength = utf8.RuneCountInString(get("prompt"))
+	intent.Quality, intent.OutputFormat = get("quality"), get("output_format")
+	intent.Background, intent.Complexity = get("background"), get("complexity")
+	intent.Size = get("size")
+	intent.Layers, intent.Sequence = get("layer_decomposition") == "true", get("sequential_image_generation") == "auto" || get("sequential_image_generation_options") != ""
+	intent.ProviderOptions = get("provider_options") != ""
+	intent.Stream = get("stream") == "true" || get("partial_images") != ""
+	if raw := get("layer_decomposition_options"); raw != "" {
+		var opts struct {
+			Max int `json:"max_images"`
+		}
+		if common.UnmarshalJsonStr(raw, &opts) != nil {
+			return common.NewMessage("Invalid layer options")
+		}
+		intent.LayerLimit = opts.Max
+	}
+	rawN := get("n")
+	if rawN != "" {
+		n, err := strconv.Atoi(rawN)
+		if err != nil || n < 0 || n > kitdto.MaxImageN {
+			return common.NewMessage("Invalid image count")
+		}
+		intent.Outputs = n
+	}
+	for _, key := range imageCountAliases {
+		if raw := get(key); raw != "" {
+			count, err := strconv.Atoi(raw)
+			if err != nil || count < 1 || count > kitdto.MaxImageN || (rawN != "" || intent.Outputs > 0) && intent.Outputs != count {
+				return common.NewMessage("Invalid or conflicting image count")
+			}
+			intent.Outputs = count
+		}
+	}
+	if size := get("size"); strings.Contains(size, ":") {
+		if intent.Ratio != "" && intent.Ratio != size {
+			return common.NewMessage("Conflicting image aspect ratios")
+		}
+		intent.Ratio = size
+	}
+	return nil
+}
+
 func contractInputCount(field ojson.Result) int {
 	if field.IsArray() {
 		return len(field.Array())
@@ -400,6 +543,7 @@ func readGeminiContractIntent(c *gin.Context, intent *model.ContractIntent) erro
 	var body struct {
 		Contents []struct {
 			Parts []struct {
+				Text        string `json:"text"`
 				Inline      *media `json:"inlineData"`
 				InlineSnake *media `json:"inline_data"`
 				File        *media `json:"fileData"`
@@ -431,6 +575,7 @@ func readGeminiContractIntent(c *gin.Context, intent *model.ContractIntent) erro
 	}
 	for _, content := range body.Contents {
 		for _, part := range content.Parts {
+			intent.PromptLength += utf8.RuneCountInString(part.Text)
 			file := cmp.Or(part.Inline, part.InlineSnake, part.File, part.FileSnake)
 			if file == nil {
 				continue
@@ -463,8 +608,20 @@ func applyModelContract(c *gin.Context, name, group string) bool {
 	if protocol == "" {
 		return true
 	}
-	declaration := model.ContractDeclarations()[name]
-	if protocol != "video-api" && c.GetHeader("X-Magi-Contract-Version") == "" && c.GetHeader("X-Magi-Contract-Variant") == "" && declaration.Capabilities == nil && len(declaration.Variants) == 0 {
+	catalog := model.GetCatalogSnapshot()
+	pricing, found := catalog.Pricing(name)
+	if !found && c.GetHeader("X-Magi-Contract-Version") == "" {
+		if canonical := ratio_setting.RoutingMatchModelName(name); canonical != name {
+			pricing, found = catalog.Pricing(canonical)
+		}
+	}
+	required := pricing.RequiresContract(protocol)
+	if !found {
+		// An explicit declaration must not become a legacy fallback when its last route disappears.
+		declaration := model.ContractDeclarations()[name]
+		required = declaration.Capabilities != nil || len(declaration.Variants) != 0
+	}
+	if !required && protocol != "video-api" && !(found && protocol == "openai-images") && c.GetHeader("X-Magi-Contract-Version") == "" && c.GetHeader("X-Magi-Contract-Variant") == "" {
 		return true
 	}
 	intent, version, err := contractIntent(c, protocol)
@@ -478,7 +635,7 @@ func applyModelContract(c *gin.Context, name, group string) bool {
 		abortWithOpenAiMessage(c, http.StatusBadRequest, "A model variant requires the current contract version")
 		return false
 	}
-	if version == "" && declaration.Capabilities == nil && len(declaration.Variants) == 0 {
+	if !required && version == "" && !(protocol == "openai-images" && (intent.Outputs > 1 || intent.SourceWidth > 0 || strings.ContainsAny(intent.Size, "xX") || strings.ContainsAny(intent.Resolution, "xX"))) {
 		return true
 	}
 	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
@@ -493,16 +650,12 @@ func applyModelContract(c *gin.Context, name, group string) bool {
 	if group == "auto" {
 		groups = service.GetRequestAutoGroups(c, userGroup)
 	}
-	pricing, found := model.ContractPricing(name)
-	if !found && version == "" {
-		pricing, found = model.ContractPricing(ratio_setting.RoutingMatchModelName(name))
-	}
 	if !found {
 		abortWithOpenAiMessage(c, http.StatusConflict, "Model contract unavailable; refresh the model catalog")
 		return false
 	}
 	preferences, _ := common.GetContextKeyType[kitdto.UserSetting](c, constant.ContextKeyUserSetting)
-	view := pricing.ScopedContract(groups, userGroup, declaration, operation_setting.SelfUseModeEnabled || preferences.AcceptUnsetRatioModel)
+	view := pricing.PublishedContract(groups, userGroup, operation_setting.SelfUseModeEnabled || preferences.AcceptUnsetRatioModel)
 	if view.Version == "" || (version != "" && version != view.Version) {
 		abortWithOpenAiMessage(c, http.StatusConflict, "Model capabilities or pricing changed; refresh and confirm again")
 		return false
@@ -515,10 +668,69 @@ func applyModelContract(c *gin.Context, name, group string) bool {
 			}
 		}
 	}
+	// Resolve size before eligibility and reservation. Never fetch an external
+	// URL to infer pixels; only the bounded header of one actual edit is used.
+	var editSize, editRatio string
+	if intent.Protocol == "openai-images" && intent.Images > 0 && !intent.Sequence && intent.Resolution == "" && (intent.Ratio == "" || intent.Ratio == "auto") && (intent.Size == "" || intent.Size == "auto") {
+		for _, v := range view.Variants {
+			if v.Protocol != intent.Protocol || intent.VariantID != "" && intent.VariantID != v.VariantID {
+				continue
+			}
+			caps := v.Capabilities
+			transfer := caps.ReferenceImagePrice > 0
+			if !transfer && (intent.Images != 1 || intent.Layers) {
+				break
+			}
+			if intent.SourceWidth <= 0 || intent.SourceHeight <= 0 {
+				if transfer {
+					editSize = caps.DefaultResolution
+					intent.Size, intent.Ratio = editSize, ""
+				}
+				break
+			}
+			if tier, ok := v.ImageBatchTier(intent); !ok || tier != "" {
+				break
+			}
+			var ok bool
+			if transfer {
+				editSize, ok = v.TransferEditSize(intent.SourceWidth, intent.SourceHeight, intent.Layers)
+			} else if caps.MaxPixels > 0 && caps.CustomPixels != nil && *caps.CustomPixels {
+				editSize, ok = caps.EditPixels(intent.SourceWidth, intent.SourceHeight, intent.Mask)
+			} else {
+				editSize, editRatio, ok = v.FixedEditFrame(intent.SourceWidth, intent.SourceHeight, intent.Mask)
+			}
+			if !ok {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, "Original image cannot be preserved; select a supported size and matching mask")
+				return false
+			}
+			if editSize != "" || editRatio != "" {
+				intent.Size, intent.Ratio = editSize, editRatio
+			}
+			break
+		}
+	}
 	eligible := view.MatchingChannels(intent)
 	if len(eligible) == 0 {
 		abortWithOpenAiMessage(c, http.StatusBadRequest, "No eligible route supports this combination of model parameters and inputs")
 		return false
+	}
+	if protocol == "openai-images" {
+		// Every eligible group has the same sealed image specification. Reuse
+		// this snapshot for omitted size and layer count during validation.
+		for i := range view.Variants {
+			v := view.Variants[i]
+			if v.Protocol == protocol && len(eligible[v.Group]) > 0 && (intent.VariantID == "" || intent.VariantID == v.VariantID) {
+				v.EditSize, v.EditRatio = editSize, editRatio
+				if tier, _ := v.ImageBatchTier(intent); tier != "" {
+					v.EditSize = tier
+				} else if v.UsesImageSizeTiers() && intent.Size == "" {
+					v.EditSize = cmp.Or(intent.Resolution, v.Capabilities.DefaultResolution)
+				}
+				v.RequestedOutputs = intent.Outputs
+				c.Set(model.ContractImageVariantKey, &v)
+				break
+			}
+		}
 	}
 	c.Set(model.ContractVersionKey, view.Version)
 	service.GetChannelConstraints(c).AddFilter(dto.ChannelFilter{Kind: dto.FilterModelContract, ContractChannels: eligible, ContractGroup: group})

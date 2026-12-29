@@ -245,10 +245,7 @@ func ListModels(c *gin.Context, modelType int) {
 
 	// Snapshot before resolving permissions: a change during this read must still
 	// invalidate the result on replay, never label an older view as current.
-	var catalogVersion string
-	if modelType != constant.ChannelTypeAnthropic && modelType != constant.ChannelTypeGemini {
-		catalogVersion, _ = model.ContractRevision()
-	}
+	catalog := model.GetCatalogSnapshot()
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
@@ -271,7 +268,6 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 	}
 	models := service.GetGroupsEnabledModels(ownerGroups)
-	declarations := model.ContractDeclarations()
 	contracts := make(map[string]*model.ModelContract, len(models))
 	tags := make(map[string]string, len(models))
 	routePolicy := service.GetRequestRoutePolicy(c)
@@ -284,13 +280,13 @@ func ListModels(c *gin.Context, modelType int) {
 		}
 		// An enabled ability can outlive its catalog entry. A disabled model
 		// must not reappear as an unversioned fallback, even in self-use mode.
-		pricing, found := model.ContractPricing(modelName)
+		pricing, found := catalog.Pricing(modelName)
 		if !found {
 			continue
 		}
-		contracts[modelName] = pricing.ScopedContract(ownerGroups, groups.userGroup, declarations[modelName], acceptUnsetRatioModel)
+		contracts[modelName] = pricing.PublishedContract(ownerGroups, groups.userGroup, acceptUnsetRatioModel)
 		tags[modelName] = pricing.Tags
-		if !acceptUnsetRatioModel && len(contracts[modelName].Variants) == 0 && !helper.HasModelBillingConfigForGroups(modelName, ownerGroups) {
+		if len(contracts[modelName].Variants) == 0 && (len(contracts[modelName].Conflicts) != 0 || !acceptUnsetRatioModel && !helper.HasModelBillingConfigForGroups(modelName, ownerGroups)) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)
@@ -302,13 +298,22 @@ func ListModels(c *gin.Context, modelType int) {
 	}
 	type catalogModel struct {
 		dto.OpenAIModels
-		Tags     string               `json:"tags,omitempty"`
-		Contract *model.ModelContract `json:"model_contract,omitempty"`
+		Description string               `json:"description,omitempty"`
+		Icon        string               `json:"icon,omitempty"`
+		VendorName  string               `json:"vendor_name,omitempty"`
+		VendorIcon  string               `json:"vendor_icon,omitempty"`
+		Tags        string               `json:"tags,omitempty"`
+		Contract    *model.ModelContract `json:"model_contract,omitempty"`
 	}
 	userOpenAiModels := make([]catalogModel, 0, len(userModelNames))
 	for _, modelName := range userModelNames {
 		row := catalogModel{OpenAIModels: buildOpenAIModel(modelName, ownerByModel)}
 		row.Tags, row.Contract = tags[modelName], contracts[modelName]
+		if price, found := catalog.Pricing(modelName); found {
+			hint := price.CapabilityHint()
+			row.Description, row.Icon = hint.Description, hint.Icon
+			row.VendorName, row.VendorIcon = hint.VendorName, hint.VendorIcon
+		}
 		if row.Contract != nil {
 			row.SupportedEndpointTypes = row.Contract.Endpoints()
 		} else {
@@ -358,7 +363,7 @@ func ListModels(c *gin.Context, modelType int) {
 			"success":         true,
 			"data":            userOpenAiModels,
 			"object":          "list",
-			"catalog_version": catalogVersion,
+			"catalog_version": catalog.Revision,
 		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -54,9 +55,9 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 		name, body, storedBody                        string
 		tiered, passThrough, insufficient, retryReset bool
 		// deleted makes the channel override delete the count member.
-		deleted       bool
-		override      any
-		count, status int
+		deleted, contracted bool
+		override            any
+		count, status       int
 		// channelType, model and member are the channel's, the model the
 		// request names and the upstream member that carries the count;
 		// OpenAI, gpt-image-2 and n when empty.
@@ -64,6 +65,14 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 		model, member string
 	}{
 		{name: "top-level count", body: `{"model":"gpt-image-2","n":2,"parameters":{}}`, count: 2},
+		{name: "batch never shrinks after authorization", body: `{"model":"gpt-image-2","n":2}`, override: 1, status: http.StatusConflict},
+		{name: "deleting n cannot turn a batch into a single output", body: `{"model":"gpt-image-2","n":2}`, deleted: true, status: http.StatusConflict},
+		{name: "authorized size survives overrides", contracted: true, body: `{"model":"gpt-image-2","n":2,"size":"1280x720"}`, member: "size", override: "1K", status: http.StatusConflict},
+		{name: "authorized single cannot become a batch", contracted: true, body: `{"model":"gpt-image-2","n":1}`, override: 4, status: http.StatusConflict},
+		{name: "n converted to vendor batch", contracted: true, body: `{"model":"flux","prompt":"cat","n":2}`, channelType: constant.ChannelTypeSiliconFlow, model: "flux", member: "batch_size", count: 2},
+		{name: "authorized edit keeps exact pixels", contracted: true, body: `{"model":"gpt-image-2","n":2,"size":"1280x720"}`, member: "size", override: "1280x720", count: 2},
+		{name: "n converted to nested sample count", contracted: true, body: `{"model":"imagen-4.0-generate-001","prompt":"cat","n":2}`, channelType: constant.ChannelTypeGemini, model: "imagen-4.0-generate-001", member: "parameters.sampleCount", count: 2},
+		{name: "n converted to nested outputs", contracted: true, body: `{"model":"flux","prompt":"cat","n":2}`, channelType: constant.ChannelTypeReplicate, model: "flux", member: "input.num_outputs", count: 2},
 		{name: "vendor count from the client body", body: `{"model":"flux","prompt":"cat","batch_size":4}`, count: 4,
 			channelType: constant.ChannelTypeSiliconFlow, model: "flux", member: "batch_size"},
 		{name: "vendor count channel override", body: `{"model":"flux","prompt":"cat","n":1}`, override: 3, count: 3,
@@ -115,6 +124,9 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 			t.Cleanup(func() { common.CleanupBodyStorage(c) })
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
 			c.Request.Header.Set("Content-Type", "application/json")
+			if tc.contracted {
+				c.Set(model.ContractImageVariantKey, &model.ModelContractVariant{Protocol: "openai-images"})
+			}
 			channelType, model, member := cmp.Or(tc.channelType, constant.ChannelTypeOpenAI), cmp.Or(tc.model, "gpt-image-2"), cmp.Or(tc.member, "n")
 			common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
@@ -169,6 +181,9 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 				assert.False(t, ojson.GetBytes(body, member).Exists(), string(body))
 			case tc.passThrough:
 				assert.Equal(t, tc.body, string(body))
+			case member == "size":
+				assert.Equal(t, ojson.Get(tc.body, "size").String(), ojson.GetBytes(body, member).String())
+				assert.Equal(t, int64(tc.count), ojson.GetBytes(body, "n").Int())
 			default:
 				assert.Equal(t, int64(tc.count), ojson.GetBytes(body, member).Int())
 			}

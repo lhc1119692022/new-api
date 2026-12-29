@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Select multiple images first. Write shared details, then a separate --- line before each image prompt. All images share the references.": "Сначала выберите несколько изображений. После общего описания ставьте --- на отдельной строке перед каждым промптом. Референсы общие.",
+    "{{count}} requests, billed separately. JSON and cURL show the first request only.": "Запросов: {{count}}. Каждый оплачивается отдельно. JSON и cURL показывают только первый запрос.",
+    "Use up to {{limit}} independent image prompts.": "Допускается до {{limit}} отдельных промптов для изображений.",
+    "Use one --- line and a non-empty prompt for each selected image.": "Для каждого выбранного изображения добавьте строку --- и непустой промпт.",
+    "Select the image count again to allow separate requests.": "Заново выберите количество изображений, чтобы разрешить отдельные запросы.",
+    "Layers are estimated at the selected limit and billed by the number delivered.": "Оценка рассчитана по выбранному лимиту слоёв. Оплачиваются только полученные слои.",
+    "Independent images, not a sequence. Only delivered images are billed.": "Отдельные изображения, а не последовательность. Оплачиваются только полученные изображения.",
+    "Omit resolution and aspect_ratio.": "Не передавайте resolution и aspect_ratio.",
+    "Unit prices are shown before the group multiplier.": "Цены за единицу указаны до применения коэффициента группы.",
+    "Included references per request: {{included}}. Extra references are charged once, not per output.": "Включено референсов на запрос: {{included}}. Каждый дополнительный референс оплачивается один раз независимо от числа результатов.",
     "Billing group required": "Выберите группу тарификации",
     "Manual balance changed. Reload and confirm the current balance.": "Введённый вручную баланс изменился. Обновите страницу и проверьте текущий баланс.",
     "Credit per request must be greater than 0 and no more than 100000000": "Сумма за запрос должна быть больше 0 и не превышать 100000000",

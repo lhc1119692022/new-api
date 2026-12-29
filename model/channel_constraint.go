@@ -100,7 +100,10 @@ func (trace *ChannelSelectionTrace) satisfiesFilters(ch *Channel, modelName stri
 // Caller must hold channelSyncLock (read lock). The input slice is never mutated.
 // A missing id in channelsIDM is kept for request_path (downstream consistency
 // error) and dropped for the other filters.
-func (trace *ChannelSelectionTrace) filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter) (kept []int, emptiedBy dto.ChannelFilterKind) {
+func (trace *ChannelSelectionTrace) filterCandidateIDs(ids []int, modelName string, filters []dto.ChannelFilter, group ...string) (kept []int, emptiedBy dto.ChannelFilterKind) {
+	if len(group) > 0 {
+		filters = dto.FiltersForGroup(filters, group[0])
+	}
 	if len(ids) == 0 {
 		return ids, ""
 	}
@@ -124,6 +127,9 @@ func (trace *ChannelSelectionTrace) filterCandidateIDs(ids []int, modelName stri
 		next := make([]int, 0, len(kept))
 		for _, id := range kept {
 			channel, exists := channelsIDM[id]
+			if kind == dto.FilterModelContract && (channel == nil || channel.Status != common.ChannelStatusEnabled) {
+				continue
+			}
 			if candidatePassesKindFilters(channel, exists, modelName, kind, kindFilters) {
 				next = append(next, id)
 			}

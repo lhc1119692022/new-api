@@ -4,17 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -728,6 +732,49 @@ func (a *Adaptor) convertOpenAICompatibleAudioRequest(c *gin.Context, info *rela
 }
 
 func (a *Adaptor) convertOpenAICompatibleImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
+	// Translate before keep_origin defaults run. Mutate only this attempt's copy;
+	// pricing and retries must still see the public size, not the provider field.
+	if field := model.ImageSizeField(info.OriginModelName, info.UpstreamModelName); field != "" {
+		count, layered, err := helper.RequestImageBatch(&request).Quantity(info.OriginModelName, &request, info.UpstreamModelName)
+		if err != nil {
+			return nil, err
+		}
+		if request.Size == "" {
+			limits, _ := model.SplitProductLimits(info.OriginModelName, info.UpstreamModelName)
+			request.Size = limits.DefaultResolution
+		}
+		pixels, err := common.Marshal(request.Size)
+		if err != nil {
+			return nil, err
+		}
+		if request.Extra == nil {
+			request.Extra = make(map[string]common.RawMessage)
+		} else {
+			request.Extra = maps.Clone(request.Extra)
+		}
+		request.Extra[field] = pixels
+		request.Size = ""
+		delete(request.Extra, "layer_decomposition")
+		delete(request.Extra, "layer_decomposition_options")
+		delete(request.Extra, "sequential_image_generation")
+		if layered {
+			request.Extra["provider_options"], err = common.Marshal(map[string]any{"layer": true, "layer_max_count": count})
+			if err != nil {
+				return nil, err
+			}
+		}
+		if layered || (len(request.Image) > 0 && request.Image[0] == '[') {
+			refs, err := helper.ImageReferences(&request)
+			if err != nil {
+				return nil, err
+			}
+			request.Images, err = common.Marshal(refs)
+			if err != nil {
+				return nil, err
+			}
+			request.Image = nil
+		}
+	}
 	old := info.ChannelType
 	info.ChannelType = constant.ChannelTypeOpenAI
 	converted, err := a.openaiAdaptor.ConvertImageRequest(c, info, request)

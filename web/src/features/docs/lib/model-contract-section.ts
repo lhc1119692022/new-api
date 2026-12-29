@@ -2,6 +2,7 @@ import i18next from 'i18next'
 
 import {
   variantEndpoints,
+  variantSpecKey,
   type ModelCapabilities,
   type ModelVariant,
 } from '@/lib/model-contract'
@@ -23,7 +24,8 @@ function durationRanges(durations: number[]): string {
 /** 只读取公开契约字段；分组下的每条能力声明都是一组独立约束。 */
 export function modelContractSection(
   variants: ModelVariant[],
-  base?: ModelCapabilities
+  base?: ModelCapabilities,
+  specVersion?: number
 ): DocsSection | undefined {
   if (!variants.length && !base) return undefined
   const t = i18next.getFixedT(i18next.resolvedLanguage || i18next.language)
@@ -39,6 +41,30 @@ export function modelContractSection(
     for (const key of [
       'efforts',
       'default_effort',
+      'max_prompt_length',
+      'max_outputs',
+      'max_layers',
+      'mask',
+      'sequential_generation',
+      'min_pixels',
+      'max_pixels',
+      'reference_image_price',
+      'free_reference_images',
+      'qualities',
+      'output_formats',
+      'backgrounds',
+      'complexities',
+      'default_resolution',
+      'default_aspect_ratio',
+      'default_duration',
+      'default_audio',
+      'default_quality',
+      'default_output_format',
+      'default_background',
+      'default_complexity',
+      'reference_route',
+      'reference_input',
+      'max_reference_bytes',
       'modes',
       'aspect_ratios',
       'resolutions',
@@ -52,17 +78,32 @@ export function modelContractSection(
       'max_references',
       'max_video_audio_references',
       'native_audio',
+      'voice_instructions',
       'audio_required',
       'camera_fixed',
       'watermark',
       'prompt_extend',
       'smart_duration',
     ] as const) {
-      if (key === 'durations' && variant?.duration_source) continue
-      if (key === 'aspect_ratios' && variant?.ratio_locked) continue
+      if (
+        (key === 'durations' || key === 'default_duration') &&
+        variant?.duration_source
+      ) {
+        continue
+      }
+      if (
+        (key === 'aspect_ratios' || key === 'default_aspect_ratio') &&
+        variant?.ratio_locked
+      ) {
+        continue
+      }
       const value = caps[key]
       if (value === undefined) continue
       let text = Array.isArray(value) ? value.join(' / ') : String(value)
+      if (key === 'reference_input' && value === 'inline-image') {
+        text += ' (PNG / JPEG / WebP · Data URL)'
+      }
+      if (key === 'max_reference_bytes') text += ' (Σ Data URL)'
       if (key === 'durations' && caps.durations) {
         text = durationRanges(caps.durations)
       }
@@ -70,14 +111,24 @@ export function modelContractSection(
     }
     return fields.join(' · ')
   }
-  const counts = new Map<string, number>()
+  const offers = new Map<string, { item: ModelVariant; groups: Set<string> }>()
   for (const item of variants) {
-    const key = JSON.stringify([item.group, item.protocol])
-    counts.set(key, (counts.get(key) ?? 0) + 1)
+    const key = variantSpecKey(item)
+    const offer = offers.get(key) ?? { item, groups: new Set<string>() }
+    offer.groups.add(item.group)
+    offers.set(key, offer)
   }
-  const rows = variants.map((item, index) => {
+  const rows = [...offers.values()].map(({ item, groups }, index) => {
+    // 旧版同协议的不同推理档位可能只在部分线路可用；新版多行表示合法条件组合。
     const shared =
-      (counts.get(JSON.stringify([item.group, item.protocol])) ?? 0) > 1
+      specVersion !== 2 &&
+      item.category === 'text' &&
+      variants.some(
+        (other) =>
+          other.group === item.group &&
+          other.protocol === item.protocol &&
+          variantSpecKey(other) !== variantSpecKey(item)
+      )
     const detail = [
       shared && `${t('Route')} ${index + 1} (${t('Partially available')})`,
       item.summary,
@@ -86,7 +137,7 @@ export function modelContractSection(
       .filter(Boolean)
       .join(' · ')
     return [
-      item.group,
+      [...groups].join(' / '),
       [item.protocol, ...variantEndpoints(item), item.video_profile]
         .filter(Boolean)
         .join(' · '),

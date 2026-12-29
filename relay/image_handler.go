@@ -14,13 +14,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -178,6 +178,11 @@ func (fields outboundImageFields) purchaseTier(target string) string {
 	if len(fields.Size) > 0 && common.Unmarshal(fields.Size, &size) != nil {
 		return ""
 	}
+	if len(fields.Resolution) > 0 {
+		if tier := model.TransferImageTier(target, ojson.ParseBytes(fields.Resolution).String()); tier != "" {
+			return tier
+		}
+	}
 	if isGeminiNanoBanana3Model(target) {
 		var resolution string
 		if len(fields.Resolution) > 0 && string(fields.Resolution) != "null" && common.Unmarshal(fields.Resolution, &resolution) != nil {
@@ -295,7 +300,18 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
-	imageCount, layered, err := helper.RequestImageBatch(request).Quantity(info.OriginModelName, request)
+	selected, verified := common.GetContextKeyType[*model.ModelContractVariant](c, model.ContractImageVariantKey)
+	// A normalized size or batch must go through conversion: the raw body
+	// may still contain auto, a provider count alias, or no top-level n.
+	if verified && (selected.EditSize != "" || selected.EditRatio != "" || selected.RequestedOutputs > 1) && info.PassThroughBody() {
+		info.RequireBodyRewrite()
+	}
+	product := helper.ImageContractProduct(c, info.OriginModelName)
+	transfer := model.ImageSizeField(info.OriginModelName, info.UpstreamModelName) != ""
+	if limits, ok := model.SplitProductLimits(product); transfer != (ok && limits.ReferenceImagePrice > 0) {
+		return types.NewErrorWithStatusCode(errors.New("image route changed after authorization"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+	}
+	imageCount, layered, err := helper.RequestImageBatch(request).Quantity(product, request)
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -316,7 +332,7 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		}
 	}
 
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if info.PassThroughBody() {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -510,11 +526,34 @@ func ImageHelperWithDelivery(c *gin.Context, info *relaycommon.RelayInfo, delive
 		}
 		info.ObserveImageRequest(c, size)
 		info.ImageCostTier = outbound.purchaseTier(info.UpstreamModelName)
-		// Validate the count in the body sent upstream, including channel overrides.
-		if outbound.N == nil {
+		// Legacy adapters can encode n elsewhere. On the transfer wire an
+		// omitted n means one, even when the original request reserved more.
+		if outbound.N == nil && !transfer && (imageCount == 1 || layered || string(request.Extra["sequential_image_generation"]) == `"auto"`) {
 			outbound.N = request.N
 		}
-		imageCount, layered, err = outbound.Quantity(info.OriginModelName, request)
+		reserved, wasLayered := imageCount, layered
+		imageCount, layered, err = outbound.Quantity(product, request)
+		if !transfer && !wasLayered && (verified || request.N != nil && *request.N > 1) && imageCount != reserved {
+			return types.NewErrorWithStatusCode(errors.New("image count changed after authorization"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+		}
+		if verified && selected.EditRatio != "" && ojson.ParseBytes(outbound.Aspect).String() != selected.EditRatio {
+			return types.NewErrorWithStatusCode(errors.New("image aspect ratio changed after authorization"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+		}
+		if verified && !transfer && (selected.UsesImageSizeTiers() || selected.EditSize != "" || strings.Contains(request.Size, "x")) && size != request.Size {
+			return types.NewErrorWithStatusCode(errors.New("image size changed after authorization"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+		}
+		if transfer {
+			// A stale channel override must not turn a quoted edit or layer
+			// request into a different paid product after authorization.
+			var final dto.ImageRequest
+			if len(jsonData) == 0 || common.UnmarshalNoCopy(jsonData, &final) != nil || final.Model != info.UpstreamModelName || info.ImageCostTier == "" || final.Size != "" || size != request.Size || imageCount != reserved || layered != wasLayered {
+				return types.NewErrorWithStatusCode(errors.New("transfer parameters changed after authorization"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+			}
+			refs, parseErr := helper.ImageReferences(&final)
+			if parseErr != nil || info.BillingRequestInput == nil || info.BillingRequestInput.ReferenceImageCount == nil || *info.BillingRequestInput.ReferenceImageCount != len(refs) {
+				return types.NewErrorWithStatusCode(errors.New("transfer input pricing changed after authorization"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+			}
+		}
 		if err == nil && info.UpstreamModelName != info.OriginModelName && !strings.HasPrefix(info.OriginModelName, "seedream-") {
 			// A mapped single-output model must not silently accept a batch.
 			_, _, err = outbound.Quantity(info.UpstreamModelName, request)

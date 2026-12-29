@@ -36,10 +36,7 @@ import { resolveVideoEndpointPath } from '@/features/playground/lib/video-model-
 import { useStatus } from '@/hooks/use-status'
 import { isImageEditEndpoint, variantEndpoints } from '@/lib/model-contract'
 
-import {
-  buildFlux3Guide,
-  buildImageQuantityGuide,
-} from '../lib/flux-image-guide'
+import { buildImageQuantityGuide } from '../lib/flux-image-guide'
 import type { SupportedParameter } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
 import {
@@ -509,22 +506,22 @@ function CodeSamplesSection(props: {
     variant?.category === 'image' ||
     activeEndpoint.type === 'image-generation' ||
     edit
-  const flux3 = props.model.model_name.toLowerCase() === 'flux-3-image'
-  let imageGuide = null
-  if (image) {
-    imageGuide = flux3
-      ? buildFlux3Guide(props.model.model_name, t, variant)
-      : buildImageQuantityGuide(
-          props.model.model_name,
-          t,
-          edit,
-          props.model.enable_groups,
-          variant
-        )
-  }
+  const imageGuide = image
+    ? buildImageQuantityGuide(
+        props.model.model_name,
+        t,
+        edit,
+        props.model.enable_groups,
+        variant,
+        props.model.model_contract?.spec_version,
+        mediaVariantModel(props.model, variant)?.billing_expr
+      )
+    : null
   const guide = imageGuide ?? video
   const geminiNative = variant?.protocol === 'google-images'
-  let imageHelp = flux3 ? 'data[0].url' : 'data[].url / data[].b64_json'
+  let imageHelp = imageGuide?.flux3
+    ? 'data[0].url'
+    : 'data[].url / data[].b64_json'
   if (geminiNative) imageHelp = 'candidates[].content.parts[].inlineData'
   const code = guide
     ? mediaSnippets(

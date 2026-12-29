@@ -3,6 +3,8 @@ package model
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +64,12 @@ type PricingPluginVariant struct {
 type Pricing struct {
 	ModelContract          *ModelContract `json:"model_contract,omitempty"`
 	contractRoutes         []contractRoute
+	contractConflicts      []ModelContractConflict
+	sealed                 bool
+	enforceContract        bool
+	ratios                 *catalogRatios
+	VendorName             string                               `json:"vendor_name,omitempty"`
+	VendorIcon             string                               `json:"vendor_icon,omitempty"`
 	OfficialPrice          *console_setting.OfficialModelPrice  `json:"official_price,omitempty"`
 	PriceUnconfigured      bool                                 `json:"price_unconfigured,omitempty"`
 	BillingPluginVariants  []PricingPluginVariant               `json:"billing_plugin_variants,omitempty"`
@@ -106,6 +114,7 @@ type PricingVendor struct {
 
 var (
 	pricingMap           []Pricing
+	pricingRatios        *catalogRatios
 	vendorsList          []PricingVendor
 	supportedEndpointMap map[string]common.EndpointInfo
 	lastGetPricingTime   time.Time
@@ -122,11 +131,29 @@ var (
 	modelSupportEndpointsLock = sync.RWMutex{}
 )
 
-func GetPricing() []Pricing {
+// GetPricing returns a copy of the price rows for legacy callers. A caller
+// requesting a snapshot gets a read-only view of the same generation, including
+// its lookup index and rates, without copying the whole table per submission.
+func GetPricing(snapshot ...*CatalogSnapshot) []Pricing {
 	updatePricingLock.Lock()
 	defer updatePricingLock.Unlock()
 	ensurePricingLocked()
+	if len(snapshot) == 0 {
+		return slices.Clone(pricingMap)
+	}
+	for _, view := range snapshot {
+		*view = CatalogSnapshot{
+			Revision: contractChanges.revision, Prices: pricingMap, Vendors: vendorsList,
+			Endpoints: supportedEndpointMap, index: contractIndex, ratios: pricingRatios,
+		}
+	}
 	return pricingMap
+}
+
+// GetCatalogSnapshot pins the data for one response or routing decision.
+func GetCatalogSnapshot() (view CatalogSnapshot) {
+	GetPricing(&view)
+	return view
 }
 
 func ensurePricingLocked() {
@@ -142,7 +169,9 @@ func InvalidatePricingCache() {
 	defer updatePricingLock.Unlock()
 
 	pricingMap = nil
+	pricingRatios = nil
 	contractIndex = nil
+	contractChanges.revision = ""
 	invalidateContractViews()
 	vendorsList = nil
 	lastGetPricingTime = time.Time{}
@@ -150,10 +179,7 @@ func InvalidatePricingCache() {
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	updatePricingLock.Lock()
-	defer updatePricingLock.Unlock()
-	ensurePricingLocked()
-	return vendorsList
+	return GetCatalogSnapshot().Vendors
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -179,6 +205,14 @@ func resolvePricingAbilityEndpointTypes(ability AbilityWithChannel, advancedCust
 	}
 	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
 		endpoints := config.SupportedEndpointTypesForModel(ability.Model)
+		// The generic relay route enum omits speech. Only an enabled, matching
+		// synchronous speech route is usable by the three creation clients.
+		for _, endpoint := range []constant.EndpointType{constant.EndpointTypeAudioSpeech, constant.EndpointTypeImageEdits} {
+			info, ok := common.GetDefaultEndpointInfo(endpoint)
+			if ok && config.SupportsPathForModel(info.Path, ability.Model) && !slices.Contains(endpoints, endpoint) {
+				endpoints = append(endpoints, endpoint)
+			}
+		}
 		// A task plugin channel also serves the task models of its plugin,
 		// which its relay routes may leave out.
 		if len(endpoints) > 0 || ability.ChannelType == constant.ChannelTypeAdvancedCustom {
@@ -248,8 +282,9 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 		if channel.Type != constant.ChannelTypeAdvancedCustom {
 			continue
 		}
-		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
-			configs[channelID] = config
+		var other dto.ChannelOtherSettings
+		if common.UnmarshalJsonStr(channel.OtherSettings, &other) == nil && other.AdvancedCustom != nil {
+			configs[channelID] = other.AdvancedCustom
 		}
 	}
 	return configs
@@ -345,35 +380,58 @@ func inferEndpointsFromDeclaredCapabilities(modelName string, tags string) []str
 	return endpoints
 }
 
+// Never invoke a self-healing settings getter while compiling or previewing a catalog.
+func readContractBinding(ch *Channel) (binding contractBinding, err error) {
+	if ch.Setting != nil && *ch.Setting != "" {
+		if err = common.UnmarshalJsonStr(*ch.Setting, &binding.settings); err != nil {
+			return
+		}
+	}
+	if raw := ch.GetModelMapping(); raw != "" {
+		if err = common.UnmarshalJsonStr(raw, &binding.mapping); err != nil {
+			return
+		}
+	}
+	// Do not promote one model's rejection code to a channel-wide restriction.
+	// Retain the predicates only until individual bindings have been resolved.
+	if overrides := ch.GetParamOverride(); dto.HasParamOverride(overrides) {
+		binding.ruleRevision = contractDigest(overrides)
+		operations, structured := common.ParseParamOperations(overrides)
+		if !structured && overrides["n"] != nil {
+			operations = []common.ParamOperation{{Path: "n", Mode: "set", Value: overrides["n"]}}
+		}
+		for _, op := range operations {
+			if op.Path == "n" && !op.KeepOrigin && (op.Mode == "delete" || op.Mode == "set" && fmt.Sprint(op.Value) == "1") {
+				binding.singleOutput = append(binding.singleOutput, op)
+			}
+			if op.Mode == "return_error" {
+				binding.guards = append(binding.guards, op)
+			}
+		}
+	}
+	if ch.Type == constant.ChannelTypeTaskPlugin && ch.OtherSettings != "" {
+		var other struct {
+			PluginConfig json.RawMessage `json:"plugin_config"`
+		}
+		err = common.UnmarshalJsonStr(ch.OtherSettings, &other)
+		binding.pluginConfig = other.PluginConfig
+	}
+	return
+}
+
 // Registry membership alone does not make a task price available. Read only
 // binding metadata once per catalog refresh, never a channel key or one query per model.
 func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.RoutingGeneration) (map[string]map[string][]string, map[int]contractBinding) {
 	var channels []Channel
-	if err := DB.Select("id", "type", "setting", "settings", "model_mapping").Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+	if err := DB.Select("id", "type", "setting", "settings", "model_mapping", "param_override").Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
 		common.SysLog(common.LogText("load pricing channel bindings error: %v", err))
 		return nil, nil
 	}
 	bindings := make(map[int]contractBinding, len(channels))
 	for _, ch := range channels {
-		var binding contractBinding
-		if ch.Setting != nil && *ch.Setting != "" && common.UnmarshalJsonStr(*ch.Setting, &binding.settings) != nil {
-			continue
+		if binding, err := readContractBinding(&ch); err == nil {
+			bindings[ch.Id] = binding
 		}
-		if raw := ch.GetModelMapping(); raw != "" && common.UnmarshalJsonStr(raw, &binding.mapping) != nil {
-			continue
-		}
-		// Only a type-61 plugin receives channel config. Do not use the
-		// self-healing settings getter during a read-only catalog refresh.
-		if ch.Type == constant.ChannelTypeTaskPlugin && ch.OtherSettings != "" {
-			var other struct {
-				PluginConfig json.RawMessage `json:"plugin_config"`
-			}
-			if common.UnmarshalJsonStr(ch.OtherSettings, &other) != nil {
-				continue
-			}
-			binding.pluginConfig = other.PluginConfig
-		}
-		bindings[ch.Id] = binding
 	}
 	groups := make(map[string]map[string][]string)
 	for _, ability := range abilities {
@@ -407,7 +465,10 @@ func updatePricing() {
 	}
 	// 预加载模型元数据与供应商一次，避免循环查询
 	var allMeta []Model
-	_ = DB.Find(&allMeta).Error
+	if err := DB.Order("id").Find(&allMeta).Error; err != nil {
+		common.SysLog(common.LogText("load model metadata error: %v", err))
+		return
+	}
 	names := make([]string, 0, len(enableAbilities))
 	for _, ability := range enableAbilities {
 		names = append(names, ability.Model)
@@ -591,10 +652,16 @@ func updatePricing() {
 	routes := buildContractRoutes(enableAbilities, bindings, advancedCustomConfigs, metaMap, pluginGeneration)
 	contractIndex = make(map[string]int, len(routes))
 	pricingMap = make([]Pricing, 0)
-	for model, groups := range modelGroupsMap {
+	declarations := ContractDeclarations()
+	pricingRatios = captureCatalogRatios()
+	for _, model := range slices.Sorted(maps.Keys(modelGroupsMap)) {
+		groups := modelGroupsMap[model].Items()
+		// Public groups are an unordered set, unlike an Auto token's ordered preferences.
+		slices.Sort(groups)
 		pricing := Pricing{
 			ModelName:              model,
-			EnableGroup:            groups.Items(),
+			ratios:                 pricingRatios,
+			EnableGroup:            groups,
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}
 
@@ -609,6 +676,9 @@ func updatePricing() {
 			pricing.Tags = meta.Tags
 			pricing.ImageDeliveryMode = meta.ImageDeliveryMode
 			pricing.VendorID = meta.VendorID
+			if vendor := vendorMap[meta.VendorID]; vendor != nil {
+				pricing.VendorName, pricing.VendorIcon = vendor.Name, vendor.Icon
+			}
 			pricing.CreatedTime = meta.CreatedTime
 		}
 		priceName := model
@@ -737,13 +807,12 @@ func updatePricing() {
 			pricing.OrdinaryPricing = (relayed || ordinaryChannelModels[model]) && !(tieredModel && billingexpr.UsedVars(pricing.BillingExpr)["u"])
 		}
 		pricing.contractRoutes = routes[model]
+		pricing.sealContract(declarations[model])
+		if len(pricing.contractConflicts) > 0 {
+			modelSupportEndpointTypes[model] = pricing.SupportedEndpointTypes
+		}
 		contractIndex[model] = len(pricingMap)
 		pricingMap = append(pricingMap, pricing)
-	}
-
-	// 防止大更新后数据不通用
-	if len(pricingMap) > 0 {
-		pricingMap[0].PricingVersion = "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f"
 	}
 
 	// 刷新缓存映射，供高并发快速查询
@@ -758,6 +827,9 @@ func updatePricing() {
 
 	lastGetPricingTime = time.Now()
 	cacheContractRevision(pricingMap)
+	if len(pricingMap) > 0 {
+		pricingMap[0].PricingVersion = contractChanges.revision
+	}
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射

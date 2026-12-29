@@ -43,6 +43,9 @@ export const API_ENDPOINTS = {
 // only selected when the backend confirms it is available for the user.
 export const DEFAULT_GROUP = 'default' as const
 
+// This is a client-side request limit, not a model's native n range.
+export const MAX_INDEPENDENT_IMAGES = 16
+
 // Default configuration
 export const DEFAULT_PARAMETER_ENABLED: ParameterEnabled = {
   temperature: false,

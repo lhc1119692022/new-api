@@ -20,7 +20,11 @@ import type { z } from 'zod'
 
 import { useAuthStore } from '@/stores/auth-store'
 
-import { MESSAGE_STATUS, STORAGE_KEYS } from '../../constants'
+import {
+  MAX_INDEPENDENT_IMAGES,
+  MESSAGE_STATUS,
+  STORAGE_KEYS,
+} from '../../constants'
 import type { PlaygroundConfig, ParameterEnabled, Message } from '../../types'
 import {
   finalizeMessage,
@@ -63,8 +67,8 @@ export function listPendingImageTasks(
       if (session === activeSession) continue
       try {
         const parts = pendingImageSessionSchema.parse(JSON.parse(session))
-        const task = loadPendingImageTask(key)
-        if (task && JSON.stringify(parts) === session) {
+        if (JSON.stringify(parts) !== session) continue
+        for (const task of loadPendingImageTasks(key)) {
           items.push({
             key,
             model: parts[2],
@@ -84,26 +88,35 @@ export function listPendingImageTasks(
 
 // A page reload can interrupt polling after the server has already accepted the
 // task. Persist only the receipt and display metadata, scoped to this tab.
-export function loadPendingImageTask(
-  key: string | null
-): PendingImageTask | null {
-  if (!key) return null
+export function loadPendingImageTasks(key: string | null): PendingImageTask[] {
+  if (!key) return []
   try {
     const saved = sessionStorage.getItem(key)
-    return saved ? pendingImageTaskSchema.parse(JSON.parse(saved)) : null
+    if (!saved) return []
+    const data: unknown = JSON.parse(saved)
+    return pendingImageTaskSchema
+      .array()
+      .max(MAX_INDEPENDENT_IMAGES)
+      .parse(Array.isArray(data) ? data : [data])
   } catch {
-    return null
+    return []
   }
 }
 
-export function savePendingImageTask(
+export function savePendingImageTasks(
   key: string | null,
-  task: PendingImageTask | null
+  tasks: PendingImageTask[]
 ): void {
   if (!key) return
   try {
-    if (task) sessionStorage.setItem(key, JSON.stringify(task))
-    else sessionStorage.removeItem(key)
+    if (tasks.length) {
+      sessionStorage.setItem(
+        key,
+        JSON.stringify(tasks.length === 1 ? tasks[0] : tasks)
+      )
+    } else {
+      sessionStorage.removeItem(key)
+    }
   } catch {
     // The in-memory receipt still supports recovery when storage is disabled.
   }

@@ -560,6 +560,39 @@ it('documents real /v1/files support and notes /v1/batches is not exposed', asyn
   expect(document.body).toHaveTextContent('暂未开放')
 })
 
+it('shows contracted native image and specialist transcription endpoints in the overview without inferring the alias', async () => {
+  await showDocs('overview', async () => [
+    {
+      id: 1,
+      model_name: 'native-photo',
+      model_contract: {
+        version: 'rev',
+        variants: [
+          {
+            category: 'image',
+            protocol: 'google-images',
+            endpoints: ['gemini'],
+            group: 'shared',
+            capabilities: {},
+          },
+        ],
+      },
+    },
+    {
+      id: 2,
+      model_name: 'transcriber',
+      tags: '@mr:catalog:v1=transcription',
+      supported_endpoint_types: ['audio-transcriptions'],
+      model_contract: { version: 'rev', variants: [] },
+    },
+  ])
+  expect(
+    await screen.findByText('/v1beta/models/...:generateContent')
+  ).toBeVisible()
+  expect(screen.getByText('/audio/transcriptions')).toBeVisible()
+  expect(screen.queryByText('/audio/speech')).toBeNull()
+})
+
 it('filters the model overview directory by modality and opens the selected model doc', async () => {
   const user = userEvent.setup()
   await showDocs('overview', async () => [
@@ -1164,7 +1197,8 @@ it.each(['kling-4.5-多图', 'kling-4.5-样片-多图'])(
     expect(custom.snippets.json).toBe(override.snippets.json)
     expect(custom.markdown).toContain('@Image9')
     expect(buildDocMarkdown(custom)).toContain('mode=m2v')
-    expect(article(custom.markdown!).markdown).toBe(custom.markdown)
+    if (!custom.markdown) throw new Error('Expected the custom article')
+    expect(article(custom.markdown).markdown).toBe(custom.markdown)
     const fromEditor = renderSectionsToMarkdown(custom.sections)
     expect(article(fromEditor).markdown).toBe(fromEditor)
     expect(article(override.markdown, '/custom/generate').markdown).toBe(

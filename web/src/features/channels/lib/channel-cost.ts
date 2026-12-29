@@ -47,6 +47,12 @@ export function usesChannelRatio(
   )
 }
 
+export function referenceCostLabel(tier: string) {
+  if (tier === 'reference') return 'Reference image cost'
+  if (tier === 'reference_after_first') return 'Reference image cost after the first'
+  return undefined
+}
+
 export function validChannelCostRule(
   rule?: ProfitChannelCostConfig,
   isChannel = false

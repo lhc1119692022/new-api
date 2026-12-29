@@ -19,6 +19,7 @@ func main() {
 	generation := jsplugin.DefaultRegistry.Generation()
 	videos := make(map[string]map[string]string)
 	images := make(map[string]bool)
+	nativeOnly := make(map[string]bool)
 	for _, names := range []map[string]float64{ratio_setting.GetDefaultModelPriceMap(), ratio_setting.GetDefaultModelRatioMap()} {
 		for name := range names {
 			images[name] = true
@@ -37,14 +38,22 @@ func main() {
 				if candidate.Plugin != plugin || model.VideoRequestProfile(key) == "" {
 					continue
 				}
+				// Both public spellings use the same capped decoder; the old name
+				// remains discoverable for outstanding tasks.
+				if key == "relay-chipan" && name == "wan-3.0-受限" {
+					continue
+				}
 				if videos[key] == nil {
 					videos[key] = make(map[string]string)
 				}
 				videos[key][name] = model.VideoRequestProfile(key)
+				if model.NativeVideoTool(name) {
+					nativeOnly[name] = true
+				}
 			}
 		}
 	}
-	data, err := common.Marshal(map[string]any{"images": slices.Sorted(maps.Keys(images)), "videos": videos})
+	data, err := common.Marshal(map[string]any{"images": slices.Sorted(maps.Keys(images)), "videos": videos, "native_only": slices.Sorted(maps.Keys(nativeOnly))})
 	if err != nil {
 		panic(err)
 	}

@@ -26,7 +26,8 @@ import type { PricingModel } from '../types'
 /** 目录声明的分组和当前任务可用的变体必须同时命中。 */
 export function pricingModelGroups(model: PricingModel): string[] {
   const enabled = model.enable_groups ?? []
-  if (!model.model_contract) return enabled
+  // 空契约只关闭通用创作，不删除转写等专用接口的可售分组。
+  if (!model.model_contract?.variants.length) return enabled
   return [
     ...new Set(
       model.model_contract.variants

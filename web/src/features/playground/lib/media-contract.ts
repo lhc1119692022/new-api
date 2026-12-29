@@ -1,16 +1,24 @@
 import { withGroupPricing } from '@/features/pricing/lib/group-pricing'
 import type { PricingModel } from '@/features/pricing/types'
-import type { ModelVariant } from '@/lib/model-contract'
+import { supportsImageTask, type ModelVariant } from '@/lib/model-contract'
 
 import {
+  extractPromptFromImagePayload,
+  getActiveImageSize,
+  isImageReference,
   matchesImagePixelRatio,
+  parseGeminiResponseFormatMimeType,
   resolveGeminiImageTier,
   resolveTierRatioFromPixelSize,
   validateImagePixelSize,
   type ImageModelProfile,
   type ImageStudioParams,
 } from './image-model-params'
-import { extractImageReferenceCountFromPayload } from './image-routing'
+import {
+  extractImageReferenceCountFromPayload,
+  imageReferenceError,
+  imageReferenceValues,
+} from './image-routing'
 import { isPublicMediaLink } from './public-media-url'
 import {
   extractVideoMediaFromPayload,
@@ -38,6 +46,102 @@ const kolorsFields = new Set([
   'user',
 ])
 
+function isSeedreamReference(value: unknown): boolean {
+  if (typeof value === 'string' && value.startsWith('data:image/')) {
+    return isImageReference(value, true)
+  }
+  return isPublicMediaLink(value, 'seedream')
+}
+
+/** 分层只有一张输入，按返回的图层计价；n 只控制普通独立成图。 */
+function seedreamRequestError(
+  profile: ImageModelProfile,
+  image: ImageStudioParams,
+  references: number,
+  edited?: Record<string, unknown>
+): string | undefined {
+  const layer = edited ? edited.layer_decomposition : image.layerDecomposition
+  const options = edited?.layer_decomposition_options
+  if (edited) {
+    if (edited.stream != null && edited.stream !== false) return 'stream'
+    if ('provider_options' in edited) return 'provider_options'
+    if ('text_recognition' in edited) return 'text_recognition'
+    if ('resolution' in edited) return 'resolution'
+    if (
+      'aspect_ratio' in edited ||
+      'aspectRatio' in edited ||
+      'ratio' in edited
+    ) {
+      return 'aspect_ratio'
+    }
+    if ('size' in edited) {
+      const size = edited.size
+      if (
+        typeof size !== 'string' ||
+        (!profile.resolutionTiers.some(
+          (tier) => tier.toLowerCase() === size.toLowerCase()
+        ) &&
+          !/^\d+x\d+$/.test(size))
+      ) {
+        return 'size'
+      }
+    }
+    if (
+      ['image_url', 'input_images', 'reference_images', 'contents'].some(
+        (key) => key in edited
+      )
+    ) {
+      return 'image'
+    }
+    if (
+      'image' in edited &&
+      ('images' in edited || !isSeedreamReference(edited.image))
+    ) {
+      return 'image'
+    }
+    if (
+      'images' in edited &&
+      (!Array.isArray(edited.images) ||
+        !edited.images.length ||
+        !edited.images.every(isSeedreamReference))
+    ) {
+      return 'images'
+    }
+    if (layer !== undefined && typeof layer !== 'boolean') {
+      return 'layer_decomposition'
+    }
+    if (
+      options !== undefined &&
+      (!layer ||
+        !options ||
+        typeof options !== 'object' ||
+        Array.isArray(options) ||
+        Object.keys(options).some((key) => key !== 'max_images'))
+    ) {
+      return 'layer_decomposition_options'
+    }
+  }
+  if (!layer) return undefined
+  if (!profile.supportsLayerDecomposition || references !== 1) {
+    return 'layer_decomposition'
+  }
+  const n = edited ? edited.n : image.imageCount
+  if (n !== undefined && n !== 1) return 'n'
+  if (edited && options === undefined) return undefined
+  const limit = edited
+    ? (options as { max_images?: unknown }).max_images
+    : image.layerMaxImages
+  if (
+    typeof limit !== 'number' ||
+    !Number.isInteger(limit) ||
+    limit < 2 ||
+    limit > profile.maxLayers
+  ) {
+    return 'layer_decomposition_options.max_images'
+  }
+  return undefined
+}
+
 /** 只解析当前参数组合的请求格式。不能将 A 线路的时长与 B 线路的素材额度相加。 */
 export function mediaVariantModel(
   model: PricingModel | undefined,
@@ -61,6 +165,7 @@ export function mediaVariantModel(
 export function mediaContractError(input: {
   model?: PricingModel
   variant?: ModelVariant
+  voiceInstructions?: string
   image: ImageStudioParams
   imageProfile: ImageModelProfile
   imageReferences: number
@@ -106,9 +211,22 @@ export function mediaContractError(input: {
   if (edited?.model !== undefined && edited.model !== input.model?.model_name) {
     return 'model'
   }
-  if (variant?.category === 'audio') return undefined
+  if (variant?.category === 'audio') {
+    const instructions = edited ? edited.instructions : input.voiceInstructions
+    if (
+      variant.capabilities.voice_instructions === false &&
+      instructions !== undefined &&
+      (typeof instructions !== 'string' || instructions.trim())
+    ) {
+      return 'instructions'
+    }
+    return undefined
+  }
   const caps = variant?.capabilities ?? {}
   const isImage = variant?.category === 'image'
+  const contractedImage =
+    isImage &&
+    (caps.image_profile || input.model?.model_contract?.spec_version === 2)
   const metadata = edited?.metadata as Record<string, unknown> | undefined
   const config = (edited?.generationConfig ?? edited?.generation_config) as
     | Record<string, unknown>
@@ -119,6 +237,74 @@ export function mediaContractError(input: {
   const thinking = (config?.thinkingConfig ?? config?.thinking_config) as
     | Record<string, unknown>
     | undefined
+  if (edited && caps.max_prompt_length !== undefined) {
+    const prompt = isImage
+      ? extractPromptFromImagePayload(edited)
+      : edited.prompt
+    if (
+      typeof prompt === 'string' &&
+      [...prompt].length > caps.max_prompt_length
+    ) {
+      return `prompt ≤ ${caps.max_prompt_length}`
+    }
+  }
+  if (contractedImage) {
+    const profile = input.imageProfile
+    const count = edited ? edited.n : image.imageCount
+    if (
+      count !== undefined &&
+      (typeof count !== 'number' ||
+        !Number.isInteger(count) ||
+        count < 1 ||
+        count > profile.maxImageCount)
+    ) {
+      return 'n'
+    }
+    const limits = caps.image_output_limits
+    if (limits && typeof count === 'number' && count > 1) {
+      const size = edited
+        ? (edited.size ?? edited.resolution)
+        : getActiveImageSize(profile, image)
+      if (typeof size === 'string') {
+        const key = /^\d+x\d+$/i.test(size) ? 'pixels' : size
+        if (!Object.hasOwn(limits, key) || limits[key] < count) return 'size'
+      }
+      if (edited?.aspect_ratio && (limits.pixels ?? 0) < count) {
+        return 'aspect_ratio'
+      }
+    }
+    const fields = [
+      ['quality', profile.qualityOptions, image.quality],
+      ['output_format', profile.outputFormats, image.outputFormat],
+      ['complexity', profile.complexityOptions, image.complexity],
+      ['background', profile.backgroundOptions, image.background],
+    ] as const
+    for (const [key, choices, value] of fields) {
+      const requested = edited ? edited[key] : value
+      if (
+        (edited || choices.length) &&
+        requested !== undefined &&
+        !choices.some((choice) => choice === requested)
+      ) {
+        return key
+      }
+    }
+    const responseFormat = config?.responseFormat ?? config?.response_format
+    if (responseFormat !== undefined) {
+      const format = parseGeminiResponseFormatMimeType(responseFormat)
+      if (!format || !profile.outputFormats.includes(format)) {
+        return 'output_format'
+      }
+    }
+    if (
+      settings?.background !== undefined &&
+      !profile.backgroundOptions.some(
+        (choice) => choice === String(settings.background).toLowerCase()
+      )
+    ) {
+      return 'background'
+    }
+  }
   const effort =
     edited?.reasoning_effort ??
     edited?.thinking_level ??
@@ -126,7 +312,9 @@ export function mediaContractError(input: {
     thinking?.thinking_level
   if (
     effort &&
-    (isImage || caps.efforts) &&
+    (isImage ||
+      caps.efforts ||
+      input.model?.model_contract?.spec_version === 2) &&
     !caps.efforts?.includes(String(effort).toLowerCase())
   ) {
     return 'efforts'
@@ -147,11 +335,76 @@ export function mediaContractError(input: {
     : media.filter((item) => item.role === 'reference_audio').length
   let images = media.length - videos - audios
   if (isImage) {
+    const profile = input.imageProfile
+    if (
+      edited &&
+      'mask' in edited &&
+      (caps.mask !== undefined || !profile.maxReferences) &&
+      !supportsImageTask(variant, 'mask')
+    ) {
+      return 'mask'
+    }
+    if (
+      edited &&
+      !profile.supportsSequentialGeneration &&
+      (caps.sequential_generation !== undefined ||
+        contractedImage ||
+        !profile.maxReferences) &&
+      ((edited.sequential_image_generation !== undefined &&
+        edited.sequential_image_generation !== 'disabled') ||
+        edited.sequential_image_generation_options !== undefined)
+    ) {
+      return 'sequential_image_generation'
+    }
+    if (
+      edited &&
+      ((!profile.supportsLayerDecomposition &&
+        (edited.layer_decomposition === true ||
+          edited.layer_decomposition_options != null)) ||
+        (!profile.maxReferences &&
+          profile.maxImageCount === 1 &&
+          String(settings?.task).toUpperCase() === 'SVG_LAYERING'))
+    ) {
+      return 'layer_decomposition'
+    }
+    if (edited && (profile.referenceInput || profile.maxReferenceBytes)) {
+      if (
+        profile.referenceInput === 'inline-image' &&
+        [
+          'input_images',
+          'image_url',
+          'reference_images',
+          'contents',
+          'mask',
+        ].some((key) => key in edited)
+      ) {
+        return 'reference_input'
+      }
+      const error = imageReferenceError(
+        profile,
+        imageReferenceValues(edited) ?? []
+      )
+      if (error) return error
+    }
     images = edited
       ? extractImageReferenceCountFromPayload(edited)
       : input.imageReferences
+    if (contractedImage && images > input.imageProfile.maxReferences) {
+      return 'max_images'
+    }
+    if (profile.seedreamTransfer) {
+      const error = seedreamRequestError(profile, image, images, edited)
+      if (error) return error
+    }
     if (caps.min_images !== undefined && images < caps.min_images) {
       return 'min_images'
+    }
+    if (
+      images > 0 &&
+      input.imageProfile.supportsSvgOutput &&
+      (edited ? edited.output_format : image.outputFormat) === 'svg'
+    ) {
+      return 'output_format'
     }
   }
   if (caps.max_images !== undefined && images > caps.max_images) {
@@ -294,17 +547,52 @@ export function mediaContractError(input: {
   }
   if (isImage) {
     const spec = input.imageProfile.sizeSpec
-    const formSize = image.sizeMode === 'pixels' ? image.pixelSize : undefined
-    const raw = edited ? edited.size : formSize
+    if (contractedImage && edited) {
+      if (ratio !== undefined && !spec.aspectRatios.length) {
+        return 'aspect_ratio'
+      }
+      if (resolution !== undefined && !spec.resolutionTiers.length) {
+        return 'resolution'
+      }
+    }
+    // 隐藏的画幅与离散尺寸控件只保留表单占位值，不会进入请求体。
+    if (!edited && !spec.aspectRatios.length) ratio = undefined
+    const formSize =
+      image.sizeMode === 'pixels' &&
+      (spec.strategy !== 'discrete_presets' || spec.sizePresets.length)
+        ? image.pixelSize
+        : undefined
+    let raw = edited ? edited.size : formSize
+    if (spec.tierAsSize && !edited) {
+      raw = getActiveImageSize(input.imageProfile, image)
+      if (!raw && spec.resolutionTiers.length) return 'size'
+      if (image.layerDecomposition || image.sizeMode === 'pixels') {
+        resolution = undefined
+        ratio = undefined
+      }
+    }
     if (
       !edited &&
+      (!spec.tierAsSize || spec.aspectRatios.length > 0) &&
       image.sizeMode === 'tier' &&
       spec.strategy === 'lookup_table' &&
       variant.protocol === 'openai-images' &&
       !image.layerDecomposition &&
+      spec.resolutionTiers.length > 0 &&
       image.sizeTier !== 'auto' &&
       image.aspectRatio !== 'auto' &&
       !spec.pixelTable?.[image.sizeTier]?.[image.aspectRatio]
+    ) {
+      return 'size'
+    }
+    // 查表命中的像素同样受当前变体限制，不能绕过边长、倍数或面积校验。
+    const pixels = edited ? raw : getActiveImageSize(input.imageProfile, image)
+    if (
+      (contractedImage || spec.tierAsSize) &&
+      (edited || variant.protocol !== 'google-images') &&
+      typeof pixels === 'string' &&
+      /^\s*\d+\s*[xX×]/.test(pixels) &&
+      !validateImagePixelSize(pixels, input.imageProfile).valid
     ) {
       return 'size'
     }
@@ -330,6 +618,9 @@ export function mediaContractError(input: {
       } else if (tier && spec.strategy !== 'discrete_presets') {
         resolution ??= tier
       } else if (raw.includes(':') && spec.strategy === 'tier_and_ratio') {
+        if (contractedImage && !spec.aspectRatios.length) {
+          return 'aspect_ratio'
+        }
         ratio ??= raw
       } else if (
         !spec.supportsCustomPixels ||

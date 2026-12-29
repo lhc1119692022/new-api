@@ -33,6 +33,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotedAmount } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 
+import { extractImageReferenceCountFromPayload } from '../lib/image-routing'
 import type { GroupOption } from '../types'
 
 export function PlaygroundOfficialPrice(props: {
@@ -149,6 +150,7 @@ export function PlaygroundPriceQuote(props: {
   minimal?: boolean
   mode?: 'image' | 'video' | 'audio'
   requestBody?: object
+  imageRequests?: readonly object[]
 }) {
   const { t, i18n } = useTranslation()
   const { status, loading } = useStatus()
@@ -226,8 +228,36 @@ export function PlaygroundPriceQuote(props: {
     props.requestBody && 'n' in props.requestBody
       ? props.requestBody.n
       : undefined
-  const imageCount =
+  const imageCaps =
+    props.mode === 'image'
+      ? model.model_contract?.variants.find(
+          (variant) => variant.category === 'image'
+        )?.capabilities
+      : undefined
+  const layerMode =
+    !!imageCaps?.max_layers &&
+    readRequestPath(props.requestBody, 'layer_decomposition') === true
+  let imageCount: unknown =
     requestedCount === undefined || requestedCount === 0 ? 1 : requestedCount
+  if (layerMode) {
+    imageCount =
+      readRequestPath(
+        props.requestBody,
+        'layer_decomposition_options.max_images'
+      ) ?? imageCaps?.max_layers
+    if (
+      typeof imageCount !== 'number' ||
+      !Number.isInteger(imageCount) ||
+      imageCount < 2 ||
+      imageCount > (imageCaps?.max_layers ?? 0)
+    ) {
+      return renderFallback(t('Tiered pricing'))
+    }
+  }
+  const independent = props.mode === 'image' ? props.imageRequests : undefined
+  let independentEstimateUSD: number | undefined
+  let imageEstimateUSD: number | undefined
+  let billedReferences = 0
   const sequential =
     readRequestPath(props.requestBody, 'sequential_image_generation') === 'auto'
   let batchSize = 1
@@ -285,6 +315,32 @@ export function PlaygroundPriceQuote(props: {
       let unitKind: QuoteLine['unitKind'] = 'request'
       if (evaluated.fixedQuantity === 'image_count') {
         batchSize = evaluated.imageCount ?? 1
+        if (layerMode) {
+          imageEstimateUSD = (evaluated.cost / 1_000_000) * multiplier
+        }
+        if (
+          imageCaps?.reference_image_price !== undefined &&
+          props.requestBody
+        ) {
+          const references = extractImageReferenceCountFromPayload(
+            props.requestBody as Record<string, unknown>
+          )
+          const included = imageCaps.free_reference_images ?? 0
+          if (
+            !validAmount(imageCaps.reference_image_price) ||
+            !Number.isInteger(included) ||
+            included < 0 ||
+            references > (imageCaps.max_images ?? 0)
+          ) {
+            return renderFallback(t('Tiered pricing'))
+          }
+          billedReferences = Math.max(0, references - included)
+          // The input surcharge applies once, regardless of the reserved output count.
+          imageEstimateUSD =
+            (evaluated.cost / 1_000_000 +
+              billedReferences * imageCaps.reference_image_price) *
+            multiplier
+        }
         label = t('Per image')
         unit = t('image')
         unitKind = 'image'
@@ -293,6 +349,30 @@ export function PlaygroundPriceQuote(props: {
         label = t('Per Second')
         unit = t('s')
         unitKind = 'second'
+      }
+      // Independent prompts can match different price branches. Each request
+      // reuses the same references and incurs its own input surcharge.
+      if (independent?.length && independent.length > 1) {
+        let cost = evaluated.cost
+        for (const body of independent.slice(1)) {
+          const next = evaluateBillingExpression(compiled, {
+            now,
+            imageCount: wantsImages ? 1 : undefined,
+            request: { body },
+          })
+          if (
+            next.status !== 'success' ||
+            next.billingUnit !== 'request' ||
+            next.fixedQuantity !== evaluated.fixedQuantity
+          ) {
+            return renderFallback(t('Tiered pricing'))
+          }
+          cost += next.cost
+        }
+        const surcharge =
+          billedReferences * (imageCaps?.reference_image_price ?? 0)
+        independentEstimateUSD =
+          (cost / 1_000_000 + surcharge * independent.length) * multiplier
       }
       lines.push({
         key: 'fixed',
@@ -303,6 +383,15 @@ export function PlaygroundPriceQuote(props: {
           (evaluated.cost / 1_000_000 / (duration ?? batchSize)) * multiplier,
         listUSD: unitKind === 'request' ? list?.usd_per_request : undefined,
       })
+      if (billedReferences && imageCaps?.reference_image_price) {
+        lines.push({
+          key: 'references',
+          label: `${t('Reference images')} × ${billedReferences}`,
+          unit: t('image'),
+          unitKind: 'image',
+          platformUSD: imageCaps.reference_image_price * multiplier,
+        })
+      }
     } else {
       let effectiveEntries = summary.entries
       if (summary.isTaskUsage && model.billing_usage_schema) {
@@ -460,6 +549,29 @@ export function PlaygroundPriceQuote(props: {
       if (hasTokenLine) {
         minimalValue = t('Token-based')
         minimalMuted = true
+      } else if (
+        independent &&
+        independent.length > 1 &&
+        (isDirectPerCall || independentEstimateUSD !== undefined)
+      ) {
+        const total =
+          (independentEstimateUSD ??
+            quotes[0].platformUSD * independent.length) * exchange
+        if (!validAmount(total)) return renderFallback(t('Tiered pricing'))
+        minimalValue = formatQuotedAmount(total, 'CNY', numbers)
+      } else if (
+        imageEstimateUSD !== undefined &&
+        (billedReferences > 0 || layerMode)
+      ) {
+        if (!validAmount(imageEstimateUSD * exchange)) {
+          return renderFallback(t('Tiered pricing'))
+        }
+        const total = formatQuotedAmount(
+          imageEstimateUSD * exchange,
+          'CNY',
+          numbers
+        )
+        minimalValue = layerMode ? `≤ ${total}` : total
       } else if (isDirectPerCall) {
         minimalValue =
           batchSize > 1
@@ -522,6 +634,13 @@ export function PlaygroundPriceQuote(props: {
                   </span>
                 </div>
               ))}
+              {layerMode && (
+                <span>
+                  {t(
+                    'Layers are estimated at the selected limit and billed by the number delivered.'
+                  )}
+                </span>
+              )}
               {hasList && listParts.length > 0 && (
                 <span className='border-background/20 mt-0.5 border-t pt-1 opacity-75'>
                   {t('Publisher list price')}: {listParts.join(' · ')}

@@ -441,6 +441,34 @@ describe('local billing expression evaluation', () => {
     expect(readTokenTierChain(compiled.ast)).toBeNull()
   })
 
+  test('shows both fixed image rates for a size membership expression instead of an empty or token price', () => {
+    const summary = getDynamicPricingSummary(
+      {
+        id: 1,
+        model_name: 'image-alias',
+        quota_type: 0,
+        model_ratio: 0,
+        completion_ratio: 0,
+        enable_groups: ['default'],
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          '(param("size") in ["1K","1k","1024x1024"] ? tier("1k", fixed(0.095)) : tier("2k", fixed(0.165))) * image_count',
+      },
+      { tokenUnit: 'M' }
+    )
+    expect(summary?.primaryEntries).toMatchObject([
+      { unit: 'image', value: 0.095 },
+    ])
+    expect(summary?.tiers).toMatchObject([
+      {
+        imageCount: true,
+        fixedPrice: 0.095,
+        conditionText: expect.stringContaining('1024x1024'),
+      },
+      { imageCount: true, fixedPrice: 0.165 },
+    ])
+  })
+
   test('matches literal membership without changing request-rule traces or visual editability', () => {
     const condition = 'param("resolution") in ["4k", "4K"]'
     const expr = `(tier("image", fixed(0.1)) * image_count) * (${condition} ? 2 : 1)`

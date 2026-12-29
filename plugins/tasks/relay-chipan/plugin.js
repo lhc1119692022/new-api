@@ -128,6 +128,7 @@ const MODEL_PROFILES = {
 };
 
 const LEGACY_MODEL_ALIASES = {
+  "wan-3.0-受限": "wan-3.0",
   "doubao-seedance-2-6-720p": "seedance-2-6-720p",
   "doubao-seedance-2-6-call-novideo": "seedance-2-6-按条-受限",
   "doubao-seedance-2-6-flash-call-novideo": "seedance-2-6-flash-按条-受限",
@@ -151,10 +152,10 @@ export const meta = {
     en: "Unified video adapter for Chipan ai666.live enforcing integer duration, camelCase audio, and credentialless downloads",
     zh: "池畔 ai666.live 视频统一适配插件，强制整数 duration、驼峰 generateAudio 与免凭据直链代理",
   },
-  version: "1.3.0",
+  version: "1.3.1",
   author: { name: "MagiRouter" },
   baseUrl: "https://ai666.live",
-  models: Object.keys(MODEL_PROFILES),
+  models: Object.keys(MODEL_PROFILES).concat("wan-3.0-受限"),
   relay: [{ incoming_path: "/v1/models", upstream_path: "/v1/models" }],
   fetchMode: "per_task",
   upstreams: ["vendor", "new_api"],
@@ -183,7 +184,7 @@ export const meta = {
       ],
     },
     {
-      models: ["wan-3.0"],
+      models: ["wan-3.0", "wan-3.0-受限"],
       schema: {
         seconds: SECONDS_FIELD,
         resolution: { enum: RES_480_720_1080, description: RESOLUTION_DESCRIPTION },
@@ -249,6 +250,7 @@ export const meta = {
         "seedance-2-5-按条-受限",
         "seedance-2-0-mini-按条-受限",
         "wan-3.0",
+        "wan-3.0-受限",
       ],
     },
   ],

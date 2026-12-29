@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { withGroupContract } from '@/lib/model-contract'
+import { supportsSpeechTask, withGroupContract } from '@/lib/model-contract'
 import {
   getConfiguredTaskCapabilities,
   getConfiguredModelCategories,
@@ -820,7 +820,7 @@ export function filterByTasks(
   if (!selected.length) return models
   return models.flatMap((model) => {
     const contract = model.model_contract
-    if (!contract) {
+    if (!contract?.variants.length) {
       return getModelCategories(model).some((category) =>
         selected.includes(category)
       )
@@ -1074,12 +1074,12 @@ export function getModelPlaygroundModes(
       const modes = new Set<ModelPlaygroundMode>()
       for (const category of configuredCategories) {
         if (category === 'text') modes.add('chat')
-        if (
-          category === 'image' ||
-          category === 'video' ||
-          category === 'audio'
-        ) {
-          modes.add(category)
+        if (category === 'image' || category === 'video') modes.add(category)
+        if (category === 'audio') {
+          const speech = model.model_contract
+            ? model.model_contract.variants.some(supportsSpeechTask)
+            : getModelTaskCapabilities(model).includes('text-to-speech')
+          if (speech) modes.add('audio')
         }
       }
       return [...modes]
@@ -1107,9 +1107,7 @@ export function getModelPlaygroundModes(
   ) {
     for (const output of model.output_modalities ?? []) {
       if (output === 'text') modes.add('chat')
-      if (output === 'image' || output === 'video' || output === 'audio') {
-        modes.add(output)
-      }
+      if (output === 'image' || output === 'video') modes.add(output)
     }
   }
   return [...modes]

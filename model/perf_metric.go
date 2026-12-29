@@ -349,10 +349,21 @@ func GetEnabledModelsByGroup(groups []string) (map[string][]string, error) {
 }
 
 type ModelCapabilityHint struct {
-	Tags       string
-	Endpoints  []string
-	VendorName string
-	VendorIcon string
+	Description string
+	Icon        string
+	Tags        string
+	Endpoints   []string
+	VendorName  string
+	VendorIcon  string
+}
+
+// CapabilityHint uses the same resolved vendor and display metadata as the public catalog.
+func (p Pricing) CapabilityHint() ModelCapabilityHint {
+	hint := ModelCapabilityHint{Description: p.Description, Icon: p.Icon, Tags: p.Tags, VendorName: p.VendorName, VendorIcon: p.VendorIcon}
+	for _, endpoint := range p.SupportedEndpointTypes {
+		hint.Endpoints = append(hint.Endpoints, string(endpoint))
+	}
+	return hint
 }
 
 // GetModelCapabilityHintsByNames resolves optional Model metadata tags and
@@ -364,13 +375,30 @@ func GetModelCapabilityHintsByNames(names []string) map[string]ModelCapabilityHi
 		return hints
 	}
 
+	// Live models share the published snapshot. Only historical names or
+	// pre-warm callers need the legacy metadata lookup below.
+	updatePricingLock.Lock()
+	pending := make([]string, 0, len(names))
+	for _, name := range names {
+		index, ok := contractIndex[name]
+		if !ok || index >= len(pricingMap) || pricingMap[index].ModelName != name {
+			pending = append(pending, name)
+			continue
+		}
+		hints[name] = pricingMap[index].CapabilityHint()
+	}
+	updatePricingLock.Unlock()
+	if len(pending) == 0 {
+		return hints
+	}
+	names = pending
 	var resolved map[string]*Model
 	vendorByID := make(map[int]*Vendor)
 	vendorByLowerName := make(map[string]*Vendor)
 	if DB != nil {
 		if DB.Migrator().HasTable(&Model{}) {
 			var allMeta []Model
-			if err := DB.Select("id", "model_name", "tags", "endpoints", "vendor_id", "name_rule", "status").Find(&allMeta).Error; err == nil && len(allMeta) > 0 {
+			if err := DB.Select("id", "model_name", "description", "icon", "tags", "endpoints", "vendor_id", "name_rule", "status").Find(&allMeta).Error; err == nil && len(allMeta) > 0 {
 				resolved = resolveModelMetadata(allMeta, names)
 			}
 		}
@@ -402,6 +430,7 @@ func GetModelCapabilityHintsByNames(names []string) map[string]ModelCapabilityHi
 		if meta := resolved[modelName]; meta != nil {
 			endpoints, _ := declaredEndpointNames(meta.Endpoints)
 			hint.Tags = meta.Tags
+			hint.Description, hint.Icon = meta.Description, meta.Icon
 			hint.Endpoints = endpoints
 			if meta.VendorID != 0 {
 				if vendor := vendorByID[meta.VendorID]; vendor != nil {

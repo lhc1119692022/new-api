@@ -28,6 +28,16 @@ func TestModelContractImageLimitsAfterOverrides(t *testing.T) {
 	require.Len(t, view.Variants, 1)
 	require.Equal(t, "fast", view.Variants[0].Group)
 	doc.Variants[0].Capabilities.MaxImages = common.GetPointer(1)
+	// A difference between sales groups pins Auto to the first authorized
+	// image offer instead of disabling both groups or merging their limits.
+	divergent := price.ScopedContract([]string{"standard", "fast"}, "default", doc, false)
+	require.Len(t, divergent.Variants, 1)
+	require.Equal(t, "standard", divergent.Variants[0].Group)
+	require.Empty(t, divergent.Conflicts)
+	require.Empty(t, divergent.MatchingChannels(ContractIntent{Protocol: "openai-images", Images: 2}))
+	fast := price.ScopedContract([]string{"fast"}, "default", doc, false)
+	require.Equal(t, map[string]map[int]bool{"fast": {11: true}}, fast.MatchingChannels(ContractIntent{Protocol: "openai-images", Images: 2}))
+	doc.Capabilities.MaxImages = common.GetPointer(1)
 	require.Len(t, price.ScopedContract([]string{"standard", "fast"}, "default", doc, false).Variants, 2)
 }
 
@@ -80,8 +90,23 @@ func TestModelContractScopedVariants(t *testing.T) {
 		{"group":"vip","capabilities":{"resolutions":["1080p"],"native_audio":true},"summary":"VIP only"}]}]}`)
 	require.NoError(t, err)
 	decl := config.ModelOverrides[0]
+	// Mixed public IDs are not valid fallback pools. A caller scoped to just
+	// one of the groups must see the same rejection as a caller scoped to both.
+	for _, groups := range [][]string{{"default"}, {"vip"}, {"default", "vip"}} {
+		view := price.ScopedContract(groups, "default", decl, false)
+		require.Empty(t, view.Variants)
+		require.Len(t, view.Conflicts, 4)
+		require.Empty(t, view.MatchingChannels(ContractIntent{Protocol: "video-api"}))
+	}
+	// Exercise candidate filtering and group order within a single product.
+	// Parsing sorts selectors by specificity, not by declaration order.
+	for i := range decl.Variants {
+		decl.Variants[i].Capabilities = &console_setting.ModelCapabilities{
+			Resolutions: []string{"1080p"}, NativeAudio: common.GetPointer(true),
+		}
+	}
 	view := price.ScopedContract([]string{"default"}, "default", decl, false)
-	require.Len(t, view.Variants, 2)
+	require.Len(t, view.Variants, 1)
 	data, err := common.Marshal(view)
 	require.NoError(t, err)
 	for _, private := range []string{"channel_id", "internal-only", "VIP only", "plugin_key"} {
@@ -98,12 +123,13 @@ func TestModelContractScopedVariants(t *testing.T) {
 		Capabilities: &console_setting.ModelCapabilities{AudioRequired: common.GetPointer(true), NativeAudio: common.GetPointer(false)},
 	}, false)
 	require.Empty(t, conflicting.Variants)
-	intent := ContractIntent{Protocol: "video-api", Mode: "reference", Resolution: "1080p", Ratio: "9:16", Seconds: 5, Images: 2, Videos: 1, Audio: true, StandardVideo: true}
-	require.Empty(t, view.MatchingChannels(intent), "cannot combine audio and resolution from different channels")
+	intent := ContractIntent{Protocol: "video-api", Mode: "reference", Resolution: "720p", Ratio: "9:16", Seconds: 5, Images: 2, Videos: 1, Audio: true, StandardVideo: true}
+	require.Empty(t, view.MatchingChannels(intent), "a removed tier must not be borrowed from another product")
+	intent.Resolution = "1080p"
 	intent.Audio = false
-	require.Equal(t, map[string]map[int]bool{"default": {32: true}}, view.MatchingChannels(intent))
+	require.Equal(t, map[string]map[int]bool{"default": {31: true, 32: true}}, view.MatchingChannels(intent))
 	intent.AudioSet = true
-	require.Empty(t, view.MatchingChannels(intent), "explicit false cannot be sent on an audio-less protocol")
+	require.Equal(t, map[string]map[int]bool{"default": {31: true, 32: true}}, view.MatchingChannels(intent), "explicit false is valid on both routes with optional audio")
 	intent.AudioSet = false
 	intent.Images++
 	require.Empty(t, view.MatchingChannels(intent))
@@ -111,21 +137,21 @@ func TestModelContractScopedVariants(t *testing.T) {
 	intent.Audio = true
 	auto := price.ScopedContract([]string{"default", "vip"}, "default", decl, false)
 	allowed := auto.MatchingChannels(intent)
-	require.Equal(t, map[string]map[int]bool{"vip": {31: true}}, allowed)
+	require.Equal(t, map[string]map[int]bool{"default": {31: true, 32: true}, "vip": {31: true}}, allowed)
 	filters := []dto.ChannelFilter{{Kind: dto.FilterModelContract, ContractChannels: allowed}}
 	for _, group := range []string{"default", "vip", "default"} {
-		ok, _ := ChannelSatisfiesFilters(&Channel{Id: 31}, "shared", dto.FiltersForGroup(filters, group))
-		require.Equal(t, group == "vip", ok)
+		ok, _ := ChannelSatisfiesFilters(&Channel{Id: 32}, "shared", dto.FiltersForGroup(filters, group))
+		require.Equal(t, group == "default", ok)
 	}
 	require.Empty(t, filters[0].ContractGroup)
 	require.Empty(t, price.ScopedContract([]string{}, "default", decl, false).Variants)
 	require.NotEqual(t, view.Version, auto.Version)
 	require.NotEqual(t, auto.Version, price.ScopedContract([]string{"vip", "default"}, "default", decl, false).Version)
 	require.NotEmpty(t, view.Variants[0].VariantID)
-	require.Equal(t, map[string]map[int]bool{"default": {31: true}}, view.MatchingChannels(ContractIntent{
+	require.Equal(t, map[string]map[int]bool{"default": {31: true, 32: true}}, view.MatchingChannels(ContractIntent{
 		Protocol: "video-api", VariantID: view.Variants[0].VariantID,
 	}))
-	require.Empty(t, view.MatchingChannels(ContractIntent{Protocol: "video-api", VariantID: auto.Variants[2].VariantID}))
+	require.Empty(t, view.MatchingChannels(ContractIntent{Protocol: "video-api", VariantID: auto.Variants[1].VariantID}))
 	price.ModelPrice++
 	require.NotEqual(t, view.Version, price.ScopedContract([]string{"default"}, "default", decl, false).Version)
 	require.Nil(t, price.contractRoutes[0].Capabilities.Resolutions)

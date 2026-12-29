@@ -2,7 +2,10 @@ package middleware
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,15 +16,71 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/console_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestContractInlineReferenceBoundary(t *testing.T) {
+	const png = "data:image/png;base64,QQ=="
+	limit := 4 * len(png)
+	for _, tc := range []struct {
+		json  string
+		valid bool
+		count int
+	}{
+		{`{"image":"` + png + `","images":["` + png + `","` + png + `","` + png + `"]}`, true, 4},
+		{`{"image":"data:image/jpeg;base64,QQ==","images":["` + png + `","` + png + `","` + png + `"]}`, false, 4},
+		{`{"images":["https://example.test/a"]}`, false, 1},
+		{`{"image":"data:image/png;base64,"}`, false, 1},
+		{`{"image":"data:image/png;base64,abc!"}`, false, 1},
+		{`{"reference_images":["` + png + `"]}`, false, 1},
+		{`{"input_images":["` + png + `"]}`, false, 1},
+		{`{"mask":"` + png + `"}`, false, 0},
+		{`{}`, true, 0},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.json))
+		c.Request.Header.Set("Content-Type", "application/json")
+		intent, _, err := contractIntent(c, "openai-images")
+		common.CleanupBodyStorage(c)
+		require.NoError(t, err)
+		assert.Equal(t, tc.count, intent.Images, tc.json)
+		assert.Equal(t, tc.valid, !intent.NonInlineReference && intent.ReferenceBytes <= limit, tc.json)
+	}
+}
+
+func TestContractFastReceiptAndFlags(t *testing.T) {
+	for _, tc := range []struct {
+		body                         string
+		original, fast, incompatible bool
+	}{
+		{`{"task_id":"yy82_sample","action":"u"}`, true, true, false},
+		{`{"task_id":"yy9_sample","button":"u1"}`, true, true, true},
+		{`{"task_id":"other","custom_id":"u2"}`, true, false, false},
+		{`{"mode":"relax"}`, false, false, true},
+		{`{"mode":"fast","spec":"standard"}`, false, false, true},
+		{`{"mode":"fast","version":"9","model":"midjourney-v8.2"}`, false, false, true},
+		{`{"mode":"fast","version":"8.2","model":"midjourney-v8.2"}`, false, false, false},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		intent, _, err := contractIntent(c, "openai-images")
+		common.CleanupBodyStorage(c)
+		require.NoError(t, err)
+		assert.Equal(t, []bool{tc.original, tc.fast, tc.incompatible}, []bool{intent.OriginTask, intent.FastTask, intent.FastIncompatible}, tc.body)
+	}
+}
 
 func TestContractIntentPreservesInputSlots(t *testing.T) {
 	for _, tc := range []struct {
@@ -412,6 +471,280 @@ func TestContractIntentImageReferencesAndEffort(t *testing.T) {
 	}
 }
 
+func TestContractIntentSpeech(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/audio/speech", strings.NewReader(`{"input":"你好","instructions":"quiet"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	defer common.CleanupBodyStorage(c)
+	intent, _, err := contractIntent(c, "audio-speech")
+	require.NoError(t, err)
+	require.Equal(t, 2, intent.PromptLength)
+	require.True(t, intent.VoiceInstructions)
+}
+
+func TestContractIntentBackupStream(t *testing.T) {
+	for _, body := range []string{`{"n":1}`, `{"n":1,"stream":true}`, `{"partial_images":1}`} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		intent, _, err := contractIntent(c, "openai-images")
+		common.CleanupBodyStorage(c)
+		require.NoError(t, err)
+		require.Equal(t, body != `{"n":1}`, intent.Stream)
+	}
+}
+
+func TestContractIntentBatchAliases(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		count int
+	}{{`{"n":2}`, 2}, {`{"batch_size":2}`, 2}, {`{"parameters":{"n":3}}`, 3}, {`{"n":1,"batch_size":2}`, -1}, {`{"n":2,"parameters":{"n":1}}`, -1}} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		intent, _, err := contractIntent(c, "openai-images")
+		common.CleanupBodyStorage(c)
+		if tc.count < 0 {
+			require.Error(t, err)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.count, intent.Outputs)
+	}
+}
+
+func TestContractEditUsesOriginalRaster(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	old := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = old; model.InvalidatePricingCache() })
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Model{}, &model.Ability{}, &model.Vendor{}))
+	const name = "gpt-image-2.6-flare"
+	require.NoError(t, model.DB.Create(&model.Model{ModelName: name, Tags: "@mr:catalog:v1=image", Endpoints: `["image-generation","image-edits"]`}).Error)
+	ch := model.Channel{Id: 114, Type: constant.ChannelTypeNewAPI, Status: common.ChannelStatusEnabled, Models: name, Group: "default"}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Model: name, Group: "default", ChannelId: ch.Id, Enabled: true}).Error)
+	model.InvalidatePricingCache()
+	p, ok := model.ContractPricing(name)
+	require.True(t, ok)
+	version := p.PublishedContract([]string{"default"}, "default", true).Version
+	for _, tc := range []struct {
+		body  string
+		count int
+	}{
+		{`{"model":"gpt-image-2.6-flare","prompt":"draw","n":2}`, 2},
+		{`{"model":"gpt-image-2.6-flare","prompt":"draw","batch_size":2}`, 2},
+		{`{"model":"gpt-image-2.6-flare","prompt":"draw","parameters":{"n":3}}`, 3},
+		{`{"model":"gpt-image-2.6-flare","prompt":"draw","input":{"num_outputs":2}}`, 2},
+		{`{"model":"gpt-image-2.6-flare","prompt":"draw","parameters":{"sampleCount":3}}`, 3},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("X-Magi-Contract-Version", version)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		require.True(t, applyModelContract(c, name, "default"), w.Body.String())
+		req, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+		require.NoError(t, err)
+		assert.EqualValues(t, tc.count, *req.N, tc.body)
+		common.CleanupBodyStorage(c)
+	}
+	for _, tc := range []struct {
+		w, h         int
+		size, want   string
+		upload, mask bool
+	}{
+		{1280, 720, "", "1280x720", false, false}, {1281, 719, "auto", "1280x720", false, false}, {1281, 719, "", "1280x720", true, false},
+		{1280, 736, "", "1280x736", false, false}, {1920, 1080, "", "1920x1088", false, false},
+		{1280, 720, "1024x1024", "1024x1024", false, false}, {1280, 720, "2K", "2K", false, false},
+		{1280, 720, "1281x719", "deny", false, false}, {3000, 350, "", "deny", false, false}, {1281, 719, "", "deny", false, true},
+	} {
+		t.Run(fmt.Sprintf("%dx%d-%s-%t-%t", tc.w, tc.h, tc.size, tc.upload, tc.mask), func(t *testing.T) {
+			var raster, body bytes.Buffer
+			require.NoError(t, png.Encode(&raster, image.NewGray(image.Rect(0, 0, tc.w, tc.h))))
+			mime := "application/json"
+			if tc.upload {
+				w := multipart.NewWriter(&body)
+				require.NoError(t, w.WriteField("model", name))
+				require.NoError(t, w.WriteField("prompt", "edit"))
+				file, err := w.CreateFormFile("image", "source.png")
+				require.NoError(t, err)
+				_, err = file.Write(raster.Bytes())
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				mime = w.FormDataContentType()
+			} else {
+				ref := "data:image/png;base64," + base64.StdEncoding.EncodeToString(raster.Bytes())
+				m := map[string]any{"image": ref, "model": name, "prompt": "edit"}
+				if tc.h == 736 {
+					delete(m, "image")
+					m["images"] = []any{map[string]any{"image_url": ref}}
+				}
+				if tc.size != "" {
+					m["size"] = tc.size
+				}
+				if tc.mask {
+					m["mask"] = ref
+				}
+				data, err := common.Marshal(m)
+				require.NoError(t, err)
+				body.Write(data)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+			c.Request.Header.Set("Content-Type", mime)
+			c.Request.Header.Set("X-Magi-Contract-Version", version)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			defer common.CleanupBodyStorage(c)
+			matched := applyModelContract(c, name, "default")
+			if tc.want == "deny" {
+				require.False(t, matched)
+				require.Equal(t, 400, w.Code)
+				return
+			}
+			require.True(t, matched, w.Body.String())
+			req, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesEdits)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, req.Size)
+			if tc.upload {
+				converted, err := (&openai.Adaptor{}).ConvertImageRequest(c, &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesEdits}, *req)
+				require.NoError(t, err)
+				out := httptest.NewRequest(http.MethodPost, "/v1/images/edits", converted.(*bytes.Buffer))
+				out.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+				require.NoError(t, out.ParseMultipartForm(1<<20))
+				require.Equal(t, []string{tc.want}, out.PostForm["size"])
+				require.Len(t, out.MultipartForm.File["image"], 1)
+			}
+		})
+	}
+}
+
+func TestContractFixedFrameEdit(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	old := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = old; model.InvalidatePricingCache() })
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Model{}, &model.Ability{}, &model.Vendor{}))
+	const id = "gpt-image-1"
+	const ratioID = "midjourney-niji-8"
+	const compactID = "flux-2-pro"
+	for i, name := range []string{id, ratioID, compactID} {
+		require.NoError(t, model.DB.Create(&model.Model{ModelName: name, Tags: "@mr:catalog:v1=image", Endpoints: `["image-generation","image-edits"]`}).Error)
+		ch := model.Channel{Id: 717 + i, Type: constant.ChannelTypeNewAPI, Status: common.ChannelStatusEnabled, Models: name, Group: "default"}
+		require.NoError(t, model.DB.Create(&ch).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{Model: name, Group: "default", ChannelId: ch.Id, Enabled: true}).Error)
+	}
+	model.InvalidatePricingCache()
+	for _, tc := range []struct {
+		name       string
+		w, h       int
+		size, want string
+		upload     bool
+	}{
+		{id, 1280, 720, "", "1536x1024", false}, {id, 720, 1280, "auto", "1024x1536", false}, {id, 800, 800, "", "1024x1024", false},
+		{id, 1280, 720, "", "1536x1024", true}, {id, 1280, 720, "1024x1024", "1024x1024", false},
+		{ratioID, 1280, 720, "", "16:9", false}, {ratioID, 720, 1280, "auto", "9:16", false}, {compactID, 1200, 900, "", "4:3", false},
+	} {
+		t.Run(fmt.Sprintf("%s-%dx%d-%s-%t", tc.name, tc.w, tc.h, tc.size, tc.upload), func(t *testing.T) {
+			path, mode := "/v1/images/edits", relayconstant.RelayModeImagesEdits
+			if tc.name != id {
+				path, mode = "/v1/images/generations", relayconstant.RelayModeImagesGenerations
+			}
+			var raster, body bytes.Buffer
+			require.NoError(t, png.Encode(&raster, image.NewGray(image.Rect(0, 0, tc.w, tc.h))))
+			mime := "application/json"
+			if tc.upload {
+				writer := multipart.NewWriter(&body)
+				require.NoError(t, writer.WriteField("model", tc.name))
+				file, err := writer.CreateFormFile("image", "source.png")
+				require.NoError(t, err)
+				_, err = file.Write(raster.Bytes())
+				require.NoError(t, err)
+				require.NoError(t, writer.Close())
+				mime = writer.FormDataContentType()
+			} else {
+				input := map[string]any{"image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(raster.Bytes()), "model": tc.name, "prompt": "edit"}
+				if tc.size != "" {
+					input["size"] = tc.size
+				}
+				data, err := common.Marshal(input)
+				require.NoError(t, err)
+				body.Write(data)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, path, &body)
+			c.Request.Header.Set("Content-Type", mime)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			require.True(t, applyModelContract(c, tc.name, "default"), w.Body.String())
+			req, err := helper.GetAndValidOpenAIImageRequest(c, mode)
+			require.NoError(t, err)
+			wire, err := (&openai.Adaptor{}).ConvertImageRequest(c, &relaycommon.RelayInfo{RelayMode: mode}, *req)
+			require.NoError(t, err)
+			if tc.upload {
+				out := httptest.NewRequest(http.MethodPost, "/v1/images/edits", wire.(*bytes.Buffer))
+				out.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+				require.NoError(t, out.ParseMultipartForm(1<<20))
+				require.Equal(t, []string{tc.want}, out.PostForm["size"])
+				require.Len(t, out.MultipartForm.File["image"], 1)
+			} else {
+				data, err := common.Marshal(wire)
+				require.NoError(t, err)
+				var result struct {
+					Size  string `json:"size"`
+					Ratio string `json:"aspect_ratio"`
+				}
+				require.NoError(t, common.Unmarshal(data, &result))
+				if tc.name == ratioID {
+					require.Equal(t, tc.want, result.Ratio)
+					require.Empty(t, result.Size)
+				} else {
+					require.Equal(t, tc.want, result.Size)
+					require.Empty(t, result.Ratio)
+				}
+			}
+		})
+	}
+}
+
+func TestContractIntentImageParameters(t *testing.T) {
+	for _, multipartBody := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		var body bytes.Buffer
+		fields := map[string]string{"prompt": "图☀", "size": "16:9", "quality": "max", "output_format": "svg", "complexity": "high", "background": "opaque"}
+		contentType := "application/json"
+		if multipartBody {
+			writer := multipart.NewWriter(&body)
+			for k, v := range fields {
+				require.NoError(t, writer.WriteField(k, v))
+			}
+			require.NoError(t, writer.WriteField("n", "1"))
+			require.NoError(t, writer.Close())
+			contentType = writer.FormDataContentType()
+		} else {
+			raw, err := common.Marshal(fields)
+			require.NoError(t, err)
+			body.Write(raw[:len(raw)-1])
+			body.WriteString(`,"n":1}`)
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", &body)
+		c.Request.Header.Set("Content-Type", contentType)
+		intent, _, err := contractIntent(c, "openai-images")
+		require.NoError(t, err)
+		common.CleanupBodyStorage(c)
+		assert.Equal(t, "16:9", intent.Ratio)
+		assert.Equal(t, 2, intent.PromptLength)
+		assert.Equal(t, 1, intent.Outputs)
+		assert.Equal(t, "max", intent.Quality)
+		assert.Equal(t, "svg", intent.OutputFormat)
+		assert.Equal(t, "high", intent.Complexity)
+		assert.Equal(t, "opaque", intent.Background)
+	}
+}
+
 func TestContractIntentNativeImageSize(t *testing.T) {
 	for input, want := range map[string]string{"512": "512px", "512px": "512px", "1K": "1K"} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -473,6 +806,110 @@ func TestContractIntentImageMultipart(t *testing.T) {
 	require.Equal(t, 2, intent.Images)
 	require.Equal(t, "medium", intent.Effort)
 	require.Equal(t, "2K", intent.Resolution)
+}
+
+func TestContractFilterMixedProductAndStaleClients(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	oldCache, oldSelf := common.MemoryCacheEnabled, operation_setting.SelfUseModeEnabled
+	common.MemoryCacheEnabled, operation_setting.SelfUseModeEnabled = false, true
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled, operation_setting.SelfUseModeEnabled = oldCache, oldSelf
+		model.InvalidatePricingCache()
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Model{}, &model.Ability{}, &model.Vendor{}))
+	const name = "seedream-5-5"
+	require.NoError(t, model.DB.Create(&model.Model{ModelName: name, Tags: "@mr:catalog:v1=image"}).Error)
+	for i, group := range []string{"default", "default", "weak"} {
+		ch := model.Channel{Id: i + 1, Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled, Models: name, Group: group}
+		config := &kitdto.AdvancedCustomConfig{Routes: []kitdto.AdvancedCustomRoute{{IncomingPath: "/v1/images/generations", UpstreamPath: "/v1/images/generations"}}}
+		if i == 0 {
+			config.Routes = append(config.Routes, kitdto.AdvancedCustomRoute{IncomingPath: "/v1/images/edits", UpstreamPath: "/v1/images/edits"})
+		} else {
+			ch.ModelMapping = common.GetPointer(`{"seedream-5-5":"seedream-5.5-官转"}`)
+		}
+		ch.SetOtherSettings(kitdto.ChannelOtherSettings{AdvancedCustom: config})
+		require.NoError(t, model.DB.Create(&ch).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{ChannelId: ch.Id, Model: name, Group: group, Enabled: true}).Error)
+	}
+	model.InvalidatePricingCache()
+	p, ok := model.ContractPricing(name)
+	require.True(t, ok)
+	require.True(t, p.HasContractConflict("openai-images"))
+	current := p.ScopedContract([]string{"default"}, "default", console_setting.DocsModelOverride{}, true).Version
+	isolated := p.PublishedContract([]string{"weak"}, "default", true).Version
+	for _, tc := range []struct {
+		group, version, body string
+		denied               bool
+		status               int
+	}{
+		{"default", "", `{"prompt":"ok"}`, false, 200}, {"default", current, `{"prompt":"ok"}`, false, 200},
+		{"weak", "", `{"prompt":"ok"}`, false, 200}, {"weak", isolated, `{"prompt":"ok","n":2}`, false, 200}, {"weak", current, `{"prompt":"ok"}`, false, 409}, {"default", "old", `{"prompt":"ok"}`, false, 409},
+		{"default", current, `{"prompt":"ok"}`, true, 403}, {"default", current, `{"prompt":"ok","n":2}`, false, 400},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("X-Magi-Contract-Version", tc.version)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		if tc.denied {
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{"other": true})
+		}
+		approved := applyModelContract(c, name, tc.group)
+		common.CleanupBodyStorage(c)
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+		require.Equal(t, tc.status == 200, approved)
+		if approved {
+			wantID, wantVersion := 1, current
+			if tc.group == "weak" {
+				wantID, wantVersion = 3, isolated
+			}
+			require.Equal(t, wantVersion, c.GetString(model.ContractVersionKey))
+			for id := 1; id <= 3; id++ {
+				match, _ := model.ChannelSatisfiesFilters(&model.Channel{Id: id}, name, service.GetChannelConstraints(c).Filters)
+				require.Equal(t, id == wantID, match)
+			}
+		}
+	}
+}
+
+func TestContractSplitVideoPinAndWire(t *testing.T) {
+	const name = "wan-3.0-受限"
+	ch := &model.Channel{Id: 87, Type: constant.ChannelTypeTaskPlugin, ModelMapping: common.GetPointer(`{"wan-3.0-受限":"wan-3.0"}`)}
+	ch.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "relay-chipan"})
+	engine := gin.New()
+	engine.POST("/v1/videos", func(c *gin.Context) {
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		c.Set(contextKeyTaskPluginEndpointSelection, taskPluginEndpointSelection{Generation: jsplugin.DefaultRegistry.Generation(), Model: name, Channel: ch})
+		c.Set(model.ContractVersionKey, "current")
+	}, PinTaskPluginEndpoint(), PrepareTaskPluginEndpoint(), func(c *gin.Context) {
+		require.Nil(t, SetupContextForSelectedChannel(c, ch, name))
+		pinned := c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint)
+		require.Equal(t, "relay-chipan", pinned.Plugin.Meta.Key)
+		info := &relaycommon.RelayInfo{OriginModelName: name, TaskRelayInfo: &relaycommon.TaskRelayInfo{}, ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", UpstreamModelName: name}}
+		require.NoError(t, helper.ModelMappedHelper(c, info, nil))
+		adaptor := taskjsplugin.New(pinned.Plugin)
+		adaptor.Init(info)
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		facts, err := adaptor.ExtractUsageFactsValidated(c, info)
+		require.NoError(t, err)
+		usage, err := common.Marshal(facts)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"seconds":5,"resolution":"720p","input_video_seconds":0}`, string(usage))
+		wire, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		var payload map[string]any
+		require.NoError(t, common.DecodeJson(wire, &payload))
+		require.Equal(t, "wan-3.0-720p-官", payload["model"])
+		require.Equal(t, name, info.OriginModelName)
+		c.Status(http.StatusNoContent)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"wan-3.0-受限","magi_contract_version":"current","magi_video_mode":"text","prompt":"demo","seconds":5,"resolution":"720p","aspect_ratio":"16:9"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 }
 
 func TestContractDoesNotAffectOriginalReceipt(t *testing.T) {

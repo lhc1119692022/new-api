@@ -158,7 +158,10 @@ export async function getPlaygroundKeyScope(
     throw new Error('Selected key is unavailable')
   }
   const models = modelOptionsForGroup(data, data.group)
-  return { keyId, group: data.group as string, models }
+  return {
+    keyId, group: data.group as string, models,
+    ...(typeof data.catalog_version === 'string' && { catalog_version: data.catalog_version }),
+  }
 }
 
 /**

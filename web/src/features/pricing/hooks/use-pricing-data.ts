@@ -30,6 +30,8 @@ import { getPricing } from '../api'
 import { withVideoCatalogLimits } from '../lib/video-guide'
 import type { PricingModel } from '../types'
 
+const EMPTY_AUTO_GROUPS: string[] = []
+
 /** 按中转站的可售分组组织公开选项，不代表任一密钥的执行权限。 */
 export function groupPricingModels(
   models: readonly PricingModel[],
@@ -57,16 +59,26 @@ export function groupPricingModels(
       ) {
         continue
       }
-      let scoped = withGroupContract(model, group)
-      if (auto && model.model_contract) {
-        const variants = model.model_contract.variants.filter(
-          (item) =>
-            autoGroups.includes(item.group) &&
-            (enabled.includes('all') || enabled.includes(item.group))
+      const selected =
+        auto && model.model_contract?.group_scoped
+          ? autoGroups.find((name) =>
+              model.model_contract?.variants.some((item) => item.group === name)
+            )
+          : group
+      if (!selected) continue
+      let scoped = withGroupContract(model, selected)
+      if (auto && scoped.model_contract) {
+        const contract = scoped.model_contract
+        const variants = autoGroups.flatMap((name) =>
+          contract.variants.filter(
+            (item) =>
+              item.group === name &&
+              (enabled.includes('all') || enabled.includes(name))
+          )
         )
         scoped = withGroupContract({
           ...model,
-          model_contract: { ...model.model_contract, variants },
+          model_contract: { ...contract, variants },
         })
       }
       if (!scoped.model_contract || scoped.model_contract.variants.length) {
@@ -113,10 +125,6 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
         : undefined
       return withGroupContract({
         ...withVideoCatalogLimits(model, t),
-        // 转写等尚未纳入版本协议的旧模型仍走原目录解析。
-        model_contract: model.model_contract?.variants.length
-          ? model.model_contract
-          : undefined,
         key: model.model_name,
         vendor_name: vendor?.name,
         vendor_icon: vendor?.icon,
@@ -143,7 +151,7 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
     groupRatio: data?.group_ratio ?? {},
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
-    autoGroups: data?.auto_groups ?? [],
+    autoGroups: data?.auto_groups ?? EMPTY_AUTO_GROUPS,
     catalogReady:
       Array.isArray(data?.data) &&
       Array.isArray(data.vendors) &&

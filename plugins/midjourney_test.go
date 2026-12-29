@@ -67,6 +67,13 @@ func TestOrbisFour(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/v1/images/generations", req.Path)
 	require.JSONEq(t, `{"model":"midjourney-v8.2","n":1,"prompt":"boat --ar 4:3","image":"https://cdn.test/ref"}`, string(req.Body))
+	// The public product ID changes; neither the vendor model nor the
+	// ambiguous-receipt protection changes with it.
+	in.Model = "midjourney-v8.2-特惠"
+	in.Body = []byte(`{"model":"midjourney-v8.2-特惠","prompt":"boat","size":"16:9","image":"https://cdn.test/ref"}`)
+	limited, err := p.CallConvertRequest(ctx, jsplugin.HookContext{}, in)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"midjourney-v8.2","n":1,"prompt":"boat","size":"16:9","image":"https://cdn.test/ref"}`, string(limited.Body))
 	for _, bad := range []string{`{"prompt":"boat","n":4}`, `{"prompt":"boat","task_id":"yy82_1"}`, `{"prompt":"boat","images":["https://cdn.test/a","https://cdn.test/b"]}`, `{"prompt":"` + strings.Repeat("船", 1024) + `","size":"4:3"}`} {
 		in.Body = []byte(bad)
 		_, err := p.CallConvertRequest(ctx, jsplugin.HookContext{}, in)

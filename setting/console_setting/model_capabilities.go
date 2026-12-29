@@ -1,7 +1,9 @@
 package console_setting
 
 import (
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -9,26 +11,62 @@ import (
 // ModelCapabilities is the public client contract. A nil field inherits its
 // default; a zero reference limit or false switch explicitly disables it.
 type ModelCapabilities struct {
-	Efforts       []string `json:"efforts,omitempty"`
-	DefaultEffort string   `json:"default_effort,omitempty"`
-	AspectRatios  []string `json:"aspect_ratios,omitempty"`
-	Resolutions   []string `json:"resolutions,omitempty"`
-	Durations     []int    `json:"durations,omitempty"`
-	Modes         []string `json:"modes,omitempty"`
-	MinImages     *int     `json:"min_images,omitempty"`
-	MinAudios     *int     `json:"min_audios,omitempty"`
-	MaxImages     *int     `json:"max_images,omitempty"`
-	MaxVideos     *int     `json:"max_videos,omitempty"`
-	MaxAudios     *int     `json:"max_audios,omitempty"`
-	MaxReferences *int     `json:"max_references,omitempty"`
-	MaxVideoAudio *int     `json:"max_video_audio_references,omitempty"`
-	NativeAudio   *bool    `json:"native_audio,omitempty"`
-	AudioRequired *bool    `json:"audio_required,omitempty"`
-	CameraFixed   *bool    `json:"camera_fixed,omitempty"`
-	Watermark     *bool    `json:"watermark,omitempty"`
-	PromptExtend  *bool    `json:"prompt_extend,omitempty"`
-	SmartDuration *bool    `json:"smart_duration,omitempty"`
-	CustomPixels  *bool    `json:"custom_pixels,omitempty"`
+	VoiceInstructions *bool  `json:"voice_instructions,omitempty"`
+	ImageProfile      string `json:"image_profile,omitempty"`
+	ReferenceRoute    string `json:"reference_route,omitempty"`
+	ReferenceInput    string `json:"reference_input,omitempty"`
+	MaxReferenceBytes int    `json:"max_reference_bytes,omitempty"`
+	MaxPromptLength   int    `json:"max_prompt_length,omitempty"`
+	MaxOutputs        int    `json:"max_outputs,omitempty"`
+	// Computed only when a group has different output limits for exact
+	// pixels and named tiers. It cannot be supplied by a docs override.
+	ImageOutputLimits    map[string]int `json:"image_output_limits,omitempty"`
+	Mask                 *bool          `json:"mask,omitempty"`
+	SequentialGeneration *bool          `json:"sequential_generation,omitempty"`
+	MaxLayers            *int           `json:"max_layers,omitempty"`
+	MinPixels            int            `json:"min_pixels,omitempty"`
+	MaxPixels            int            `json:"max_pixels,omitempty"`
+	PixelMultiple        int            `json:"pixel_multiple,omitempty"`
+	MaxEdge              int            `json:"max_edge,omitempty"`
+	MaxAspectRatio       float64        `json:"max_aspect_ratio,omitempty"`
+	// The input tariff is published by the gateway, never a request parameter.
+	ReferenceImagePrice float64  `json:"reference_image_price,omitempty"`
+	FreeReferenceImages int      `json:"free_reference_images,omitempty"`
+	Qualities           []string `json:"qualities,omitempty"`
+	OutputFormats       []string `json:"output_formats,omitempty"`
+	Backgrounds         []string `json:"backgrounds,omitempty"`
+	Complexities        []string `json:"complexities,omitempty"`
+	DefaultQuality      string   `json:"default_quality,omitempty"`
+	DefaultOutputFormat string   `json:"default_output_format,omitempty"`
+	DefaultBackground   string   `json:"default_background,omitempty"`
+	DefaultComplexity   string   `json:"default_complexity,omitempty"`
+	DefaultResolution   string   `json:"default_resolution,omitempty"`
+	DefaultAspectRatio  string   `json:"default_aspect_ratio,omitempty"`
+	DefaultDuration     int      `json:"default_duration,omitempty"`
+	DefaultAudio        *bool    `json:"default_audio,omitempty"`
+	Efforts             []string `json:"efforts,omitempty"`
+	DefaultEffort       string   `json:"default_effort,omitempty"`
+	AspectRatios        []string `json:"aspect_ratios,omitempty"`
+	Resolutions         []string `json:"resolutions,omitempty"`
+	Durations           []int    `json:"durations,omitempty"`
+	Modes               []string `json:"modes,omitempty"`
+	MinImages           *int     `json:"min_images,omitempty"`
+	MinAudios           *int     `json:"min_audios,omitempty"`
+	MaxImages           *int     `json:"max_images,omitempty"`
+	MaxVideos           *int     `json:"max_videos,omitempty"`
+	// Upload limits and billable seconds are independent decoder properties.
+	MaxReferenceVideoSeconds int    `json:"max_reference_video_seconds,omitempty"`
+	ReferenceVideoBillingCap string `json:"reference_video_billing_cap,omitempty"`
+	MaxAudios                *int   `json:"max_audios,omitempty"`
+	MaxReferences            *int   `json:"max_references,omitempty"`
+	MaxVideoAudio            *int   `json:"max_video_audio_references,omitempty"`
+	NativeAudio              *bool  `json:"native_audio,omitempty"`
+	AudioRequired            *bool  `json:"audio_required,omitempty"`
+	CameraFixed              *bool  `json:"camera_fixed,omitempty"`
+	Watermark                *bool  `json:"watermark,omitempty"`
+	PromptExtend             *bool  `json:"prompt_extend,omitempty"`
+	SmartDuration            *bool  `json:"smart_duration,omitempty"`
+	CustomPixels             *bool  `json:"custom_pixels,omitempty"`
 }
 
 // ChannelID is an administrator-only selector. Neither it nor a plugin key is
@@ -59,11 +97,90 @@ func (v DocsModelVariant) specificity() int {
 	return weight
 }
 
+// ValidImagePixels checks the public WxH bounds without ever multiplying two
+// unbounded input integers. Preset tier names are handled by the caller.
+func (c ModelCapabilities) ValidImagePixels(size string) bool {
+	w, h, ok := strings.Cut(size, "x")
+	if !ok || c.CustomPixels == nil || !*c.CustomPixels || c.MaxPixels <= 0 {
+		return false
+	}
+	width, errW := strconv.ParseUint(w, 10, 32)
+	height, errH := strconv.ParseUint(h, 10, 32)
+	step := uint64(max(1, c.PixelMultiple))
+	return errW == nil && errH == nil && width > 0 && height > 0 && w[0] != '0' && h[0] != '0' && width*height >= uint64(c.MinPixels) && width*height <= uint64(c.MaxPixels) &&
+		width%step == 0 && height%step == 0 && (c.MaxEdge == 0 || max(width, height) <= uint64(c.MaxEdge)) &&
+		(c.MaxAspectRatio == 0 || float64(max(width, height)) <= c.MaxAspectRatio*float64(min(width, height)))
+}
+
+// EditPixels keeps an exact source when possible. Only automatic edits may
+// rescale to the area/edge bounds, then snap to neighboring grid points. An
+// incompatible aspect ratio needs user input, never a hidden crop or stretch.
+func (c ModelCapabilities) EditPixels(width, height int, mask bool) (string, bool) {
+	if width < 1 || height < 1 || c.MaxPixels <= 0 || c.CustomPixels == nil || !*c.CustomPixels {
+		return "", false
+	}
+	pixels := func(w, h int) string { return strconv.Itoa(w) + "x" + strconv.Itoa(h) }
+	original := pixels(width, height)
+	if c.ValidImagePixels(original) {
+		return original, true
+	}
+	if mask || c.MaxAspectRatio > 0 && float64(max(width, height)) > c.MaxAspectRatio*float64(min(width, height)) {
+		return "", false
+	}
+	area := float64(width) * float64(height)
+	scale := min(max(1, math.Sqrt(float64(c.MinPixels)/area)), math.Sqrt(float64(c.MaxPixels)/area))
+	if c.MaxEdge > 0 {
+		scale = min(scale, float64(c.MaxEdge)/float64(max(width, height)))
+	}
+	step := max(1, c.PixelMultiple)
+	neighbors := func(n int) [2]int {
+		target := float64(n) * scale / float64(step)
+		nearest := math.Round(target)
+		next := nearest + 1
+		if nearest > target {
+			next = nearest - 1
+		}
+		return [2]int{int(nearest) * step, int(next) * step}
+	}
+	for _, w := range neighbors(width) {
+		for _, h := range neighbors(height) {
+			if size := pixels(w, h); c.ValidImagePixels(size) {
+				return size, true
+			}
+		}
+	}
+	return "", false
+}
+
 func validCapabilities(c *ModelCapabilities) bool {
 	if c == nil {
 		return true
 	}
-	for _, values := range [][]string{c.Efforts, c.AspectRatios, c.Resolutions, c.Modes} {
+	if c.PixelMultiple < 0 || c.PixelMultiple > 65536 || c.MaxEdge < 0 || c.MaxEdge > 999999 || c.MaxAspectRatio != 0 && (c.MaxAspectRatio < 1 || c.MaxAspectRatio > 1000) {
+		return false
+	}
+	// Documentation overrides may not redefine decoder metering or tariffs.
+	if c.ImageOutputLimits != nil || c.MaxReferenceVideoSeconds != 0 || c.ReferenceVideoBillingCap != "" || c.ReferenceImagePrice != 0 || c.FreeReferenceImages != 0 || c.MinPixels < 0 || c.MaxPixels < 0 || (c.MaxPixels > 0 && c.MinPixels > c.MaxPixels) ||
+		(c.MaxLayers != nil && (*c.MaxLayers < 0 || *c.MaxLayers == 1 || *c.MaxLayers > 128)) || c.MaxReferenceBytes < 0 || (c.ReferenceInput != "" && c.ReferenceInput != "inline-image") ||
+		c.MaxPromptLength < 0 || c.MaxPromptLength > 1_000_000 || c.MaxOutputs < 0 || c.MaxOutputs > 128 || c.DefaultDuration < 0 || c.DefaultDuration > 300 ||
+		!isValidDocsSingleLine(c.ImageProfile, 80) || !slices.Contains([]string{"", "auto", "always-edits", "always-generations"}, c.ReferenceRoute) {
+		return false
+	}
+	for _, field := range []struct {
+		value   string
+		choices []string
+	}{
+		{c.DefaultResolution, c.Resolutions}, {c.DefaultAspectRatio, c.AspectRatios}, {c.DefaultQuality, c.Qualities},
+		{c.DefaultOutputFormat, c.OutputFormats}, {c.DefaultBackground, c.Backgrounds}, {c.DefaultComplexity, c.Complexities},
+	} {
+		if field.value != "" && (!isValidDocsSingleLine(field.value, 40) || strings.TrimSpace(field.value) != field.value || (field.choices != nil && !slices.Contains(field.choices, field.value))) {
+			return false
+		}
+	}
+	if c.DefaultDuration != 0 && c.Durations != nil && !slices.Contains(c.Durations, c.DefaultDuration) {
+		return false
+	}
+	for _, values := range [][]string{c.Efforts, c.AspectRatios, c.Resolutions, c.Modes, c.Qualities, c.OutputFormats, c.Backgrounds, c.Complexities} {
 		if values == nil {
 			continue
 		}
@@ -206,6 +323,90 @@ func consistentOverrideLimits(base *ModelCapabilities, rules []DocsModelVariant,
 func (c *ModelCapabilities) Apply(p *ModelCapabilities) {
 	if p == nil {
 		return
+	}
+	if p.VoiceInstructions != nil {
+		c.VoiceInstructions = p.VoiceInstructions
+	}
+	if p.ImageProfile != "" {
+		c.ImageProfile = p.ImageProfile
+	}
+	if p.ReferenceRoute != "" {
+		c.ReferenceRoute = p.ReferenceRoute
+	}
+	if p.ReferenceInput != "" {
+		c.ReferenceInput = p.ReferenceInput
+	}
+	if p.MaxReferenceBytes > 0 {
+		c.MaxReferenceBytes = p.MaxReferenceBytes
+	}
+	if p.MaxPromptLength > 0 {
+		c.MaxPromptLength = p.MaxPromptLength
+	}
+	if p.MaxOutputs > 0 {
+		c.MaxOutputs = p.MaxOutputs
+	}
+	if p.Mask != nil {
+		c.Mask = p.Mask
+	}
+	if p.SequentialGeneration != nil {
+		c.SequentialGeneration = p.SequentialGeneration
+	}
+	if p.MaxLayers != nil {
+		c.MaxLayers = p.MaxLayers
+	}
+	if p.MinPixels > 0 {
+		c.MinPixels = p.MinPixels
+	}
+	if p.PixelMultiple > 0 {
+		c.PixelMultiple = p.PixelMultiple
+	}
+	if p.MaxEdge > 0 {
+		c.MaxEdge = p.MaxEdge
+	}
+	if p.MaxAspectRatio > 0 {
+		c.MaxAspectRatio = p.MaxAspectRatio
+	}
+	if p.MaxPixels > 0 {
+		c.MaxPixels = p.MaxPixels
+	}
+	if p.ReferenceImagePrice > 0 {
+		c.ReferenceImagePrice, c.FreeReferenceImages = p.ReferenceImagePrice, p.FreeReferenceImages
+	}
+	if p.Qualities != nil {
+		c.Qualities = p.Qualities
+	}
+	if p.OutputFormats != nil {
+		c.OutputFormats = p.OutputFormats
+	}
+	if p.Backgrounds != nil {
+		c.Backgrounds = p.Backgrounds
+	}
+	if p.Complexities != nil {
+		c.Complexities = p.Complexities
+	}
+	if p.DefaultQuality != "" {
+		c.DefaultQuality = p.DefaultQuality
+	}
+	if p.DefaultOutputFormat != "" {
+		c.DefaultOutputFormat = p.DefaultOutputFormat
+	}
+	if p.DefaultBackground != "" {
+		c.DefaultBackground = p.DefaultBackground
+	}
+	if p.DefaultComplexity != "" {
+		c.DefaultComplexity = p.DefaultComplexity
+	}
+	if p.DefaultResolution != "" {
+		c.DefaultResolution = p.DefaultResolution
+	}
+	if p.DefaultAspectRatio != "" {
+		c.DefaultAspectRatio = p.DefaultAspectRatio
+	}
+	if p.DefaultDuration != 0 {
+		c.DefaultDuration = p.DefaultDuration
+	}
+	if p.DefaultAudio != nil {
+		c.DefaultAudio = p.DefaultAudio
 	}
 	if p.Efforts != nil {
 		c.Efforts, c.DefaultEffort = p.Efforts, p.DefaultEffort

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/reasoning"
 )
@@ -149,7 +150,7 @@ func stripDocumentedDateSuffix(name string) string {
 }
 
 func documentedModelName(name string) string {
-	name = stripDocumentedDateSuffix(name)
+	name = kitreasoning.ClaudeCapabilityName(stripDocumentedDateSuffix(name))
 	switch name {
 	case "gemini-4-neon-time", "gemini-4-hydrogen-times", "gemini-helium-times":
 		return name[:strings.LastIndexByte(name, '-')]

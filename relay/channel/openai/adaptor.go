@@ -601,10 +601,36 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 			mf = form
 		}
 
-		// 写入所有非文件字段
+		// 编辑尺寸在选路和预扣前已确定；保留原始表单供重试，不能再写入旧的 auto。
+		if request.Size != "" {
+			if err := writer.WriteField("size", request.Size); err != nil {
+				return nil, err
+			}
+		}
+		var aspect string
+		if raw := request.Extra["aspect_ratio"]; len(raw) > 0 {
+			if err := common.Unmarshal(raw, &aspect); err != nil {
+				return nil, err
+			}
+			if err := writer.WriteField("aspect_ratio", aspect); err != nil {
+				return nil, err
+			}
+		}
+		batch := request.N != nil && *request.N > 1
+		if batch {
+			if err := writer.WriteField("n", fmt.Sprint(*request.N)); err != nil {
+				return nil, err
+			}
+		}
 		if mf != nil {
 			for key, values := range mf.Value {
-				if key == "model" || key == "async" {
+				if key == "model" || key == "async" || key == "size" && (request.Size != "" || aspect != "") || key == "n" && batch {
+					continue
+				}
+				if key == "aspect_ratio" && (aspect != "" || request.Size != "" && len(values) == 1 && values[0] == "auto") {
+					continue
+				}
+				if key == "resolution" && request.Size != "" && mf.Value["size"] == nil && len(values) == 1 && values[0] == request.Size {
 					continue
 				}
 				if info != nil && info.ChannelMeta != nil && info.ChannelSetting.DisableImageStream && (key == "stream" || key == "partial_images") {

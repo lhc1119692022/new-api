@@ -1,6 +1,7 @@
 import type { StudioMode } from '@/features/creation/presets'
 import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
 import type { PricingModel } from '@/features/pricing/types'
+import { conflictingProtocols, supportsSpeechTask } from '@/lib/model-contract'
 import {
   getConfiguredModelCategories,
   getConfiguredTaskCapabilities,
@@ -107,7 +108,7 @@ function getKeyActivityTimestamp(
   )
 }
 
-function resolveEffectiveGroups(
+export function resolveEffectiveGroups(
   key: BillingKeySummary,
   userGroup: string,
   globalAutoGroups: readonly string[]
@@ -150,8 +151,22 @@ export function resolveQuoteGroup(
   const contractGroups = new Set(
     model.model_contract?.variants.map((item) => item.group)
   )
-  // Auto 的不同能力组合可能落到不同组，不能沿用首组报价。
-  if (model.model_contract && contractGroups.size !== 1) return 'auto'
+  // 只有每组都提供相同的可寻址媒体组合，Auto 才能按密钥优先级给出确定报价。
+  if (model.model_contract && contractGroups.size !== 1) {
+    const variants = model.model_contract.variants
+    if (
+      !variants.length ||
+      variants.some(
+        (item) =>
+          !item.variant_id ||
+          item.category === 'text' ||
+          item.protocol !== variants[0].protocol
+      ) ||
+      conflictingProtocols(variants).size
+    ) {
+      return 'auto'
+    }
+  }
   return (
     candidates.find(
       (name) =>
@@ -219,6 +234,7 @@ function keySupportsModel(
       !model.model_contract.variants.some(
         (item) =>
           item.category === category &&
+          (category !== 'audio' || supportsSpeechTask(item)) &&
           (model.enable_groups?.includes('all') ||
             model.enable_groups?.includes(item.group)) &&
           (groups.includes(item.group) ||

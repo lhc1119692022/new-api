@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { MAX_INDEPENDENT_IMAGES } from '../../constants'
 import { CHAT_API_PROTOCOLS, CHAT_REASONING_EFFORTS } from '../../types'
 
 export const STORAGE_VERSION = 1
@@ -28,6 +29,7 @@ export const MAX_LOADED_MESSAGE_CHARS = 40_000
 
 export const pendingImageTaskSchema = z.object({
   taskId: z.string().min(1),
+  batchIndex: z.number().int().min(0).lt(MAX_INDEPENDENT_IMAGES).optional(),
   startedAt: z.number().int().positive().optional(),
   outputFormat: z.string(),
   requestedPixelSize: z.string().optional(),

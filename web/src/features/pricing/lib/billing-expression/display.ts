@@ -221,6 +221,35 @@ export function readTokenTierChain(node: ExpressionNode): TokenTier[] | null {
       [node.right, node.left],
     ]) {
       if (factor.kind === 'variable' && factor.name === 'image_count') {
+        // Show both rates only for a complete fixed-price size split. Other
+        // request-dependent expressions still require the request simulator.
+        if (
+          pricing.kind === 'conditional' &&
+          pricing.condition.kind === 'membership'
+        ) {
+          const { probe, values } = pricing.condition
+          const yes = tokenTier(pricing.yes, [])
+          const no = tokenTier(pricing.no, [])
+          if (
+            probe.kind === 'call' &&
+            probe.name === 'param' &&
+            probe.args[0]?.kind === 'literal' &&
+            probe.args[0].value === 'size' &&
+            values.length &&
+            values.every((item) => typeof item === 'string') &&
+            yes?.billingUnit === 'request' &&
+            no?.billingUnit === 'request'
+          ) {
+            return [
+              {
+                ...yes,
+                imageCount: true,
+                conditionText: `size ∈ ${values.join(' / ')}`,
+              },
+              { ...no, imageCount: true },
+            ]
+          }
+        }
         return (
           readTokenTierChain(pricing)?.map((tier) => ({
             ...tier,

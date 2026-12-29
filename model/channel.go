@@ -842,13 +842,14 @@ func GetChannelById(id int, selectAll bool) (*Channel, error) {
 // ChannelModelRoute separates a configured provider mapping from the enabled
 // routing rows. A disabled draft can be provisioned without receiving traffic.
 type ChannelModelRoute struct {
-	ChannelID  int      `json:"channel_id"`
-	Status     int      `json:"status"`
-	Model      string   `json:"model"`
-	Upstream   string   `json:"upstream,omitempty"`
-	Configured bool     `json:"configured"`
-	Groups     []string `json:"groups"`
-	Enabled    []string `json:"enabled_groups"`
+	ChannelName string   `json:"channel_name,omitempty"`
+	ChannelID   int      `json:"channel_id"`
+	Status      int      `json:"status"`
+	Model       string   `json:"model"`
+	Upstream    string   `json:"upstream,omitempty"`
+	Configured  bool     `json:"configured"`
+	Groups      []string `json:"groups"`
+	Enabled     []string `json:"enabled_groups"`
 }
 
 // GetChannelModelRoute is the non-secret, fresh-state variant of GetChannelById
@@ -858,7 +859,17 @@ func GetChannelModelRoute(channelID int, name string) (ChannelModelRoute, error)
 	if err != nil {
 		return ChannelModelRoute{}, err
 	}
-	route := ChannelModelRoute{ChannelID: channel.Id, Status: channel.Status, Model: name,
+	var rows []Ability
+	if channel.Status == common.ChannelStatusEnabled {
+		if err := DB.Where("channel_id = ? AND model = ? AND enabled = ?", channelID, name, true).Find(&rows).Error; err != nil {
+			return ChannelModelRoute{}, err
+		}
+	}
+	return channel.modelRoute(name, rows)
+}
+
+func (channel *Channel) modelRoute(name string, rows []Ability) (ChannelModelRoute, error) {
+	route := ChannelModelRoute{ChannelName: channel.Name, ChannelID: channel.Id, Status: channel.Status, Model: name,
 		Configured: slices.Contains(channel.GetModels(), name), Groups: channel.GetGroups(), Enabled: []string{}}
 	if !route.Configured {
 		return route, nil
@@ -875,12 +886,8 @@ func GetChannelModelRoute(channelID int, name string) (ChannelModelRoute, error)
 	}
 	route.Upstream = upstream
 	if channel.Status == common.ChannelStatusEnabled {
-		var rows []Ability
-		if err := DB.Where("channel_id = ? AND model = ? AND enabled = ?", channelID, name, true).Find(&rows).Error; err != nil {
-			return ChannelModelRoute{}, err
-		}
 		for _, row := range rows {
-			if slices.Contains(route.Groups, row.Group) {
+			if row.Enabled && row.Model == name && row.ChannelId == channel.Id && slices.Contains(route.Groups, row.Group) {
 				route.Enabled = append(route.Enabled, row.Group)
 			}
 		}

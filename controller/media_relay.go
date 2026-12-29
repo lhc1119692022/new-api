@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -326,8 +326,19 @@ func GetMediaPricing(c *gin.Context) {
 	autoGroups := service.GetUserAutoGroup(userGroup)
 	var tokenGroup, routePolicy string
 	var tokenAutoGroups []string
+	var limits map[string]bool
+	var contractGroups []string
 	if tokenId := c.GetInt("token_id"); tokenId > 0 {
-		if token, tErr := model.GetTokenByIds(tokenId, userId); tErr == nil && token != nil {
+		token, tErr := model.GetTokenByIds(tokenId, userId)
+		if tErr != nil || token == nil {
+			common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized"))
+			return
+		}
+		if token.ModelLimitsEnabled {
+			limits = token.GetModelLimitsMap()
+		}
+		contractGroups = []string{userGroup}
+		if token.Group != "" {
 			tokenGroup = strings.TrimSpace(token.Group)
 			routePolicy = token.GetRoutePolicy()
 			if tokenGroup == "auto" {
@@ -337,36 +348,53 @@ func GetMediaPricing(c *gin.Context) {
 				if tokenAutoGroups == nil {
 					tokenAutoGroups = autoGroups
 				}
+				contractGroups = tokenAutoGroups
+				if routePolicy != "" {
+					contractGroups = service.GetSmartRoutingEligibleGroups(userGroup)
+				}
+			} else {
+				contractGroups = []string{tokenGroup}
 			}
 		}
 	}
 
 	usableGroup := service.GetUserUsableGroups(userGroup)
-	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
-	preferences, _ := model.GetUserSetting(userId, false)
-	references := console_setting.GetOfficialModelPrices()
-	for index := range pricing {
-		if preferences.AcceptUnsetRatioModel {
-			pricing[index].PriceUnconfigured = false
-		}
-		pricing[index].OfficialPrice = references[pricing[index].ModelName]
-	}
-
-	groupRatio := ratio_setting.GetGroupRatioCopy()
-	for group := range groupRatio {
-		if _, ok := usableGroup[group]; !ok {
-			delete(groupRatio, group)
-			continue
-		}
-		if userGroup != "" {
-			if ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
-				groupRatio[group] = ratio
+	catalog := model.GetCatalogSnapshot()
+	visible := usableGroup
+	if c.GetInt("token_id") > 0 {
+		visible = make(map[string]string, len(contractGroups))
+		for _, group := range contractGroups {
+			if label, ok := usableGroup[group]; ok {
+				visible[group] = label
 			}
 		}
 	}
+	pricing := filterPricingByUsableGroups(catalog.Prices, visible)
+	preferences, _ := model.GetUserSetting(userId, false)
+	references := console_setting.GetOfficialModelPrices()
+	allowed := pricing[:0]
+	for _, item := range pricing {
+		if (limits != nil && !middleware.TokenModelLimitAllows(limits, item.ModelName)) || (routePolicy != "" && !service.IsReasoningModelForSmartPolicy(item.ModelName, "")) {
+			continue
+		}
+		groups := contractGroups
+		if c.GetInt("token_id") == 0 {
+			groups = item.EnableGroup
+		}
+		item.ModelContract = item.ScopedContract(groups, userGroup, console_setting.DocsModelOverride{}, operation_setting.SelfUseModeEnabled || preferences.AcceptUnsetRatioModel, c.GetInt("token_id") == 0)
+		if preferences.AcceptUnsetRatioModel {
+			item.PriceUnconfigured = false
+		}
+		item.OfficialPrice = references[item.ModelName]
+		allowed = append(allowed, item)
+	}
+	pricing = allowed
+
+	groupRatio := catalog.GroupRatios(userGroup, usableGroup)
 
 	common.ApiSuccess(c, gin.H{
 		"models":            pricing,
+		"catalog_version":   catalog.Revision,
 		"group_ratio":       groupRatio,
 		"usable_group":      usableGroup,
 		"user_group":        userGroup,

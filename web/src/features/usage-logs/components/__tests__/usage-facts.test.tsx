@@ -223,6 +223,25 @@ test('shows explicitly free cache writes as zero in the tier table', () => {
 })
 
 describe('usage facts billing details', () => {
+  test('labels the combined reference charge separately from the output price', () => {
+    const queryClient = renderDetails({
+      billing_mode: 'tiered_expr',
+      expr_b64: btoa('tier("2k", fixed(0.165)) * image_count'),
+      billing_unit: 'request',
+      fixed_price: 0.165,
+      image_count: 3,
+      reference_image_count: 2,
+      image_input_charge: 0.08,
+      matched_tier: '2k',
+    })
+    expect(rowValue('Reference image subtotal (before group ratio)')).toBe(
+      '$0.08/request'
+    )
+    expect(rowValue('Per image')).toBe('$0.165/image')
+    expect(screen.queryByText('Reference image cost')).toBeNull()
+    queryClient.clear()
+  })
+
   test('shows the settled image count and a per-image price', () => {
     const queryClient = renderDetails({
       billing_mode: 'tiered_expr',

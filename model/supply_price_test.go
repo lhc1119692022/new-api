@@ -30,6 +30,33 @@ func TestSellingPriceRounding(t *testing.T) {
 	assert.True(t, math.IsNaN(common.RoundUpSellingPrice(1, -1)))
 }
 
+func TestSupplyImageReferenceCost(t *testing.T) {
+	previous := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(previous)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"general_setting.quota_display_type": "CNY", "profit_analytics_setting.route_costs": `[{"channel_id":238,"use_group":"image","model_name":"test","pricing_mode":"per_output","image_rates":{"1k":0.195,"2k":0.39,"reference_after_first":0.013}}]`}))
+	ch := &Channel{Id: 238, Status: 1, Models: "test", Group: "image"}
+	for _, tc := range []struct {
+		raw   string
+		price float64
+		ok    bool
+	}{
+		{`{"image_count":3,"reference_image_count":4,"matched_tier":"1k"}`, 0.624, true},
+		{`{"image_count":1,"reference_image_count":1,"matched_tier":"2k"}`, 0.39, true},
+		{`{"image_count":3,"matched_tier":"1k"}`, 0, false},
+		{`{"image_count":3,"reference_image_count":-1,"matched_tier":"1k"}`, 0, false},
+		{`{"task_failed":true}`, 0, true},
+	} {
+		e := UpstreamCostEvent{UseGroup: "image", ChannelID: 238, ModelName: "test", OtherJSON: tc.raw}
+		amount, ok := CalculateChannelUpstreamCostCNY(ch, e)
+		assert.Equal(t, tc.ok, ok)
+		assert.InDelta(t, tc.price, amount, 1e-10)
+		e.IsRefund = true
+		amount, ok = CalculateChannelUpstreamCostCNY(ch, e)
+		assert.Equal(t, tc.ok, ok)
+		assert.InDelta(t, -tc.price, amount, 1e-10)
+	}
+}
+
 func TestSupplyCostSelectionAndFloor(t *testing.T) {
 	previous := config.GlobalConfig.ExportAllConfigs()
 	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(previous)) })

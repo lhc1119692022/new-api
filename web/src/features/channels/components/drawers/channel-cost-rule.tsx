@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils'
 import {
   costMode,
   type CostMode,
+  referenceCostLabel,
   usesChannelRatio,
   validChannelCostRule,
 } from '../../lib/channel-cost'
@@ -148,7 +149,8 @@ export function ChannelCostRule(props: RuleProps) {
   let inputs = null
   if (rule.image_rates) {
     inputs = Object.entries(rule.image_rates).map(([tier, value]) => {
-      const label = `${tier} · ${t('Cost per output')}`
+      const reference = referenceCostLabel(tier)
+      const label = reference ? t(reference) : `${tier} · ${t('Cost per output')}`
       return (
         <Label key={tier} className='grid min-w-0 gap-1 text-xs'>
           {label}

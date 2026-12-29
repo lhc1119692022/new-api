@@ -9,7 +9,10 @@ import { getModelCategories } from '@/lib/model-task-capabilities'
 import {
   buildImageRequestPayload,
   createDefaultImageParams,
+  extractReferencesFromPayload,
   getActiveImageSize,
+  parseEditedJsonPayload,
+  resolveImageEditParams,
   resolveImageModelProfile,
   resolveRequestedImageSize,
   syncImageParamsFromJson,
@@ -318,6 +321,158 @@ it('checks raw Kolors references without restricting ordinary inline image route
   ).toBeUndefined()
 })
 
+it.each(['gpt-image-2.6', 'seedream-5.0-pro'])(
+  'does not add local policy defaults to v2 %s requests',
+  (encoder) => {
+    const profile = resolveImageModelProfile(
+      'alias',
+      'default',
+      {
+        ...compatible,
+        capabilities: { image_profile: encoder, max_images: 0, max_outputs: 1 },
+      },
+      2
+    )
+    const body = buildImageRequestPayload({
+      model: 'alias',
+      prompt: 'lamp',
+      references: [],
+      profile,
+      params: createDefaultImageParams(profile),
+    })
+    expect(body).not.toHaveProperty('moderation')
+    expect(body).not.toHaveProperty('optimize_prompt_options')
+  }
+)
+
+it('checks all inline image fields against one encoded byte and count budget', () => {
+  const png = 'data:image/png;base64,AAAA'
+  const jpeg = 'data:image/jpeg;base64,AQID'
+  const webp = 'data:image/webp;base64,BAUG'
+  const caps = {
+    image_profile: 'midjourney-v9',
+    reference_input: 'inline-image' as const,
+    max_reference_bytes: 8388608,
+    max_images: 4,
+    max_outputs: 1,
+  }
+  const form = imageForm('unrelated-alias', {
+    ...compatible,
+    capabilities: caps,
+  })
+  const test = (edited: Record<string, unknown>) =>
+    mediaContractError({ ...form, edited })
+  const mixed = { image: png, images: [jpeg, webp, png] }
+  expect(test(mixed)).toBeUndefined()
+  expect(test({ image: [png, jpeg], images: [webp, png, png] })).toBe(
+    'max_images'
+  )
+  const full = png + 'A'.repeat(caps.max_reference_bytes - 4 * png.length)
+  expect(test({ images: [png, png, png, full] })).toBeUndefined()
+  expect(test({ image: jpeg, images: [png, png, full] })).toBe(
+    'max_reference_bytes'
+  )
+  for (const invalid of [
+    { image: 'https://example.test/a.png' },
+    { image: 'data:image/gif;base64,AAAA' },
+    { images: [png, 'data:image/png;base64,'] },
+    { images: [png, 'data:image/png;base64,abc!'] },
+    { images: [{ image_url: png }] },
+    { images: [png, null] },
+    { input_images: [png] },
+    { image_url: png },
+    { reference_images: [png] },
+    { images: [png], image: 'https://example.test/a.png' },
+  ]) {
+    expect(test(invalid)).toBe('reference_input')
+  }
+  const ordinary = imageForm('unrelated-alias', {
+    ...compatible,
+    capabilities: { image_profile: 'midjourney-v9', max_images: 4 },
+  })
+  expect(
+    mediaContractError({
+      ...ordinary,
+      edited: { images: ['https://example.test/a.png'] },
+    })
+  ).toBeUndefined()
+})
+
+it('keeps both reference fields in order when switching a mixed JSON request to Form', () => {
+  const first = 'data:image/png;base64,AAAA'
+  const second = 'data:image/webp;base64,Zm9v'
+  expect(
+    extractReferencesFromPayload({ image: first, images: [second] })
+  ).toEqual([first, second])
+})
+
+it.each(['seedream-4', 'seedream-5.0-lite', 'seedream-5.5'])(
+  'blocks layers and sequences in a single-output text-only %s contract',
+  (image_profile) => {
+    const form = imageForm('alias', {
+      ...compatible,
+      capabilities: {
+        image_profile,
+        resolutions: ['2K'],
+        aspect_ratios: ['1:1'],
+        max_images: 0,
+        max_outputs: 1,
+      },
+    })
+    expect(form.imageProfile.supportsSequentialGeneration).toBe(false)
+    expect(form.imageProfile.supportsLayerDecomposition).toBe(false)
+    expect(form.imageProfile.supportsLayerDecompositionOptions).toBe(false)
+    const request = buildImageRequestPayload({
+      model: 'alias',
+      prompt: 'Lamp',
+      references: [],
+      profile: form.imageProfile,
+      params: {
+        ...form.image,
+        sequentialGeneration: 'auto',
+        layerDecomposition: true,
+      },
+    })
+    expect(request).not.toHaveProperty('sequential_image_generation')
+    expect(request).not.toHaveProperty('layer_decomposition')
+    expect(mediaContractError({ ...form, edited: request })).toBeUndefined()
+    for (const patch of [
+      { sequential_image_generation: 'auto' },
+      { sequential_image_generation_options: { max_images: 5 } },
+      { layer_decomposition: true },
+      { layer_decomposition_options: { max_images: 5 } },
+      { mask: 'https://example.test/mask.png' },
+    ]) {
+      expect(
+        mediaContractError({ ...form, edited: { ...request, ...patch } })
+      ).toBeDefined()
+    }
+  }
+)
+
+it.each([0, 1])(
+  'honors max_images=%i for native SVG layering on a single-output image variant',
+  (max_images) => {
+    const form = imageForm('alias', {
+      ...image,
+      capabilities: {
+        image_profile: 'nano-banana-3',
+        max_images,
+        max_outputs: 1,
+      },
+    })
+    const edited = {
+      generationConfig: { imageConfig: { task: 'SVG_LAYERING' } },
+    }
+    expect(
+      form.imageProfile.geminiImageTaskOptions.includes('svg_layering')
+    ).toBe(max_images > 0)
+    expect(mediaContractError({ ...form, edited })).toBe(
+      max_images ? undefined : 'layer_decomposition'
+    )
+  }
+)
+
 it('does not silently replace a declared image ratio with a default pixel preset on a new alias', () => {
   const profile = resolveImageModelProfile('alias', 'images', {
     ...image,
@@ -361,6 +516,759 @@ function imageForm(name: string, variant: ModelVariant) {
     videoMedia: [],
   }
 }
+
+const layeredImage: ModelVariant = {
+  ...compatible,
+  capabilities: {
+    image_profile: 'seedream-5.5',
+    resolutions: ['1K', '1.5K', '2K'],
+    default_resolution: '2K',
+    aspect_ratios: ['1:1', '16:9'],
+    custom_pixels: true,
+    min_pixels: 921600,
+    max_pixels: 4624220,
+    max_images: 14,
+    max_outputs: 16,
+    max_layers: 30,
+    mask: false,
+    sequential_generation: false,
+    reference_route: 'always-generations',
+    output_formats: ['png'],
+    watermark: false,
+    modes: ['text', 'image'],
+  },
+}
+
+it.each(['seedream-5.5', 'seedream-5.0-pro'])(
+  'submits one batch, not a sequence, then one promptless layer request for %s on an unrelated alias',
+  (image_profile) => {
+    const variant = {
+      ...layeredImage,
+      capabilities: { ...layeredImage.capabilities, image_profile },
+    }
+    const profile = resolveImageModelProfile('alias', 'images', variant, 2)
+    const form = { ...imageForm('alias', variant), imageProfile: profile }
+    const params = createDefaultImageParams(profile, {
+      imageSize: '1K',
+      aspectRatio: '16:9',
+      imageCount: 16,
+    })
+    const references = [
+      'https://example.test/a.png',
+      'data:image/png;base64,QQ==',
+    ]
+    const batch = buildImageRequestPayload({
+      model: 'alias',
+      prompt: 'Blend',
+      references,
+      profile,
+      params,
+    })
+    expect(batch).toEqual({
+      model: 'alias',
+      prompt: 'Blend',
+      n: 16,
+      images: references,
+      size: '1424x800',
+      output_format: 'png',
+      response_format: 'url',
+    })
+    expect(mediaContractError({ ...form, edited: batch })).toBeUndefined()
+    const layer = buildImageRequestPayload({
+      model: 'alias',
+      prompt: '',
+      references: references.slice(0, 1),
+      profile,
+      params: {
+        ...params,
+        layerDecomposition: true,
+        layerTextRecognition: true,
+      },
+    })
+    expect(layer).toEqual({
+      model: 'alias',
+      image: references[0],
+      n: 1,
+      size: '2K',
+      layer_decomposition: true,
+      layer_decomposition_options: { max_images: 30 },
+      output_format: 'png',
+      response_format: 'url',
+    })
+    expect(mediaContractError({ ...form, edited: layer })).toBeUndefined()
+    expect(syncImageParamsFromJson(layer, profile, params)).toMatchObject({
+      layerDecomposition: true,
+      layerMaxImages: 30,
+      imageCount: 1,
+    })
+  }
+)
+
+it('rejects unpriced, unsupported or conflicting Seedream parameters without reducing the requested quantity', () => {
+  const form = imageForm('alias', layeredImage)
+  const image = 'https://example.test/ref.png'
+  const layer = {
+    image,
+    layer_decomposition: true,
+    layer_decomposition_options: { max_images: 2 },
+  }
+  for (const edited of [
+    { n: 17 },
+    { n: 1.5 },
+    { image, mask: image },
+    { sequential_image_generation: 'auto' },
+    { sequential_image_generation_options: { max_images: 2 } },
+    { stream: true },
+    { provider_options: { layer: true, layer_max_count: 2 } },
+    { aspect_ratio: '16:9' },
+    { resolution: '1K' },
+    { size: '16:9' },
+    { size: '2880x2880' },
+    { size: '960x959' },
+    { size: '1024×1024' },
+    { size: '1024X1024' },
+    { image: 'https://localhost/test.png' },
+    { image: 'https://example.test:8443/test.png' },
+    { image, images: [image] },
+    { images: [{ url: image }] },
+    { images: Array(15).fill(image) },
+    { layer_decomposition_options: { max_images: 2 } },
+    { ...layer, image: undefined },
+    { ...layer, image: undefined, images: [image, image] },
+    { ...layer, n: 2 },
+    { ...layer, layer_decomposition_options: { max_images: 1 } },
+    { ...layer, layer_decomposition_options: { max_images: 31 } },
+    { ...layer, layer_decomposition_options: { max_images: 2.5 } },
+    {
+      ...layer,
+      layer_decomposition_options: { max_images: 2, text_recognition: true },
+    },
+  ]) {
+    expect(
+      mediaContractError({ ...form, edited }),
+      JSON.stringify(edited)
+    ).toBeDefined()
+  }
+  for (const edited of [
+    layer,
+    { image, layer_decomposition: true },
+    { n: 16, images: Array(14).fill(image) },
+    { size: '960x960' },
+    { size: '1.5K' },
+  ]) {
+    expect(mediaContractError({ ...form, edited })).toBeUndefined()
+  }
+})
+
+it('maps automatic transfer edits to the nearest available tier only when original pixels cannot be used', () => {
+  const profile = resolveImageModelProfile('alias', 'images', layeredImage, 2)
+  const defaults = createDefaultImageParams(profile)
+  for (const [source, expected] of [
+    ['640x480', '1K'],
+    ['1200x800', '1200x800'],
+    ['2880x2160', '2K'],
+  ]) {
+    const edit = resolveImageEditParams(profile, defaults, source)
+    expect(getActiveImageSize(profile, edit)).toBe(expected)
+  }
+  const layer = resolveImageEditParams(
+    profile,
+    { ...defaults, layerDecomposition: true },
+    '1920x1080'
+  )
+  expect(getActiveImageSize(profile, layer)).toBe('1.5K')
+})
+
+it('does not turn a regular Seedream edit into a transfer when adding pixel bounds', () => {
+  const profile = resolveImageModelProfile(
+    'seedream-5-5',
+    'direct',
+    {
+      ...compatible,
+      endpoints: ['image-generation', 'image-edits'],
+      capabilities: {
+        image_profile: 'seedream-5.5',
+        reference_route: 'auto',
+        resolutions: ['1K', '2K'],
+        aspect_ratios: ['1:1', '3:2'],
+        max_images: 10,
+        max_outputs: 1,
+        min_pixels: 921600,
+        max_pixels: 8294400,
+        custom_pixels: true,
+      },
+    },
+    2
+  )
+  expect(profile.seedreamTransfer).toBe(false)
+  const params = resolveImageEditParams(
+    profile,
+    createDefaultImageParams(profile),
+    '1200x800'
+  )
+  const body = buildImageRequestPayload({
+    model: 'seedream-5-5',
+    prompt: 'paint',
+    profile,
+    params,
+    references: ['https://example.test/1.png', 'https://example.test/2.png'],
+  })
+  expect(body).toMatchObject({ size: '1200x800', image: expect.any(Array) })
+  expect(body).not.toHaveProperty('images')
+  expect(body).not.toHaveProperty('n')
+})
+
+it('keeps legacy Seedream features when the contract does not change the layer or sequence capability', () => {
+  const variant = {
+    ...compatible,
+    capabilities: {
+      ...compatible.capabilities,
+      image_profile: 'seedream-5.5',
+      max_images: 10,
+      max_outputs: 1,
+    },
+  }
+  expect(
+    resolveImageModelProfile('alias', 'images', variant, 2)
+      .supportsLayerDecomposition
+  ).toBe(true)
+  const legacy = {
+    ...variant,
+    capabilities: { ...variant.capabilities, image_profile: 'seedream-4' },
+  }
+  expect(
+    resolveImageModelProfile('alias', 'images', legacy, 2)
+      .supportsSequentialGeneration
+  ).toBe(true)
+  const disabled = {
+    ...legacy,
+    capabilities: { ...legacy.capabilities, sequential_generation: false },
+  }
+  expect(
+    resolveImageModelProfile('alias', 'images', disabled, 2)
+      .supportsSequentialGeneration
+  ).toBe(false)
+})
+
+it('rejects an unencodable ratio instead of submitting a default Seedream size', () => {
+  const form = imageForm('alias', {
+    ...layeredImage,
+    capabilities: {
+      ...layeredImage.capabilities,
+      aspect_ratios: ['1:1', '8:1'],
+    },
+  })
+  const params = { ...form.image, aspectRatio: '8:1' as const }
+  expect(mediaContractError({ ...form, image: params })).toBe('size')
+  const edited = buildImageRequestPayload({
+    model: 'alias',
+    profile: form.imageProfile,
+    prompt: 'Panorama',
+    references: [],
+    params,
+  })
+  expect(mediaContractError({ ...form, edited })).toBe('size')
+})
+
+it('sends the selected Seedream size tier without fabricating a ratio when no ratios are offered', () => {
+  const form = imageForm('alias', {
+    ...layeredImage,
+    capabilities: { ...layeredImage.capabilities, aspect_ratios: [] },
+  })
+  expect(getActiveImageSize(form.imageProfile, form.image)).toBe('2K')
+  const invalid = { ...form.image, sizeTier: '8K' }
+  expect(mediaContractError({ ...form, image: invalid })).toBeDefined()
+  expect(getActiveImageSize(form.imageProfile, invalid)).not.toBe('2K')
+})
+
+it.each(['midjourney-v8.2-特惠', 'alias', 'midjourney-v8.2'])(
+  'uses the public ID %s but encodes a contracted discount grid, independent of billing group',
+  (name) => {
+    const form = imageForm(name, {
+      ...compatible,
+      group: '「生图」专线',
+      capabilities: {
+        image_profile: 'midjourney-v8.2-特惠',
+        max_images: 1,
+        max_prompt_length: 1024,
+        max_outputs: 1,
+        modes: ['text', 'image'],
+        aspect_ratios: ['1:1', '9:16', '16:9'],
+        default_aspect_ratio: '16:9',
+        reference_route: 'always-generations',
+      },
+    })
+    expect(form.imageProfile).toMatchObject({
+      protocol: 'midjourney',
+      midjourneySyncGrid: true,
+      maxReferences: 1,
+      maxPromptLength: 1024,
+      resolutionTiers: [],
+      maxImageCount: 1,
+    })
+    const image = 'https://example.test/sky.png'
+    const prompt = '🌅'.repeat(1024)
+    const payload = buildImageRequestPayload({
+      model: name,
+      prompt,
+      references: [image],
+      profile: form.imageProfile,
+      params: form.image,
+    })
+    expect(payload).toEqual({ model: name, prompt, n: 1, image, size: '16:9' })
+    expect(
+      parseEditedJsonPayload(JSON.stringify(payload), form.imageProfile).ok
+    ).toBe(true)
+    expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+    for (const overrides of [
+      { model: 'wrong' },
+      { prompt: `${prompt}x` },
+      { size: '4:3' },
+      { n: 2 },
+    ]) {
+      expect(
+        parseEditedJsonPayload(
+          JSON.stringify({ ...payload, ...overrides }),
+          form.imageProfile
+        ).ok
+      ).toBe(false)
+    }
+  }
+)
+
+it('takes the encoder, option lists, defaults and bounds from the image profile instead of a misleading ID', () => {
+  const name = 'midjourney-v8.2'
+  const form = imageForm(name, {
+    ...compatible,
+    group: '「生图」特惠',
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      max_prompt_length: 20,
+      max_outputs: 2,
+      max_images: 0,
+      resolutions: ['1K', '2K'],
+      default_resolution: '2K',
+      aspect_ratios: ['1:1', '4:3'],
+      default_aspect_ratio: '4:3',
+      qualities: ['low', 'medium'],
+      default_quality: 'medium',
+      output_formats: ['png', 'webp'],
+      default_output_format: 'webp',
+      backgrounds: ['auto', 'opaque'],
+      default_background: 'opaque',
+      complexities: ['high', 'low'],
+      default_complexity: 'low',
+      reference_route: 'always-edits',
+    },
+  })
+  expect(form.imageProfile).toMatchObject({
+    family: 'gpt-image-2.6',
+    maxPromptLength: 20,
+    maxReferences: 0,
+    qualityOptions: ['low', 'medium'],
+    outputFormats: ['png', 'webp'],
+    backgroundOptions: ['auto', 'opaque'],
+    complexityOptions: ['high', 'low'],
+    imageCountPresets: [1, 2],
+    supportsGifOptions: false,
+    supportsSvgOutput: false,
+    referenceRoutingMode: 'always-edits',
+  })
+  const payload = buildImageRequestPayload({
+    model: name,
+    prompt: 'lamp',
+    references: [],
+    profile: form.imageProfile,
+    params: form.image,
+  })
+  expect(payload).toMatchObject({
+    model: name,
+    size: '2048x1536',
+    quality: 'medium',
+    output_format: 'webp',
+    complexity: 'low',
+    background: 'opaque',
+    n: 1,
+  })
+  expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+  for (const patch of [
+    { quality: 'high' },
+    { output_format: 'jpeg' },
+    { complexity: 'medium' },
+    { background: 'transparent' },
+    { n: 3 },
+    { n: -1 },
+    { n: 1.5 },
+    { prompt: '🌅'.repeat(21) },
+  ]) {
+    expect(
+      mediaContractError({ ...form, edited: { ...payload, ...patch } })
+    ).toBeTruthy()
+  }
+})
+
+it.each([
+  ['seedream-5-5-官转', 'seedream-5.5'],
+  ['seedream-5.0-pro-官转', 'seedream-5.0-pro'],
+  ['gpt-image-2.5-flare-受限', 'gpt-image-2.5'],
+  ['gpt-image-2.6-flare-受限', 'gpt-image-2.6'],
+  ['gpt-image-2.6-sunburst-受限', 'gpt-image-2.6'],
+])(
+  'does not repopulate missing parameters from the restricted ID %s',
+  (name, image_profile) => {
+    const form = imageForm(name, {
+      ...compatible,
+      capabilities: {
+        image_profile,
+        max_images: 0,
+        modes: ['text'],
+        max_outputs: 1,
+        resolutions: ['2K'],
+        aspect_ratios: ['1:1'],
+      },
+    })
+    expect(form.imageProfile).toMatchObject({
+      family: image_profile,
+      maxReferences: 0,
+      maxImageCount: 1,
+      outputFormats: [],
+      qualityOptions: [],
+      backgroundOptions: [],
+      complexityOptions: [],
+      supportsLayerDecomposition: false,
+      supportsGifOptions: false,
+      supportsSvgOutput: false,
+    })
+    const request = buildImageRequestPayload({
+      model: name,
+      prompt: 'lamp',
+      references: [],
+      profile: form.imageProfile,
+      params: form.image,
+    })
+    expect(request.model).toBe(name)
+    for (const key of [
+      'quality',
+      'output_format',
+      'complexity',
+      'background',
+    ]) {
+      expect(request).not.toHaveProperty(key)
+      expect(
+        mediaContractError({ ...form, edited: { ...request, [key]: 'auto' } })
+      ).toBe(key)
+    }
+    expect(mediaContractError({ ...form, edited: request })).toBeUndefined()
+  }
+)
+
+it.each(['gpt-image-2.6', 'nano-banana-3', 'openai-dall-e-3'])(
+  'omits absent image size fields rather than synthesizing a local default for %s',
+  (image_profile) => {
+    const name = 'alias'
+    const route = image_profile === 'nano-banana-3' ? image : compatible
+    const form = imageForm(name, {
+      ...route,
+      capabilities: { image_profile, modes: ['text'] },
+    })
+    const request = buildImageRequestPayload({
+      model: name,
+      prompt: 'lamp',
+      references: [],
+      profile: form.imageProfile,
+      params: form.image,
+    })
+    expect(form.imageProfile.sizeSpec.aspectRatios).toEqual([])
+    expect(form.imageProfile.sizeSpec.resolutionTiers).toEqual([])
+    expect(request).not.toHaveProperty('size')
+    expect(request).not.toHaveProperty('generationConfig.imageConfig.imageSize')
+    expect(request).not.toHaveProperty('quality')
+    expect(mediaContractError({ ...form, edited: request })).toBeUndefined()
+    expect(
+      mediaContractError({
+        ...form,
+        edited: { ...request, aspect_ratio: '1:1' },
+      })
+    ).toBe('aspect_ratio')
+  }
+)
+
+it.each([
+  { image_profile: 'moss-image-sft-1.0', dimensions: {} },
+  { image_profile: 'openai', dimensions: { aspect_ratios: [] } },
+])(
+  'allows a sizeless $image_profile form without allowing undeclared JSON dimensions',
+  ({ image_profile, dimensions }) => {
+    const form = imageForm('alias', {
+      ...compatible,
+      capabilities: { image_profile, modes: ['text'], ...dimensions },
+    })
+    const payload = buildImageRequestPayload({
+      model: 'alias',
+      prompt: 'Lamp',
+      references: [],
+      profile: form.imageProfile,
+      params: form.image,
+    })
+    expect(payload).not.toHaveProperty('size')
+    expect(payload).not.toHaveProperty('aspect_ratio')
+    expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+    expect(mediaContractError(form)).toBeUndefined()
+    expect(mediaContractError({ ...form, edited: { size: '1024x1024' } })).toBe(
+      'size'
+    )
+    expect(
+      mediaContractError({ ...form, edited: { aspect_ratio: 'auto' } })
+    ).toBe('aspect_ratio')
+  }
+)
+
+it.each([
+  {
+    image_profile: 'nano-banana-3',
+    route: image,
+    edited: { generationConfig: { imageConfig: {} } },
+  },
+  { image_profile: 'grok-imagine-image', route: compatible, edited: {} },
+])(
+  'restores the declared $image_profile ratio when a JSON edit omits it',
+  ({ image_profile, route, edited }) => {
+    const form = imageForm('alias', {
+      ...route,
+      capabilities: {
+        image_profile,
+        aspect_ratios: ['1:1', '4:3'],
+        default_aspect_ratio: '4:3',
+      },
+    })
+    const params = syncImageParamsFromJson(
+      edited,
+      form.imageProfile,
+      form.image
+    )
+    expect(params.aspectRatio).toBe('4:3')
+    expect(mediaContractError({ ...form, image: params })).toBeUndefined()
+  }
+)
+
+it.each(['openai', 'nano-banana-3'])(
+  'sends declared compatible count, quality, background and complexity for %s',
+  (image_profile) => {
+    const form = imageForm('alias', {
+      ...compatible,
+      capabilities: {
+        image_profile,
+        modes: ['text'],
+        max_outputs: 3,
+        qualities: ['high', 'medium'],
+        default_quality: 'medium',
+        backgrounds: ['auto', 'opaque'],
+        default_background: 'opaque',
+        complexities: ['high', 'low'],
+        default_complexity: 'low',
+      },
+    })
+    const params = createDefaultImageParams(form.imageProfile, {
+      imageCount: 3,
+    })
+    const payload = buildImageRequestPayload({
+      model: 'alias',
+      prompt: 'Lamp',
+      references: [],
+      profile: form.imageProfile,
+      params,
+    })
+    expect(payload).toEqual({
+      model: 'alias',
+      prompt: 'Lamp',
+      n: 3,
+      quality: 'medium',
+      background: 'opaque',
+      complexity: 'low',
+    })
+    expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+  }
+)
+
+it('keeps reference examples within the declared alternative to SVG', () => {
+  const form = imageForm('alias', {
+    ...compatible,
+    endpoints: ['image-edits'],
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      modes: ['image'],
+      max_images: 1,
+      output_formats: ['svg', 'webp'],
+      default_output_format: 'svg',
+    },
+  })
+  const payload = buildImageRequestPayload({
+    model: 'alias',
+    prompt: 'Lamp',
+    references: ['https://example.test/lamp.png'],
+    profile: form.imageProfile,
+    params: form.image,
+  })
+  expect(payload.output_format).toBe('webp')
+  expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+})
+
+it('blocks SVG with references when the contract offers no raster alternative', () => {
+  const form = imageForm('alias', {
+    ...compatible,
+    endpoints: ['image-edits'],
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      modes: ['image'],
+      max_images: 1,
+      output_formats: ['svg'],
+    },
+  })
+  const edited = {
+    output_format: 'svg',
+    images: [{ image_url: 'https://example.test/lamp.png' }],
+  }
+  expect(mediaContractError({ ...form, imageReferences: 1 })).toBe(
+    'output_format'
+  )
+  expect(mediaContractError({ ...form, edited })).toBe('output_format')
+})
+
+it('accepts newly published encoder options even when the legacy model had fewer choices', () => {
+  const form = imageForm('alias', {
+    ...compatible,
+    capabilities: {
+      image_profile: 'grok-imagine-image-2.0',
+      modes: ['text'],
+      qualities: ['high', 'medium'],
+      default_quality: 'high',
+      default_aspect_ratio: '4:3',
+    },
+  })
+  expect(form.imageProfile.qualityOptions).toEqual(['high', 'medium'])
+  expect(
+    buildImageRequestPayload({
+      model: 'alias',
+      prompt: 'A lamp',
+      references: [],
+      profile: form.imageProfile,
+      params: form.image,
+    })
+  ).toMatchObject({ quality: 'high', n: 1 })
+})
+
+it('takes a listed discrete pixel default and native response format from the contract', () => {
+  const form = imageForm('alias', {
+    ...compatible,
+    capabilities: {
+      image_profile: 'moss-image-sft-1.0',
+      modes: ['text'],
+      resolutions: ['1024x1024', '1440x1440'],
+      default_resolution: '1440x1440',
+    },
+  })
+  expect(getActiveImageSize(form.imageProfile, form.image)).toBe('1440x1440')
+  const native = imageForm('alias', {
+    ...image,
+    capabilities: {
+      image_profile: 'nano-banana-3',
+      modes: ['text'],
+      output_formats: ['png'],
+    },
+  })
+  const edited = {
+    generationConfig: { responseFormat: { image: { mimeType: 'IMAGE_JPEG' } } },
+  }
+  expect(mediaContractError({ ...native, edited })).toBe('output_format')
+})
+
+it.each([
+  ['wan-3.0-受限', 'flat-media-capped', undefined, 'min_15_output'],
+  ['opaque-capped', 'flat-media-capped', undefined, 'output_duration'],
+  ['wan-3.0', 'flat-media-smart', 15, undefined],
+  ['opaque-long', 'flat-media-smart', 30, undefined],
+] as const)(
+  'uses the declared upload and billing limits for %s',
+  (name, video_profile, limit, cap) => {
+    const variant = {
+      ...large,
+      video_profile,
+      capabilities: {
+        ...large.capabilities,
+        max_reference_video_seconds: limit,
+        reference_video_billing_cap: cap,
+      },
+    }
+    const profile = resolveVideoModelProfile({
+      ...model,
+      model_name: name,
+      model_contract: { version: 'v2', spec_version: 2, variants: [variant] },
+    })
+    expect(profile.maxRefVideoTotalSec).toBe(limit)
+    expect(profile.refCapMode).toBe(cap)
+    const params = {
+      ...createDefaultVideoParams(profile),
+      referenceVideoDurations: [20],
+    }
+    const media = extractVideoMediaFromPayload(
+      { reference_videos: ['https://cdn.example.com/clip.mp4'] },
+      profile,
+      'ref2v'
+    )
+    expect(
+      validateVideoParams({ profile, params, media, prompt: 'Pan' }).valid
+    ).toBe(limit !== 15)
+  }
+)
+
+it('honours Wan defaults, explicit false flags and a restricted public ID for the actual request', () => {
+  const name = 'wan-3.0-受限'
+  const form = videoForm(name, {
+    ...small,
+    video_profile: 'multishot',
+    capabilities: {
+      ...small.capabilities,
+      native_audio: true,
+      default_audio: false,
+      aspect_ratios: ['16:9', '9:16'],
+      default_aspect_ratio: '9:16',
+      resolutions: ['720p', '1080p'],
+      default_resolution: '1080p',
+      max_prompt_length: 32,
+      durations: [5, 8],
+      default_duration: 8,
+    },
+  })
+  expect(form.videoProfile).toMatchObject({
+    protocol: 'wan3',
+    supportsSmartDuration: false,
+    maxPromptLength: 32,
+  })
+  const payload = buildVideoRequestPayload({
+    model: name,
+    prompt: 'lamp',
+    params: form.video,
+    profile: form.videoProfile,
+    media: [],
+  })
+  expect(payload).toMatchObject({
+    model: name,
+    ratio: '9:16',
+    duration: 8,
+    resolution: '1080P',
+    audio: false,
+  })
+  expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+  expect(
+    mediaContractError({ ...form, edited: { ...payload, duration: -1 } })
+  ).toBe('smart_duration')
+  expect(
+    mediaContractError({
+      ...form,
+      edited: { ...payload, prompt: '🌅'.repeat(33) },
+    })
+  ).toBeTruthy()
+})
 
 it.each(['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5', 'dall-e-3'])(
   'allows prompt-only JSON edits for %s but not unlisted pixel sizes',
@@ -420,6 +1328,208 @@ it('routes inline references to the only declared endpoint even with edit keywor
         : '/v1/images/generations'
     )
   }
+})
+
+it.each(['openai', 'gpt-image-2.6'])(
+  'enforces the v2 %s pixel bounds for custom sizes and matching lookup presets',
+  (image_profile) => {
+    const form = imageForm('edit-alias', {
+      ...compatible,
+      capabilities: {
+        image_profile,
+        custom_pixels: true,
+        resolutions: ['1K', '2K'],
+        aspect_ratios: ['1:1', '16:9'],
+        min_pixels: 700000,
+        max_pixels: 3200000,
+        pixel_multiple: 8,
+        max_edge: 1920,
+        max_aspect_ratio: 2,
+      },
+    })
+    for (const size of ['1920x1080', '1080x1920']) {
+      expect(mediaContractError({ ...form, edited: { size } })).toBeUndefined()
+    }
+    for (const size of [
+      '1921x1080',
+      '1920x1081',
+      '1928x1080',
+      '1920x880',
+      '880x1920',
+      '512x512',
+      '1920x1920',
+      '2048x1152',
+    ]) {
+      expect(mediaContractError({ ...form, edited: { size } }), size).toBe(
+        'size'
+      )
+    }
+  }
+)
+
+it('keeps exact singles and tier batches under one image ID without enabling their cross product', () => {
+  const form = imageForm('mixed', {
+    ...compatible,
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      max_images: 2,
+      max_outputs: 2,
+      custom_pixels: true,
+      max_pixels: 8294400,
+      resolutions: ['auto', '1K', '2K', '4K'],
+      default_resolution: 'auto',
+      aspect_ratios: ['1:1', '16:9'],
+      image_output_limits: { pixels: 1, auto: 1, '1K': 2, '2K': 2, '4K': 1 },
+    },
+  })
+  const params = { ...form.image, imageCount: 2 }
+  expect(getActiveImageSize(form.imageProfile, params)).toBe('1K')
+  expect(mediaContractError({ ...form, image: params })).toBeUndefined()
+  expect(
+    getActiveImageSize(form.imageProfile, { ...params, sizeTier: '2K' })
+  ).toBe('2K')
+  for (const [size, n] of [
+    ['1280x720', 1],
+    ['2K', 2],
+    ['4K', 1],
+  ]) {
+    expect(mediaContractError({ ...form, edited: { size, n } })).toBeUndefined()
+  }
+  for (const size of ['1280x720', '4K', 'auto']) {
+    expect(mediaContractError({ ...form, edited: { size, n: 2 } })).toBeTruthy()
+  }
+})
+
+it('sends the exact tier, never auto or fabricated pixels, on a tier-only image route', () => {
+  const form = imageForm('tier-only', {
+    ...compatible,
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      custom_pixels: false,
+      max_images: 2,
+      resolutions: ['1K', '2K'],
+      default_resolution: '2K',
+    },
+  })
+  const params = resolveImageEditParams(
+    form.imageProfile,
+    form.image,
+    '1200x800'
+  )
+  const payload = buildImageRequestPayload({
+    model: 'tier-only',
+    profile: form.imageProfile,
+    params,
+    prompt: 'Edit',
+    references: ['https://example.test/1.jpg'],
+  })
+  expect(payload.size).toBe('2K')
+  expect(payload).not.toHaveProperty('aspect_ratio')
+  expect(mediaContractError({ ...form, edited: payload })).toBeUndefined()
+  expect(mediaContractError({ ...form, edited: { size: '1200x800' } })).toBe(
+    'size'
+  )
+})
+
+it('prevents an extreme automatic edit from being replaced by the nearest unrelated preset', () => {
+  const form = imageForm('edit-alias', {
+    ...compatible,
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      max_images: 2,
+      custom_pixels: true,
+      max_pixels: 8294400,
+      max_aspect_ratio: 3,
+      resolutions: ['auto', '1K', '2K'],
+      aspect_ratios: ['1:1', '16:9'],
+    },
+  })
+  const image = resolveImageEditParams(
+    form.imageProfile,
+    form.image,
+    '3000x350'
+  )
+  expect(mediaContractError({ ...form, image, imageReferences: 1 })).toBe(
+    'size'
+  )
+  expect(
+    mediaContractError({
+      ...form,
+      image: form.image,
+      edited: { size: '1536x864' },
+    })
+  ).toBeUndefined()
+})
+
+it('uses auto instead of the default square when a v2 edit has no close ratio', () => {
+  const profile = resolveImageModelProfile(
+    'edit-alias',
+    'images',
+    {
+      ...compatible,
+      capabilities: {
+        image_profile: 'openai',
+        max_images: 2,
+        resolutions: ['1K', '2K'],
+        aspect_ratios: ['auto', '1:1', '16:9'],
+        default_aspect_ratio: '1:1',
+      },
+    },
+    2
+  )
+  const params = createDefaultImageParams(profile)
+  const automatic = resolveImageEditParams(profile, params, '1024x1730')
+  const payload = buildImageRequestPayload({
+    model: 'edit-alias',
+    prompt: 'Edit',
+    profile,
+    params: automatic,
+    references: ['data:image/png;base64,QQ=='],
+  })
+  expect(payload).toMatchObject({ resolution: '1K', aspect_ratio: 'auto' })
+  expect(payload).not.toHaveProperty('size')
+})
+
+it('does not silently upgrade an automatic v2 edit to a higher tier for a marginal ratio improvement', () => {
+  const profile = resolveImageModelProfile(
+    'edit-alias',
+    'images',
+    {
+      ...compatible,
+      capabilities: {
+        image_profile: 'gpt-image-2.6',
+        max_images: 2,
+        resolutions: ['auto', '4K', '1K', '2K'],
+        aspect_ratios: ['1:1', '16:9'],
+        custom_pixels: false,
+      },
+    },
+    2
+  )
+  const params = createDefaultImageParams(profile)
+  const automatic = resolveImageEditParams(profile, params, '1519x854')
+  expect(getActiveImageSize(profile, automatic)).toBe('1536x864')
+})
+
+it('never previews a different v2 pixel size when a tier lacks the selected ratio', () => {
+  const variant = {
+    ...compatible,
+    capabilities: {
+      image_profile: 'gpt-image-2.6',
+      resolutions: ['1K', '2K'],
+      aspect_ratios: ['1:1', '8:1'],
+    },
+  }
+  const profile = resolveImageModelProfile('edit-alias', 'images', variant, 2)
+  const params = createDefaultImageParams(profile, { aspectRatio: '8:1' })
+  expect(getActiveImageSize(profile, params)).toBe('')
+  expect(
+    mediaContractError({
+      ...imageForm('edit-alias', variant),
+      imageProfile: profile,
+      image: params,
+    })
+  ).toBe('size')
 })
 
 it('keeps bounded, explicitly supported custom pixels alongside tiers and honors an administrator denial', () => {
@@ -1311,6 +2421,41 @@ it('chooses the public request shape before a shared model name', () => {
   )
   expect(flat.protocol).toBe('relay-video')
   expect(structured.protocol).toBe('doubao')
+})
+
+it('never fills an undeclared text effort from old controls or another route', () => {
+  const text: ModelVariant = {
+    group: 'first',
+    category: 'text',
+    protocol: 'responses',
+    endpoints: ['openai-response'],
+    capabilities: {},
+  }
+  const controls = {
+    efforts: ['high' as const],
+    default_effort: 'high' as const,
+    web_search: true,
+  }
+  for (const variants of [
+    [text],
+    [text, { ...text, capabilities: { efforts: ['low'] } }],
+    [text, { ...text, group: 'other', capabilities: { efforts: ['low'] } }],
+    [{ ...text, group: 'other', capabilities: { efforts: ['low'] } }, text],
+  ]) {
+    const chat = resolveContractChat(
+      'auto',
+      'alias',
+      [],
+      { version: 'v1', variants },
+      controls
+    )
+    expect(chat.controls?.efforts ?? []).toEqual([])
+    expect(chat.controls?.default_effort).toBeUndefined()
+    expect(chat.controls?.web_search).toBe(true)
+  }
+  expect(
+    resolveContractChat('auto', 'alias', [], undefined, controls).controls
+  ).toEqual(controls)
 })
 
 it('uses protocol-specific reasoning values and preserves legacy controls without declarations', () => {

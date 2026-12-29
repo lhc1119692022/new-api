@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 )
 
 // TaskAliasTarget is one mapping-derived alias after cross-channel aggregation.
@@ -264,15 +265,21 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 	return view
 }
 
-// FollowChannelModelMapping walks one channel's mapping the same way
-// ModelMappedHelper does: visited-set cycle detection, self-map stops at
-// the current hop, a non-self cycle is reported to the caller.
+// FollowChannelModelMapping is shared by the catalog, preflight and relay.
+// Each hop prefers an exact spelling, then its supported base name. A self
+// mapping terminates the chain. Callers must never route through a cycle.
 func FollowChannelModelMapping(modelMap map[string]string, start string) (string, bool) {
+	if len(modelMap) == 0 {
+		return start, false
+	}
 	current := start
 	visited := map[string]bool{current: true}
 	for {
-		mapped, exists := modelMap[current]
-		if !exists || mapped == "" {
+		mapped := modelMap[current]
+		if mapped == "" {
+			mapped = modelMap[hostreasoning.BaseModelName(current)]
+		}
+		if mapped == "" {
 			return current, false
 		}
 		if visited[mapped] {

@@ -3,10 +3,10 @@ export const meta = {
   key: "orbis-mj-four",
   name: "Orbis Midjourney V8.2",
   description: { en: "Synchronous generation of four independent images", zh: "同步生成四张独立候选图，按组计费" },
-  version: "1.0.0",
+  version: "1.0.1",
   author: { name: "MagiRouter" },
   baseUrl: "https://api.orbiorbi.com",
-  models: ["midjourney-v8.2"],
+  models: ["midjourney-v8.2", "midjourney-v8.2-特惠"],
   relay: [{ incoming_path: "/v1/images/generations", upstream_path: "/v1/images/generations", converter: "plugin" }],
 };
 
@@ -14,7 +14,7 @@ const fields = ["model", "prompt", "n", "size", "aspect_ratio", "image", "images
 
 export function convertRequest(ctx, request) {
   const req = request.body;
-  if (request.model !== "midjourney-v8.2" || !req || Object.keys(req).some(k => !fields.includes(k)) ||
+  if (!meta.models.includes(request.model) || !req || Object.keys(req).some(k => !fields.includes(k)) ||
       (req.n !== undefined && req.n !== 1) || req.stream || req["async"] || (req.response_format && req.response_format !== "url"))
     throw new Error("V8.2 requires one synchronous generation with four URL results; follow-ups are not supported");
   let prompt = req.prompt;
@@ -24,7 +24,7 @@ export function convertRequest(ctx, request) {
   const ratio = req.size || req.aspect_ratio || (inline && inline[1]) || "1:1";
   if (!/^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(ratio) || (req.aspect_ratio && ratio !== req.aspect_ratio) || (inline && ratio !== inline[1]))
     throw new Error("Invalid or conflicting aspect ratio");
-  const body = { model: request.model, n: 1 };
+  const body = { model: "midjourney-v8.2", n: 1 };
   if (!inline) {
     if (["1:1", "16:9", "9:16"].includes(ratio)) body.size = ratio;
     else prompt += " --ar " + ratio;

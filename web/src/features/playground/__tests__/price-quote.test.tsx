@@ -507,6 +507,61 @@ describe('Playground price comparison', () => {
     expect(quote()).toHaveTextContent(/^¥0\.7$/)
   })
 
+  it.each([
+    { body: { n: 3, size: '1K', images: ['a', 'b'] }, price: '¥1.2775' },
+    { body: { n: 3, size: '1024x1024', image: 'a' }, price: '¥1.1375' },
+    { body: { n: 3, size: '1.5K' }, price: '¥1.7325' },
+    { body: { image: 'a', layer_decomposition: true }, price: '≤ ¥17.465' },
+    {
+      body: {
+        n: 1,
+        image: 'a',
+        layer_decomposition: true,
+        layer_decomposition_options: { max_images: 2 },
+      },
+      price: '¥1.295',
+    },
+  ])(
+    'prices the selected size and charges each reference only once with the group ratio for $body',
+    ({ body, price }) => {
+      render(
+        <PlaygroundPriceQuote
+          minimal
+          mode='image'
+          model={{
+            ...model,
+            model_contract: {
+              version: 'v2',
+              spec_version: 2,
+              variants: [
+                {
+                  category: 'image',
+                  group: 'standard',
+                  protocol: 'openai-images',
+                  endpoints: ['image-generation'],
+                  capabilities: {
+                    max_images: 14,
+                    max_outputs: 16,
+                    max_layers: 30,
+                    reference_image_price: 0.04,
+                    free_reference_images: 0,
+                  },
+                },
+              ],
+            },
+            billing_mode: 'tiered_expr',
+            billing_expr:
+              '(param("size") in ["1K","1k","1024x1024"] ? tier("1k", fixed(0.095)) : tier("2k", fixed(0.165))) * image_count',
+          }}
+          group='standard'
+          groups={groups}
+          requestBody={body}
+        />
+      )
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(price)
+    }
+  )
+
   it('quotes the selected fixed resolution branch and the requested image count, never multiplying a per-call fee', () => {
     const expression =
       '(param("size") == "4K" ? tier("large", fixed(0.4)) : tier("small", fixed(0.1))) * image_count'

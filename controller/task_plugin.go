@@ -1159,6 +1159,11 @@ func SyncTaskPluginsOnceContext(ctx context.Context) error {
 		)
 		return syncErr
 	}
+	// The active decoder can change without any write to channels or prices.
+	// Invalidate after publication, not on a rejected or unchanged sync.
+	if jsplugin.DefaultRegistry.Generation().Number != generationBefore {
+		model.InvalidatePricingCache()
+	}
 	taskPluginSyncState.hashes = nextHashes
 	for key := range taskPluginSyncState.errors {
 		if !seen[key] {

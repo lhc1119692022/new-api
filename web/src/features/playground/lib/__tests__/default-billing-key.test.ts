@@ -149,6 +149,41 @@ it.each([
   }
 )
 
+it('uses the key priority for addressable identical offers and never substitutes another group for explicit pricing', () => {
+  const key = makeKey({
+    id: 8,
+    name: 'auto',
+    group: 'auto',
+    tokenAutoGroups: ['pro', 'studio'],
+  })
+  const contract: NonNullable<PricingModel['model_contract']> = {
+    version: 'rev',
+    spec_version: 2,
+    variants: ['studio', 'pro'].map((group) => ({
+      group,
+      category: 'image',
+      protocol: 'openai-images',
+      variant_id: group,
+      endpoints: ['image-generation'],
+      capabilities: { modes: ['text'], max_images: 0 },
+    })),
+  }
+  const model = { ...imageModel, model_contract: contract }
+  expect(resolveQuoteGroup('auto', model, key, ['studio'], [])).toBe('pro')
+  expect(resolveQuoteGroup('studio', model, key, ['pro'], [])).toBe('studio')
+  expect(
+    resolveQuoteGroup(
+      'auto',
+      model,
+      { ...key, tokenAutoGroups: [] },
+      ['studio'],
+      []
+    )
+  ).toBe('auto')
+  contract.variants[0].capabilities.max_images = 1
+  expect(resolveQuoteGroup('auto', model, key, ['studio'], [])).toBe('auto')
+})
+
 it('does not show the first auto price when routes can change with input', () => {
   const key = makeKey({
     id: 8,

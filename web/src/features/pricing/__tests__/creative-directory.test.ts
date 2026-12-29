@@ -66,6 +66,33 @@ test('an explicitly empty declaration stays empty; unconfigured models use evide
   ).toBe(true)
 })
 
+test('native-only audio tools cannot enter the generic speech form even when tagged as speech', () => {
+  const entry: PricingModel = {
+    id: 1,
+    model_name: 'native',
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 1,
+    enable_groups: ['shared'],
+    tags: '@mr:tasks:v1=tts',
+    model_contract: {
+      version: 'rev',
+      variants: [
+        {
+          group: 'shared',
+          category: 'audio',
+          protocol: 'audio-speech',
+          endpoints: ['music-generation'],
+          native_only: true,
+          capabilities: {},
+        },
+      ],
+    },
+  }
+  expect(getModelPlaygroundModes(entry)).toEqual([])
+  expect(matchesTaskFilter(entry, 'audio')).toBe(true)
+})
+
 test('explicit catalog category declarations override inferred endpoints for playground modes', () => {
   const imageOnly = {
     model_name: 'seedream-5.5',

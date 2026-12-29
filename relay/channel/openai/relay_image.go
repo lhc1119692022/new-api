@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -111,7 +112,11 @@ func recordImageDelivery(info *relaycommon.RelayInfo, count int64, allowRetry bo
 		return types.NewErrorWithStatusCode(fmt.Errorf("upstream returned no completed image"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 	if count > 0 && info != nil && info.ImageLayerTask {
-		count = 1
+		// Transfer providers charge each delivered layer. Legacy decoders
+		// instead sell the entire composition as a single output.
+		if caps, ok := model.SplitProductLimits(info.OriginModelName, info.UpstreamModelName); !ok || caps.MaxLayers == nil || *caps.MaxLayers == 0 {
+			count = 1
+		}
 	}
 	info.UpdateImageCount(count)
 	return nil

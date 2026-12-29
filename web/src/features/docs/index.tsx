@@ -328,6 +328,7 @@ export function DocsCenter() {
       buildStaticDocs(baseUrl, {
         apiEntries,
         exampleModels,
+        imageModel: liveModelMap.get(exampleModels.image),
         videoModel: liveModelMap.get(exampleModels.video),
         config: docsConfig,
       }),

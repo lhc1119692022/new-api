@@ -224,16 +224,72 @@ func GetHiddenModelNames(names []string) (map[string]struct{}, error) {
 	return hidden, nil
 }
 
-// GetConfiguredModelChannels includes disabled channels and reads no credentials.
-func GetConfiguredModelChannels() (map[string][]int, error) {
+// ConfiguredModelRoutes is an operator-only projection. Configured, active and
+// disabled bindings are distinct; a configured group is not an enabled ability.
+type ConfiguredModelRoutes struct {
+	Names     []string
+	Routes    []ChannelModelRoute
+	read      func() *gorm.DB
+	channels  []Channel
+	abilities []Ability
+}
+
+// GetConfiguredModelChannels includes disabled channels and reads no channel keys.
+// A detailed inventory uses two bulk reads within the caller's transaction.
+func GetConfiguredModelChannels(details ...*ConfiguredModelRoutes) (map[string][]int, error) {
+	var inventory *ConfiguredModelRoutes
+	read := func() *gorm.DB { return DB }
+	fields := []string{"id", "models"}
+	if len(details) != 0 && details[0] != nil {
+		inventory = details[0]
+		if inventory.read != nil {
+			read = inventory.read
+		}
+		fields = append(fields, "name", "type", "status", commonGroupCol, "model_mapping")
+		if inventory.read != nil {
+			fields = append(fields, "setting", "settings", "test_model", "param_override")
+		}
+	}
 	var channels []Channel
-	if err := DB.Select("id", "models").Find(&channels).Error; err != nil {
+	if err := read().Select(fields).Order("id").Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	configured := make(map[string][]int)
-	for _, channel := range channels {
-		for _, name := range normalizeLookupValues(channel.GetModels()) {
-			configured[name] = append(configured[name], channel.Id)
+	for i := range channels {
+		for _, name := range normalizeLookupValues(channels[i].GetModels()) {
+			configured[name] = append(configured[name], channels[i].Id)
+		}
+	}
+	if inventory == nil {
+		return configured, nil
+	}
+	inventory.channels, inventory.Routes = channels, nil
+	query := read().Order("channel_id, model, " + commonGroupCol)
+	if len(inventory.Names) > 0 {
+		folded := make([]string, 0, len(inventory.Names))
+		for _, name := range inventory.Names {
+			folded = append(folded, strings.ToLower(name))
+		}
+		query = query.Where("LOWER(model) IN ?", folded)
+	}
+	if err := query.Find(&inventory.abilities).Error; err != nil {
+		return nil, err
+	}
+	byChannel := map[int][]Ability{}
+	for _, ability := range inventory.abilities {
+		byChannel[ability.ChannelId] = append(byChannel[ability.ChannelId], ability)
+	}
+	for i := range channels {
+		ch := &channels[i]
+		for _, name := range normalizeLookupValues(ch.GetModels()) {
+			if len(inventory.Names) > 0 && !slices.Contains(inventory.Names, name) {
+				continue
+			}
+			route, err := ch.modelRoute(name, byChannel[ch.Id])
+			if err != nil {
+				return nil, err
+			}
+			inventory.Routes = append(inventory.Routes, route)
 		}
 	}
 	return configured, nil

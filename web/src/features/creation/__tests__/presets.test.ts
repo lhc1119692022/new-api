@@ -87,6 +87,39 @@ it.each([
   }
 )
 
+it('selects unnamed v2 image presets only from the declared options', () => {
+  const name = 'seedream-5.5'
+  const variant = {
+    group: 'default',
+    category: 'image' as const,
+    protocol: 'openai-images' as const,
+    endpoints: ['image-generation'],
+    capabilities: { modes: ['text'] },
+  }
+  const model: PricingModel = {
+    id: 1,
+    model_name: name,
+    quota_type: 1,
+    model_ratio: 1,
+    completion_ratio: 1,
+    enable_groups: ['default'],
+    model_contract: { spec_version: 2, version: 'v2', variants: [variant] },
+  }
+  for (const parameters of [
+    { imageFormat: 'png' },
+    { quality: 'high' },
+    { imageSize: '2K' },
+    { aspectRatio: '1:1' },
+  ]) {
+    const [preset] = creationPresetList.parse([
+      { ...base, model: name, parameters },
+    ])
+    expect(resolveStudioPresetVariant(model, preset)).toBeUndefined()
+  }
+  const [plain] = creationPresetList.parse([{ ...base, model: name }])
+  expect(resolveStudioPresetVariant(model, plain)).toBe(variant)
+})
+
 it('selects the variant that can encode the requested aspect ratio instead of auto framing', () => {
   const name = 'gpt-image-2.6-flare'
   const [preset] = creationPresetList.parse([
@@ -166,6 +199,46 @@ it.each([
     expect(payload.size).toBe(expected)
   }
 )
+
+it('requires a speech offer that accepts the explicit voice instructions before advertising a preset', () => {
+  const [preset] = creationPresetList.parse([
+    { ...base, mode: 'audio', parameters: { instructions: 'Softly' } },
+  ])
+  const [plain] = creationPresetList.parse([
+    { ...base, mode: 'audio', parameters: { instructions: '  ' } },
+  ])
+  const disabled = {
+    group: 'default',
+    category: 'audio' as const,
+    protocol: 'audio-speech' as const,
+    endpoints: ['audio-speech'],
+    capabilities: { voice_instructions: false },
+  }
+  const enabled = {
+    ...disabled,
+    group: 'pro',
+    capabilities: { voice_instructions: true },
+  }
+  const modelContract = { version: 'rev', variants: [disabled] }
+  const model: PricingModel = {
+    id: 1,
+    model_name: base.model,
+    enable_groups: ['default', 'pro'],
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 1,
+    model_contract: modelContract,
+  }
+  const access = {
+    catalog: [model],
+    allowed: [{ value: base.model, label: base.model, modelContract }],
+  }
+  expect(presetAvailable(preset, access)).toBe(false)
+  expect(presetAvailable(plain, access)).toBe(true)
+  modelContract.variants.push(enabled)
+  expect(resolveStudioPresetVariant(model, preset)?.group).toBe('pro')
+  expect(presetAvailable(preset, access)).toBe(true)
+})
 
 it('only offers a preset when one authorized variant accepts the complete task, size, duration and audio intent', () => {
   const [preset] = creationPresetList.parse([

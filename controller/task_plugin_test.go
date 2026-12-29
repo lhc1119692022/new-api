@@ -226,7 +226,9 @@ func TestDisableFactoryPluginPersistsOptionAndHidesFromBindOptions(t *testing.T)
 	setupTaskPluginFactoryDisableTest(t)
 	const key = "kling"
 
+	previous := model.ContractInvalidation()
 	recorder := postTaskPluginStatus(t, key, "", `{"enabled":false}`)
+	assert.NotEqual(t, previous, model.ContractInvalidation(), "factory disable must invalidate published routes")
 	assert.Contains(t, recorder.Body.String(), `"success":true`)
 	assert.Equal(t, []string{key}, setting.GetTaskPluginDisabledFactoryKeys())
 	var stored model.Option
@@ -241,7 +243,9 @@ func TestDisableFactoryPluginPersistsOptionAndHidesFromBindOptions(t *testing.T)
 	_, ok := jsplugin.DefaultRegistry.Get(key)
 	assert.False(t, ok)
 
+	previous = model.ContractInvalidation()
 	recorder = postTaskPluginStatus(t, key, "", `{"enabled":true}`)
+	assert.NotEqual(t, previous, model.ContractInvalidation(), "factory enable must invalidate published routes")
 	assert.Contains(t, recorder.Body.String(), `"success":true`)
 	assert.Empty(t, setting.GetTaskPluginDisabledFactoryKeys())
 	item = listTaskPluginItem(t, key)
@@ -1115,18 +1119,26 @@ func TestSyncTaskPluginsPublishesOneGenerationForWholeBatch(t *testing.T) {
 		Key: secondKey, APIVersion: 1, Version: "1.0.0", Source: model.LongText(secondSource), SourceHash: "second-hash", Enabled: true,
 	}))
 	before := jsplugin.DefaultRegistry.Generation().Number
+	catalog := model.ContractInvalidation()
 
 	SyncTaskPluginsOnce()
 
 	assert.Equal(t, before+1, jsplugin.DefaultRegistry.Generation().Number)
+	select {
+	case <-catalog:
+	default:
+		t.Fatal("an active decoder change must invalidate the old catalog")
+	}
 	_, firstRegistered := jsplugin.DefaultRegistry.Get(firstKey)
 	_, secondRegistered := jsplugin.DefaultRegistry.Get(secondKey)
 	assert.True(t, firstRegistered)
 	assert.True(t, secondRegistered)
 
 	published := jsplugin.DefaultRegistry.Generation()
+	catalog = model.ContractInvalidation()
 	SyncTaskPluginsOnce()
 	assert.Same(t, published, jsplugin.DefaultRegistry.Generation())
+	require.Equal(t, catalog, model.ContractInvalidation(), "unchanged plugin sync must not trigger catalog reloads")
 }
 
 func TestTaskPluginRuntimeExposesDatabaseRevisionAheadOfLocalGeneration(t *testing.T) {

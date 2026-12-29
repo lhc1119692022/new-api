@@ -13,6 +13,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFilterCandidateIDsBindsExecutionGroup(t *testing.T) {
+	channelSyncLock.Lock()
+	previous := channelsIDM
+	t.Cleanup(func() { channelsIDM = previous; channelSyncLock.Unlock() })
+	channelsIDM = map[int]*Channel{238: {Id: 238, Status: common.ChannelStatusEnabled}, 228: {Id: 228, Status: common.ChannelStatusEnabled}, 104: {Id: 104, Status: common.ChannelStatusManuallyDisabled}}
+	filters := []dto.ChannelFilter{{Kind: dto.FilterModelContract, ContractGroup: "auto", ContractChannels: map[string]map[int]bool{"transfer": {238: true}, "direct": {228: true, 104: true}}}}
+	ids := []int{238, 228, 104}
+	kept, reason := new(ChannelSelectionTrace).filterCandidateIDs(ids, "photo", filters, "direct")
+	require.Equal(t, []int{228}, kept)
+	require.Empty(t, reason)
+	kept, reason = new(ChannelSelectionTrace).filterCandidateIDs(ids, "photo", filters, "missing")
+	require.Empty(t, kept)
+	require.Equal(t, dto.FilterModelContract, reason)
+	require.Equal(t, "auto", filters[0].ContractGroup)
+	require.Equal(t, []int{238, 228, 104}, ids)
+}
+
 func TestFilterCandidateIDs(t *testing.T) {
 	alphaSetting := `{"task_plugin_key":"alpha"}`
 	betaSetting := `{"task_plugin_key":"beta"}`

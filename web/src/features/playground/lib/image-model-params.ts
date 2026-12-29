@@ -1,7 +1,13 @@
 import type { ImageDeliveryMode } from '@/features/pricing/types'
-import type { ModelVariant } from '@/lib/model-contract'
 
+import {
+  supportsImageTask,
+  type ModelCapabilities,
+  type ModelContract,
+  type ModelVariant,
+} from '../../../lib/model-contract.ts'
 import { CHAT_REASONING_EFFORTS, type ChatReasoningEffort } from '../types.ts'
+import { imageReferenceValues } from './image-routing.ts'
 
 export type { ImageDeliveryMode }
 
@@ -131,17 +137,28 @@ export interface ImageSizeSpec {
   pixelRange?: ImagePixelRange
   sizePresets: readonly ImageSizePreset[]
   supportsCustomPixels: boolean
+  /** 自动编辑只按网关明确给出的像素范围缩放，不用旧型号的本地上限推断。 */
+  editPixelBounds?: boolean
+  outputLimits?: ModelCapabilities['image_output_limits']
+  /** 档位直接用 size 传递；指定画幅时只接受表中精确匹配的像素。 */
+  tierAsSize?: boolean
 }
 
 export interface ImageModelProfile {
+  /** 公开别名是请求标识，编码器族名只用于选择字段。 */
+  publicModel?: string
   family: ImageModelFamily
   protocol: ImageModelProtocol
   isSeedream: boolean
+  /** 同一编码器的独立多张及按交付图层计费线路，不按公开型号名推断。 */
+  seedreamTransfer?: boolean
   isGptImage: boolean
   isGeminiImage: boolean
   isXaiImage: boolean
   maxPromptLength: number
   maxReferences: number
+  referenceInput?: ModelCapabilities['reference_input']
+  maxReferenceBytes?: number
   publicHttpsReferencesOnly?: boolean
   midjourneySyncGrid?: boolean
   maxStyleReferences?: number
@@ -149,6 +166,7 @@ export interface ImageModelProfile {
   supportsLayerDecomposition: boolean
   maxLayers: number
   supportsLayerDecompositionOptions: boolean
+  supportsLayerTextRecognition?: boolean
   sizeSpec: ImageSizeSpec
   resolutionTiers: readonly string[]
   layerResolutionTiers: readonly string[]
@@ -969,6 +987,13 @@ export function resolveSizeFromSpec(
   tier: string,
   aspectRatio: ImageAspectRatio
 ): string {
+  if (spec.tierAsSize) {
+    if (!spec.resolutionTiers.includes(tier)) return ''
+    // A tier without a ratio is the adapter's original-framing request, not a crop preset.
+    if (aspectRatio === 'auto') return tier
+    if (!spec.aspectRatios.includes(aspectRatio)) return ''
+    return spec.pixelTable?.[tier]?.[aspectRatio] ?? ''
+  }
   if (spec.strategy === 'tier_and_ratio') {
     const safeTier = spec.resolutionTiers.includes(tier)
       ? tier
@@ -994,13 +1019,9 @@ export function resolveSizeFromSpec(
     return 'auto'
   }
 
-  if (spec.strategy === 'lookup_table') {
-    const exact = spec.pixelTable?.[safeTier]?.[safeRatio]
-    if (exact) return exact
-    const fallbackTier = spec.pixelTable?.[spec.defaultTier]?.[safeRatio]
-    if (fallbackTier) return fallbackTier
-    const fallbackRatio = spec.pixelTable?.[safeTier]?.[spec.defaultAspectRatio]
-    if (fallbackRatio) return fallbackRatio
+  if (spec.strategy === 'lookup_table' && spec.pixelTable) {
+    // 缺失组合不能借用另一档或另一画幅的像素，否则预览和计费都会偏离选择。
+    return spec.pixelTable[safeTier]?.[safeRatio] ?? ''
   }
 
   if (spec.strategy === 'discrete_presets') {
@@ -1028,6 +1049,7 @@ export function resolveTierRatioFromPixelSize(
   spec: ImageSizeSpec
 ): { sizeTier: string; aspectRatio: ImageAspectRatio } | null {
   const normalized = rawSize.trim().toLowerCase().replaceAll('×', 'x')
+  if (!normalized) return null
   // 离散尺寸不一定具有档位，按当前变体过滤后的实际像素预设反查。
   if (spec.strategy === 'discrete_presets') {
     const preset = spec.sizePresets.find(
@@ -1215,8 +1237,9 @@ const PROFILES: Record<ImageModelFamily, ImageModelProfile> = {
     maxReferences: 10,
     referenceRoutingMode: 'auto',
     supportsLayerDecomposition: true,
-    maxLayers: 99,
+    maxLayers: 100,
     supportsLayerDecompositionOptions: true,
+    supportsLayerTextRecognition: true,
     sizeSpec: SEEDREAM_55_SIZE_SPEC,
     resolutionTiers: SEEDREAM_55_SIZE_SPEC.resolutionTiers,
     layerResolutionTiers: ['auto', '1K', '1.5K', '2K'],
@@ -2517,11 +2540,24 @@ export const DISCOUNT_IMAGE_GROUP = '「生图」特惠'
 export function resolveImageModelProfile(
   modelName?: string,
   group?: string,
-  variant?: ModelVariant
+  variant?: ModelVariant,
+  specVersion?: ModelContract['spec_version']
 ): ImageModelProfile {
-  const base = imageProfileForName(modelName, variant?.group ?? group)
-  if (!variant || variant.category !== 'image') return base
+  if (!variant || variant.category !== 'image') {
+    return imageProfileForName(modelName, group)
+  }
   const caps = variant.capabilities
+  // v2 未命名编码器时只使用协议通用字段；只有旧目录仍按公开名和分组推断。
+  const encoder =
+    caps.image_profile || (specVersion === 2 ? 'openai' : undefined)
+  let base: ImageModelProfile
+  if (!encoder) base = imageProfileForName(modelName, variant.group)
+  else if (encoder === 'midjourney-v8.2-特惠') base = MIDJOURNEY_V8_DISCOUNT
+  else if (encoder === 'kolors-4-0') base = kolorsProfile
+  else if (encoder === 'seedream-4.5') base = seedream45Profile
+  else if (Object.hasOwn(PROFILES, encoder)) {
+    base = PROFILES[encoder as ImageModelFamily]
+  } else base = PROFILES.openai
   const native = variant.protocol === 'google-images'
   const profile =
     native && !base.isGeminiImage
@@ -2539,7 +2575,7 @@ export function resolveImageModelProfile(
   const spec = profile.sizeSpec
   const explicitSize =
     (profile.family === 'openai' || (profile.isGeminiImage && !native)) &&
-    !!(caps.resolutions || caps.aspect_ratios)
+    !!(encoder || caps.resolutions || caps.aspect_ratios)
   // 直接编码档位的协议使用契约原值；像素协议只能提供实际可换算的档位。
   const pixelLookup =
     !native && !explicitSize && spec.strategy === 'lookup_table'
@@ -2550,29 +2586,68 @@ export function resolveImageModelProfile(
       )
       if (pixelLookup && !tier) return []
       return tier ?? value
-    }) ?? (explicitSize && !native ? [] : spec.resolutionTiers)
+    }) ?? (encoder || (explicitSize && !native) ? [] : spec.resolutionTiers)
   const ratios =
     caps.aspect_ratios?.filter(
       (ratio): ratio is ImageAspectRatio =>
         ratio === 'auto' || /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
-    ) ?? (explicitSize && !native ? [] : spec.aspectRatios)
-  const defaultTier = tiers.includes(spec.defaultTier)
-    ? spec.defaultTier
-    : (tiers[0] ?? '')
-  const defaultRatio = ratios.includes(spec.defaultAspectRatio)
-    ? spec.defaultAspectRatio
-    : (ratios[0] ?? spec.defaultAspectRatio)
+    ) ?? (encoder || (explicitSize && !native) ? [] : spec.aspectRatios)
+  const preferredTier = caps.default_resolution ?? spec.defaultTier
+  const defaultTier =
+    tiers.find((tier) => tier.toLowerCase() === preferredTier.toLowerCase()) ??
+    tiers[0] ??
+    ''
+  const preferredRatio = caps.default_aspect_ratio ?? spec.defaultAspectRatio
+  const defaultRatio =
+    ratios.find((ratio) => ratio === preferredRatio) ??
+    ratios[0] ??
+    (encoder ? 'auto' : spec.defaultAspectRatio)
   const discreteSizes =
     spec.strategy === 'discrete_presets' &&
     caps.resolutions?.some((choice) => /^\d+x\d+$/i.test(choice))
   const presets = spec.sizePresets.filter(
     (item) =>
+      (!encoder || !!caps.aspect_ratios || discreteSizes) &&
       (!caps.aspect_ratios || caps.aspect_ratios.includes(item.ratioLabel)) &&
       (!discreteSizes ||
         tiers.some((tier) => tier.toLowerCase() === item.value.toLowerCase()))
   )
+  const seedreamTransfer =
+    pixelLookup &&
+    profile.isSeedream &&
+    !!encoder &&
+    (caps.max_layers !== undefined ||
+      caps.reference_image_price !== undefined ||
+      (caps.max_outputs ?? 1) > 1)
+  let pixelRange = spec.pixelRange
+  if (
+    pixelRange ||
+    caps.min_pixels ||
+    caps.max_pixels ||
+    caps.pixel_multiple ||
+    caps.max_edge ||
+    caps.max_aspect_ratio
+  ) {
+    pixelRange = {
+      ...pixelRange,
+      minPixels: caps.min_pixels ?? pixelRange?.minPixels ?? 0,
+      maxPixels: caps.max_pixels ?? pixelRange?.maxPixels ?? Infinity,
+      edgeMultiple: caps.pixel_multiple ?? pixelRange?.edgeMultiple,
+      maxEdge: caps.max_edge ?? pixelRange?.maxEdge,
+      minRatio: caps.max_aspect_ratio
+        ? 1 / caps.max_aspect_ratio
+        : (pixelRange?.minRatio ?? 0),
+      maxRatio: caps.max_aspect_ratio ?? pixelRange?.maxRatio ?? Infinity,
+    }
+  }
   const sizeSpec: ImageSizeSpec = {
     ...spec,
+    pixelRange,
+    tierAsSize:
+      seedreamTransfer ||
+      (pixelLookup && !!encoder && !ratios.length && tiers.length > 0),
+    editPixelBounds: !!caps.max_pixels,
+    outputLimits: caps.image_output_limits,
     strategy: explicitSize ? 'tier_and_ratio' : spec.strategy,
     resolutionTiers: tiers,
     aspectRatios: ratios,
@@ -2582,16 +2657,21 @@ export function resolveImageModelProfile(
     supportsCustomPixels:
       !native &&
       spec.supportsCustomPixels &&
-      (caps.custom_pixels ?? (!caps.aspect_ratios && !caps.resolutions)),
+      (caps.custom_pixels ??
+        (!encoder && !caps.aspect_ratios && !caps.resolutions)),
   }
   const hasImages =
     !caps.modes ||
     caps.modes.some((mode) => mode === 'image' || mode === 'reference')
   const maxReferences = hasImages
     ? Math.min(
-        caps.max_images ?? profile.maxReferences,
+        caps.max_images ??
+          caps.max_references ??
+          (encoder ? 0 : profile.maxReferences),
         caps.max_references ?? Infinity,
-        profile.maxReferences
+        encoder && !profile.midjourneySyncGrid
+          ? Infinity
+          : profile.maxReferences
       )
     : 0
   const thinkingLevelOptions = CHAT_REASONING_EFFORTS.filter((choice) =>
@@ -2600,7 +2680,7 @@ export function resolveImageModelProfile(
   const defaultThinkingLevel =
     thinkingLevelOptions.find((level) => level === caps.default_effort) ??
     thinkingLevelOptions.find(
-      (level) => level === profile.defaultThinkingLevel
+      (level) => !encoder && level === profile.defaultThinkingLevel
     ) ??
     thinkingLevelOptions[0] ??
     profile.defaultThinkingLevel
@@ -2617,11 +2697,125 @@ export function resolveImageModelProfile(
     tiers.includes(tier)
   )
   const layerResolutionTiers = profile.layerResolutionTiers.filter(
-    (tier) => !caps.resolutions || tiers.includes(tier)
+    (tier) => (!encoder && !caps.resolutions) || tiers.includes(tier)
   )
+  // 新契约缺少列表即不提供该字段，不从型号或其他分组补齐。
+  function options<T extends string>(
+    choices: string[] | undefined,
+    legacy: readonly T[],
+    supported: readonly T[]
+  ): readonly T[] {
+    if (!choices) return encoder ? [] : legacy
+    // 仅检查前端能表示的字段枚举，不能用旧型号的选项表缩窄网关声明。
+    return choices.filter((value): value is T =>
+      supported.some((option) => option === value)
+    )
+  }
+  let defaultPixelSize = profile.defaultPixelSize
+  if (encoder && spec.strategy === 'discrete_presets') {
+    defaultPixelSize =
+      presets.find((item) => item.value === preferredTier)?.value ??
+      presets.find((item) => item.ratioLabel === defaultRatio)?.value ??
+      presets[0]?.value ??
+      ''
+  } else if (
+    (caps.aspect_ratios || caps.resolutions) &&
+    !explicitSize &&
+    !native &&
+    defaultTier !== 'auto'
+  ) {
+    defaultPixelSize = resolveSizeFromSpec(sizeSpec, defaultTier, defaultRatio)
+    if (seedreamTransfer && defaultPixelSize === defaultTier) {
+      defaultPixelSize = sizeSpec.pixelTable?.[defaultTier]?.['1:1'] ?? ''
+    }
+  }
+  const qualityOptions = options<ImageQuality>(
+    caps.qualities,
+    profile.qualityOptions,
+    [...GPT_IMAGE_EXTENDED_QUALITIES, 'standard', 'hd']
+  )
+  const outputFormats = options<ImageOutputFormat>(
+    caps.output_formats,
+    compatibleGemini && !encoder ? [] : profile.outputFormats,
+    ['png', 'jpeg', 'webp', 'gif', 'svg']
+  )
+  const backgroundOptions = options<ImageBackgroundMode>(
+    caps.backgrounds,
+    compatibleGemini && !encoder ? [] : profile.backgroundOptions,
+    ['auto', 'transparent', 'opaque']
+  )
+  const complexityOptions = options<ImageComplexity>(
+    caps.complexities,
+    profile.complexityOptions,
+    ['low', 'medium', 'high']
+  )
+  const maxImageCount =
+    caps.max_outputs ?? (encoder ? 1 : profile.maxImageCount)
+  const singleTextOnly = maxReferences === 0 && maxImageCount === 1
+  const layerContract = caps.max_layers !== undefined
+  const supportsLayerDecomposition =
+    maxReferences > 0 &&
+    profile.supportsLayerDecomposition &&
+    layerResolutionTiers.length > 0 &&
+    (!layerContract || supportsImageTask(variant, 'layers'))
+  const counts =
+    encoder && maxImageCount > 1
+      ? [1, ...profile.imageCountPresets, maxImageCount]
+      : profile.imageCountPresets
+  const imageCountPresets =
+    profile.isSeedream && maxImageCount > 1
+      ? Array.from({ length: maxImageCount }, (_, index) => index + 1)
+      : [...new Set(counts)].filter((count) => count <= maxImageCount)
   return {
     ...profile,
+    publicModel: modelName,
+    seedreamTransfer,
+    // v2 不让本地编码器替网关选择审核或提示词优化策略。
+    moderationOptions: specVersion === 2 ? [] : profile.moderationOptions,
+    optimizePromptModes: specVersion === 2 ? [] : profile.optimizePromptModes,
+    maxPromptLength: caps.max_prompt_length ?? profile.maxPromptLength,
+    maxImageCount,
+    imageCountPresets,
+    qualityOptions,
+    defaultQuality:
+      qualityOptions.find(
+        (value) => value === (caps.default_quality ?? profile.defaultQuality)
+      ) ??
+      qualityOptions[0] ??
+      profile.defaultQuality,
+    complexityOptions,
+    defaultComplexity:
+      complexityOptions.find(
+        (value) =>
+          value === (caps.default_complexity ?? profile.defaultComplexity)
+      ) ??
+      complexityOptions[0] ??
+      profile.defaultComplexity,
+    outputFormats,
+    defaultOutputFormat:
+      outputFormats.find(
+        (value) =>
+          value === (caps.default_output_format ?? profile.defaultOutputFormat)
+      ) ??
+      outputFormats[0] ??
+      profile.defaultOutputFormat,
+    backgroundOptions,
+    defaultBackground:
+      backgroundOptions.find(
+        (value) =>
+          value === (caps.default_background ?? profile.defaultBackground)
+      ) ??
+      backgroundOptions[0] ??
+      profile.defaultBackground,
+    supportsGifOptions:
+      profile.supportsGifOptions && outputFormats.includes('gif'),
+    supportsSvgOutput:
+      profile.supportsSvgOutput && outputFormats.includes('svg'),
+    supportsOutputCompression:
+      profile.supportsOutputCompression &&
+      outputFormats.some((format) => format === 'jpeg' || format === 'webp'),
     sizeSpec,
+    pixelRange: pixelRange ?? profile.pixelRange,
     thinkingLevelOptions,
     compatibleThinking: !native && thinkingLevelOptions.length > 0,
     useGeminiNative: native,
@@ -2629,38 +2823,44 @@ export function resolveImageModelProfile(
     resolutionTiers: tiers,
     defaultSizeTier: defaultTier,
     defaultAspectRatio: defaultRatio,
-    defaultPixelSize:
-      (caps.aspect_ratios || caps.resolutions) &&
-      !explicitSize &&
-      !native &&
-      defaultTier !== 'auto'
-        ? resolveSizeFromSpec(sizeSpec, defaultTier, defaultRatio)
-        : profile.defaultPixelSize,
+    defaultPixelSize,
     upscaleResolutionTiers,
     geminiImageTaskOptions: profile.geminiImageTaskOptions.filter(
       (task) =>
         native &&
+        (task !== 'svg_layering' || !singleTextOnly) &&
         (task !== 'upscale' ||
           (maxReferences > 0 && upscaleResolutionTiers.length > 0))
     ),
     supportsWebSearch: !compatibleGemini && profile.supportsWebSearch,
     supportsImageSearch: !compatibleGemini && profile.supportsImageSearch,
-    backgroundOptions: compatibleGemini ? [] : profile.backgroundOptions,
-    outputFormats: compatibleGemini ? [] : profile.outputFormats,
     supportsAsync: compatibleGemini ? false : profile.supportsAsync,
     layerResolutionTiers,
     defaultLayerSizeTier: layerResolutionTiers.includes(
       profile.defaultLayerSizeTier
     )
       ? profile.defaultLayerSizeTier
-      : (layerResolutionTiers[0] ?? ''),
+      : defaultTier,
     sizePresets: presets,
     maxReferences,
-    supportsLayerDecomposition:
-      maxReferences > 0 &&
-      profile.supportsLayerDecomposition &&
-      layerResolutionTiers.length > 0,
-    referenceRoutingMode,
+    referenceInput: caps.reference_input,
+    maxReferenceBytes: caps.max_reference_bytes,
+    publicHttpsReferencesOnly:
+      caps.reference_input !== 'inline-image' &&
+      profile.publicHttpsReferencesOnly,
+    supportsLayerDecomposition,
+    maxLayers: caps.max_layers ?? profile.maxLayers,
+    supportsLayerDecompositionOptions:
+      supportsLayerDecomposition &&
+      (layerContract || profile.supportsLayerDecompositionOptions),
+    supportsLayerTextRecognition:
+      !layerContract && profile.supportsLayerTextRecognition,
+    supportsSequentialGeneration:
+      !singleTextOnly &&
+      (caps.sequential_generation === undefined
+        ? profile.supportsSequentialGeneration
+        : supportsImageTask(variant, 'sequence')),
+    referenceRoutingMode: caps.reference_route ?? referenceRoutingMode,
     supportsWatermark: caps.watermark ?? profile.supportsWatermark,
   }
 }
@@ -2789,7 +2989,10 @@ function imageProfileForName(
   if (/grok[-_.\s]*2[-_.\s]*image/.test(normalized)) {
     return PROFILES['grok-2-image']
   }
-  // The discount and Fast routes share the public V8.2 model ID.
+  if (normalized === 'midjourney-v8.2-特惠') {
+    return { ...MIDJOURNEY_V8_DISCOUNT, publicModel: modelName }
+  }
+  // 旧目录以同一 V8.2 ID 加分组区分请求格式。
   if (
     normalized === 'midjourney-v8.2' &&
     group?.trim() === DISCOUNT_IMAGE_GROUP
@@ -3012,7 +3215,9 @@ export function createDefaultImageParams(
     responseFormat: 'url',
     optimizePromptMode: 'standard',
     layerDecomposition: false,
-    layerMaxImages: 30,
+    layerMaxImages: profile.supportsLayerDecompositionOptions
+      ? Math.min(30, profile.maxLayers)
+      : 30,
     layerTextRecognition: false,
     sequentialGeneration: 'disabled',
     sequentialMaxImages: 15,
@@ -3093,6 +3298,148 @@ export function validateImagePixelSize(
 
 export const validateSeedreamPixelSize = validateImagePixelSize
 
+/** 只为尚未指定尺寸的普通编辑选择参数，不改源图，也不跨固定计费档位。 */
+export function resolveImageEditParams(
+  profile: ImageModelProfile,
+  params: ImageStudioParams,
+  sourceSize: string
+): ImageStudioParams {
+  const spec = profile.sizeSpec
+  if (
+    !profile.maxReferences ||
+    (params.layerDecomposition && !profile.seedreamTransfer) ||
+    params.sequentialGeneration === 'auto' ||
+    params.geminiImageTask !== 'generate'
+  ) {
+    return params
+  }
+  if (imageBatchTier(spec, params) !== undefined) return params
+  const source = normalizePixelSize(sourceSize)
+  if (!source) return params
+  if (
+    !params.layerDecomposition &&
+    spec.supportsCustomPixels &&
+    validateImagePixelSize(source, profile).valid
+  ) {
+    return { ...params, sizeMode: 'pixels', pixelSize: source }
+  }
+
+  const [width, height] = source.split('x').map(Number)
+  const bounds = spec.pixelRange
+  if (profile.seedreamTransfer) {
+    if (
+      bounds &&
+      (width / height < bounds.minRatio || width / height > bounds.maxRatio)
+    ) {
+      return { ...params, sizeMode: 'pixels', pixelSize: source }
+    }
+    const tiers = params.layerDecomposition
+      ? profile.layerResolutionTiers
+      : spec.resolutionTiers
+    let choice = ''
+    let best = Infinity
+    let selected = Infinity
+    for (const tier of tiers) {
+      if (!/^\d+(?:\.\d+)?k$/i.test(tier)) continue
+      const pixels = (Number.parseFloat(tier) * 1024) ** 2
+      const delta = Math.abs(width * height - pixels)
+      if (delta < best || (delta === best && pixels < selected)) {
+        choice = tier
+        best = delta
+        selected = pixels
+      }
+    }
+    if (!choice) return params
+    if (params.layerDecomposition) return { ...params, layerSizeTier: choice }
+    return {
+      ...params,
+      sizeMode: 'tier',
+      sizeTier: choice,
+      aspectRatio: 'auto',
+    }
+  }
+  if (spec.supportsCustomPixels && spec.editPixelBounds && bounds) {
+    // 保留越界原值让现有尺寸校验提示用户选择，不把超宽图静默变成普通横图。
+    if (width / height < bounds.minRatio || width / height > bounds.maxRatio) {
+      return { ...params, sizeMode: 'pixels', pixelSize: source }
+    }
+    const area = width * height
+    const step = bounds.edgeMultiple ?? 1
+    const scale = Math.min(
+      Math.max(1, Math.sqrt(bounds.minPixels / area)),
+      Math.sqrt(bounds.maxPixels / area),
+      (bounds.maxEdge ?? Infinity) / Math.max(width, height)
+    )
+    // 最接近的倍数可能越过面积上限；与网关一样再试相邻的网格点。
+    const neighbors = (edge: number) => {
+      const units = (edge * scale) / step
+      const nearest = Math.round(units)
+      return [nearest, nearest > units ? nearest - 1 : nearest + 1]
+    }
+    for (const w of neighbors(width)) {
+      for (const h of neighbors(height)) {
+        const pixelSize = `${w * step}x${h * step}`
+        if (validateImagePixelSize(pixelSize, profile).valid) {
+          return { ...params, sizeMode: 'pixels', pixelSize }
+        }
+      }
+    }
+    return { ...params, sizeMode: 'pixels', pixelSize: source }
+  }
+  const discrete = spec.strategy === 'discrete_presets'
+  const ratioOnly =
+    profile.useGeminiNative || spec.strategy === 'tier_and_ratio'
+  // 自动档不编码比例，需要比较可用像素档；固定档位则只比较本档。
+  const tiers =
+    !ratioOnly && params.sizeTier === 'auto'
+      ? spec.resolutionTiers
+      : [params.sizeTier]
+  const choices = discrete
+    ? spec.sizePresets.map(({ value }) => ({
+        sizeTier: params.sizeTier,
+        aspectRatio: params.aspectRatio,
+        pixelSize: value,
+      }))
+    : tiers.flatMap((sizeTier) =>
+        spec.aspectRatios.map((aspectRatio) => ({
+          sizeTier,
+          aspectRatio,
+          pixelSize: resolveSizeFromSpec(spec, sizeTier, aspectRatio),
+        }))
+      )
+  const autoRatio = !discrete && spec.aspectRatios.includes('auto')
+  let best: ImageStudioParams = autoRatio
+    ? { ...params, aspectRatio: 'auto' }
+    : params
+  let bestDistance = Infinity
+  let bestAreaDelta = Infinity
+  for (const choice of choices) {
+    const size = ratioOnly ? choice.aspectRatio : choice.pixelSize
+    if (!size || size === 'auto') continue
+    if (!ratioOnly && !validateImagePixelSize(size, profile).valid) continue
+    if (size === source) return { ...params, ...choice }
+    const [w, h] = size.split(/[:x]/).map(Number)
+    if (!(w > 0 && h > 0) || (w - h) * (width - height) < 0) continue
+    // 横竖方向使用相同的相对误差；有自动画幅时只允许边长对齐造成的误差。
+    const error = Math.abs(width * h - height * w)
+    if (
+      autoRatio &&
+      error > Math.max(w, h) * (profile.pixelRange?.edgeMultiple ?? 1)
+    ) {
+      continue
+    }
+    const distance = error / Math.max(width * h, height * w)
+    // 同比例的档位按原图面积选近值，不依赖网关返回顺序。
+    const areaDelta = ratioOnly ? 0 : Math.abs(w * h - width * height)
+    if (distance > bestDistance) continue
+    if (distance === bestDistance && areaDelta >= bestAreaDelta) continue
+    best = { ...params, ...choice }
+    bestDistance = distance
+    bestAreaDelta = areaDelta
+  }
+  return best
+}
+
 export function isExperimentalPixelSize(
   rawSize: string,
   profile: ImageModelProfile
@@ -3108,10 +3455,32 @@ export function isExperimentalPixelSize(
   )
 }
 
+/** 张数超过精确像素上限时，只能发合法档位。空串表示用户已选的组合不兼容。 */
+export function imageBatchTier(spec: ImageSizeSpec, params: ImageStudioParams) {
+  const limits = spec.outputLimits
+  const count = params.imageCount
+  if (!limits || count <= 1 || count <= (limits.pixels ?? 0)) return
+  if (params.sizeMode === 'pixels') return ''
+  if (params.sizeTier && params.sizeTier !== 'auto') {
+    return limits[params.sizeTier] >= count ? params.sizeTier : ''
+  }
+  if (limits[spec.defaultTier] >= count) return spec.defaultTier
+  return spec.resolutionTiers.find((tier) => limits[tier] >= count) ?? ''
+}
+
 export function getActiveImageSize(
   profile: ImageModelProfile,
   params: ImageStudioParams
 ): string {
+  const batchTier = imageBatchTier(profile.sizeSpec, params)
+  if (batchTier !== undefined) return batchTier
+  if (
+    params.sizeMode === 'tier' &&
+    !profile.resolutionTiers.length &&
+    !profile.sizeSpec.aspectRatios.length
+  ) {
+    return ''
+  }
   if (profile.supportsLayerDecomposition && params.layerDecomposition) {
     return params.layerSizeTier || profile.defaultLayerSizeTier
   }
@@ -3174,6 +3543,14 @@ function buildGeminiReferencePart(reference: string): Record<string, unknown> {
   }
 }
 
+/** 编辑不能使用 SVG；只在当前变体中选择可用的替代格式。 */
+export function imageEditOutputFormat(
+  profile: ImageModelProfile
+): ImageOutputFormat | undefined {
+  if (profile.defaultOutputFormat !== 'svg') return profile.defaultOutputFormat
+  return profile.outputFormats.find((format) => format !== 'svg')
+}
+
 function resolveGeminiImageOutputFormat(
   profile: ImageModelProfile,
   params: ImageStudioParams,
@@ -3198,7 +3575,7 @@ function buildGeminiImageResponseFormat(format: ImageOutputFormat): {
   }
 }
 
-function parseGeminiResponseFormatMimeType(
+export function parseGeminiResponseFormatMimeType(
   rawResponseFormat: unknown
 ): ImageOutputFormat | null {
   if (
@@ -3235,30 +3612,34 @@ function parseGeminiResponseFormatMimeType(
   return null
 }
 
-function compatibleImageSize(
+function compatibleImageFields(
   profile: ImageModelProfile,
   params: ImageStudioParams
-) {
+): Record<string, unknown> {
+  const fields: Record<string, unknown> = {
+    n: clampInteger(params.imageCount, 1, profile.maxImageCount),
+  }
+  // 旧目录的 Gemini 原生格式选项不能直接套到兼容端点上。
+  if (!profile.isGeminiImage || profile.useGeminiNative === false) {
+    if (profile.qualityOptions.length) fields.quality = params.quality
+    if (profile.outputFormats.length) fields.output_format = params.outputFormat
+    if (profile.backgroundOptions.length) fields.background = params.background
+    if (profile.complexityOptions.length) fields.complexity = params.complexity
+  }
   if (
     profile.sizeSpec.strategy === 'tier_and_ratio' &&
     params.sizeMode === 'tier'
   ) {
-    return {
-      ...(profile.resolutionTiers.length > 0 && {
-        resolution: params.sizeTier,
-      }),
-      ...(profile.sizeSpec.aspectRatios.length > 0 && {
-        aspect_ratio: params.aspectRatio,
-      }),
+    if (profile.resolutionTiers.length) fields.resolution = params.sizeTier
+    if (profile.sizeSpec.aspectRatios.length) {
+      fields.aspect_ratio = params.aspectRatio
     }
+  } else {
+    const size = getActiveImageSize(profile, params)
+    fields.size =
+      size === 'auto' && profile.isGeminiImage ? profile.defaultPixelSize : size
   }
-  const size = getActiveImageSize(profile, params)
-  return {
-    size:
-      size === 'auto' && profile.isGeminiImage
-        ? profile.defaultPixelSize
-        : size,
-  }
+  return fields
 }
 
 interface ImageRequestOptions {
@@ -3275,6 +3656,17 @@ export function buildImageRequestPayload(
 ): Record<string, unknown> {
   const { profile, params } = options
   const payload = buildImageBody(options)
+  // 已提供控件却没有可编码的尺寸时保留空值供契约拒绝；无尺寸字段的变体仍省略。
+  if (
+    payload.size === '' &&
+    !profile.sizeSpec.tierAsSize &&
+    !(
+      profile.sizeSpec.strategy === 'lookup_table' &&
+      profile.resolutionTiers.length
+    )
+  ) {
+    delete payload.size
+  }
   // 所有兼容协议共用思考字段，避免各模型的提前返回分支漏传。
   if (profile.compatibleThinking) {
     payload.thinking_level = profile.thinkingLevelOptions.includes(
@@ -3298,8 +3690,7 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
       return {
         model,
         prompt: trimmedPrompt,
-        ...compatibleImageSize(profile, params),
-        n: 1,
+        ...compatibleImageFields(profile, params),
         ...(imageField !== undefined ? { image: imageField } : {}),
       }
     }
@@ -3362,15 +3753,10 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
       ? params.aspectRatio
       : profile.defaultAspectRatio
 
-    const imageConfig: Record<string, unknown> =
-      activeTask === 'svg_layering'
-        ? {
-            task: 'SVG_LAYERING',
-            imageSize: safeTier,
-          }
-        : {
-            imageSize: safeTier,
-          }
+    const imageConfig: Record<string, unknown> = {
+      ...(activeTask === 'svg_layering' && { task: 'SVG_LAYERING' }),
+      ...(safeTier && { imageSize: safeTier }),
+    }
     if (safeRatio !== 'auto') {
       imageConfig.aspectRatio = safeRatio
     }
@@ -3453,7 +3839,8 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
   if (profile.protocol === 'gpt-image') {
     let effectiveFormat: ImageOutputFormat = profile.defaultOutputFormat
     if (params.outputFormat === 'svg' && references.length > 0) {
-      effectiveFormat = 'png'
+      effectiveFormat =
+        imageEditOutputFormat(profile) ?? profile.defaultOutputFormat
     } else if (profile.outputFormats.includes(params.outputFormat)) {
       effectiveFormat = params.outputFormat
     }
@@ -3481,9 +3868,11 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     }
 
     payload.size = getActiveImageSize(profile, params)
-    payload.quality = profile.qualityOptions.includes(params.quality)
-      ? params.quality
-      : profile.defaultQuality
+    if (profile.qualityOptions.length > 0) {
+      payload.quality = profile.qualityOptions.includes(params.quality)
+        ? params.quality
+        : profile.defaultQuality
+    }
 
     if (profile.complexityOptions.length > 0) {
       payload.complexity = profile.complexityOptions.includes(params.complexity)
@@ -3494,8 +3883,10 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     payload.n = isSvg
       ? 1
       : clampInteger(params.imageCount, 1, profile.maxImageCount)
-    payload.background = effectiveBackground
-    payload.output_format = effectiveFormat
+    if (profile.backgroundOptions.length) {
+      payload.background = effectiveBackground
+    }
+    if (profile.outputFormats.length) payload.output_format = effectiveFormat
 
     if (canCompress) {
       payload.output_compression = clampInteger(
@@ -3553,7 +3944,10 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     }
     if (profile.midjourneySyncGrid) {
       // An explicit prompt ratio must not compete with the form default.
-      if (!/(?:^|\s)--(?:ar|aspect)\b/i.test(trimmedPrompt)) {
+      if (
+        profile.sizeSpec.aspectRatios.length &&
+        !/(?:^|\s)--(?:ar|aspect)\b/i.test(trimmedPrompt)
+      ) {
         payload.size = safeRatio
       }
       if (cleanedRefs.length > 0) payload.image = cleanedRefs[0]
@@ -3599,8 +3993,10 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
       return {
         model,
         prompt: trimmedPrompt,
-        resolution: safeTier,
-        aspect_ratio: safeRatio,
+        ...(safeTier && { resolution: safeTier }),
+        ...(profile.sizeSpec.aspectRatios.length > 0 && {
+          aspect_ratio: safeRatio,
+        }),
         n: 1,
         ...(params.asyncTask ? { async: true } : {}),
       }
@@ -3608,7 +4004,7 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     const payload: Record<string, unknown> = {
       model,
       prompt: trimmedPrompt,
-      size: safeRatio,
+      ...(profile.sizeSpec.aspectRatios.length > 0 && { size: safeRatio }),
       n: 1,
     }
     if (cleanedRefs.length === 1) {
@@ -3693,9 +4089,11 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
         model,
         prompt: trimmedPrompt,
         size: getActiveImageSize(profile, params),
-        quality: profile.qualityOptions.includes(params.quality)
-          ? params.quality
-          : profile.defaultQuality,
+        ...(profile.qualityOptions.length > 0 && {
+          quality: profile.qualityOptions.includes(params.quality)
+            ? params.quality
+            : profile.defaultQuality,
+        }),
         style: profile.styleOptions.includes(params.style)
           ? params.style
           : profile.defaultStyle,
@@ -3707,10 +4105,7 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     return {
       model,
       prompt: trimmedPrompt,
-      ...compatibleImageSize(profile, params),
-      ...(profile.qualityOptions.length > 0 && { quality: params.quality }),
-      n: params.imageCount,
-      output_format: params.outputFormat,
+      ...compatibleImageFields(profile, params),
       ...(imageField !== undefined ? { image: imageField } : {}),
       ...(params.asyncTask ? { async: true } : {}),
     }
@@ -3726,16 +4121,27 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     payload.prompt = trimmedPrompt
   }
 
+  if (profile.seedreamTransfer) {
+    payload.n = layerMode
+      ? 1
+      : clampInteger(params.imageCount, 1, profile.maxImageCount)
+  }
   if (imageField !== undefined) {
-    payload.image = imageField
+    if (profile.seedreamTransfer && Array.isArray(imageField)) {
+      payload.images = imageField
+    } else {
+      payload.image = imageField
+    }
   }
 
   if (layerMode) {
     payload.layer_decomposition = true
     if (profile.supportsLayerDecompositionOptions) {
       payload.layer_decomposition_options = {
-        max_images: clampInteger(params.layerMaxImages, 2, 100),
-        text_recognition: params.layerTextRecognition,
+        max_images: clampInteger(params.layerMaxImages, 2, profile.maxLayers),
+        ...(profile.supportsLayerTextRecognition && {
+          text_recognition: params.layerTextRecognition,
+        }),
       }
     }
   }
@@ -3791,7 +4197,7 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
   return payload
 }
 
-function isImageReference(value: unknown, allowData: boolean): boolean {
+export function isImageReference(value: unknown, allowData: boolean): boolean {
   if (typeof value !== 'string') return false
   if (allowData && /^data:image\/[\w.+-]+;base64,[a-z0-9+/]+=*$/i.test(value)) {
     return true
@@ -3803,14 +4209,14 @@ export function midjourneyParameterError(
   payload: Record<string, unknown>,
   profile: ImageModelProfile
 ): string | undefined {
+  const prompt = extractPromptFromImagePayload(payload)
+  if (prompt && [...prompt].length > profile.maxPromptLength) {
+    return `prompt (1–${profile.maxPromptLength})`
+  }
   const grid = profile.midjourneySyncGrid
   if (!grid && profile.family !== 'midjourney-niji-8') return
-  if (payload.model !== profile.family) return 'model'
-  if (
-    typeof payload.prompt !== 'string' ||
-    !payload.prompt.trim() ||
-    [...payload.prompt].length > profile.maxPromptLength
-  ) {
+  if (payload.model !== (profile.publicModel ?? profile.family)) return 'model'
+  if (typeof payload.prompt !== 'string' || !payload.prompt.trim()) {
     return `prompt (1–${profile.maxPromptLength})`
   }
   if (!grid && /--(?:cref|oref)\b/i.test(payload.prompt)) {
@@ -3998,45 +4404,18 @@ export function extractReferencesFromPayload(
     }
     return urls
   }
-  if ('images' in payload || 'input_images' in payload) {
-    const imagesField = payload.images ?? payload.input_images
-    if (Array.isArray(imagesField)) {
-      const urls: string[] = []
-      for (const item of imagesField) {
-        if (typeof item === 'string' && item.trim()) {
-          urls.push(item.trim())
-        } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-          const entry = item as Record<string, unknown>
-          const imageUrl = entry.url ?? entry.image_url
-          if (typeof imageUrl === 'string' && imageUrl.trim()) {
-            urls.push(imageUrl.trim())
-          }
-        }
-      }
-      return urls
+  const refs = imageReferenceValues(payload)
+  if (!refs) return undefined
+  const urls: string[] = []
+  for (const item of refs) {
+    let value = item
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const entry = item as Record<string, unknown>
+      value = entry.url ?? entry.image_url
     }
-    return []
+    if (typeof value === 'string' && value.trim()) urls.push(value.trim())
   }
-  if (!('image' in payload)) return undefined
-  const imageField = payload.image
-  if (typeof imageField === 'string') {
-    const cleaned = imageField.trim()
-    return cleaned ? [cleaned] : []
-  }
-  if (Array.isArray(imageField)) {
-    return imageField
-      .filter((item): item is string => typeof item === 'string')
-      .map((item) => item.trim())
-      .filter(Boolean)
-  }
-  if (imageField && typeof imageField === 'object') {
-    const entry = imageField as Record<string, unknown>
-    const imageUrl = entry.url ?? entry.image_url
-    if (typeof imageUrl === 'string' && imageUrl.trim()) {
-      return [imageUrl.trim()]
-    }
-  }
-  return []
+  return urls
 }
 
 export function extractPromptFromImagePayload(
@@ -4129,7 +4508,9 @@ export function syncImageParamsFromJson(
       asyncTask: payload.async === true,
     }
   }
-  const next: ImageStudioParams = { ...current }
+  const next: ImageStudioParams = profile.seedreamTransfer
+    ? createDefaultImageParams(profile)
+    : { ...current }
 
   if (profile.protocol === 'gemini-image') {
     if (!profile.supportsGeminiResponseModalities) {
@@ -4216,7 +4597,7 @@ export function syncImageParamsFromJson(
           !('aspectRatio' in rawImageConfig) &&
           !('aspect_ratio' in rawImageConfig)
         ) {
-          next.aspectRatio = 'auto'
+          next.aspectRatio = profile.defaultAspectRatio
         }
         if (profile.backgroundOptions.length > 0) {
           const rawBackground = rawImageConfig.background
@@ -4358,9 +4739,16 @@ export function syncImageParamsFromJson(
       unknown
     >
     if (typeof layerOpts.max_images === 'number') {
-      next.layerMaxImages = clampInteger(layerOpts.max_images, 2, 100)
+      next.layerMaxImages = clampInteger(
+        layerOpts.max_images,
+        2,
+        profile.maxLayers
+      )
     }
-    if (typeof layerOpts.text_recognition === 'boolean') {
+    if (
+      profile.supportsLayerTextRecognition &&
+      typeof layerOpts.text_recognition === 'boolean'
+    ) {
       next.layerTextRecognition = layerOpts.text_recognition
     }
   }
@@ -4403,7 +4791,7 @@ export function syncImageParamsFromJson(
       profile.protocol === 'xai-image' &&
       !('aspect_ratio' in payload)
     ) {
-      next.aspectRatio = 'auto'
+      next.aspectRatio = profile.defaultAspectRatio
     }
   }
 
@@ -4416,8 +4804,17 @@ export function syncImageParamsFromJson(
 
   if (typeof payload.size === 'string' && payload.size.trim()) {
     const rawSize = payload.size.trim()
+    const tier = profile.resolutionTiers.find(
+      (value) => value.toLowerCase() === rawSize.toLowerCase()
+    )
     if (profile.supportsLayerDecomposition && next.layerDecomposition) {
-      if (profile.layerResolutionTiers.includes(rawSize)) {
+      if (tier && profile.layerResolutionTiers.includes(tier)) {
+        next.layerSizeTier = tier
+      } else if (
+        profile.layerResolutionTiers.includes(rawSize) ||
+        (profile.sizeSpec.tierAsSize &&
+          validateImagePixelSize(rawSize, profile).valid)
+      ) {
         next.layerSizeTier = rawSize
       }
     } else if (profile.sizeSpec.strategy === 'discrete_presets') {
@@ -4428,13 +4825,13 @@ export function syncImageParamsFromJson(
         next.sizeMode = 'pixels'
         next.pixelSize = matchedPreset.value
       }
-    } else if (profile.resolutionTiers.includes(rawSize)) {
+    } else if (tier) {
       next.sizeMode = 'tier'
-      next.sizeTier = rawSize
-      if (rawSize !== 'auto') {
+      next.sizeTier = tier
+      if (next.sizeTier !== 'auto') {
         next.pixelSize = resolveSizeFromSpec(
           profile.sizeSpec,
-          rawSize,
+          next.sizeTier,
           next.aspectRatio
         )
       }

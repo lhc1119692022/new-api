@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Select multiple images first. Write shared details, then a separate --- line before each image prompt. All images share the references.": "Sélectionnez plusieurs images. Après la description commune, placez --- sur une ligne à part avant chaque consigne. Les références sont partagées.",
+    "{{count}} requests, billed separately. JSON and cURL show the first request only.": "{{count}} requêtes facturées séparément. JSON et cURL affichent uniquement la première.",
+    "Use up to {{limit}} independent image prompts.": "Limite de {{limit}} consignes d’image indépendantes.",
+    "Use one --- line and a non-empty prompt for each selected image.": "Pour chaque image sélectionnée, ajoutez une ligne --- suivie d’une consigne non vide.",
+    "Select the image count again to allow separate requests.": "Sélectionnez à nouveau le nombre d’images pour autoriser des requêtes séparées.",
+    "Layers are estimated at the selected limit and billed by the number delivered.": "L’estimation utilise la limite de calques choisie. Seuls les calques livrés sont facturés.",
+    "Independent images, not a sequence. Only delivered images are billed.": "Images indépendantes, pas de séquence. Seules les images livrées sont facturées.",
+    "Omit resolution and aspect_ratio.": "Omettez resolution et aspect_ratio.",
+    "Unit prices are shown before the group multiplier.": "Les prix unitaires sont indiqués avant application du multiplicateur de groupe.",
+    "Included references per request: {{included}}. Extra references are charged once, not per output.": "Références incluses par requête : {{included}}. Chaque référence supplémentaire est facturée une seule fois, quel que soit le nombre d’images générées.",
     "Billing group required": "Groupe de facturation requis",
     "Manual balance changed. Reload and confirm the current balance.": "Le solde manuel a changé. Rechargez la page et vérifiez le solde actuel.",
     "Credit per request must be greater than 0 and no more than 100000000": "Le crédit par requête doit être supérieur à 0 et ne pas dépasser 100000000",

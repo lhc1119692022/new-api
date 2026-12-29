@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import type { ApiInfoItem } from '@/features/dashboard/types'
+import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
 import type { PricingModel } from '@/features/pricing/types'
 import { useModelContractEvents } from '@/hooks/use-model-contract-events'
 import { api } from '@/lib/api'
@@ -320,7 +321,7 @@ export function inferCatalogModality(
   const tags = model.tags ?? ''
   const configured = getConfiguredModelCategories(
     tags,
-    model.model_contract
+    model.model_contract?.variants.length ? model.model_contract : undefined
   )?.[0]
   if (configured) return configured === 'transcription' ? 'audio' : configured
   const lower = `${model.model_name} ${tags}`.toLowerCase()
@@ -389,17 +390,20 @@ export function resolveDocsExampleModels(
   models: PricingModel[],
   configured?: DocsExampleModels
 ): ResolvedDocsExampleModels {
-  const textModels = models.filter(
+  const available = models.filter(
+    (model) => model.model_contract?.variants.length !== 0
+  )
+  const textModels = available.filter(
     (model) => inferCatalogModality(model) === 'text'
   )
-  const imageModels = models.filter(
+  const imageModels = available.filter(
     (model) => inferCatalogModality(model) === 'image'
   )
-  const videoModels = models.filter(
+  const videoModels = available.filter(
     (model) => inferCatalogModality(model) === 'video'
   )
-  const audioModels = models.filter(
-    (model) => inferCatalogModality(model) === 'audio'
+  const audioModels = available.filter((model) =>
+    getModelPlaygroundModes(model).includes('audio')
   )
 
   const pickLatest = (list: PricingModel[]): string | undefined =>

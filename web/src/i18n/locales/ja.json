@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Select multiple images first. Write shared details, then a separate --- line before each image prompt. All images share the references.": "まず複数枚を選びます。共通の説明の後、各画像のプロンプトの前に --- だけの行を入れます。参照画像は共通です。",
+    "{{count}} requests, billed separately. JSON and cURL show the first request only.": "{{count}} 件のリクエストに個別に課金されます。JSON と cURL には最初の 1 件のみ表示されます。",
+    "Use up to {{limit}} independent image prompts.": "画像ごとのプロンプトは最大 {{limit}} 件です。",
+    "Use one --- line and a non-empty prompt for each selected image.": "選択した枚数分、--- だけの行と空でないプロンプトを入力してください。",
+    "Select the image count again to allow separate requests.": "個別のリクエストを許可するには、画像の枚数を選び直してください。",
+    "Layers are estimated at the selected limit and billed by the number delivered.": "選択したレイヤー数の上限で見積もり、実際に納品されたレイヤー数で精算します。",
+    "Independent images, not a sequence. Only delivered images are billed.": "連続生成ではなく、独立した画像を生成します。納品された画像のみが課金対象です。",
+    "Omit resolution and aspect_ratio.": "resolution と aspect_ratio は指定しないでください。",
+    "Unit prices are shown before the group multiplier.": "表示単価はグループ倍率の適用前です。",
+    "Included references per request: {{included}}. Extra references are charged once, not per output.": "リクエストごとに参考画像 {{included}} 枚を含みます。超過分は出力枚数にかかわらず、各参考画像に 1 回だけ課金されます。",
     "Billing group required": "課金グループを選択してください",
     "Manual balance changed. Reload and confirm the current balance.": "手入力の残高が変わりました。再読み込みして現在の残高を確認してください。",
     "Credit per request must be greater than 0 and no more than 100000000": "リクエストごとのクレジットは 0 より大きく 100000000 以下にしてください",

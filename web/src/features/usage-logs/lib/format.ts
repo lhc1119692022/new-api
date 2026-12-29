@@ -566,6 +566,18 @@ export function getTieredBillingSummary(
           price: fixedPrice,
           unit: other.image_count !== undefined ? 'image' : 'request',
         },
+        ...(typeof other.image_input_charge === 'number' &&
+        other.image_input_charge > 0 &&
+        Number.isFinite(other.image_input_charge)
+          ? [
+              {
+                field: 'imageInputCharge',
+                shortLabel: 'Reference image subtotal (before group ratio)',
+                price: other.image_input_charge,
+                unit: 'request' as const,
+              },
+            ]
+          : []),
       ],
     }
   }

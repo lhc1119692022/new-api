@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
@@ -80,6 +81,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		return modelPriceHelperTieredWithExpr(c, info, billingModelName, exprStr, false, promptTokens, groupRatioInfo)
 	}
 
+	if caps, ok := model.SplitProductLimits(ImageContractProduct(c, info.OriginModelName)); ok && caps.ReferenceImagePrice > 0 {
+		return hosttypes.PriceData{}, errors.New("transfer product requires per-output pricing")
+	}
 	info.TieredBillingSnapshot = nil
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
 
@@ -309,6 +313,9 @@ func modelPriceHelperTieredWithExpr(c *gin.Context, info *relaycommon.RelayInfo,
 		return hosttypes.PriceData{}, errors.New(i18n.T(c, i18n.MsgRelayTaskUsagePriceUnsupported, map[string]any{"Model": billingModelName}))
 	}
 	fixedPricing := billingexpr.UsesFixedPricingByHash(exprStr, exprHash)
+	if caps, ok := model.SplitProductLimits(ImageContractProduct(c, info.OriginModelName)); ok && caps.ReferenceImagePrice > 0 && (!fixedPricing || !usedVars["image_count"]) {
+		return hosttypes.PriceData{}, errors.New("transfer product requires per-output pricing")
+	}
 	if !isGroupOverride {
 		value, _ := c.Get(jsplugin.ContextKeyRelayEndpoint)
 		if endpoint, ok := value.(jsplugin.PinnedEndpoint); ok && !fixedPricing {
@@ -341,7 +348,10 @@ func modelPriceHelperTieredWithExpr(c *gin.Context, info *relaycommon.RelayInfo,
 		return hosttypes.PriceData{}, err
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
+	// Per-output pricing uses the compact image DTO. Other expressions can
+	// inspect arbitrary fields, but must see the same size and n as the wire.
+	imageRequest, isImage := info.Request.(*dto.ImageRequest)
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"] && !(isImage && usedVars["image_count"]))
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
@@ -349,6 +359,24 @@ func modelPriceHelperTieredWithExpr(c *gin.Context, info *relaycommon.RelayInfo,
 		requestInput, err = ResolveImageBillingRequestInput(c, info, requestInput)
 		if err != nil {
 			return hosttypes.PriceData{}, err
+		}
+	} else if isImage && usedVars["param"] && len(requestInput.Body) > 0 {
+		if selected, ok := common.GetContextKeyType[*model.ModelContractVariant](c, model.ContractImageVariantKey); ok {
+			if selected.EditSize != "" {
+				requestInput.Body, err = ojson.SetBytes(requestInput.Body, "size", imageRequest.Size)
+			}
+			if selected.EditRatio != "" {
+				requestInput.Body, err = ojson.SetBytes(requestInput.Body, "aspect_ratio", selected.EditRatio)
+				if err == nil {
+					requestInput.Body, err = ojson.DeleteBytes(requestInput.Body, "size")
+				}
+			}
+			if err == nil && selected.RequestedOutputs > 1 {
+				requestInput.Body, err = ojson.SetBytes(requestInput.Body, "n", selected.RequestedOutputs)
+			}
+			if err != nil {
+				return hosttypes.PriceData{}, err
+			}
 		}
 	}
 	if usedVars["video_seconds"] {

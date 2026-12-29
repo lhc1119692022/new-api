@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,8 +36,8 @@ func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
 	err := DB.Table("abilities").
 		Select("abilities.*, channels.type as channel_type").
-		Joins("left join channels on abilities.channel_id = channels.id").
-		Where("abilities.enabled = ?", true).
+		Joins("JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled).
 		Scan(&abilities).Error
 	return abilities, err
 }
@@ -79,7 +80,7 @@ func ModelRoutingAvailability(groups []string, modelName string) (bool, map[stri
 	result := DB.Model(&Ability{}).Distinct(groupCol+" AS group_name, "+abilities+".channel_id, ch.status, ch.other_info").
 		Joins("LEFT JOIN "+channels+" AS ch ON ch.id = "+abilities+".channel_id").
 		Where(groupCol+" IN ? AND "+abilities+".model IN ?", groups, names).
-		Order("ch.status DESC, "+abilities+".channel_id").Limit(8).Find(&rows)
+		Order("ch.status DESC, " + abilities + ".channel_id").Limit(8).Find(&rows)
 	if result.Error != nil {
 		return false, nil, result.Error
 	}
@@ -104,10 +105,10 @@ func GetEnabledModels() []string {
 }
 
 // FindGroupModelsWithoutEnabledChannel returns up to limit "group/model" pairs
-// from the given groups and models that have no other enabled ability row
-// outside excludeChannelId. Returns nil if DB is uninitialized or inputs are empty.
-func FindGroupModelsWithoutEnabledChannel(groups []string, models []string, excludeChannelId int, limit int) []string {
-	if DB == nil || len(groups) == 0 || len(models) == 0 {
+// without another live channel AND enabled ability. A catalog or migration may
+// pass its already-read inventory so the decision cannot race another DB read.
+func FindGroupModelsWithoutEnabledChannel(groups []string, models []string, excludeChannelId int, limit int, snapshot ...[]ChannelModelRoute) []string {
+	if len(snapshot) == 0 && DB == nil || len(groups) == 0 || len(models) == 0 {
 		return nil
 	}
 	uniqueGroups := make([]string, 0, len(groups))
@@ -140,24 +141,37 @@ func FindGroupModelsWithoutEnabledChannel(groups []string, models []string, excl
 		return nil
 	}
 
-	groupCol := perfMetricGroupCol()
 	covered := make(map[string]struct{})
-	for _, modelChunk := range lo.Chunk(uniqueModels, 500) {
-		var rows []struct {
-			Group string `gorm:"column:group_name"`
-			Model string `gorm:"column:model"`
+	if len(snapshot) > 0 {
+		for _, route := range snapshot[0] {
+			if route.ChannelID == excludeChannelId || route.Status != common.ChannelStatusEnabled || !route.Configured || !slices.Contains(uniqueModels, route.Model) {
+				continue
+			}
+			for _, group := range route.Enabled {
+				covered[group+"\x00"+route.Model] = struct{}{}
+			}
 		}
-		err := DB.Model(&Ability{}).
-			Select(groupCol+" AS group_name, model").
-			Where("enabled = ? AND channel_id != ? AND "+groupCol+" IN ? AND model IN ?", true, excludeChannelId, uniqueGroups, modelChunk).
-			Group(groupCol + ", model").
-			Scan(&rows).Error
-		if err != nil {
-			common.SysLog(common.LogText("failed to query enabled abilities for channel %d: %v", excludeChannelId, err))
-			return nil
-		}
-		for _, row := range rows {
-			covered[row.Group+"\x00"+row.Model] = struct{}{}
+	} else {
+		groupCol := perfMetricGroupCol()
+		for _, modelChunk := range lo.Chunk(uniqueModels, 500) {
+			var rows []struct {
+				Group string `gorm:"column:group_name"`
+				Model string `gorm:"column:model"`
+			}
+			err := DB.Model(&Ability{}).
+				Select(groupCol+" AS group_name, model").
+				Where("channel_id IN (?)", DB.Model(&Channel{}).Select("id").Where("status = ?", common.ChannelStatusEnabled)).
+				Where("enabled = ? AND channel_id != ? AND "+groupCol+" IN ? AND model IN ?", true, excludeChannelId, uniqueGroups, modelChunk).
+				Group(groupCol + ", model").
+				Scan(&rows).Error
+			if err != nil {
+				common.SysLog(common.LogText("failed to query enabled abilities for channel %d: %v", excludeChannelId, err))
+				// Notification callers must not silently assume backup coverage.
+				break
+			}
+			for _, row := range rows {
+				covered[row.Group+"\x00"+row.Model] = struct{}{}
+			}
 		}
 	}
 
@@ -408,6 +422,9 @@ func (trace *ChannelSelectionTrace) filterAbilitiesByConstraints(abilities []Abi
 	filtered := make([]Ability, 0, len(abilities))
 	for _, ability := range abilities {
 		channel := channelsByID[ability.ChannelId]
+		if channel == nil || channel.Status != common.ChannelStatusEnabled {
+			continue
+		}
 		if ok, _ := trace.satisfiesFilters(channel, modelName, filters); ok {
 			filtered = append(filtered, ability)
 		}

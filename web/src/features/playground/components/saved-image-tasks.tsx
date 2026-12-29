@@ -8,7 +8,8 @@ import { Button } from '@/components/ui/button'
 import type { BillingKeySummary } from '../hooks/use-billing-keys'
 import {
   listPendingImageTasks,
-  savePendingImageTask,
+  loadPendingImageTasks,
+  savePendingImageTasks,
 } from '../lib/storage/storage'
 
 export function ImageTaskReceipt(props: {
@@ -96,7 +97,10 @@ export function SavedImageTasks(props: {
             ? t('Loading')
             : t('Selected key is unavailable')
           return (
-            <div key={item.key} className='grid min-w-0 gap-1'>
+            <div
+              key={`${item.key}:${item.taskId}`}
+              className='grid min-w-0 gap-1'
+            >
               <span className='text-muted-foreground text-sm break-all'>
                 {item.model} · {key?.name || `#${item.keyId}`}{' '}
                 {!key && keyLabel}
@@ -104,9 +108,14 @@ export function SavedImageTasks(props: {
               <ImageTaskReceipt
                 taskId={item.taskId}
                 onRemove={() => {
-                  savePendingImageTask(item.key, null)
+                  savePendingImageTasks(
+                    item.key,
+                    loadPendingImageTasks(item.key).filter(
+                      (task) => task.taskId !== item.taskId
+                    )
+                  )
                   setReceipts((old) =>
-                    old.filter((receipt) => receipt.key !== item.key)
+                    old.filter((receipt) => receipt !== item)
                   )
                 }}
               >

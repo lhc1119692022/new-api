@@ -184,6 +184,39 @@ test('group rules show their actual character and image tier prices', () => {
   expect(screen.getByText(/standard: 0.07.*4k: 0.12/)).toBeVisible()
 })
 
+test('transfer input rates are not additional output resolutions', () => {
+  const base = { monthly_fixed_cost: 0, note: '' }
+  const names = ['photo', 'photo-pro']
+  render(
+    <ChannelCosts
+      channelId={238}
+      groups={['public']}
+      models={names}
+      saved={{
+        default_rule: base,
+        overrides: names.map((model_name, index) => ({
+          ...base,
+          channel_id: 238,
+          model_name,
+          use_group: 'public',
+          pricing_mode: 'per_output',
+          image_rates: {
+            '1k': 0.1,
+            '2k': 0.2,
+            [index ? 'reference_after_first' : 'reference']: 0.03,
+          },
+        })),
+      }}
+      showErrors={false}
+      disabled={false}
+      onChange={vi.fn()}
+    />
+  )
+  expect(screen.getByText(/Reference image cost: 0.03/)).toBeVisible()
+  expect(screen.getByText(/Reference image cost after the first: 0.03/)).toBeVisible()
+  expect(screen.queryByText(/4k/)).not.toBeInTheDocument()
+})
+
 test('FLUX price checks require only the three offered resolutions', () => {
   const base = { monthly_fixed_cost: 0, note: '' }
   render(

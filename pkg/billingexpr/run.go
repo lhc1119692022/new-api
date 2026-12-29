@@ -166,6 +166,12 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 	if !ok {
 		return 0, trace, fmt.Errorf("expr result is %T, want float64", out)
 	}
+	if request.ImageInputCharge != 0 {
+		if trace.ImageCount == nil || trace.BillingUnit != BillingUnitRequest || request.ReferenceImageCount == nil || *request.ReferenceImageCount <= 0 || !(request.ImageInputCharge > 0) || math.IsInf(request.ImageInputCharge, 0) {
+			return 0, trace, fmt.Errorf("reference pricing requires a measured per-output request")
+		}
+		f += request.ImageInputCharge * 1_000_000
+	}
 	return f, trace, nil
 }
 

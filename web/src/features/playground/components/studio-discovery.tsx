@@ -291,7 +291,7 @@ export function StudioDiscovery(props: DiscoveryProps) {
   // 自动分组的实际候选可能由密钥单独指定，不以全站默认候选替代。
   const scopedModels = catalog.models.flatMap((model) => {
     const option = allowed.get(model.model_name)
-    if (!option) return []
+    if (!option || model.model_contract?.variants.length === 0) return []
     const contract = option.modelContract
     if (!contract) {
       const legacy = groupOptions.get(option.value)

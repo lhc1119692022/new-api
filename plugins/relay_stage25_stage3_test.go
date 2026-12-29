@@ -260,8 +260,12 @@ func TestKazangLowResolutionBilling(t *testing.T) {
 func TestRelayChipanAudioDubbing(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-chipan")
 	meta := plugin.Meta
-	assert.Equal(t, "1.3.0", meta.Version)
+	assert.Equal(t, "1.3.1", meta.Version)
 	assert.Contains(t, meta.Models, "seed-audio-1-5-video")
+	assert.Contains(t, meta.Models, "wan-3.0-受限")
+	original, _ := meta.UsageForModel("wan-3.0")
+	limited, _ := meta.UsageForModel("wan-3.0-受限")
+	assert.Equal(t, original, limited)
 
 	reqRaw, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
 		"baseUrl":       "https://ai666.live",

@@ -78,10 +78,10 @@ function pickLiveModels(
 function resolveModelMode(
   model: PricingModel | undefined,
   fallback: ShowcasePlaygroundMode
-): ShowcasePlaygroundMode {
+): ShowcasePlaygroundMode | undefined {
   if (!model) return fallback
   const [mode] = getModelPlaygroundModes(model)
-  return mode ?? fallback
+  return mode
 }
 
 const HERO_TEXT_CODE_LINES = [
@@ -410,14 +410,16 @@ export function Hero(props: HeroProps) {
             activeDefaults.preferredModels
           )
 
-    return names.map((name) => {
+    return names.flatMap((name) => {
       const matched = modelByName.get(name.toLowerCase())
+      const mode = resolveModelMode(matched, activeDefaults.playgroundMode)
+      if (!mode) return []
       const iconKey =
         matched?.icon || matched?.vendor_icon || matched?.vendor_name
       return {
         name: matched?.model_name ?? name,
         iconKey,
-        mode: resolveModelMode(matched, activeDefaults.playgroundMode),
+        mode,
       }
     })
   }, [

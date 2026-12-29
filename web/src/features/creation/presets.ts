@@ -23,6 +23,7 @@ import type { PricingModel } from '@/features/pricing/types'
 import { api } from '@/lib/api'
 import {
   supportsImageTask,
+  supportsSpeechTask,
   withGroupContract,
   type ModelVariant,
 } from '@/lib/model-contract'
@@ -351,6 +352,7 @@ export function supportsStudioTask(
     const category = mode === 'chat' ? 'text' : mode
     return model.model_contract.variants.some((variant) => {
       if (variant.category !== category) return false
+      if (mode === 'audio') return supportsSpeechTask(variant)
       const { modes } = variant.capabilities
       if (mode === 'video') {
         if (task === 'edit') return false
@@ -457,7 +459,12 @@ export function presetAvailable(
     (option) => option.model_name === item.model
   )
   if (!allowed || !model?.enable_groups?.length) return false
-  if (model.model_contract && !allowed.modelContract) return false
+  if (
+    model.model_contract &&
+    (!model.model_contract.variants.length || !allowed.modelContract)
+  ) {
+    return false
+  }
   const scoped = allowed.modelContract
     ? { ...model, model_contract: allowed.modelContract }
     : model
@@ -467,7 +474,7 @@ export function presetAvailable(
 function supportsPreset(model: PricingModel, item: CreationPreset): boolean {
   if (
     model.model_contract &&
-    (item.mode === 'image' || item.mode === 'video')
+    (item.mode === 'image' || item.mode === 'video' || item.mode === 'audio')
   ) {
     return !!resolveStudioPresetVariant(model, item)
   }
@@ -481,6 +488,15 @@ export function resolveStudioPresetVariant(
 ): ModelVariant | undefined {
   return model.model_contract?.variants.find((variant) => {
     if (variant.category !== item.mode) return false
+    if (
+      item.mode === 'audio' &&
+      variant.capabilities.voice_instructions === false &&
+      item.parameters?.instructions?.trim()
+    ) {
+      return false
+    }
+    const limit = variant.capabilities.max_prompt_length
+    if (limit !== undefined && [...item.prompt].length > limit) return false
     const scoped = mediaVariantModel(model, variant)
     if (
       !scoped ||
@@ -515,11 +531,15 @@ export function resolveStudioPresetVariant(
     }
     if (item.mode !== 'image') return true
     const seed = item.parameters
+    const specVersion = model.model_contract?.spec_version
     const profile = resolveImageModelProfile(
       model.model_name,
       variant.group,
-      variant
+      variant,
+      specVersion
     )
+    const hasImageSpec =
+      specVersion === 2 || !!variant.capabilities.image_profile
     const values = createDefaultImageParams(profile, seed)
     if (seed?.imageTask === 'edit' && !profile.maxReferences) return false
     if (
@@ -569,8 +589,13 @@ export function resolveStudioPresetVariant(
       (!seed?.aspectRatio ||
         (profile.sizeSpec.aspectRatios.includes(seed.aspectRatio) &&
           seed.aspectRatio === values.aspectRatio)) &&
-      (!seed?.quality || seed.quality === values.quality) &&
-      (!seed?.imageFormat || seed.imageFormat === values.outputFormat) &&
+      (!seed?.quality ||
+        (seed.quality === values.quality &&
+          (!hasImageSpec || profile.qualityOptions.includes(seed.quality)))) &&
+      (!seed?.imageFormat ||
+        (seed.imageFormat === values.outputFormat &&
+          (!hasImageSpec ||
+            profile.outputFormats.includes(seed.imageFormat)))) &&
       (!seed?.imageCount || seed.imageCount === values.imageCount)
     )
   })

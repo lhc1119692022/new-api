@@ -42,8 +42,22 @@ type claudeCapabilities struct {
 	defaultEffort Effort
 }
 
+// ClaudeCapabilityName folds a dotted version for capability lookup only.
+// Keep the exact upstream spelling for routing, billing and request bodies.
+func ClaudeCapabilityName(name string) string {
+	if !strings.HasPrefix(name, "claude-") {
+		return name
+	}
+	i := strings.LastIndexByte(name, '-')
+	version := name[i+1:]
+	if len(version) != 3 || version[1] != '.' || version[0] < '0' || version[0] > '9' || version[2] < '0' || version[2] > '9' {
+		return name
+	}
+	return name[:i+1] + version[:1] + "-" + version[2:]
+}
+
 func claudeCapabilitiesFor(model string) claudeCapabilities {
-	model = strings.ToLower(model)
+	model = ClaudeCapabilityName(strings.ToLower(model))
 	capabilities := claudeCapabilities{supportsManual: true, supportsDisable: true, defaultEffort: EffortHigh}
 
 	switch {

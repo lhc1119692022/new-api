@@ -46,7 +46,7 @@ func (rule ProfitChannelCostConfig) HasPendingTier() bool {
 	if _, resolutionTiers := rule.ImageRates["1k"]; resolutionTiers {
 		// The public FLUX schedule has three resolutions. Old 768 logs
 		// still need an explicit historical price, not a new sales tier.
-		if rule.ImageRates["2k"] == 0 || rule.ImageRates["4k"] == 0 {
+		if rule.ImageRates["2k"] == 0 || (rule.ImageRates["4k"] == 0 && rule.ImageRates["reference"] == 0 && rule.ImageRates["reference_after_first"] == 0) {
 			return true
 		}
 	}
@@ -103,8 +103,14 @@ func (rates VideoRates) valid(mode string) bool {
 type ImageRates map[string]float64
 
 func (rates ImageRates) valid() bool {
+	if rates["reference"] > 0 && rates["reference_after_first"] > 0 {
+		return false
+	}
+	if (rates["reference"] > 0 || rates["reference_after_first"] > 0) && (rates["1k"] == 0 || rates["2k"] == 0) {
+		return false
+	}
 	for name, rate := range rates {
-		if !slices.Contains([]string{"1k", "2k", "4k", "8k", "768", "standard", "std", "hd", "std_enhance", "hd_enhance"}, name) || rate <= 0 || rate > MaxProfitFixedCost || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		if !slices.Contains([]string{"1k", "2k", "4k", "8k", "768", "standard", "std", "hd", "std_enhance", "hd_enhance", "reference", "reference_after_first"}, name) || rate <= 0 || rate > MaxProfitFixedCost || math.IsNaN(rate) || math.IsInf(rate, 0) {
 			return false
 		}
 	}

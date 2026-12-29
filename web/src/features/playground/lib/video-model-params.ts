@@ -1,7 +1,10 @@
 import { t } from 'i18next'
 
 import type { BillingUsageSchema, PricingModel } from '@/features/pricing/types'
-import type { ModelCapabilities } from '@/lib/model-contract'
+import {
+  distinctModelVariants,
+  type ModelCapabilities,
+} from '@/lib/model-contract'
 import { getConfiguredTaskCapabilities } from '@/lib/model-task-capabilities'
 import {
   getConfiguredVideoConstraints,
@@ -1279,9 +1282,18 @@ function normalizeModelIdentifier(rawName?: string): string {
   return bare.replaceAll(/[\s_]+/g, '-').replaceAll(/-+/g, '-')
 }
 
+function singleVideoVariant(model?: PricingModel) {
+  const variants = model?.model_contract?.variants.filter(
+    (item) => item.category === 'video'
+  )
+  if (!variants?.length) return undefined
+  if (variants.length === 1) return variants[0]
+  const offers = distinctModelVariants(variants)
+  return offers.length === 1 ? offers[0] : undefined
+}
+
 function singleVideoProfile(model?: PricingModel): string | undefined {
-  const variants = model?.model_contract?.variants
-  return variants?.length === 1 ? variants[0].video_profile : undefined
+  return singleVideoVariant(model)?.video_profile
 }
 
 function matchPluginFallbackProfile(
@@ -3691,7 +3703,10 @@ function applyVideoContract(
     profile.qualityModes = modes.filter((mode) =>
       caps.resolutions?.includes(mode)
     )
-    profile.defaultQualityMode = profile.qualityModes[0]
+    const preferredMode = caps.default_quality ?? caps.default_resolution
+    profile.defaultQualityMode =
+      profile.qualityModes.find((mode) => mode === preferredMode) ??
+      profile.qualityModes[0]
   } else if (caps.resolutions?.length) {
     profile.resolutions = caps.resolutions.flatMap(
       (value) => formatResolutionForProtocol(value, profile.protocol) ?? []
@@ -3711,6 +3726,23 @@ function applyVideoContract(
     profile.allowedDurations = [...caps.durations].sort((a, b) => a - b)
     profile.supportsSmartDuration = false
   }
+  if (caps.default_resolution) {
+    const preferred = formatResolutionForProtocol(
+      caps.default_resolution,
+      profile.protocol
+    )
+    if (preferred && profile.resolutions.includes(preferred)) {
+      profile.defaultResolution = preferred
+    }
+  }
+  if (caps.default_aspect_ratio) {
+    profile.defaultRatio =
+      profile.ratios.find((ratio) => ratio === caps.default_aspect_ratio) ??
+      profile.defaultRatio
+  }
+  profile.defaultDuration = caps.default_duration ?? profile.defaultDuration
+  profile.defaultAudio = caps.default_audio ?? profile.defaultAudio
+  profile.maxPromptLength = caps.max_prompt_length ?? profile.maxPromptLength
   profile.maxVideoAudioReferences = caps.max_video_audio_references
   const total = caps.max_references ?? Infinity
   if (caps.max_references !== undefined) {
@@ -3785,11 +3817,7 @@ export function resolveVideoModelProfile(
 ): VideoModelProfile {
   const modelName = typeof model === 'string' ? model : model?.model_name
   const pricingModel = typeof model === 'string' ? undefined : model
-  const variants = pricingModel?.model_contract?.variants
-  const variant =
-    variants?.length === 1 && variants[0].category === 'video'
-      ? variants[0]
-      : undefined
+  const variant = singleVideoVariant(pricingModel)
   let base = cloneBaseProfile(matchBaseProfile(modelName, pricingModel))
   const caps = variant?.capabilities
   // 别名可映射到语音驱动接口；该格式用两个独立 URL，不发送通用的 media 数组。
@@ -4016,7 +4044,28 @@ export function resolveVideoModelProfile(
     }
   }
 
-  if (variant) applyVideoContract(narrowed, variant.capabilities)
+  if (variant) {
+    const caps = variant.capabilities
+    if (
+      pricingModel?.model_contract?.spec_version === 2 &&
+      !variant.native_only &&
+      !caps.efforts
+    ) {
+      narrowed.supportsReasoningEffort = false
+      narrowed.reasoningEfforts = []
+      narrowed.defaultReasoningEffort = undefined
+    }
+    if (
+      pricingModel?.model_contract?.spec_version === 2 &&
+      (variant.video_profile === 'flat-media-smart' ||
+        variant.video_profile === 'flat-media-capped')
+    ) {
+      // 计费秒数封顶不等于禁止上传更长的参考视频。
+      narrowed.maxRefVideoTotalSec = caps.max_reference_video_seconds
+      narrowed.refCapMode = caps.reference_video_billing_cap
+    }
+    applyVideoContract(narrowed, caps)
+  }
   if (variant?.ratio_locked) narrowed.ratios = []
   if (!hasAnyRefCapability(narrowed.mediaCaps)) {
     narrowed.modes = narrowed.modes.filter((mode) => mode !== 'ref2v')
@@ -6462,6 +6511,16 @@ export function validateVideoParams(input: {
 }): VideoParamValidation {
   const { profile, params, media, prompt } = input
   const activeMedia = getActiveVideoMedia(media, params.videoTask)
+  if (
+    profile.maxPromptLength &&
+    [...prompt.trim()].length > profile.maxPromptLength
+  ) {
+    const error = `prompt ≤ ${profile.maxPromptLength}`
+    return {
+      valid: false,
+      reason: t('Invalid request parameters: {{error}}', { error }) || error,
+    }
+  }
 
   const error =
     profile.protocol === 'relay-video' || profile.protocol === 'video-tool'

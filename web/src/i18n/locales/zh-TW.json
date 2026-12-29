@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Select multiple images first. Write shared details, then a separate --- line before each image prompt. All images share the references.": "先選擇多張。首段可填共同要求，每張圖的提示詞前單獨寫一行 ---，所有圖片共用參考圖。",
+    "{{count}} requests, billed separately. JSON and cURL show the first request only.": "共 {{count}} 次請求，分別計費。JSON 和 cURL 僅顯示第一筆。",
+    "Use up to {{limit}} independent image prompts.": "每批最多填寫 {{limit}} 條獨立圖片提示詞。",
+    "Use one --- line and a non-empty prompt for each selected image.": "請依所選張數填寫提示詞，每張圖以單獨一行 --- 開始，內容不能為空。",
+    "Select the image count again to allow separate requests.": "請重新選擇圖片數量，確認分多次請求。",
+    "Layers are estimated at the selected limit and billed by the number delivered.": "依所選圖層上限預估費用，依實際交付層數結算。",
+    "Independent images, not a sequence. Only delivered images are billed.": "獨立出圖，非連續出圖。僅依實際交付的圖片計費。",
+    "Omit resolution and aspect_ratio.": "請勿傳入 resolution 和 aspect_ratio。",
+    "Unit prices are shown before the group multiplier.": "所列單價尚未乘以群組倍率。",
+    "Included references per request: {{included}}. Extra references are charged once, not per output.": "每次請求包含 {{included}} 張參考圖。超出部分每張只收一次，不乘以出圖數量。",
     "Billing group required": "需選擇計費分組",
     "Manual balance changed. Reload and confirm the current balance.": "手填餘額已變動，請重新載入並核對目前餘額。",
     "Credit per request must be greater than 0 and no more than 100000000": "每次請求的額度單價必須大於 0 且不超過 100000000",

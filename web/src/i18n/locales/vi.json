@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Select multiple images first. Write shared details, then a separate --- line before each image prompt. All images share the references.": "Chọn nhiều ảnh trước. Sau mô tả chung, đặt --- trên một dòng riêng trước mỗi lời nhắc. Các ảnh dùng chung ảnh tham chiếu.",
+    "{{count}} requests, billed separately. JSON and cURL show the first request only.": "{{count}} yêu cầu được tính phí riêng. JSON và cURL chỉ hiển thị yêu cầu đầu tiên.",
+    "Use up to {{limit}} independent image prompts.": "Nhập tối đa {{limit}} lời nhắc tạo ảnh riêng biệt.",
+    "Use one --- line and a non-empty prompt for each selected image.": "Với mỗi ảnh đã chọn, hãy nhập một dòng --- và một lời nhắc không để trống.",
+    "Select the image count again to allow separate requests.": "Chọn lại số lượng ảnh để cho phép gửi các yêu cầu riêng.",
+    "Layers are estimated at the selected limit and billed by the number delivered.": "Chi phí được ước tính theo giới hạn lớp đã chọn và tính theo số lớp thực nhận.",
+    "Independent images, not a sequence. Only delivered images are billed.": "Các ảnh độc lập, không phải chuỗi ảnh. Chỉ tính phí ảnh thực nhận.",
+    "Omit resolution and aspect_ratio.": "Không gửi resolution và aspect_ratio.",
+    "Unit prices are shown before the group multiplier.": "Đơn giá chưa áp dụng hệ số nhóm.",
+    "Included references per request: {{included}}. Extra references are charged once, not per output.": "Số ảnh tham chiếu đã bao gồm cho mỗi yêu cầu: {{included}}. Mỗi ảnh vượt mức chỉ tính phí một lần, không nhân với số ảnh đầu ra.",
     "Billing group required": "Cần chọn nhóm tính phí",
     "Manual balance changed. Reload and confirm the current balance.": "Số dư nhập thủ công đã thay đổi. Hãy tải lại và xác nhận số dư hiện tại.",
     "Credit per request must be greater than 0 and no more than 100000000": "Hạn mức mỗi yêu cầu phải lớn hơn 0 và không vượt quá 100000000",

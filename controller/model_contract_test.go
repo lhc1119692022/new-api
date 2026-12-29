@@ -17,6 +17,85 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestModelContractCatalogProjection(t *testing.T) {
+	initModelListColumnNames(t)
+	configureTokenAutoGroupsTest(t, "2", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	withSelfUseModeEnabled(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Model{}, &model.Vendor{}, &model.QuotaData{}, &model.PerfMetric{}))
+	t.Cleanup(model.InvalidatePricingCache)
+	const name = "midjourney-v8.2"
+	vendor := model.Vendor{Name: "artist", Icon: "a", Status: 1}
+	require.NoError(t, db.Create(&vendor).Error)
+	require.NoError(t, db.Create(&model.Model{ModelName: name, Description: "shared", Icon: "m", VendorID: vendor.Id, Tags: "@mr:catalog:v1=image"}).Error)
+	for i, group := range []string{"vip", "default"} {
+		ch := model.Channel{Id: i + 201, Type: constant.ChannelTypeOpenAI, Models: name + ",other", Group: group, Status: common.ChannelStatusEnabled}
+		require.NoError(t, db.Create(&ch).Error)
+		for _, id := range []string{name, "other"} {
+			require.NoError(t, db.Create(&model.Ability{Model: id, Group: group, ChannelId: ch.Id, Enabled: true}).Error)
+		}
+	}
+	token := model.Token{UserId: user.Id, Group: "default", ModelLimitsEnabled: true, ModelLimits: name}
+	require.NoError(t, db.Create(&token).Error)
+	model.InvalidatePricingCache()
+	priceCtx, priceRec := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/media/pricing", nil, user.Id)
+	priceCtx.Set("token_id", token.Id)
+	GetMediaPricing(priceCtx)
+	response := decodeAPIResponse(t, priceRec)
+	require.True(t, response.Success, response.Message)
+	var media struct {
+		Models  []model.Pricing `json:"models"`
+		Version string          `json:"catalog_version"`
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &media))
+	require.Len(t, media.Models, 1)
+	require.Equal(t, []string{"default"}, media.Models[0].EnableGroup)
+	ctx, rec := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/v1/models", nil, user.Id)
+	common.SetContextKey(ctx, constant.ContextKeyTokenGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, true)
+	common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, token.GetModelLimitsMap())
+	ListModels(ctx, constant.ChannelTypeOpenAI)
+	var names struct {
+		Version string `json:"catalog_version"`
+		Data    []struct {
+			ID          string               `json:"id"`
+			Contract    *model.ModelContract `json:"model_contract"`
+			Description string               `json:"description"`
+			VendorName  string               `json:"vendor_name"`
+			VendorIcon  string               `json:"vendor_icon"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &names))
+	require.Len(t, names.Data, 1)
+	require.NotEmpty(t, names.Version)
+	require.Equal(t, media.Version, names.Version)
+	require.Equal(t, name, names.Data[0].ID)
+	require.Equal(t, "shared", names.Data[0].Description)
+	require.Equal(t, "artist", names.Data[0].VendorName)
+	require.Equal(t, "a", names.Data[0].VendorIcon)
+	require.Equal(t, media.Models[0].ModelContract, names.Data[0].Contract)
+	require.Len(t, names.Data[0].Contract.Variants, 1)
+	require.Equal(t, 4000, names.Data[0].Contract.Variants[0].Capabilities.MaxPromptLength)
+	publicCtx, publicRec := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/pricing", nil, user.Id)
+	GetPricing(publicCtx)
+	require.Contains(t, publicRec.Body.String(), `"vendor_name":"artist"`)
+	require.Contains(t, publicRec.Body.String(), `"vendor_icon":"a"`)
+	require.Contains(t, string(response.Data), `"vendor_name":"artist"`)
+	var public struct {
+		Version string          `json:"catalog_version"`
+		Prices  []model.Pricing `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(publicRec.Body.Bytes(), &public))
+	require.Equal(t, names.Version, public.Version)
+	item := pricingByModelName(public.Prices)[name]
+	require.NotNil(t, item.ModelContract)
+	require.NotEmpty(t, item.ModelContract.Variants)
+	for _, v := range item.ModelContract.Variants {
+		require.Equal(t, names.Data[0].Contract.Variants[0].Capabilities, v.Capabilities)
+	}
+}
+
 // Exercise the streaming handler over HTTP, not a recorder that buffers until EOF.
 func TestModelContractEventReplayAndScope(t *testing.T) {
 	db := setupModelListControllerTestDB(t)

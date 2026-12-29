@@ -334,15 +334,16 @@ func loadProfitUsage(query *gorm.DB, start, end int64) ([]profitUsageRow, error)
 }
 
 type procurementLog struct {
-	TaskID       string            `json:"task_id"`
-	Failed       bool              `json:"task_failed"`
-	Actual       *int              `json:"actual_quota"`
-	Pre          *int              `json:"pre_consumed_quota"`
-	Facts        common.RawMessage `json:"usage_facts,omitempty"`
-	VideoSeconds *float64          `json:"video_seconds,omitempty"`
-	ImageCount   *int              `json:"image_count,omitempty"`
-	MatchedTier  string            `json:"matched_tier,omitempty"`
-	Admin        *struct {
+	TaskID              string            `json:"task_id"`
+	Failed              bool              `json:"task_failed"`
+	Actual              *int              `json:"actual_quota"`
+	Pre                 *int              `json:"pre_consumed_quota"`
+	Facts               common.RawMessage `json:"usage_facts,omitempty"`
+	VideoSeconds        *float64          `json:"video_seconds,omitempty"`
+	ImageCount          *int              `json:"image_count,omitempty"`
+	ReferenceImageCount *int              `json:"reference_image_count,omitempty"`
+	MatchedTier         string            `json:"matched_tier,omitempty"`
+	Admin               *struct {
 		ImageCostTier string `json:"image_cost_tier,omitempty"`
 	} `json:"admin_info,omitempty"`
 }
@@ -574,8 +575,17 @@ func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64
 	if !ok || detail.ImageCount != nil && (*detail.ImageCount < 0 || *detail.ImageCount > dto.MaxImageN) {
 		return 0, 0, false
 	}
-	units, _ := profitLogUnits(other, true)
-	return price * float64(units), units, true
+	units, fallback := profitLogUnits(other, true)
+	cost := price * float64(units)
+	if rate, afterFirst := images["reference"], images["reference_after_first"]; rate > 0 || afterFirst > 0 {
+		if fallback || detail.ReferenceImageCount == nil || *detail.ReferenceImageCount < 0 || *detail.ReferenceImageCount > 14 {
+			return 0, 0, false
+		}
+		if units > 0 {
+			cost += rate*float64(*detail.ReferenceImageCount) + afterFirst*float64(max(0, *detail.ReferenceImageCount-1))
+		}
+	}
+	return cost, units, true
 }
 
 // The hourly ledger lacks individual price tiers, output counts and durations.
@@ -835,6 +845,13 @@ type UpstreamCostEvent struct {
 type SellingCostBasis struct {
 	NetFraction float64
 	ExtraCNY    float64
+	// TargetMargin is a fraction of net receipts. Nil precision leaves the
+	// existing unrounded break-even quote unchanged.
+	TargetMargin float64
+	Precision    *int
+	// A migration preview must use the exact locked offer rather than the
+	// process-global live ledger, which may not have been initialized.
+	ImageQuote operation_setting.ImageRates
 }
 
 // CalculateChannelUpstreamCostCNY normally returns the procurement delta,
@@ -851,11 +868,23 @@ func CalculateChannelUpstreamCostCNY(ch *Channel, event UpstreamCostEvent, basis
 	if !(b.NetFraction > 0 && b.NetFraction <= 1) || b.ExtraCNY < 0 || math.IsNaN(b.ExtraCNY) || math.IsInf(b.ExtraCNY, 0) {
 		return 0, false
 	}
-	cost, known := calculateUpstreamCost(ch, event, nil, nil)
+	var cost float64
+	var known bool
+	if b.ImageQuote != nil {
+		cost, _, known = mediaPurchaseCost(b.ImageQuote, nil, event.OtherJSON)
+	} else {
+		cost, known = calculateUpstreamCost(ch, event, nil, nil)
+	}
 	if !known || cost < 0 {
 		return 0, false
 	}
-	floor := (cost + b.ExtraCNY) / b.NetFraction
+	if !(b.TargetMargin >= 0 && b.TargetMargin < 1) {
+		return 0, false
+	}
+	floor := (cost + b.ExtraCNY) / (b.NetFraction * (1 - b.TargetMargin))
+	if b.Precision != nil {
+		floor = common.RoundUpSellingPrice(floor, *b.Precision)
+	}
 	if math.IsInf(floor, 0) || math.IsNaN(floor) {
 		return 0, false
 	}

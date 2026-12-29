@@ -13,8 +13,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { REQUEST_PLUGIN_EFFORT_LABELS } from '@/features/task-plugins/lib/request-plugins'
 import { cn } from '@/lib/utils'
 
+import { MAX_INDEPENDENT_IMAGES } from '../constants'
 import {
   formatPixelDisplay,
+  imageBatchTier,
   isExperimentalPixelSize,
   resolveSizeFromSpec,
   resolveTierRatioFromPixelSize,
@@ -34,10 +36,16 @@ import {
   type ImageStyleMode,
 } from '../lib/image-model-params'
 
+const creationCounts = Array.from(
+  { length: MAX_INDEPENDENT_IMAGES },
+  (_, index) => index + 1
+)
+
 interface ImageParameterControlsProps {
   profile: ImageModelProfile
   params: ImageStudioParams
   referenceCount: number
+  creationCount?: number
   useGeminiNative?: boolean
   preferredDeliveryMode?: ImageDeliveryMode
   disabled?: boolean
@@ -85,12 +93,27 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     showGeminiImageTaskControl && activeGeminiTask === 'upscale'
   const geminiSvgMode =
     showGeminiImageTaskControl && activeGeminiTask === 'svg_layering'
-  const sizeSpec = props.profile.sizeSpec
+  const baseSizeSpec = props.profile.sizeSpec
+  const batchTier = imageBatchTier(baseSizeSpec, props.params)
+  const sizeSpec =
+    batchTier === undefined
+      ? baseSizeSpec
+      : {
+          ...baseSizeSpec,
+          tierAsSize: true,
+          aspectRatios: [],
+          resolutionTiers: baseSizeSpec.resolutionTiers.filter(
+            (value) =>
+              (baseSizeSpec.outputLimits?.[value] ?? 0) >=
+              props.params.imageCount
+          ),
+        }
+  const activeTier = batchTier ?? props.params.sizeTier
   const isDiscreteSize = sizeSpec.strategy === 'discrete_presets'
   const isTierAndRatio = sizeSpec.strategy === 'tier_and_ratio'
   const hasSizeControls =
     layerMode ||
-    isDiscreteSize ||
+    (isDiscreteSize && sizeSpec.sizePresets.length > 0) ||
     sizeSpec.resolutionTiers.length > 0 ||
     sizeSpec.aspectRatios.length > 0 ||
     sizeSpec.supportsCustomPixels
@@ -98,12 +121,14 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     !layerMode &&
     !isDiscreteSize &&
     props.params.sizeMode === 'tier' &&
-    props.params.sizeTier === 'auto'
-  const resolvedTierPixels = resolveSizeFromSpec(
-    sizeSpec,
-    props.params.sizeTier,
-    props.params.aspectRatio
-  )
+    activeTier === 'auto'
+  const resolvedTierPixels =
+    batchTier ??
+    resolveSizeFromSpec(
+      sizeSpec,
+      props.params.sizeTier,
+      props.params.aspectRatio
+    )
   const pixelValidation =
     !layerMode &&
     !isDiscreteSize &&
@@ -122,7 +147,10 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
   const maxSequentialImages = Math.max(1, 15 - props.referenceCount)
   const isSvgFormat = props.params.outputFormat === 'svg'
   const isGifFormat = props.params.outputFormat === 'gif'
-  const effectiveImageCount = isSvgFormat ? 1 : props.params.imageCount
+  const effectiveImageCount = props.creationCount ?? props.params.imageCount
+  const countPresets = [
+    ...new Set([1, 2, 4, ...props.profile.imageCountPresets]),
+  ].sort((a, b) => a - b)
   const showCompressionControl =
     props.profile.supportsOutputCompression &&
     (props.params.outputFormat === 'jpeg' ||
@@ -166,6 +194,13 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     !geminiUpscaleMode
   const showIncludeThoughtsControl =
     props.profile.supportsIncludeThoughts && isGeminiNative
+  const transparentFormat = props.profile.outputFormats.find(
+    formatSupportsTransparency
+  )
+  const nonTransparentBackground =
+    props.profile.defaultBackground === 'transparent'
+      ? props.profile.backgroundOptions.find((mode) => mode !== 'transparent')
+      : props.profile.defaultBackground
   const showBackgroundControl =
     props.profile.backgroundOptions.length > 0 &&
     !layerMode &&
@@ -174,10 +209,15 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
   const showOutputFormatControl =
     props.profile.outputFormats.length > 0 &&
     !geminiSvgMode &&
-    (!props.profile.isGeminiImage || isGeminiNative)
+    (!props.profile.isGeminiImage ||
+      isGeminiNative ||
+      props.profile.useGeminiNative === false)
 
   const handleGeminiImageTaskChange = (task: GeminiImageTask) => {
-    const patch: Partial<ImageStudioParams> = { geminiImageTask: task }
+    const patch: Partial<ImageStudioParams> = {
+      geminiImageTask: task,
+      imageCount: 1,
+    }
     if (task === 'upscale') {
       const upscaleTiers =
         props.profile.upscaleResolutionTiers.length > 0
@@ -192,7 +232,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       props.profile.outputFormats.length > 0 &&
       !formatSupportsTransparency(props.params.outputFormat)
     ) {
-      patch.outputFormat = 'png'
+      if (transparentFormat) patch.outputFormat = transparentFormat
     }
     props.onChange(patch)
   }
@@ -201,7 +241,9 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
     if (nextMode === props.params.sizeMode) return
     if (nextMode === 'pixels') {
       const seedPixels =
-        resolvedTierPixels === 'auto' || isTierAndRatio
+        resolvedTierPixels === 'auto' ||
+        isTierAndRatio ||
+        (sizeSpec.tierAsSize && !resolvedTierPixels.includes('x'))
           ? props.profile.defaultPixelSize
           : resolvedTierPixels
       props.onChange({
@@ -228,10 +270,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       !formatSupportsTransparency(fmt) &&
       props.params.background === 'transparent'
     ) {
-      patch.background =
-        props.profile.defaultBackground === 'transparent'
-          ? 'opaque'
-          : props.profile.defaultBackground
+      patch.background = nonTransparentBackground
     }
     if (fmt === 'svg') {
       patch.imageCount = 1
@@ -250,7 +289,9 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       props.profile.outputFormats.length > 0 &&
       !formatSupportsTransparency(props.params.outputFormat)
     ) {
-      props.onChange({ background, outputFormat: 'png' })
+      if (transparentFormat) {
+        props.onChange({ background, outputFormat: transparentFormat })
+      }
       return
     }
     props.onChange({ background })
@@ -277,8 +318,11 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       )
     } else if (props.profile.pixelRange?.maxRatio === 3) {
       pixelErrorMessage = t('Aspect ratio must stay between 1:3 and 3:1.')
-    } else {
+    } else if (props.profile.pixelRange?.maxRatio === 16) {
       pixelErrorMessage = t('Aspect ratio must stay between 1:16 and 16:1.')
+    } else {
+      const limit = props.profile.pixelRange?.maxRatio
+      pixelErrorMessage = `${t('Aspect ratio')}: 1:${limit} – ${limit}:1`
     }
   }
 
@@ -292,6 +336,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 key={tier}
                 type='button'
                 disabled={props.disabled}
+                aria-pressed={props.params.layerSizeTier === tier}
                 onClick={() => props.onChange({ layerSizeTier: tier })}
                 className={cn(
                   'pg-seg-btn',
@@ -394,8 +439,12 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
       )
     }
     if (props.params.sizeMode === 'tier') {
-      let resolvedSizeBadgeText = `${formatPixelDisplay(resolvedTierPixels)} px`
-      if (isTierAndRatio) {
+      let resolvedSizeBadgeText = resolvedTierPixels
+        ? `${formatPixelDisplay(resolvedTierPixels)} px`
+        : t('Not supported')
+      const showTierAndRatio =
+        isTierAndRatio || (isGeminiNative && !resolvedTierPixels)
+      if (showTierAndRatio) {
         const ratioDisplay =
           props.params.aspectRatio === 'auto'
             ? t('Auto')
@@ -403,6 +452,8 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
         resolvedSizeBadgeText = props.params.sizeTier
           ? `${props.params.sizeTier} · ${ratioDisplay}`
           : ratioDisplay
+      } else if (sizeSpec.tierAsSize && resolvedTierPixels === activeTier) {
+        resolvedSizeBadgeText = resolvedTierPixels
       } else if (resolvedTierPixels === 'auto') {
         resolvedSizeBadgeText = `${props.params.sizeTier} · ${t('Auto')}`
       }
@@ -419,10 +470,11 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                   key={tier}
                   type='button'
                   disabled={props.disabled}
+                  aria-pressed={activeTier === tier}
                   onClick={() => props.onChange({ sizeTier: tier })}
                   className={cn(
                     'pg-seg-btn',
-                    props.params.sizeTier === tier && 'is-active'
+                    activeTier === tier && 'is-active'
                   )}
                 >
                   {tier}
@@ -503,7 +555,8 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 className='pg-resolved-size-badge tabular-nums'
                 data-testid='pg-resolved-pixel-size'
                 title={
-                  isTierAndRatio
+                  showTierAndRatio ||
+                  (sizeSpec.tierAsSize && resolvedTierPixels === activeTier)
                     ? t('Resolution tier')
                     : t('Resolved width and height sent to the API')
                 }
@@ -626,12 +679,18 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
             <div className='pg-toggle-copy'>
               <span className='pg-field-label'>{t('Layer decomposition')}</span>
               <span className='pg-field-hint'>
-                {t(
-                  'Split 1 image into 1 base + up to {{count}} transparent layers',
-                  {
-                    count: props.profile.maxLayers,
-                  }
-                )}
+                {props.profile.seedreamTransfer
+                  ? t(
+                      'Layers are estimated at the selected limit and billed by the number delivered.'
+                    )
+                  : t(
+                      'Split 1 image into 1 base + up to {{count}} transparent layers',
+                      {
+                        count: props.profile.supportsLayerDecompositionOptions
+                          ? props.profile.maxLayers - 1
+                          : props.profile.maxLayers,
+                      }
+                    )}
               </span>
             </div>
             <Switch
@@ -640,7 +699,10 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
               disabled={props.disabled}
               aria-label={t('Layer decomposition')}
               onCheckedChange={(checked) =>
-                props.onChange({ layerDecomposition: checked })
+                props.onChange({
+                  layerDecomposition: checked,
+                  ...(checked && { imageCount: 1 }),
+                })
               }
             />
           </div>
@@ -659,7 +721,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 <input
                   type='range'
                   min={2}
-                  max={100}
+                  max={props.profile.maxLayers}
                   step={1}
                   disabled={props.disabled}
                   aria-label={t('Max output images')}
@@ -672,18 +734,20 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                   className='w-full accent-black dark:accent-white'
                 />
               </div>
-              <div className='pg-toggle-item'>
-                <span className='pg-field-label'>{t('Rich text OCR')}</span>
-                <Switch
-                  size='sm'
-                  checked={props.params.layerTextRecognition}
-                  disabled={props.disabled}
-                  aria-label={t('Rich text OCR')}
-                  onCheckedChange={(checked) =>
-                    props.onChange({ layerTextRecognition: checked })
-                  }
-                />
-              </div>
+              {props.profile.supportsLayerTextRecognition && (
+                <div className='pg-toggle-item'>
+                  <span className='pg-field-label'>{t('Rich text OCR')}</span>
+                  <Switch
+                    size='sm'
+                    checked={props.params.layerTextRecognition}
+                    disabled={props.disabled}
+                    aria-label={t('Rich text OCR')}
+                    onCheckedChange={(checked) =>
+                      props.onChange({ layerTextRecognition: checked })
+                    }
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -712,7 +776,7 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 </button>
                 <button
                   type='button'
-                  disabled={props.disabled}
+                  disabled={props.disabled || batchTier !== undefined}
                   className={cn(
                     'pg-inline-switch-btn',
                     props.params.sizeMode === 'pixels' && 'is-active'
@@ -784,7 +848,8 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
 
       {props.profile.midjourneySyncGrid && (
         <p className='pg-field-hint'>
-          {t('Standard sync')} · 4 {t('Images')} · {t('Prompt')}: --ar 4:3
+          {t('Standard sync')} · 4 {t('Images')} · {t('Prompt')}: --ar{' '}
+          {props.profile.defaultAspectRatio}
         </p>
       )}
       {props.profile.maxStyleReferences && (
@@ -838,38 +903,65 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
         </div>
       )}
 
-      {props.profile.maxImageCount > 1 && (
+      {props.creationCount !== undefined && (
         <div className='pg-field'>
           <span className='pg-field-label'>{t('Image count')}</span>
           <div className='pg-image-count-row'>
-            {props.profile.imageCountPresets.length > 0 && (
-              <div
-                className='pg-seg-row'
-                role='group'
-                aria-label={t('Image count')}
-              >
-                {props.profile.imageCountPresets.map((count) => (
-                  <button
-                    key={count}
-                    type='button'
-                    disabled={props.disabled || isSvgFormat}
-                    onClick={() => props.onChange({ imageCount: count })}
-                    className={cn(
-                      'pg-seg-btn',
-                      effectiveImageCount === count && 'is-active'
-                    )}
-                  >
-                    {t('{{count}} image(s)', { count })}
-                  </button>
-                ))}
-              </div>
-            )}
-            <span
-              className='pg-slider-val shrink-0 tabular-nums'
-              data-testid='pg-image-count-value'
+            <div
+              className='pg-seg-row'
+              role='group'
+              aria-label={t('Image count')}
             >
-              {t('{{count}} image(s)', { count: effectiveImageCount })}
-            </span>
+              {countPresets.map((count) => (
+                <button
+                  key={count}
+                  type='button'
+                  disabled={props.disabled}
+                  aria-pressed={effectiveImageCount === count}
+                  onClick={() => props.onChange({ imageCount: count })}
+                  className={cn(
+                    'pg-seg-btn',
+                    effectiveImageCount === count && 'is-active'
+                  )}
+                >
+                  {t('{{count}} image(s)', { count })}
+                </button>
+              ))}
+            </div>
+            {countPresets.length >= creationCounts.length ? (
+              <span
+                className='pg-slider-val shrink-0 tabular-nums'
+                data-testid='pg-image-count-value'
+              >
+                {t('{{count}} image(s)', { count: effectiveImageCount })}
+              </span>
+            ) : (
+              <Select
+                value={effectiveImageCount}
+                disabled={props.disabled}
+                onValueChange={(imageCount) => {
+                  if (imageCount !== null) props.onChange({ imageCount })
+                }}
+              >
+                <SelectTrigger
+                  size='sm'
+                  aria-label={t('Image count')}
+                  className='shrink-0 tabular-nums'
+                  data-testid='pg-image-count-value'
+                >
+                  <SelectValue>
+                    {t('{{count}} image(s)', { count: effectiveImageCount })}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent align='end'>
+                  {creationCounts.map((count) => (
+                    <SelectItem value={count} key={count}>
+                      {t('{{count}} image(s)', { count })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
           {isSvgFormat && (
             <span className='pg-field-hint'>
@@ -909,7 +1001,12 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                   key={fmt}
                   type='button'
                   disabled={
-                    props.disabled || svgBlocked || jpegBlockedByTransparent
+                    props.disabled ||
+                    svgBlocked ||
+                    jpegBlockedByTransparent ||
+                    (!formatSupportsTransparency(fmt) &&
+                      props.params.background === 'transparent' &&
+                      !nonTransparentBackground)
                   }
                   title={blockedTitle}
                   onClick={() => handleOutputFormatChange(fmt)}
@@ -1020,7 +1117,12 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
               <button
                 key={bg}
                 type='button'
-                disabled={props.disabled}
+                disabled={
+                  props.disabled ||
+                  (bg === 'transparent' &&
+                    props.profile.outputFormats.length > 0 &&
+                    !transparentFormat)
+                }
                 onClick={() => handleBackgroundChange(bg)}
                 className={cn(
                   'pg-seg-btn',
@@ -1113,7 +1215,10 @@ export function ImageParameterControls(props: ImageParameterControlsProps) {
                 type='button'
                 disabled={props.disabled}
                 onClick={() =>
-                  props.onChange({ sequentialGeneration: seqMode })
+                  props.onChange({
+                    sequentialGeneration: seqMode,
+                    imageCount: 1,
+                  })
                 }
                 className={cn(
                   'pg-seg-btn',

@@ -3,8 +3,8 @@ import i18next from 'i18next'
 import {
   buildImageRequestPayload,
   createDefaultImageParams,
-  DISCOUNT_IMAGE_GROUP,
   getGeminiImageEndpointPath,
+  type ImageModelProfile,
   resolveImageModelProfile,
 } from '@/features/playground/lib/image-model-params'
 import { mediaVariantModel } from '@/features/playground/lib/media-contract'
@@ -16,7 +16,11 @@ import {
   toChatProtocol,
 } from '@/features/playground/lib/streaming/protocol'
 import { sortCatalogVendors } from '@/features/pricing/lib/filter-order-config'
-import { buildFlux3Guide } from '@/features/pricing/lib/flux-image-guide'
+import {
+  buildFlux3Guide,
+  buildImageQuantityGuide,
+  imageExampleReferences,
+} from '@/features/pricing/lib/flux-image-guide'
 import {
   buildVideoGuide,
   videoSnippets as mediaSnippets,
@@ -548,6 +552,7 @@ export function buildDocsModelFamilies(
 export interface BuildStaticDocsOptions {
   apiEntries?: DocsEntryEndpoint[]
   exampleModels?: ResolvedDocsExampleModels
+  imageModel?: PricingModel
   videoModel?: PricingModel
   config?: DocsConfig
 }
@@ -1497,17 +1502,18 @@ export function buildStaticDocs(
           id: 'tmo-lifecycle',
           title: '1. 入口与默认无损 PNG',
           paragraphs: [
-            `文生图统一调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations），带参考图或蒙版编辑调用 /v1/images/edits。`,
+            `兼容接口文生图调用 https://api.magirouter.com/v1/images/generations（当前环境：${v1}/images/generations）。参考图按型号的 reference_route 和可用端点提交，原生接口请使用对应协议示例。`,
             '画一张高清图通常需要十几到几十秒。为兼顾画质与兼容性，图像接口默认输出无损 PNG，按需显式指定 output_format 才切换为压缩格式。',
             '请求数不等于计费张数。GPT Image 2 和 Grok Imagine Image 2.0 支持 n=1–10。n=4 时网关一次提交，不主动拆单；固定价按 4 张预扣，正常完成后只收实际成图费用。按 Token 的分组不另乘张数。',
-            'Seedream 5.0 Pro / 5.5、FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。V8.2「生图」特惠不支持 U/V 续作。Niji 8、V9-单张和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
+            '支持批量的 Seedream 5.0 Pro / 5.5 线路用 n 指定独立成图数量，不是连续出图。参考图按每次请求的超额张数另计，不乘成图数。分层须提供 1 张参考图，n=1，可省略 prompt，按所选上限预估、按实际交付层数结算。具体上限和价格以型号页为准。',
+            'FLUX、MOSS 等单张接口需分别提交。Midjourney V8.2 / V9 普通版的 4 张候选图按整组收 1 份，可用的放大操作另计。独立型号 midjourney-v8.2-特惠 不支持 U/V 续作。Niji 8、V9-单张和 V9 4K 每次只返回 1 张，分别按对应型号计费。',
           ],
         },
         {
           id: 'tmo-modes',
           title: '2. 三种拿图方式对比',
           paragraphs: [
-            '你可以按业务耗时与网络环境自由切换：简单脚本直接同步等结果；担心中间代理或 CDN 断连加 "stream": true；高分辨率或批量任务加 "async": true 拿任务号后台生成。',
+            '仅在模型支持时使用对应交付模式：简单脚本直接同步等结果；长连接可用 "stream": true；后台生成可用 "async": true 获取任务号。',
           ],
           table: {
             headers: ['模式', '触发方式', '返回内容', '适合场景'],
@@ -2031,9 +2037,38 @@ export function buildStaticDocs(
     },
   ]
 
-  // The general image guide may select FLUX from the live catalog. Its
-  // examples must not send the generic stream or output-format options.
-  if (models.image.toLowerCase() === 'flux-3-image') {
+  // 总览选择到原生接口或同步专用型号时，与型号页共用示例，避免发送不支持的异步参数。
+  const imageVariant = options?.imageModel?.model_contract?.variants.find(
+    (item) => item.category === 'image'
+  )
+  const imageProfile = resolveImageModelProfile(
+    models.image,
+    imageVariant?.group,
+    imageVariant,
+    options?.imageModel?.model_contract?.spec_version
+  )
+  if (imageVariant || imageProfile.midjourneySyncGrid) {
+    const article = defaults.find((item) => item.id === 'task-media-ops')
+    if (article) {
+      const sample = buildModelDocArticle(
+        models.image,
+        root,
+        {
+          cap: 'image',
+          vendor: '',
+          models: [models.image],
+          name: models.image,
+        },
+        options?.imageModel
+      )
+      article.snippets = sample.snippets
+      article.responseTitle = sample.responseTitle
+      article.responseJson = sample.responseJson
+      article.urlValue = sample.urlValue
+      article.endpoints = sample.endpoints
+      article.summary = `下表介绍网关交付模式。当前示例使用 ${models.image}，仅可使用该型号公开规格中支持的参数和交付方式。`
+    }
+  } else if (models.image.toLowerCase() === 'flux-3-image') {
     const article = defaults.find((item) => item.id === 'task-media-ops')
     if (article) {
       const flux = buildFlux3Guide(models.image, i18next.getFixedT('zhCN'))
@@ -2369,7 +2404,8 @@ function buildModelParameterSection(
   cap: DocsModality,
   modelId: string,
   video?: VideoGuide,
-  discountGridOnly = false
+  imageProfile?: ImageModelProfile,
+  hasImageSpec = false
 ): DocsSection | null {
   if (video) {
     return {
@@ -2434,6 +2470,57 @@ function buildModelParameterSection(
     }
   }
   if (cap === 'image') {
+    if (imageProfile?.family === 'midjourney-v8.2') {
+      const grid = imageProfile.midjourneySyncGrid
+      const followUps = hasImageSpec
+        ? '可使用原任务返回的 U/V 按钮续作，放大另计。'
+        : '「生图」专线支持查询任务，可使用原任务返回的 U/V 按钮续作，放大另计。'
+      const rows = [
+        [
+          'prompt',
+          'string',
+          `必填，含参数最多 ${imageProfile.maxPromptLength} 字符`,
+        ],
+        [
+          grid ? 'size' : 'aspect_ratio',
+          imageProfile.sizeSpec.aspectRatios.join(' / '),
+          '画幅比例',
+        ],
+        [
+          grid ? 'image' : 'images',
+          grid ? 'string' : 'string[]',
+          `最多 ${imageProfile.maxReferences} 张参考图`,
+        ],
+      ]
+      if (!grid) {
+        rows.push(
+          [
+            'stylize / chaos / seed / weird / raw / tile',
+            'number / boolean',
+            '风格化、变化度、随机种子等',
+          ],
+          ['sref / sw', 'string / number', '风格参考图与权重'],
+          [
+            'operation / task_id / index / custom_id',
+            'string / number',
+            '仅限原任务支持的后续操作',
+          ]
+        )
+      }
+      return {
+        id: 'model-params',
+        title: '2. 图片参数与按次计费说明',
+        paragraphs: [
+          `${modelId} 使用 POST /v1/images/generations，n 固定为 1，每次返回 4 张候选图，整组只计 1 次任务费。`,
+          grid
+            ? '同步返回，不支持 U/V 续作，无需轮询。提示词已含 --ar 时省略 size。'
+            : followUps,
+        ],
+        table: { headers: ['参数', '类型 / 取值', '说明'], rows },
+      }
+    }
+    // 由契约给出的参数和值已经列在公开规格表中，不能再叠加按名称推断的旧说明。
+    if (hasImageSpec) return null
     if (lower === 'midjourney-niji-8') {
       return {
         id: 'model-params',
@@ -2457,63 +2544,6 @@ function buildModelParameterSection(
             ['style', 'string', '可选，指定风格'],
           ],
         },
-      }
-    }
-    if (lower === 'midjourney-v8.2') {
-      const paragraphs = [
-        '同一模型标识 midjourney-v8.2，使用密钥分组选择线路。POST /v1/images/generations，n 固定为 1，每次返回 4 张候选图，整组只计 1 次任务费。',
-        '「生图」特惠同步返回 4 张图，不支持 U/V 续作，无需轮询。其他比例请直接在 prompt 中写 --ar，例如 --ar 4:3，此时省略 size。提示词与参数合计最多 1024 字符，超限请自行缩短，不会自动截断。',
-      ]
-      const rows = [
-        [
-          'prompt',
-          'string',
-          '「生图」特惠：必填，含 --ar 等参数最多 1024 字符',
-        ],
-        ['size', '1:1 / 16:9 / 9:16', '「生图」特惠：推荐画幅'],
-        [
-          'image',
-          'string',
-          '「生图」特惠：最多 1 张 HTTPS 或 data:image 参考图',
-        ],
-      ]
-      if (!discountGridOnly) {
-        paragraphs.push(
-          '「生图」专线沿用 Fast 参数。仅专线支持查询任务、使用原渠道返回的 U/V 按钮续作，放大另计。'
-        )
-        rows.push(
-          [
-            'aspect_ratio',
-            '1:1 / 16:9 / 9:16 / 3:2 / 2:3 / 4:3 / 3:4 / 5:4 / 4:5 / 21:9',
-            '「生图」专线：画幅比例',
-          ],
-          [
-            'images',
-            'string[]（最多 5 张）',
-            '「生图」专线：Fast 支持最多 4 张 JPEG、PNG 或 WebP Data URL，合计不超过 8 MiB。HTTPS 或第 5 张参考图依赖备线。',
-          ],
-          [
-            'stylize / chaos / seed / weird / raw / tile',
-            'number / boolean',
-            '「生图」专线：风格化（0–1000）、变化度（0–100）、随机种子、奇异度（0–3000）等',
-          ],
-          [
-            'sref / sw',
-            'string / number',
-            '「生图」专线：风格参考图与权重（0–1000）',
-          ],
-          [
-            'operation / task_id / index / custom_id',
-            'string / number',
-            '「生图」专线：仅限原渠道任务支持的后续操作',
-          ]
-        )
-      }
-      return {
-        id: 'model-params',
-        title: '2. 分组参数与按次计费说明',
-        paragraphs,
-        table: { headers: ['参数', '类型 / 取值', '说明'], rows },
       }
     }
     if (lower === 'midjourney-v9-单张') {
@@ -2665,7 +2695,7 @@ function buildModelParameterSection(
             [
               '「生图」官 Key',
               'Vertex AI 官方直连',
-              '按 Token 4 汇率计费，支持硬蒙版编辑',
+              '按 Token 计费，实际价格以模型广场为准',
             ],
             [
               '「生图」专线 / 「生图」官渠',
@@ -2689,7 +2719,7 @@ function buildModelParameterSection(
           'n 固定为 1。独立成图按张计费；分层拆解得到的底图和各图层合计为 1 份，不是多张独立成图。',
           lower === 'seedream-5.0-pro'
             ? '不支持连续出图，需要 4 张请提交 4 次请求。分辨率可选 1K / 1.5K / 2K，最多 10 张参考图。'
-            : '不支持连续出图，需要 4 张请提交 4 次请求。「生图」特惠仅开放 1K / 2K；4K 请使用「生图」专线。',
+            : '不支持连续出图，需要 4 张请提交 4 次请求。分辨率和参考图上限以所选模型 ID 的规格为准。',
         ],
       }
     }
@@ -2720,13 +2750,13 @@ function buildModelCurlSnippet(
   cap: DocsModality,
   root: string,
   v1: string,
-  modelId: string
+  modelId: string,
+  endpointPath: string
 ): string {
-  const endpointPath = getModelEndpointPath(cap, modelId, '')
   const targetUrl = endpointPath.startsWith('/v1beta/')
     ? `${root}${endpointPath}`
     : `${v1}${endpointPath.replace(/^\/v1/, '')}`
-  if (cap === 'audio' && modelId.includes('whisper')) {
+  if (cap === 'audio' && endpointPath === '/v1/audio/transcriptions') {
     return `curl ${v1}/audio/transcriptions \\\n  -H "Authorization: Bearer $MAGIROUTER_API_KEY" \\\n  -F "model=${modelId}" \\\n  -F "file=@sample.mp3"`
   }
   const bodyJson = JSON.stringify(
@@ -2748,9 +2778,9 @@ function buildModelPythonSnippet(
   cap: DocsModality,
   root: string,
   v1: string,
-  modelId: string
+  modelId: string,
+  endpointPath: string
 ): string {
-  const endpointPath = getModelEndpointPath(cap, modelId, '')
   const targetUrl = endpointPath.startsWith('/v1beta/')
     ? `${root}${endpointPath}`
     : `${v1}${endpointPath.replace(/^\/v1/, '')}`
@@ -2771,7 +2801,7 @@ function buildModelPythonSnippet(
   if (cap === 'text') {
     return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\nres = client.chat.completions.create(\n    model="${modelId}",\n    messages=[{"role": "user", "content": "请简要分析这段架构设计的优缺点"}],\n)\nprint(res.choices[0].message.content)`
   }
-  if (cap === 'audio' && modelId.includes('whisper')) {
+  if (cap === 'audio' && endpointPath === '/v1/audio/transcriptions') {
     return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key=os.environ["MAGIROUTER_API_KEY"])\n# 请按需调用 client.audio.transcriptions.create\nprint("Model ready:", "${modelId}")`
   }
   const headerExpr = endpointPath.startsWith('/v1beta/')
@@ -2811,7 +2841,12 @@ export function buildModelDocArticle(
   const vars = { baseUrl: root, v1Url: v1, model: modelId }
 
   const variants = liveModel?.model_contract?.variants ?? []
-  const contractSection = modelContractSection(variants, override?.capabilities)
+  const specVersion = liveModel?.model_contract?.spec_version
+  const contractSection = modelContractSection(
+    variants,
+    override?.capabilities,
+    specVersion
+  )
   const example = variants.find((variant) => variant.category === cap)
   const chat = toChatProtocol(example?.protocol)
   const exampleEndpoints = example ? variantEndpoints(example) : []
@@ -2832,6 +2867,15 @@ export function buildModelDocArticle(
         ? '/v1/images/edits'
         : '/v1/images/generations'
   }
+  if (
+    cap === 'audio' &&
+    !example &&
+    liveModel?.supported_endpoint_types?.some((item) =>
+      item.includes('transcription')
+    )
+  ) {
+    examplePath = '/v1/audio/transcriptions'
+  }
   const endpointPath =
     override?.endpoint_path ||
     examplePath ||
@@ -2845,71 +2889,62 @@ export function buildModelDocArticle(
   const targetUrl = endpointPath.startsWith('/v1beta/')
     ? `${root}${endpointPath}`
     : `${v1}${endpointPath.replace(/^\/v1/, '')}`
-  const isVideoLike = cap === 'video' || isVideoToolModel(modelId)
+  const isVideoLike = cap === 'video' || (!example && isVideoToolModel(modelId))
   const exampleModel = mediaVariantModel(liveModel, example)
   const video = isVideoLike
     ? buildVideoGuide(exampleModel ?? modelId, i18next.getFixedT('zhCN'))
     : undefined
-  const v8 = modelId.toLowerCase() === 'midjourney-v8.2'
-  const discountGridOnly =
-    v8 &&
-    liveModel?.enable_groups?.length === 1 &&
-    liveModel.enable_groups[0] === DISCOUNT_IMAGE_GROUP
+  const legacyGroup =
+    liveModel?.enable_groups?.length === 1
+      ? liveModel.enable_groups[0]
+      : undefined
+  const imageProfile =
+    cap === 'image'
+      ? resolveImageModelProfile(modelId, legacyGroup, example, specVersion)
+      : undefined
+  const v8 = imageProfile?.family === 'midjourney-v8.2'
+  const discountGridOnly = imageProfile?.midjourneySyncGrid
   let snippets = video && mediaSnippets(video.payload, targetUrl)
-  if (
-    v8 &&
-    (!liveModel?.enable_groups?.length ||
-      liveModel.enable_groups.includes(DISCOUNT_IMAGE_GROUP))
-  ) {
-    // A shared model page must not suggest Fast-only fields to a discount key.
+  if (!example && discountGridOnly) {
     snippets = mediaSnippets(
       {
         model: modelId,
         prompt: '极简建筑摄影，晨光与几何阴影',
         n: 1,
-        ...(discountGridOnly ? { size: '16:9' } : {}),
+        size: '16:9',
       },
       targetUrl
     )
   }
-  if (
-    example &&
-    !override?.endpoint_path &&
-    (chat || example.category === 'image')
-  ) {
-    const native = example.protocol === 'google-images'
-    const headers = getProtocolPreviewHeaders(
-      chat ?? (native ? 'gemini_v1beta' : 'openai_chat')
-    )
-    let body: object
+  let body: object | undefined
+  const native = example?.protocol === 'google-images'
+  if (example && !override?.endpoint_path) {
     if (chat) {
       body = buildProtocolRequestBody(chat, {
         model: modelId,
         messages: [{ role: 'user', content: 'Hello' }],
         stream: false,
       })
-    } else {
-      const profile = resolveImageModelProfile(modelId, example.group, example)
-      const needsImage =
-        endpointPath.endsWith('/edits') ||
-        !supportsImageTask(example, 'generate')
-      const count = needsImage
-        ? Math.max(example.capabilities.min_images ?? 0, 1)
-        : 0
+    } else if (imageProfile) {
       body = buildImageRequestPayload({
         model: modelId,
         prompt: 'A ceramic vase in soft light',
-        references: Array.from(
-          { length: count },
-          (_, index) => `https://example.com/input${index || ''}.png`
+        references: imageExampleReferences(
+          example,
+          endpointPath.endsWith('/edits')
         ),
-        profile,
-        params: createDefaultImageParams(profile, undefined, undefined, {
+        profile: imageProfile,
+        params: createDefaultImageParams(imageProfile, undefined, undefined, {
           useGeminiNative: native,
         }),
         useGeminiNative: native,
       })
     }
+  }
+  if (body) {
+    const headers = getProtocolPreviewHeaders(
+      chat ?? (native ? 'gemini_v1beta' : 'openai_chat')
+    )
     const headerJson = JSON.stringify(headers)
     const json = JSON.stringify(body, null, 2)
     snippets = {
@@ -2920,14 +2955,22 @@ export function buildModelDocArticle(
     }
   }
   const curlSnippet =
-    snippets?.curl ?? buildModelCurlSnippet(cap, root, v1, modelId)
+    snippets?.curl ??
+    buildModelCurlSnippet(cap, root, v1, modelId, endpointPath)
   const pythonSnippet =
-    snippets?.python ?? buildModelPythonSnippet(cap, root, v1, modelId)
-  const reqJson = snippets?.json ?? buildModelJsonSnippet(cap, modelId)
+    snippets?.python ??
+    buildModelPythonSnippet(cap, root, v1, modelId, endpointPath)
+  const transcription = endpointPath === '/v1/audio/transcriptions'
+  const reqJson = transcription
+    ? JSON.stringify({ model: modelId, file: '@sample.mp3' }, null, 2)
+    : (snippets?.json ?? buildModelJsonSnippet(cap, modelId))
   const nodeSnippet =
     snippets?.node ??
+    (transcription
+      ? `import fs from 'node:fs'\nimport OpenAI from 'openai'\nconst client = new OpenAI({ baseURL: '${v1}', apiKey: process.env.MAGIROUTER_API_KEY })\nconsole.log(await client.audio.transcriptions.create({ model: ${JSON.stringify(modelId)}, file: fs.createReadStream('sample.mp3') }))`
+      : undefined) ??
     (isDeepSeekToolModel(modelId) ||
-    (cap === 'audio' && !modelId.includes('whisper')) ||
+    (cap === 'audio' && !transcription) ||
     isGeminiNativeImageModel(modelId) ||
     cap === 'image' ||
     modelId.toLowerCase().startsWith('flux-') ||
@@ -2950,9 +2993,9 @@ export function buildModelDocArticle(
       { method: 'GET', path: '/v1/audio/generations/{task_id}' },
     ]
   } else if (
-    isMidjourneyModel(modelId) &&
+    imageProfile?.protocol === 'midjourney' &&
     !['midjourney-v9-单张', 'midjourney-niji-8'].includes(
-      modelId.toLowerCase()
+      imageProfile.family
     ) &&
     !discountGridOnly &&
     !override?.endpoint_path
@@ -3007,9 +3050,30 @@ export function buildModelDocArticle(
     cap,
     modelId,
     video,
-    discountGridOnly
+    imageProfile,
+    !!example?.capabilities.image_profile || (specVersion === 2 && !!example)
   )
-  if (paramSection && example) {
+  if (example && imageProfile?.seedreamTransfer) {
+    const guide = buildImageQuantityGuide(
+      modelId,
+      i18next.getFixedT('zhCN'),
+      false,
+      [example.group],
+      example,
+      specVersion,
+      exampleModel?.billing_expr
+    )
+    if (guide) {
+      paramSection = {
+        id: 'model-params',
+        title: `2. 出图数量与计费 (${example.group} · ${example.protocol})`,
+        paragraphs: [
+          '使用 POST /v1/images/generations。单张参考图用 image，多张用 images 字符串数组。按次费用 =（实际交付张数 × 对应尺寸单价 + 超出包含数量的参考图张数 × 参考图单价）× 分组倍率。',
+        ],
+        table: { headers: ['参数', '可用值 / 单价', '说明'], rows: guide.rows },
+      }
+    }
+  } else if (paramSection && example && !v8) {
     // 参数示例只描述一条可执行线路，不把默认表格中的限制推广到其他组。
     const label = `${example.group} · ${example.protocol}`
     paramSection.title += ` (${label})`
@@ -3148,7 +3212,9 @@ export function buildModelDocArticle(
         id: 'model-routing',
         title: paramSection ? '3. 调试与上线建议' : '2. 调试与上线建议',
         paragraphs: [
-          `建议先在 AI 创作 → Playground 中直观验证提示词与参数，再直接复制生成的请求代码接入线上服务；${entryHint}`,
+          liveModel?.model_contract?.variants.length === 0
+            ? `此模型未开放通用创作入口。请按专用接口文档接入；${entryHint}`
+            : `建议先在 AI 创作 → Playground 中直观验证提示词与参数，再直接复制生成的请求代码接入线上服务；${entryHint}`,
         ],
       },
     ],

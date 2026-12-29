@@ -5,9 +5,9 @@ import (
 	"fmt"
 
 	rootcommon "github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	hostreasoning "github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/gin-gonic/gin"
 )
 
@@ -25,44 +25,17 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 			return fmt.Errorf("unmarshal_model_mapping_failed")
 		}
 
-		// 支持链式模型重定向，最终使用链尾的模型
-		currentModel := info.OriginModelName
-		visitedModels := map[string]bool{
-			currentModel: true,
+		upstream, cycle := model.FollowChannelModelMapping(modelMap, info.OriginModelName)
+		if cycle {
+			return errors.New("model_mapping_contains_cycle")
 		}
-		for {
-			mappedModel, exists := modelMap[currentModel]
-			baseModel := hostreasoning.BaseModelName(currentModel)
-			if (!exists || mappedModel == "") && baseModel != currentModel {
-				mappedModel, exists = modelMap[baseModel]
-			}
-			if exists && mappedModel != "" {
-				// 模型重定向循环检测，避免无限循环
-				if visitedModels[mappedModel] {
-					if mappedModel == currentModel {
-						if currentModel == info.OriginModelName {
-							info.IsModelMapped = false
-							return nil
-						}
-
-						info.IsModelMapped = true
-						break
-					}
-					return errors.New("model_mapping_contains_cycle")
-				}
-				visitedModels[mappedModel] = true
-				currentModel = mappedModel
-				info.IsModelMapped = true
-			} else {
-				break
-			}
-		}
+		info.IsModelMapped = upstream != info.OriginModelName
 		if info.IsModelMapped {
-			info.UpstreamModelName = currentModel
+			info.UpstreamModelName = upstream
 			// Native Gemini generation is path-only, but embedding requests also
 			// carry the model in the JSON body (once per item for a batch).
 			switch request.(type) {
-			case *dto.GeneralOpenAIRequest, *dto.ClaudeRequest, *dto.OpenAIResponsesRequest,
+			case *dto.ImageRequest, *dto.GeneralOpenAIRequest, *dto.ClaudeRequest, *dto.OpenAIResponsesRequest,
 				*dto.EmbeddingRequest, *dto.RerankRequest, *dto.GeminiEmbeddingRequest, *dto.GeminiBatchEmbeddingRequest:
 				if info.PassThroughBody() {
 					info.RequireBodyRewrite()
@@ -71,6 +44,11 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 		}
 	}
 
+	// A direct transfer product may share its upstream ID but still needs
+	// the adapter to translate public size and layer options.
+	if _, image := request.(*dto.ImageRequest); image && !info.IsModelMapped && info.PassThroughBody() && model.ImageSizeField(info.OriginModelName, info.UpstreamModelName) != "" {
+		info.RequireBodyRewrite()
+	}
 	if request != nil {
 		request.SetModelName(info.UpstreamModelName)
 	}

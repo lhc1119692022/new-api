@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import type { PricingModel } from '@/features/pricing/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { supportsImageTask } from '@/lib/model-contract'
 import { cn } from '@/lib/utils'
 
 import {
@@ -38,7 +39,33 @@ const MODALITY_SHORT_LABELS: Record<ModalityFilter, string> = {
   other: '其他模型',
 }
 
-function getDefaultEndpointLabel(cap: DocsModality, modelId: string): string {
+function getDefaultEndpointLabel(
+  cap: DocsModality,
+  modelId: string,
+  model?: PricingModel
+): string {
+  const variant = model?.model_contract?.variants.find(
+    (item) => item.category === cap
+  )
+  switch (variant?.protocol) {
+    case 'openai-images':
+      return supportsImageTask(variant, 'generate')
+        ? '/images/generations'
+        : '/images/edits'
+    case 'google-images':
+    case 'gemini':
+      return '/v1beta/models/...:generateContent'
+    case 'messages':
+      return '/v1/messages'
+    case 'responses':
+      return '/responses'
+    case 'chatCompletions':
+      return '/chat/completions'
+    case 'video-api':
+      return '/videos'
+    case 'audio-speech':
+      if (!variant.native_only) return '/audio/speech'
+  }
   const lower = modelId.toLowerCase()
   if (cap === 'image') {
     if (/^gemini.*(image|banana)|^nano-banana/i.test(modelId)) {
@@ -55,7 +82,21 @@ function getDefaultEndpointLabel(cap: DocsModality, modelId: string): string {
       return '/audio/generations'
     }
     if (/^suno/i.test(modelId)) return '/chat/completions'
-    return lower.includes('whisper') ? '/audio/transcriptions' : '/audio/speech'
+    if (
+      lower.includes('whisper') ||
+      model?.supported_endpoint_types?.some((item) =>
+        item.includes('transcription')
+      )
+    ) {
+      return '/audio/transcriptions'
+    }
+    if (
+      model?.model_contract &&
+      !model.supported_endpoint_types?.some((item) => item.includes('speech'))
+    ) {
+      return '—'
+    }
+    return '/audio/speech'
   }
   if (lower.startsWith('claude')) return '/v1/messages'
   if (lower.startsWith('gemini')) return '/v1beta/models/...:generateContent'
@@ -110,7 +151,7 @@ export function DocsModelsOverview(props: DocsModelsOverviewProps) {
             live?.enable_groups && live.enable_groups.length > 0
               ? live.enable_groups
               : ['default'],
-          endpoint: getDefaultEndpointLabel(family.cap, modelId),
+          endpoint: getDefaultEndpointLabel(family.cap, modelId, live),
         })
       }
     }

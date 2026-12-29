@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	channelrouting "github.com/QuantumNous/new-api/pkg/channel_routing"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
@@ -22,8 +25,12 @@ import (
 
 const ContractVersionKey = "magi_verified_model_contract"
 
-// Generated from the official creation forms and the factory plugin inventory.
-// Live operator configuration overlays these defaults without a rebuild.
+// ContractImageVariantKey pins the authorized image defaults alongside the
+// version so a later catalog refresh cannot change the cost of this request.
+const ContractImageVariantKey = "magi_verified_image_variant"
+
+// Gateway-owned defaults. Clients consume their effective projection and cannot
+// regenerate this catalog from storefront form options.
 //
 //go:embed creation_defaults.json
 var creationDefaultsJSON []byte
@@ -35,10 +42,12 @@ type videoCombination struct {
 
 type creationDefault struct {
 	console_setting.ModelCapabilities
-	ReferenceRoute string             `json:"reference_route"`
-	DurationSource string             `json:"duration_source"`
-	RatioLocked    bool               `json:"ratio_locked"`
-	Combinations   []videoCombination `json:"combinations"`
+	Split           splitProduct       `json:"split"`
+	Standby         string             `json:"standby"`
+	StandbyFollowUp bool               `json:"standby_follow_up"`
+	DurationSource  string             `json:"duration_source"`
+	RatioLocked     bool               `json:"ratio_locked"`
+	Combinations    []videoCombination `json:"combinations"`
 }
 
 var creationDefaults = func() map[string]creationDefault {
@@ -49,11 +58,8 @@ var creationDefaults = func() map[string]creationDefault {
 	return rows
 }()
 
-func imageContractDefault(name, group string) creationDefault {
+func imageContractDefault(name, _ string) creationDefault {
 	for _, id := range []string{name, strings.TrimPrefix(strings.ToLower(name), "gemini-")} {
-		if profile, ok := creationDefaults["image:"+group+":"+id]; ok {
-			return profile
-		}
 		if profile, ok := creationDefaults["image:"+id]; ok {
 			return profile
 		}
@@ -64,9 +70,14 @@ func imageContractDefault(name, group string) creationDefault {
 // Only the resolved public projection crosses the wire. The channel membership
 // used by the selector stays private, even for a single eligible channel.
 type ModelContract struct {
-	Version  string                 `json:"version"`
-	Variants []ModelContractVariant `json:"variants"`
-	routes   []contractRoute
+	SpecVersion int `json:"spec_version"`
+	// Only the public price listing exposes distinct group offers together.
+	GroupScoped bool `json:"group_scoped,omitempty"`
+	// Differences are for the deployment preflight, never a public channel inventory.
+	Conflicts []ModelContractConflict `json:"-"`
+	Version   string                  `json:"version"`
+	Variants  []ModelContractVariant  `json:"variants"`
+	routes    []contractRoute
 }
 
 type ModelContractVariant struct {
@@ -81,24 +92,44 @@ type ModelContractVariant struct {
 	RatioLocked    bool                              `json:"ratio_locked,omitempty"`
 	Summary        string                            `json:"summary,omitempty"`
 	Capabilities   console_setting.ModelCapabilities `json:"capabilities"`
+	// The private encoding key is bound to the verified offer, never parsed from a request.
+	ImageProduct string `json:"-"`
+	// These normalized parameters belong to one authorized request, never the cached catalog.
+	EditSize         string `json:"-"`
+	EditRatio        string `json:"-"`
+	RequestedOutputs int    `json:"-"`
 }
 
 type contractRoute struct {
 	ModelContractVariant
-	channelID    int
-	price        string
-	priced       bool
-	plugin       string
-	tiers        []string
-	inlineRef    bool
-	combinations []videoCombination
-	videoLimits  console_setting.ModelCapabilities
+	// Private identity for Auto. Native and compatible endpoints may share
+	// the same image shape, but one protocol must retain all of its controls.
+	imageSpec, imageShape string
+	channelID             int
+	priority              int64
+	price                 string
+	priced                bool
+	plugin                string
+	tiers                 []string
+	decoder               string
+	upstream              string
+	product               string
+	restrictedInput       bool
+	singleOutput          bool
+	delivery              *ModelContractVariant
+	standbys              []contractRoute
+	rejectCodes           []string
+	combinations          []videoCombination
+	videoLimits           console_setting.ModelCapabilities
 }
 
 type contractBinding struct {
 	settings     dto.ChannelSettings
 	mapping      map[string]string
 	pluginConfig []byte
+	ruleRevision string
+	guards       []common.ParamOperation
+	singleOutput []common.ParamOperation
 }
 
 // contractIndex shares the lifetime and lock of pricingMap. A request never
@@ -115,14 +146,7 @@ func ContractDeclarations() map[string]console_setting.DocsModelOverride {
 }
 
 func ContractPricing(name string) (Pricing, bool) {
-	updatePricingLock.Lock()
-	defer updatePricingLock.Unlock()
-	ensurePricingLocked()
-	index, ok := contractIndex[name]
-	if !ok {
-		return Pricing{}, false
-	}
-	return pricingMap[index], true
+	return GetCatalogSnapshot().Pricing(name)
 }
 
 func contractDigest(value any) string {
@@ -301,7 +325,7 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 			continue
 		}
 		declared, known := g.CanonicalModel(a.Model)
-		if !known && mapped != a.Model {
+		if !known && mapped != a.Model && splitProductSource(a.Model) == "" && (a.ChannelType == constant.ChannelTypeTaskPlugin || a.ChannelType == constant.ChannelTypeNewAPI) && (binding.settings.TaskPluginKey != "" || len(binding.settings.TaskExtendPluginKeys) > 0) {
 			if alias, found := ResolveTaskModelAlias(g, a.Model, binding.mapping); found {
 				declared = alias.Declared
 			}
@@ -336,6 +360,15 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 		}
 		categories, _, configured := parseExplicitCapabilityCategories(meta.Tags)
 		image := common.IsGeminiNativeImageModel(mapped) || slices.Contains(categories, "image")
+		var rejectCodes []string
+		if image {
+			for _, guard := range binding.guards {
+				value, _ := guard.Value.(map[string]any)
+				if code, _ := value["code"].(string); code != "" && guard.MayApplyToRoute(a.Model, mapped, a.Group) {
+					rejectCodes = append(rejectCodes, code)
+				}
+			}
+		}
 		var routes []contractRoute
 		for _, ep := range endpoints {
 			protocol, category := ContractProtocol(ep, image)
@@ -343,25 +376,53 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 				continue
 			}
 			provider := providers[ep]
-			row := contractRoute{channelID: a.ChannelId, price: contractDigest([]string{mapped, protocol}), ModelContractVariant: ModelContractVariant{
-				Group: a.Group, Protocol: protocol, Category: category, Endpoints: []string{ep},
-			}}
-			if category == "text" {
+			row := contractRoute{
+				channelID: a.ChannelId, upstream: mapped, decoder: binding.settings.TaskPluginKey,
+				product: cmp.Or(splitProductSource(a.Model), a.Model), rejectCodes: rejectCodes,
+				price:                contractDigest([]string{mapped, protocol, binding.ruleRevision}),
+				ModelContractVariant: ModelContractVariant{Group: a.Group, Protocol: protocol, Category: category, Endpoints: []string{ep}},
+			}
+			if a.Priority != nil {
+				row.priority = *a.Priority
+			}
+			// An audio tag also describes asynchronous music and dubbing jobs.
+			// Only advertise speech on an explicit relay or configured speech endpoint.
+			if category == "audio" && !explicit && len(parseConfiguredModelEndpoints(meta.Endpoints)) == 0 && !slices.Contains(native, constant.EndpointTypeAudioSpeech) {
+				continue
+			}
+			if category == "audio" {
+				// Use the resolved decoder name, never the spelling of a storefront alias.
+				id := documentedModelName(strings.ToLower(mapped))
+				row.Capabilities.VoiceInstructions = common.GetPointer(id == "gpt-4o-mini-tts" || id == "gpt-audio")
+			} else if category == "text" {
 				row.Capabilities.Efforts, row.Capabilities.DefaultEffort = documentedModelEfforts(strings.ToLower(mapped))
 				if protocol == "responses" && strings.EqualFold(mapped, "gpt-6.3-astra") {
 					row.Capabilities.Efforts = append(row.Capabilities.Efforts, "max")
 				}
 			} else if category == "image" {
-				profile := imageContractDefault(mapped, a.Group)
-				if profile.MaxImages == nil {
-					profile = imageContractDefault(a.Model, a.Group)
+				// The product owns its public defaults. Mapping selects an upstream
+				// spelling, not a second catalog for a different sales group.
+				profile := imageContractDefault(row.product, a.Group)
+				if profile.ImageProfile == "" {
+					profile = imageContractDefault(mapped, a.Group)
+					if profile.ImageProfile != "" {
+						row.product = mapped
+					}
 				}
 				row.Capabilities = profile.ModelCapabilities
+				for _, op := range binding.singleOutput {
+					if op.MayApplyToRoute(a.Model, mapped, a.Group) {
+						row.singleOutput = true
+						break
+					}
+				}
 				// Native thinking controls are not implicit on a compatible image endpoint.
 				if protocol != "google-images" {
 					row.Capabilities.Efforts, row.Capabilities.DefaultEffort = nil, ""
+					if strings.HasPrefix(profile.ImageProfile, "nano-banana-") {
+						row.Capabilities.OutputFormats, row.Capabilities.Backgrounds = nil, nil
+					}
 				}
-				row.inlineRef = profile.ReferenceRoute == "always-generations"
 			} else if category == "video" {
 				// A catalog tag or relay endpoint alone has no standard-video
 				// decoder. Native legacy submissions still use their original path.
@@ -374,6 +435,10 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 					continue
 				}
 				profileName := mapped
+				row.decoder = provider.Meta.Key
+				if splitProductSource(a.Model) != "" {
+					profileName = row.product
+				}
 				profile, found := creationDefaults[provider.Meta.Key+":"+profileName]
 				if !found {
 					profileName = declared
@@ -418,7 +483,7 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 					row.priced = billing_setting.GetBillingMode(a.Model) != billing_setting.BillingModeTieredExpr &&
 						(perCall || defaultPrice || (!provider.Meta.RelaysModel(a.Model) && ratio_setting.HasConfiguredModelRatio(a.Model)))
 				}
-				row.price = contractDigest([]any{expr, provider.Meta.Version, declared, mapped, row.videoLimits, row.combinations})
+				row.price = contractDigest([]any{expr, provider.Meta.Version, declared, mapped, row.videoLimits, row.combinations, binding.ruleRevision})
 				if category == "video" {
 					row.VideoProfile = VideoRequestProfile(row.plugin)
 					for _, tier := range schema["resolution"].Enum {
@@ -502,83 +567,371 @@ func (r *contractRoute) restrictVideo(limit console_setting.ModelCapabilities) b
 	return c.MediaLimitsConsistent()
 }
 
-// ScopedContract resolves the channel differences before de-duplicating public
-// variants. Empty group sets stay empty, including explicitly empty Auto keys.
-func (p Pricing) ScopedContract(groups []string, userGroup string, doc console_setting.DocsModelOverride, allowUnset bool) *ModelContract {
-	view := &ModelContract{Variants: []ModelContractVariant{}}
+// Expand only constraints belonging to this route. One decoder may support
+// several legal input combinations, which are not separate products.
+func (r contractRoute) expand(doc console_setting.DocsModelOverride) []contractRoute {
+	group := r.Group
+	var rows []contractRoute
+	// The transfer adapter has a different input protocol, not a smaller
+	// subset of the base encoder. Start with its defaults before narrowing.
+	if product := splitProducts[splitProductTarget(r.product, r)]; product.ReferenceCost > 0 {
+		r.Capabilities.Apply(&product.Limits)
+	}
+	r.Capabilities.Apply(doc.Capabilities)
+	declaredLimit := doc.Capabilities != nil && doc.Capabilities.MaxImages != nil
+	for _, v := range doc.Variants {
+		if (v.Group != "" && v.Group != group) || (v.Protocol != "" && v.Protocol != r.Protocol) ||
+			(v.ChannelID != 0 && v.ChannelID != r.channelID) || (v.VideoProfile != "" && v.VideoProfile != r.VideoProfile) {
+			continue
+		}
+		r.Capabilities.Apply(v.Capabilities)
+		if v.Capabilities != nil && v.Capabilities.MaxImages != nil {
+			declaredLimit = true
+			// A global zero is a catalog edit, not evidence of a weaker supplier.
+			if v.ChannelID != 0 || v.Group != "" {
+				r.restrictedInput = *v.Capabilities.MaxImages == 0
+			}
+		}
+		if v.Summary != "" {
+			r.Summary = v.Summary
+		}
+	}
+	if len(r.tiers) > 0 {
+		// The final declaration must fit the actual plugin's price schema,
+		// even if the model or channel override names a broader set.
+		r.Capabilities.Resolutions = slices.DeleteFunc(slices.Clone(r.Capabilities.Resolutions), func(res string) bool {
+			return !slices.Contains(r.tiers, strings.ToLower(res))
+		})
+		if len(r.Capabilities.Resolutions) == 0 {
+			return nil
+		}
+	}
+	// Resolve this after declarations. A generation-only alias may accept
+	// inline images, but a generic ceiling alone cannot add an edits decoder.
+	inlineRef := r.Capabilities.ReferenceRoute == "always-generations" || (r.Capabilities.ImageProfile == "" && declaredLimit)
+	if r.Protocol == "openai-images" && !r.hasEdit() && !inlineRef {
+		r.restrictedInput = true
+		r.Capabilities.MaxImages = common.GetPointer(0)
+	}
+	// Decoder ceilings are applied after operator declarations. Apply the same
+	// restriction before and after splitting, including during preview.
+	if target := splitProductTarget(r.product, r); target != "" {
+		limits := splitProducts[target].Limits
+		c := &r.Capabilities
+		// A transfer adapter supplies the initial defaults above. Its ceilings
+		// must not restore options removed by a narrower operator declaration.
+		if len(limits.Resolutions) > 0 {
+			limits.Resolutions = contractIntersection(c.Resolutions, limits.Resolutions)
+			if len(limits.Resolutions) == 0 {
+				return nil
+			}
+			limits.DefaultResolution = ""
+		}
+		if limits.CustomPixels != nil && *limits.CustomPixels && c.CustomPixels != nil && !*c.CustomPixels {
+			limits.CustomPixels = c.CustomPixels
+		}
+		if limits.MaxOutputs > 0 && c.MaxOutputs > 0 {
+			limits.MaxOutputs = min(limits.MaxOutputs, c.MaxOutputs)
+		}
+		if limits.MaxLayers != nil && c.MaxLayers != nil {
+			limits.MaxLayers = common.GetPointer(min(*limits.MaxLayers, *c.MaxLayers))
+		}
+		if limits.MaxAspectRatio > 0 && c.MaxAspectRatio > 0 {
+			limits.MaxAspectRatio = min(limits.MaxAspectRatio, c.MaxAspectRatio)
+		}
+		if limits.MinPixels > 0 {
+			limits.MinPixels = max(limits.MinPixels, c.MinPixels)
+		}
+		if limits.MaxPixels > 0 && c.MaxPixels > 0 {
+			limits.MaxPixels = min(limits.MaxPixels, c.MaxPixels)
+		}
+		if limits.MaxPixels > 0 && limits.MinPixels > limits.MaxPixels {
+			return nil
+		}
+		if limits.MaxImages != nil && c.MaxImages != nil {
+			limits.MaxImages = common.GetPointer(min(*limits.MaxImages, *c.MaxImages))
+		}
+		if limits.MaxPromptLength > 0 && c.MaxPromptLength > 0 {
+			limits.MaxPromptLength = min(limits.MaxPromptLength, c.MaxPromptLength)
+		}
+		if limits.MaxReferenceBytes > 0 && c.MaxReferenceBytes > 0 {
+			limits.MaxReferenceBytes = min(limits.MaxReferenceBytes, c.MaxReferenceBytes)
+		}
+		if len(limits.OutputFormats) > 0 {
+			limits.OutputFormats = contractIntersection(c.OutputFormats, limits.OutputFormats)
+			if len(limits.OutputFormats) == 0 {
+				return nil
+			}
+		}
+		if len(limits.AspectRatios) > 0 {
+			limits.AspectRatios = contractIntersection(c.AspectRatios, limits.AspectRatios)
+			if len(limits.AspectRatios) == 0 {
+				return nil
+			}
+		}
+		if splitProducts[target].NoBackground {
+			c.Backgrounds, c.DefaultBackground = nil, ""
+		}
+		c.Apply(&limits)
+	}
+	if r.VideoProfile == "flat-media-capped" && r.Capabilities.SmartDuration != nil && *r.Capabilities.SmartDuration {
+		return nil
+	}
+	if r.singleOutput {
+		r.Capabilities.MaxOutputs = 1
+	}
+	if !r.Capabilities.MediaLimitsConsistent() {
+		return nil
+	}
+	if r.Category == "video" && !r.restrictVideo(r.videoLimits) {
+		return nil
+	}
+	for i := range max(1, len(r.combinations)) {
+		candidate := r
+		if len(r.combinations) != 0 {
+			combination := r.combinations[i]
+			if !candidate.restrictVideo(combination.ModelCapabilities) {
+				continue
+			}
+			candidate.RatioLocked = candidate.RatioLocked || combination.RatioLocked
+		}
+		// The decoder may ignore a ratio only for frame inputs. Apply its
+		// lock after all tags, documents and combination limits.
+		if candidate.RatioLocked {
+			candidate.Capabilities.AspectRatios = nil
+		}
+		candidate.normalizeDefaults()
+		if candidate.Protocol == "openai-images" && len(candidate.Endpoints) == 0 {
+			continue
+		}
+		rows = append(rows, candidate)
+	}
+	return rows
+}
+
+// One immutable price book is shared by all models in a published catalog.
+// A newer settings write must not change the version of an already held view.
+type catalogRatios struct {
+	Base      map[string]float64
+	Overrides map[string]map[string]float64
+}
+
+func captureCatalogRatios() *catalogRatios {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	overrides := ratio_setting.GetGroupRatioSetting().GroupGroupRatio.ReadAll()
+	for name, ratios := range overrides {
+		overrides[name] = maps.Clone(ratios)
+	}
+	return &catalogRatios{Base: ratio_setting.GetGroupRatioCopy(), Overrides: overrides}
+}
+
+func (r *catalogRatios) effective(userGroup, group string) float64 {
+	if value, ok := r.Overrides[userGroup][group]; ok {
+		return value
+	}
+	if value, ok := r.Base[group]; ok {
+		return value
+	}
+	return 1
+}
+
+// GroupRatios only exposes visible groups from this revision, including explicit zero prices.
+func (s CatalogSnapshot) GroupRatios(userGroup string, visible map[string]string) map[string]float64 {
+	result := make(map[string]float64, len(visible))
+	if s.ratios != nil {
+		for group := range visible {
+			if _, ok := s.ratios.Base[group]; ok {
+				result[group] = s.ratios.effective(userGroup, group)
+			}
+		}
+	}
+	return result
+}
+
+// PublishedContract uses only the declaration compiled with this price snapshot.
+func (p Pricing) PublishedContract(groups []string, userGroup string, allowUnset bool) *ModelContract {
+	return p.ScopedContract(groups, userGroup, console_setting.DocsModelOverride{}, allowUnset)
+}
+
+// ScopedContract pins Auto to the first authorized product. Other groups can
+// only supply the same specification. A price listing is not an execution key.
+func (p Pricing) ScopedContract(groups []string, userGroup string, doc console_setting.DocsModelOverride, allowUnset bool, listing ...bool) *ModelContract {
+	if !p.sealed {
+		p.sealContract(doc)
+	}
+	if p.ratios == nil {
+		p.ratios = captureCatalogRatios()
+	}
+	view := &ModelContract{SpecVersion: 2, Variants: []ModelContractVariant{}, Conflicts: p.contractConflicts}
 	seen := make(map[string]bool)
 	var signatures []string
+	var pinned *contractRoute
+	var protocols map[string]string
 	for _, group := range groups {
+		// Check the whole group before adding its first route. Otherwise a
+		// compatible native path could admit an incompatible sibling path.
+		if pinned != nil {
+			mismatch := slices.ContainsFunc(p.contractRoutes, func(r contractRoute) bool {
+				if r.Group != group || r.Category != "image" || !r.priced && !allowUnset {
+					return false
+				}
+				return r.ImageProduct != pinned.ImageProduct || r.imageShape != pinned.imageShape || protocols[r.Protocol] != "" && protocols[r.Protocol] != r.imageSpec
+			})
+			if mismatch {
+				if len(listing) == 0 || !listing[0] {
+					continue
+				}
+				view.GroupScoped = true
+			}
+		}
 		for _, r := range p.contractRoutes {
 			if r.Group != group || (!r.priced && !allowUnset) {
 				continue
 			}
-			r.Capabilities.Apply(doc.Capabilities)
-			inlineRef := r.inlineRef || (doc.Capabilities != nil && doc.Capabilities.MaxImages != nil)
-			for _, v := range doc.Variants {
-				if (v.Group != "" && v.Group != group) || (v.Protocol != "" && v.Protocol != r.Protocol) ||
-					(v.ChannelID != 0 && v.ChannelID != r.channelID) || (v.VideoProfile != "" && v.VideoProfile != r.VideoProfile) {
-					continue
+			if r.Category == "image" {
+				if pinned == nil {
+					pinned = &r
+					protocols = make(map[string]string)
 				}
-				r.Capabilities.Apply(v.Capabilities)
-				inlineRef = inlineRef || (v.Capabilities != nil && v.Capabilities.MaxImages != nil)
-				if v.Summary != "" {
-					r.Summary = v.Summary
-				}
+				protocols[r.Protocol] = r.imageSpec
 			}
-			if len(r.tiers) > 0 {
-				// The final declaration must fit the actual plugin's price schema,
-				// even if the model or channel override names a broader set.
-				r.Capabilities.Resolutions = slices.DeleteFunc(slices.Clone(r.Capabilities.Resolutions), func(res string) bool {
-					return !slices.Contains(r.tiers, strings.ToLower(res))
-				})
-				if len(r.Capabilities.Resolutions) == 0 {
-					continue
-				}
+			ratio := p.ratios.effective(userGroup, group)
+			key := r.VariantID
+			view.routes = append(view.routes, r)
+			if !seen[key] {
+				view.Variants = append(view.Variants, r.ModelContractVariant)
+				seen[key] = true
 			}
-			if r.Protocol == "openai-images" && !r.hasEdit() && !inlineRef {
-				r.Capabilities.MaxImages = common.GetPointer(0)
-			}
-			if !r.Capabilities.MediaLimitsConsistent() {
-				continue
-			}
-			if r.Category == "video" && !r.restrictVideo(r.videoLimits) {
-				continue
-			}
-			ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group)
-			if !ok {
-				ratio = ratio_setting.GetGroupRatio(group)
-			}
-			for i := range max(1, len(r.combinations)) {
-				candidate := r
-				if len(r.combinations) != 0 {
-					combination := r.combinations[i]
-					if !candidate.restrictVideo(combination.ModelCapabilities) {
-						continue
-					}
-					candidate.RatioLocked = candidate.RatioLocked || combination.RatioLocked
-				}
-				// The decoder may ignore a ratio only for frame inputs. Apply its
-				// lock after all tags, documents and combination limits.
-				if candidate.RatioLocked {
-					candidate.Capabilities.AspectRatios = nil
-				}
-				// The public selection handle names a request shape, never a private channel.
-				key := contractDigest(candidate.ModelContractVariant)
-				candidate.VariantID = key
-				view.routes = append(view.routes, candidate)
-				if !seen[key] {
-					view.Variants = append(view.Variants, candidate.ModelContractVariant)
-					seen[key] = true
-				}
-				signatures = append(signatures, contractDigest([]any{key, r.price, p.GroupBillingExprs[group], ratio}))
-			}
+			signatures = append(signatures, contractDigest([]any{key, r.price, p.GroupBillingExprs[group], ratio}))
 		}
 	}
 	slices.Sort(signatures)
-	view.Version = contractDigest([]any{p.ModelName, groups, p.Tags, p.BillingExpr, p.ModelPrice, p.ModelRatio, p.CompletionRatio,
+	view.Version = contractDigest([]any{view.SpecVersion, p.ModelName, groups, p.Tags, p.BillingExpr, p.ModelPrice, p.ModelRatio, p.CompletionRatio,
 		p.CacheRatio, p.CreateCacheRatio, p.ImageRatio, p.AudioRatio, p.AudioCompletionRatio, slices.Compact(signatures)})
 	return view
+}
+
+// UsesImageSizeTiers distinguishes a single size field from protocols
+// that can pass resolution and aspect_ratio as independent controls.
+func (v ModelContractVariant) UsesImageSizeTiers() bool {
+	c := v.Capabilities
+	return v.Protocol == "openai-images" && c.CustomPixels != nil && !*c.CustomPixels && len(c.Resolutions) > 0 && (strings.HasPrefix(c.ImageProfile, "gpt-image-2") || strings.HasPrefix(c.ImageProfile, "seedream-"))
+}
+
+// ImageBatchTier resolves only a batch that cannot be sent as exact pixels.
+// A supplied size or aspect is never silently replaced by the first tier.
+func (v ModelContractVariant) ImageBatchTier(intent ContractIntent) (string, bool) {
+	c := v.Capabilities
+	limits := c.ImageOutputLimits
+	if len(limits) == 0 || intent.Outputs <= limits["pixels"] || intent.Outputs <= 1 {
+		return "", true
+	}
+	if intent.Ratio != "" || intent.Size != "" && intent.Resolution != "" {
+		return "", false
+	}
+	requested := cmp.Or(intent.Size, intent.Resolution)
+	if requested == "" && limits[c.DefaultResolution] >= intent.Outputs {
+		return c.DefaultResolution, true
+	}
+	for _, tier := range c.Resolutions {
+		if (requested == "" || strings.EqualFold(tier, requested)) && limits[tier] >= intent.Outputs {
+			return tier, true
+		}
+	}
+	return "", false
+}
+
+// TransferEditSize preserves a legal original. Layer requests and sources
+// outside the pixel range use the closest advertised area, preferring the
+// smaller tier on a tie. Never infer a size from a remote URL.
+func (v ModelContractVariant) TransferEditSize(width, height int, layers bool) (string, bool) {
+	c := v.Capabilities
+	if width <= 0 || height <= 0 || c.ReferenceImagePrice <= 0 ||
+		c.MaxAspectRatio > 0 && float64(max(width, height)) > c.MaxAspectRatio*float64(min(width, height)) {
+		return "", false
+	}
+	original := strconv.Itoa(width) + "x" + strconv.Itoa(height)
+	if !layers && c.ValidImagePixels(original) {
+		return original, true
+	}
+	area := float64(width) * float64(height)
+	var choice string
+	best, selected := math.Inf(1), math.Inf(1)
+	for _, tier := range c.Resolutions {
+		label, ok := strings.CutSuffix(strings.ToUpper(tier), "K")
+		k, err := strconv.ParseFloat(label, 64)
+		if !ok || err != nil || !(k > 0) {
+			continue
+		}
+		pixels := (k * 1024) * (k * 1024)
+		delta := math.Abs(pixels - area)
+		if delta < best || delta == best && pixels < selected {
+			choice, best, selected = tier, delta, pixels
+		}
+	}
+	return choice, choice != ""
+}
+
+// FixedEditFrame chooses only a declared preset. A pixel preset goes in
+// size; ratio encoders either use that same field or a separate aspect_ratio.
+func (v ModelContractVariant) FixedEditFrame(width, height int, mask bool) (size, ratio string, ok bool) {
+	c := v.Capabilities
+	if v.UsesImageSizeTiers() || c.CustomPixels != nil && *c.CustomPixels || slices.Contains(c.AspectRatios, "auto") || slices.Contains(c.Resolutions, "auto") {
+		return "", "", true
+	}
+	best := 2.0
+	areaDelta := math.Inf(1)
+	for _, preset := range c.Resolutions {
+		w, h, found := strings.Cut(preset, "x")
+		if !found {
+			continue
+		}
+		x, errX := strconv.ParseUint(w, 10, 32)
+		y, errY := strconv.ParseUint(h, 10, 32)
+		if errX != nil || errY != nil || x == 0 || y == 0 {
+			continue
+		}
+		a, b := float64(width)*float64(y), float64(height)*float64(x)
+		distance := math.Abs(a-b) / max(a, b)
+		delta := math.Abs(float64(x*y) - float64(width)*float64(height))
+		if distance < best || distance == best && delta < areaDelta {
+			size, best, areaDelta = preset, distance, delta
+		}
+	}
+	if size != "" {
+		return size, "", !mask || size == strconv.Itoa(width)+"x"+strconv.Itoa(height)
+	}
+	if len(c.AspectRatios) == 0 {
+		return "", "", true
+	}
+	for _, choice := range c.AspectRatios {
+		w, h, found := strings.Cut(choice, ":")
+		if !found {
+			continue
+		}
+		x, errX := strconv.ParseFloat(w, 64)
+		y, errY := strconv.ParseFloat(h, 64)
+		if errX != nil || errY != nil || !(x > 0 && y > 0) || (x-y)*float64(width-height) < 0 {
+			continue
+		}
+		a, b := float64(width)*y, float64(height)*x
+		if distance := math.Abs(a-b) / max(a, b); distance < best {
+			ratio, best = choice, distance
+		}
+	}
+	if ratio == "" {
+		return "", "", false
+	}
+	switch c.ImageProfile {
+	case "gpt-image-1.5", "gpt-image-1-mini", "gpt-image-1":
+		size = map[string]string{"1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536"}[ratio]
+		return size, "", size != "" && (!mask || size == strconv.Itoa(width)+"x"+strconv.Itoa(height))
+	case "flux-2-pro", "midjourney-v8.2-特惠":
+		return ratio, "", !mask || best == 0
+	default:
+		return "", ratio, !mask || best == 0
+	}
 }
 
 func (v ModelContractVariant) hasEdit() bool {
@@ -599,6 +952,15 @@ func (v *ModelContract) Endpoints() []constant.EndpointType {
 
 // ContractIntent contains only metadata; never retain prompts or media here.
 type ContractIntent struct {
+	PromptLength, Outputs, LayerLimit               int
+	Size                                            string
+	ProviderOptions, Stream                         bool
+	OriginTask, FastTask, FastIncompatible          bool
+	ReferenceBytes                                  int
+	SourceWidth, SourceHeight                       int
+	NonInlineReference, Mask, Sequence, Layers      bool
+	VoiceInstructions                               bool
+	Quality, OutputFormat, Complexity, Background   string
 	VariantID                                       string
 	Protocol, Path, Effort, Ratio, Resolution, Mode string
 	Seconds, Images, Videos, Audios                 int
@@ -623,16 +985,77 @@ func (v ModelContractVariant) accepts(intent ContractIntent) bool {
 	accepts := func(values []string, value string) bool {
 		return value == "" || values == nil || slices.ContainsFunc(values, func(s string) bool { return strings.EqualFold(value, s) })
 	}
+	if intent.VoiceInstructions && c.VoiceInstructions != nil && !*c.VoiceInstructions {
+		return false
+	}
+	if intent.Effort != "" && len(c.Efforts) == 0 {
+		return false
+	}
+	if c.MaxPromptLength > 0 && intent.PromptLength > c.MaxPromptLength {
+		return false
+	}
 	if v.Protocol == "openai-images" || v.Protocol == "google-images" {
+		if (c.ReferenceInput == "inline-image" && intent.NonInlineReference) || (c.MaxReferenceBytes > 0 && intent.ReferenceBytes > c.MaxReferenceBytes) ||
+			(intent.Mask && (intent.Images == 0 || c.Mask != nil && !*c.Mask)) ||
+			(intent.Sequence && (c.SequentialGeneration != nil && !*c.SequentialGeneration || c.SequentialGeneration == nil && c.MaxImages != nil && *c.MaxImages == 0)) ||
+			(intent.Layers && (intent.Mask || intent.Sequence || intent.Images != 1 || intent.Outputs > 1 || c.MaxLayers != nil && (*c.MaxLayers < 2 || intent.LayerLimit > *c.MaxLayers))) ||
+			(intent.LayerLimit != 0 && (!intent.Layers || intent.LayerLimit < 2)) {
+			return false
+		}
+		if v.Protocol == "openai-images" {
+			if c.ReferenceImagePrice > 0 && (intent.ProviderOptions || intent.Ratio != "" || intent.Size != "" && intent.Resolution != "") {
+				return false
+			}
+			if c.MaxPixels > 0 && intent.Size != "" && intent.Resolution != "" && !strings.Contains(intent.Size, ":") {
+				return false
+			}
+			value := cmp.Or(intent.Size, intent.Resolution)
+			// A tier-only route cannot infer an aspect or accept a fabricated
+			// square. The same list applies to both public spellings of a tier.
+			if v.UsesImageSizeTiers() && (intent.Ratio != "" || intent.Size != "" && intent.Resolution != "" || !accepts(c.Resolutions, value)) {
+				return false
+			}
+			if strings.Contains(strings.ToLower(value), "x") && !slices.Contains(c.Resolutions, value) {
+				if c.CustomPixels != nil && !*c.CustomPixels && len(c.Resolutions) > 0 || c.MaxPixels > 0 && !c.ValidImagePixels(value) {
+					return false
+				}
+				if c.MaxPixels > 0 {
+					if intent.Ratio != "" && intent.Ratio != "auto" {
+						return false
+					}
+					intent.Resolution = ""
+				}
+			} else if (c.MaxPixels > 0 || c.CustomPixels != nil && !*c.CustomPixels) && value != "" && !accepts(c.Resolutions, value) && !strings.Contains(value, ":") {
+				return false
+			}
+		}
+		// A missing ceiling never promises that n > 1 will be honored.
+		if intent.Outputs > max(1, c.MaxOutputs) {
+			return false
+		}
+		if v.Protocol == "openai-images" && intent.Path != "" && c.ImageProfile != "" {
+			// Reference routing applies only when an image is supplied. The
+			// same profile can still generate from a prompt without an edit.
+			if intent.Images > 0 && ((c.ReferenceRoute == "always-edits" && intent.Path != "/v1/images/edits") ||
+				(c.ReferenceRoute == "always-generations" && intent.Path == "/v1/images/edits")) {
+				return false
+			}
+			if intent.Images == 0 && intent.Path == "/v1/images/edits" {
+				return false
+			}
+		}
+		option := func(values []string, value string) bool {
+			return value == "" || ((c.ImageProfile == "" || len(values) > 0) && accepts(values, value))
+		}
+		if !option(c.Qualities, intent.Quality) || !option(c.OutputFormats, intent.OutputFormat) || !option(c.Backgrounds, intent.Background) || !option(c.Complexities, intent.Complexity) {
+			return false
+		}
 		intent.Mode = "text"
 		if intent.Images > 0 {
 			intent.Mode = "image"
 			if slices.Contains(c.Modes, "reference") {
 				intent.Mode = "reference"
 			}
-		}
-		if intent.Effort != "" && c.Efforts == nil {
-			return false
 		}
 	}
 	atLeast := func(limit *int, count int) bool { return limit == nil || count >= *limit }
@@ -667,10 +1090,67 @@ func (v *ModelContract) MatchingChannels(intent ContractIntent) map[string]map[i
 		if !r.accepts(intent) || (intent.StandardVideo && (r.plugin == "" || r.NativeOnly)) {
 			continue
 		}
+		if r.delivery != nil && r.Category == "video" {
+			// Without a decoded mode, a text-only combination could accept
+			// a frame request by accident. Leave it to the full decoder.
+			if intent.Mode == "" || !r.delivery.accepts(intent) {
+				continue
+			}
+		} else if r.delivery != nil {
+			deliveryIntent := intent
+			tier, ok := r.ImageBatchTier(intent)
+			if !ok {
+				continue
+			}
+			if tier != "" {
+				deliveryIntent.Size, deliveryIntent.Resolution = tier, ""
+			}
+			// With no tier on the wire, a narrower supplier's own default
+			// must not silently change the product or its price.
+			if (deliveryIntent.Size == "" || strings.Contains(deliveryIntent.Size, ":")) && deliveryIntent.Resolution == "" && r.Capabilities.DefaultResolution != r.delivery.Capabilities.DefaultResolution {
+				continue
+			}
+			if !r.delivery.accepts(deliveryIntent) {
+				continue
+			}
+		}
 		if result[r.Group] == nil {
 			result[r.Group] = make(map[int]bool)
 		}
-		result[r.Group][r.channelID] = true
+		// A limited standby cannot define, widen, or replace a missing public
+		// product. It may take a compatible *new* request when its full route
+		// is unhealthy. The selection is frozen before the first attempt.
+		profile := creationDefaults["image:"+r.product]
+		pinned := intent.FastTask && profile.Standby != ""
+		compatible := !intent.FastIncompatible && intent.Size == "" && intent.Resolution == "" && intent.Quality == ""
+		if profile.Standby != "" && len(r.standbys) > 0 && compatible && ((pinned && profile.StandbyFollowUp) || (!intent.OriginTask && channelrouting.IsDegraded(r.channelID, r.product))) {
+			matched := false
+			for _, backup := range r.standbys {
+				if (!pinned && channelrouting.IsDegraded(backup.channelID, r.product)) || !backup.accepts(intent) {
+					continue
+				}
+				result[r.Group][backup.channelID] = true
+				matched = true
+			}
+			if matched {
+				continue
+			}
+		}
+		// Generation-only backups participate in normal priority failover,
+		// never as a public capability or as a target for a prior receipt.
+		if profile.Standby == "" && !intent.Stream && !intent.OriginTask && !intent.ProviderOptions && !intent.Layers && !intent.Sequence {
+			for _, backup := range r.standbys {
+				if backup.accepts(intent) {
+					result[r.Group][backup.channelID] = true
+				}
+			}
+		}
+		if !pinned {
+			result[r.Group][r.channelID] = true
+		}
+		if len(result[r.Group]) == 0 {
+			delete(result, r.Group)
+		}
 	}
 	return result
 }
@@ -686,6 +1166,7 @@ var contractChanges = struct {
 func cacheContractRevision(prices []Pricing) {
 	var keys []string
 	for _, p := range prices {
+		keys = append(keys, contractDigest([]any{p.ModelName, p.Description, p.Icon, p.Tags, p.ImageDeliveryMode, p.VendorID, p.EnableGroup, p.SupportedEndpointTypes, p.VendorName, p.VendorIcon, p.BillingExpr, p.GroupBillingExprs, p.ModelPrice, p.ModelRatio}))
 		for _, r := range p.contractRoutes {
 			keys = append(keys, contractDigest([]any{p.ModelName, p.Tags, p.ModelRatio, p.ModelPrice, p.CompletionRatio, p.BillingExpr,
 				p.GroupBillingExprs[r.Group], p.CacheRatio, p.CreateCacheRatio, p.ImageRatio, p.AudioRatio, p.AudioCompletionRatio,
@@ -693,9 +1174,9 @@ func cacheContractRevision(prices []Pricing) {
 		}
 	}
 	slices.Sort(keys)
-	contractChanges.Lock()
-	contractChanges.revision = contractDigest(keys)
-	contractChanges.Unlock()
+	// The revision is published with the rows under updatePricingLock. It
+	// cannot be recomputed from newer options when serving an older snapshot.
+	contractChanges.revision = contractDigest([]any{keys, pricingRatios, contractConfigDigest()})
 }
 
 func invalidateContractViews() {
@@ -714,10 +1195,27 @@ func ContractInvalidation() <-chan struct{} {
 }
 
 func ContractRevision() (string, <-chan struct{}) {
+	// Subscribe before reading: a concurrent refresh must wake this reader
+	// even if it happens between capturing the revision and returning it.
 	next := ContractInvalidation()
-	GetPricing()
-	contractChanges.Lock()
-	revision := contractChanges.revision
-	contractChanges.Unlock()
-	return contractDigest([]any{revision, contractConfigDigest()}), next
+	return GetCatalogSnapshot().Revision, next
+}
+
+// CatalogSnapshot pins the immutable data published in a single pricing reload.
+// A response must not fetch each model, its metadata and its revision separately.
+type CatalogSnapshot struct {
+	Revision  string
+	Prices    []Pricing
+	Vendors   []PricingVendor
+	Endpoints map[string]common.EndpointInfo
+	index     map[string]int
+	ratios    *catalogRatios
+}
+
+func (s CatalogSnapshot) Pricing(name string) (Pricing, bool) {
+	i, found := s.index[name]
+	if !found {
+		return Pricing{}, false
+	}
+	return s.Prices[i], true
 }

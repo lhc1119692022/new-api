@@ -1,3 +1,7 @@
+import { Buffer } from 'node:buffer'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -18,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { PricingModel } from '@/features/pricing/types'
 import { api } from '@/lib/api'
+import type { ModelCapabilities, ModelProtocol } from '@/lib/model-contract'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Playground } from '..'
@@ -186,11 +191,1215 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.getState().auth.reset()
   localStorage.clear()
+  sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
+// 只有显式指定离线交换目录才读取 Go 投影。用实际表单的 POST 校验跨站脚本，
+// 避免脚本和表单各自选取不同的默认参数、密钥版本或协议。
+const exchange = process.env.MAGI_CONTRACT_REPLAY
+if (exchange) {
+  const projections: { state: string; group: string; web: PricingModel }[] =
+    JSON.parse(readFileSync(resolve(exchange, 'catalog.json'), 'utf8'))
+  const requests: {
+    site: string
+    state: string
+    group: string
+    path: string
+    version: string
+    variant: string
+    body: Record<string, unknown>
+  }[] = JSON.parse(readFileSync(resolve(exchange, 'requests.json'), 'utf8'))
+  for (const { state, group, web } of projections) {
+    const name = web.model_name
+    const variant = web.model_contract?.variants[0]
+    if (!variant) throw new Error(`Missing projection: ${name}`)
+    const video = variant.category === 'video'
+    it(`submits gateway projection ${state} ${group} ${name}`, async () => {
+      const expected = requests.find(
+        (request) =>
+          request.state === state &&
+          request.site === 'web' &&
+          request.group === group &&
+          request.body.model === name
+      )
+      if (!expected) throw new Error(`Missing client request: ${name}`)
+      const user = await renderImagePlayground(name, {
+        group,
+        initialMode: video ? 'video' : 'image',
+        keyContract: web.model_contract,
+        pricingOverride: web,
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+      vi.stubGlobal('fetch', send)
+      if (video) {
+        await user.click(screen.getByRole('button', { name: '文生视频' }))
+        const smart = screen.queryByRole('checkbox', {
+          name: '智能时长（由模型自动决定）',
+        })
+        expect(Boolean(smart)).toBe(variant.capabilities.smart_duration)
+      }
+      await user.type(
+        screen.getByRole('textbox', { name: /Prompt/ }),
+        video ? 'pan' : 'lamp'
+      )
+      const limit = variant.capabilities.max_outputs ?? 1
+      const counts = screen.queryByRole('group', { name: 'Image count' })
+      if (limit > 1) {
+        if (!counts) throw new Error(`Missing count selector: ${name}`)
+        const count = expected.body.n ?? 1
+        await user.click(
+          within(counts).getByRole('button', { name: new RegExp(`^${count} `) })
+        )
+      } else if (counts) {
+        expect(
+          within(counts).getByRole('button', { name: /^1 / })
+        ).toHaveAttribute('aria-pressed', 'true')
+      }
+      const refs = [expected.body.image, expected.body.images]
+        .flat()
+        .filter((value): value is string => typeof value === 'string')
+      if (state === 'edit') {
+        const data = Buffer.from(refs[0].split(',')[1], 'base64')
+        await user.upload(
+          screen.getByLabelText('Upload reference image'),
+          new File([new Uint8Array(data)], 'original.png', {
+            type: 'image/png',
+          })
+        )
+        await screen.findByRole('img', { name: 'original.png' })
+        loadReference(
+          'original.png',
+          data.readUInt32BE(16),
+          data.readUInt32BE(20)
+        )
+      } else if (
+        refs.length &&
+        variant.capabilities.reference_input === 'inline-image'
+      ) {
+        const input = screen.getByLabelText('Upload reference image')
+        await user.upload(
+          input,
+          refs.map((_, i) => new File(['A'], `${i}.png`, { type: 'image/png' }))
+        )
+        await waitFor(() =>
+          expect(screen.getAllByTestId('pg-ref-slot-filled')).toHaveLength(
+            refs.length
+          )
+        )
+      } else {
+        for (const ref of refs) {
+          await user.click(
+            screen.getByRole('button', { name: 'Add image URL' })
+          )
+          await user.type(
+            screen.getByPlaceholderText('Paste image URL and press Enter'),
+            `${ref}{Enter}`
+          )
+        }
+      }
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      const [path, request] = send.mock.calls[0]
+      expect(path).toBe(expected.path)
+      expect(request.headers['X-Magi-Contract-Version']).toBe(expected.version)
+      expect(request.headers['X-Magi-Contract-Variant']).toBe(expected.variant)
+      expect(JSON.parse(request.body)).toEqual(expected.body)
+    })
+  }
+}
+
+function loadReference(name: string, width: number, height: number) {
+  const image = screen.getByRole('img', { name })
+  Object.defineProperties(image, {
+    naturalWidth: { value: width, configurable: true },
+    naturalHeight: { value: height, configurable: true },
+  })
+  fireEvent.load(image)
+}
+
+function editModel(
+  capabilities?: ModelCapabilities,
+  protocol: ModelProtocol = 'openai-images'
+): PricingModel['model_contract'] {
+  return {
+    version: 'edit-size',
+    spec_version: 2,
+    variants: [
+      {
+        group: 'default',
+        category: 'image',
+        protocol,
+        endpoints:
+          protocol === 'google-images'
+            ? ['gemini']
+            : ['image-generation', 'image-edits'],
+        capabilities: {
+          image_profile: 'gpt-image-2.6',
+          modes: ['text', 'image'],
+          max_images: 2,
+          resolutions: ['1K', '2K'],
+          default_resolution: '1K',
+          aspect_ratios: ['1:1', '16:9', '9:16'],
+          default_aspect_ratio: '1:1',
+          custom_pixels: true,
+          pixel_multiple: 8,
+          max_edge: 2304,
+          max_aspect_ratio: 2,
+          mask: true,
+          ...capabilities,
+        },
+      },
+    ],
+  }
+}
+
 describe('Image Playground Studio', () => {
+  it('keeps prompt dividers literal on a single image and blocks a mismatched batch before posting', async () => {
+    const user = await renderImagePlayground('flux-3-image')
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ data: [{ url: 'https://example.test/one.png' }] })
+      )
+    vi.stubGlobal('fetch', send)
+    const prompt = 'Product brief\n---\nfront\n---\ndetail'
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: prompt },
+    })
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    await user.click(generate)
+    await waitFor(() => {
+      const images = screen.getAllByRole('img')
+      expect(images.map((image) => image.getAttribute('src'))).toContain(
+        'https://example.test/one.png'
+      )
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+      prompt,
+      n: 1,
+    })
+    await user.click(screen.getByRole('button', { name: '4 image(s)' }))
+    expect(generate).toBeDisabled()
+    await user.click(generate)
+    expect(send).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    await user.click(generate)
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3))
+    expect(
+      send.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body).prompt)
+    ).toEqual(['Product brief\nfront', 'Product brief\ndetail'])
+  })
+
+  it('dispatches independent image prompts with the same refs, per-image routing and fees', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: {
+        model_contract: editModel({
+          max_outputs: 4,
+          reference_route: 'auto',
+          reference_image_price: 0.05,
+        }),
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("image", fixed(0.1)) * image_count',
+      },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ data: [{ url: 'https://example.test/image.png' }] })
+      )
+    vi.stubGlobal('fetch', send)
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'a.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'a.png' })
+    loadReference('a.png', 1920, 1080)
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: {
+        value: 'Brass lamp\r\n---\r\nreference\r\nblue\r\n---\r\nedit',
+      },
+    })
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(send.mock.calls.map(([path]) => path)).toEqual([
+      '/v1/images/generations',
+      '/v1/images/edits',
+    ])
+    const bodies = send.mock.calls.map(([, init]) => JSON.parse(init.body))
+    expect(bodies[0]).toMatchObject({
+      prompt: 'Brass lamp\nreference\nblue',
+      n: 1,
+      images: [{ image_url: 'data:image/png;base64,QQ==' }],
+      size: '1920x1080',
+    })
+    expect(bodies[1]).toEqual({ ...bodies[0], prompt: 'Brass lamp\nedit' })
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^[¥￥]2\.1/
+    )
+    expect(screen.getByTestId('pg-image-count-value')).toHaveTextContent(
+      '2 image(s)'
+    )
+    await user.click(screen.getByRole('button', { name: '4 image(s)' }))
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('dispatches independent image prompts on Gemini without adding n, and JSON stays a single request', async () => {
+    const user = await renderImagePlayground('nano-banana-pro', {
+      supportedEndpointTypes: ['gemini'],
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi.fn().mockImplementation(async () =>
+      Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [{ inlineData: { mimeType: 'image/png', data: 'QQ==' } }],
+            },
+          },
+        ],
+      })
+    )
+    vi.stubGlobal('fetch', send)
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    const text = '---\nred\n---\nblue'
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: text },
+    })
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    const bodies = send.mock.calls.map(([path, init]) => {
+      expect(path).toBe('/v1beta/models/nano-banana-pro:generateContent')
+      return JSON.parse(init.body)
+    })
+    expect(bodies.map((body) => body.contents[0].parts)).toEqual([
+      [{ text: 'red' }],
+      [{ text: 'blue' }],
+    ])
+    for (const body of bodies) expect(body).not.toHaveProperty('n')
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^[¥￥]0\.14/
+    )
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    expect(JSON.parse(editor.value)).toEqual(bodies[0])
+    const manual = {
+      ...bodies[0],
+      contents: [{ role: 'user', parts: [{ text }] }],
+    }
+    fireEvent.input(editor, { target: { value: JSON.stringify(manual) } })
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^[¥￥]0\.07$/
+    )
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3))
+    expect(JSON.parse(send.mock.calls[2][1].body)).toEqual(manual)
+  })
+
+  it('validates every independent image prompt before sending any request', async () => {
+    const user = await renderImagePlayground('short-prompts', {
+      pricingOverride: {
+        model_contract: editModel({ max_outputs: 1, max_prompt_length: 6 }),
+      },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async () => Response.json({ data: [] }))
+    vi.stubGlobal('fetch', send)
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    for (const value of [
+      'a\n---\nb\n---\n  ',
+      'a\n---\nb\n---\n12345',
+      '---\na\n'.repeat(17),
+    ]) {
+      fireEvent.input(prompt, { target: { value } })
+      expect(generate).toBeDisabled()
+      await user.click(generate)
+    }
+    expect(send).not.toHaveBeenCalled()
+    fireEvent.input(prompt, { target: { value: 'a\n---\nb\n---\n1234' } })
+    expect(generate).toBeEnabled()
+    await user.click(generate)
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+  })
+
+  it('bounds independent image requests, retains successes in prompt order and shows partial failures', async () => {
+    const user = await renderImagePlayground('flux-3-image')
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const replies: ((response: Response) => void)[] = []
+    const send = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          replies.push(resolve)
+        })
+    )
+    vi.stubGlobal('fetch', send)
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: 'A --- B' },
+    })
+    await user.click(screen.getByRole('button', { name: '4 image(s)' }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3))
+    replies[2](Response.json({ data: [{ url: 'https://example.test/3.png' }] }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(4))
+    replies[0](Response.json({ data: [{ url: 'https://example.test/1.png' }] }))
+    replies[1](
+      Response.json({ error: { message: 'failed request' } }, { status: 400 })
+    )
+    replies[3](Response.json({ data: [{ url: 'https://example.test/4.png' }] }))
+    expect(await screen.findByText(/#2.*failed request/)).toBeVisible()
+    expect(screen.getByRole('img', { name: '#1' })).toHaveAttribute(
+      'src',
+      'https://example.test/1.png'
+    )
+    await user.click(screen.getByRole('button', { name: '#3' }))
+    expect(screen.getByRole('img', { name: '#3' })).toHaveAttribute(
+      'src',
+      'https://example.test/3.png'
+    )
+    for (const [, init] of send.mock.calls) {
+      expect(JSON.parse(init.body)).toMatchObject({ prompt: 'A --- B', n: 1 })
+    }
+  })
+
+  it('cancels independent image requests without losing completed images or starting queued work', async () => {
+    const user = await renderImagePlayground('flux-3-image')
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ data: [{ url: 'https://example.test/1.png' }] })
+      )
+      .mockImplementation(
+        (_path: string, init: RequestInit) =>
+          new Promise<Response>((_, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(init.signal?.reason)
+            )
+          })
+      )
+    vi.stubGlobal('fetch', send)
+    await user.click(screen.getByRole('combobox', { name: 'Image count' }))
+    await user.click(screen.getByRole('option', { name: '5 image(s)' }))
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: '---\na\n---\nb\n---\nc\n---\nd\n---\ne' },
+    })
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(4))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('img', { name: '#1' })).toHaveAttribute(
+      'src',
+      'https://example.test/1.png'
+    )
+    expect(send).toHaveBeenCalledTimes(4)
+    for (const [, init] of send.mock.calls) {
+      expect(init.signal.aborted).toBe(true)
+    }
+  })
+
+  it('uses only the completed image from each independent image stream and preserves the other result on error', async () => {
+    const user = await renderImagePlayground('gpt-image-2.5-flare', {
+      imageDeliveryMode: 'stream',
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async (_path: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body))
+        const event =
+          body.prompt === 'blue'
+            ? { type: 'image_generation.completed', b64_json: 'QQ==' }
+            : { type: 'error', error: { message: 'stream failed' } }
+        return new Response(
+          `data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`,
+          { headers: { 'Content-Type': 'text/event-stream' } }
+        )
+      })
+    vi.stubGlobal('fetch', send)
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: '---\nblue\n---\nred' },
+    })
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(await screen.findByRole('img', { name: '#1' })).toHaveAttribute(
+      'src',
+      'data:image/png;base64,QQ=='
+    )
+    expect(screen.getByText(/#2.*stream failed/)).toBeVisible()
+    expect(send).toHaveBeenCalledTimes(2)
+    for (const [, init] of send.mock.calls) {
+      expect(JSON.parse(init.body)).toMatchObject({ n: 1, stream: true })
+    }
+  })
+
+  it('resumes each interrupted independent image task by ID without posting twice', async () => {
+    const user = await renderImagePlayground('gpt-image-2.5-flare', {
+      imageDeliveryMode: 'async',
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    let resume = false
+    let submissions = 0
+    const send = vi
+      .fn()
+      .mockImplementation(async (path: string, init: RequestInit) => {
+        if (init.method === 'POST') {
+          return Response.json({
+            task_id: `job-${++submissions}`,
+            status: 'queued',
+            poll_interval_ms: 1,
+          })
+        }
+        if (!resume) return Response.json({}, { status: 401 })
+        const taskId = path.split('/').at(-1)
+        return Response.json({
+          task_id: taskId,
+          status: 'completed',
+          data: [{ url: `https://example.test/${taskId}.png` }],
+        })
+      })
+    vi.stubGlobal('fetch', send)
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: 'shared lamp\n---\nblue\n---\nred' },
+    })
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    const actions = await screen.findAllByRole('button', {
+      name: 'Resume polling',
+    })
+    expect(actions).toHaveLength(2)
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/shared lamp|blue|red/)
+    resume = true
+    await user.click(actions[1])
+    expect(await screen.findByRole('img', { name: '#2' })).toHaveAttribute(
+      'src',
+      'https://example.test/job-2.png'
+    )
+    await user.click(screen.getByRole('button', { name: 'Resume polling' }))
+    expect(await screen.findByRole('img', { name: '#1' })).toHaveAttribute(
+      'src',
+      'https://example.test/job-1.png'
+    )
+    expect(screen.getByRole('button', { name: '#2' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Resume polling' })).toBeNull()
+    expect(submissions).toBe(2)
+  })
+
+  it('offers independent image counts beyond native limits and keeps the single-call JSON unchanged', async () => {
+    const user = await renderImagePlayground('two-per-call', {
+      pricingOverride: { model_contract: editModel({ max_outputs: 2 }) },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ data: [{ url: 'https://example.test/one.png' }] })
+      )
+    vi.stubGlobal('fetch', send)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lamp')
+    await user.click(screen.getByRole('combobox', { name: 'Image count' }))
+    expect(screen.getByRole('option', { name: '16 image(s)' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: '17 image(s)' })).toBeNull()
+    await user.click(screen.getByRole('option', { name: '5 image(s)' }))
+    expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+      /^[¥￥]0\.35$/
+    )
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    await user.click(generate)
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(5))
+    for (const [, init] of send.mock.calls) {
+      expect(JSON.parse(init.body).n).toBe(1)
+    }
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const body = JSON.parse(editor.value)
+    expect(body.n).toBe(1)
+    fireEvent.input(editor, {
+      target: { value: JSON.stringify({ ...body, n: 5 }) },
+    })
+    expect(generate).toBeDisabled()
+    expect(send).toHaveBeenCalledTimes(5)
+  })
+
+  it('keeps a fixed grid a single request even with prompt separators', async () => {
+    const user = await renderImagePlayground('midjourney-v8.2', {
+      group: '「生图」特惠',
+      supportedEndpointTypes: ['image-generation'],
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ data: [{ url: 'https://example.test/grid.png' }] })
+      )
+    vi.stubGlobal('fetch', send)
+    const prompt = 'shared\n---\nblue\n---\nred'
+    fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+      target: { value: prompt },
+    })
+    expect(screen.queryByRole('group', { name: 'Image count' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+      n: 1,
+      prompt,
+    })
+  })
+
+  it('preserves a locked pixel size by dispatching singles beyond its native batch limit', async () => {
+    const user = await renderImagePlayground('locked-edit', {
+      pricingOverride: {
+        model_contract: editModel({
+          max_outputs: 2,
+          image_output_limits: { pixels: 1, '1K': 2, '2K': 2 },
+        }),
+      },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi
+      .fn()
+      .mockImplementation(async () =>
+        Response.json({ data: [{ url: 'https://example.test/image.png' }] })
+      )
+    vi.stubGlobal('fetch', send)
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'locked.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'locked.png' })
+    loadReference('locked.png', 1920, 1080)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Edit')
+    await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    for (const [, init] of send.mock.calls) {
+      expect(JSON.parse(init.body)).toMatchObject({
+        size: '1920x1080',
+        n: 1,
+        prompt: 'Edit',
+      })
+    }
+  })
+
+  it('uses the first local v2 edit image for size, quote, JSON and submission', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: {
+        model_contract: editModel(),
+        quota_type: 0,
+        model_price: 0,
+        billing_mode: 'tiered_expr',
+        billing_expr:
+          '(param("size") == "1920x1080" ? tier("source", fixed(0.20)) : tier("other", fixed(0.10))) * image_count',
+      },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+    vi.stubGlobal('fetch', send)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Edit')
+    await user.upload(screen.getByLabelText('Upload reference image'), [
+      new File(['A'], 'a.png', { type: 'image/png' }),
+      new File(['B'], 'b.png', { type: 'image/png' }),
+    ])
+    await screen.findByRole('img', { name: 'b.png' })
+    loadReference('b.png', 1080, 1920)
+    expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+      '1024 × 1024 px'
+    )
+    loadReference('a.png', 1920, 1080)
+    const pixels = screen.getByLabelText('Custom pixel size')
+    expect(pixels).toHaveValue('1920x1080')
+    expect(screen.getByText(/^1920x1080(?: ·|$)/)).toBeVisible()
+    const price = screen.getByLabelText('Reference price')
+    expect(price).toHaveTextContent(/^[¥￥]1\.4$/)
+    fireEvent.keyDown(screen.getAllByTestId('pg-ref-drag-handle')[1], {
+      key: 'ArrowUp',
+    })
+    expect(pixels).toHaveValue('1080x1920')
+    expect(price).toHaveTextContent(/^[¥￥]0\.7$/)
+    await user.click(
+      screen.getAllByRole('button', { name: /Remove reference/ })[0]
+    )
+    expect(pixels).toHaveValue('1920x1080')
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByLabelText(
+      'Request body JSON'
+    ) as HTMLTextAreaElement
+    const preview = JSON.parse(editor.value)
+    expect(preview).toMatchObject({
+      size: '1920x1080',
+      images: [{ image_url: 'data:image/png;base64,QQ==' }],
+    })
+    await user.click(screen.getByRole('tab', { name: 'Form' }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    expect(send.mock.calls[0][0]).toBe('/v1/images/edits')
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual(preview)
+  })
+
+  it('aligns automatic edits to the gateway grid before choosing another preset', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: {
+        model_contract: editModel({
+          pixel_multiple: 16,
+          min_pixels: 655360,
+          max_pixels: 8294400,
+          max_edge: 3840,
+          max_aspect_ratio: 3,
+          default_resolution: 'auto',
+          resolutions: ['auto', '1K', '2K', '4K'],
+        }),
+      },
+    })
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'edit.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'edit.png' })
+    loadReference('edit.png', 1281, 719)
+    expect(screen.getByLabelText('Custom pixel size')).toHaveValue('1280x720')
+    loadReference('edit.png', 1920, 1080)
+    expect(screen.getByLabelText('Custom pixel size')).toHaveValue('1920x1088')
+  })
+
+  it('keeps the v2 edit tier when alignment rules require a ratio preset and respects explicit selections', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: { model_contract: editModel() },
+    })
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'wide.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'wide.png' })
+    loadReference('wide.png', 1919, 1080)
+    const badge = screen.getByTestId('pg-resolved-pixel-size')
+    expect(badge).toHaveTextContent('1536 × 864 px')
+    expect(screen.getByRole('button', { name: '1K' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+    await user.click(await screen.findByRole('option', { name: '1:1' }))
+    loadReference('wide.png', 1920, 1080)
+    expect(badge).toHaveTextContent('1024 × 1024 px')
+    await user.click(screen.getByRole('button', { name: 'Custom pixels' }))
+    const pixels = screen.getByLabelText('Custom pixel size')
+    fireEvent.change(pixels, { target: { value: '1792x1024' } })
+    loadReference('wide.png', 1080, 1920)
+    expect(pixels).toHaveValue('1792x1024')
+  })
+
+  it.each([
+    {
+      protocol: 'openai-images' as const,
+      image_profile: 'openai',
+      resolutions: ['1K', '2K'],
+      aspect_ratios: ['1:1', '3:2'],
+      expected: { resolution: '1K', aspect_ratio: '3:2' },
+    },
+    {
+      protocol: 'google-images' as const,
+      image_profile: 'nano-banana-3',
+      resolutions: ['1K', '2K'],
+      aspect_ratios: ['auto', '1:1', '3:2'],
+      expected: {
+        generationConfig: {
+          imageConfig: { imageSize: '1K', aspectRatio: '3:2' },
+        },
+      },
+    },
+    {
+      protocol: 'openai-images' as const,
+      image_profile: 'gpt-image-1.5',
+      resolutions: ['1024x1024', '1536x1024'],
+      aspect_ratios: undefined,
+      expected: { size: '1536x1024' },
+    },
+  ])(
+    'chooses a declared v2 edit ratio without upgrading $image_profile',
+    async ({
+      protocol,
+      image_profile,
+      resolutions,
+      aspect_ratios,
+      expected,
+    }) => {
+      const user = await renderImagePlayground('edit-alias', {
+        pricingOverride: {
+          model_contract: editModel(
+            {
+              image_profile,
+              resolutions,
+              aspect_ratios,
+              default_resolution: resolutions[0],
+              reference_route: 'always-generations',
+              custom_pixels: false,
+            },
+            protocol
+          ),
+        },
+      })
+      await user.upload(
+        screen.getByLabelText('Upload reference image'),
+        new File(['A'], 'photo.png', { type: 'image/png' })
+      )
+      await screen.findByRole('img', { name: 'photo.png' })
+      loadReference('photo.png', 3000, 2000)
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const editor = screen.getByLabelText(
+        'Request body JSON'
+      ) as HTMLTextAreaElement
+      expect(JSON.parse(editor.value)).toMatchObject(expected)
+    }
+  )
+
+  it('previews the declared native v2 edit ratio when no local pixel mapping exists', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: {
+        model_contract: editModel(
+          {
+            image_profile: 'nano-banana-3',
+            aspect_ratios: ['1:1', '19.5:9'],
+            max_aspect_ratio: 3,
+            custom_pixels: false,
+          },
+          'google-images'
+        ),
+      },
+    })
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'photo.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'photo.png' })
+    loadReference('photo.png', 1950, 900)
+    expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+      '1K · 19.5:9'
+    )
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByLabelText(
+      'Request body JSON'
+    ) as HTMLTextAreaElement
+    expect(JSON.parse(editor.value).generationConfig.imageConfig).toMatchObject(
+      {
+        imageSize: '1K',
+        aspectRatio: '19.5:9',
+      }
+    )
+  })
+
+  it('rejects an unencodable v2 edit ratio even when validating uploaded reference bytes', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: {
+        model_contract: editModel({
+          max_reference_bytes: 4096,
+          aspect_ratios: ['1:1', '8:1'],
+        }),
+      },
+    })
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Edit')
+    await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+    await user.click(await screen.findByRole('option', { name: '8:1' }))
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'photo.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'photo.png' })
+    loadReference('photo.png', 1920, 1080)
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('size')
+    await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+    await user.click(await screen.findByRole('option', { name: '1:1' }))
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+  })
+
+  it('uses the lowest available v2 edit tier when auto cannot encode the ratio directly', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: {
+        model_contract: editModel({
+          default_resolution: 'auto',
+          resolutions: ['auto', '1K', '2K'],
+          custom_pixels: false,
+        }),
+      },
+    })
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'photo.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'photo.png' })
+    loadReference('photo.png', 1600, 900)
+    expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+      '1536 × 864 px'
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Remove reference image' })
+    )
+    expect(screen.getByRole('button', { name: 'auto' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    )
+  })
+
+  it('respects an explicitly reselected default v2 edit ratio before the image loads', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: { model_contract: editModel() },
+    })
+    await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+    await user.click(await screen.findByRole('option', { name: '1:1' }))
+    await user.upload(
+      screen.getByLabelText('Upload reference image'),
+      new File(['A'], 'photo.png', { type: 'image/png' })
+    )
+    await screen.findByRole('img', { name: 'photo.png' })
+    loadReference('photo.png', 1920, 1080)
+    expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+      '1024 × 1024 px'
+    )
+  })
+
+  it('keeps explicit v2 edit size and ratio in JSON if the form would replace them', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: { model_contract: editModel() },
+    })
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByLabelText('Request body JSON')
+    const body = {
+      model: 'edit-alias',
+      prompt: 'Edit',
+      images: [{ image_url: 'data:image/png;base64,QQ==' }],
+    }
+    for (const patch of [{ size: '1921x1080' }, { aspect_ratio: '16:9' }]) {
+      const draft = JSON.stringify({ ...body, ...patch })
+      fireEvent.input(editor, { target: { value: draft } })
+      await user.click(screen.getByRole('tab', { name: 'Form' }))
+      expect(screen.getByLabelText('Request body JSON')).toHaveValue(draft)
+    }
+    fireEvent.input(editor, {
+      target: { value: JSON.stringify({ ...body, size: '1792x1024' }) },
+    })
+    await user.click(screen.getByRole('tab', { name: 'Form' }))
+    loadReference('image.png', 1920, 1080)
+    expect(screen.getByLabelText('Custom pixel size')).toHaveValue('1792x1024')
+  })
+
+  it('does not infer v2 edit dimensions from a remote URL or drop an explicit JSON mask', async () => {
+    const user = await renderImagePlayground('edit-alias', {
+      pricingOverride: { model_contract: editModel() },
+    })
+    const send = vi.fn()
+    vi.stubGlobal('fetch', send)
+    await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+    await user.type(
+      screen.getByPlaceholderText('Paste image URL and press Enter'),
+      'https://example.test/remote.png{Enter}'
+    )
+    loadReference('remote.png', 1920, 1080)
+    expect(screen.getByTestId('pg-resolved-pixel-size')).toHaveTextContent(
+      '1024 × 1024 px'
+    )
+    expect(send).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByLabelText(
+      'Request body JSON'
+    ) as HTMLTextAreaElement
+    const masked = JSON.stringify({
+      ...JSON.parse(editor.value),
+      prompt: 'Edit',
+      size: '1792x1024',
+      mask: 'data:image/png;base64,QQ==',
+    })
+    fireEvent.input(editor, { target: { value: masked } })
+    await user.click(screen.getByRole('tab', { name: 'Form' }))
+    expect(screen.getByLabelText('Request body JSON')).toHaveValue(masked)
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+  })
+
+  it.each(['catalog-photo', 'midjourney-v8.2'])(
+    'submits only declared v2 image fields for %s without a named encoder',
+    async (name) => {
+      const group = '「生图」特惠'
+      const user = await renderImagePlayground(name, {
+        group,
+        pricingOverride: {
+          model_contract: {
+            version: 'image-defaults',
+            spec_version: 2,
+            variants: [
+              {
+                variant_id: 'photo',
+                group,
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  modes: ['text'],
+                  max_images: 0,
+                  max_outputs: 3,
+                  resolutions: ['1K', '2K'],
+                  default_resolution: '2K',
+                  aspect_ratios: ['1:1', '4:3'],
+                  default_aspect_ratio: '4:3',
+                  qualities: ['low', 'medium'],
+                  default_quality: 'medium',
+                  output_formats: ['jpeg', 'webp'],
+                  default_output_format: 'webp',
+                  backgrounds: ['auto', 'opaque'],
+                  default_background: 'opaque',
+                  complexities: ['high', 'low'],
+                  default_complexity: 'low',
+                  efforts: ['minimal', 'high'],
+                  default_effort: 'high',
+                },
+              },
+            ],
+          },
+        },
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+      vi.stubGlobal('fetch', send)
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+      const counts = within(screen.getByRole('group', { name: 'Image count' }))
+      await user.click(counts.getByRole('button', { name: /^3 / }))
+      const generate = screen.getByRole('button', { name: /^Generate/ })
+      await user.click(generate)
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      const [path, request] = send.mock.calls[0]
+      expect(path).toBe('/v1/images/generations')
+      expect(request.headers['X-Magi-Contract-Variant']).toBe('photo')
+      const body = JSON.parse(request.body)
+      expect(body).toEqual({
+        model: name,
+        prompt: 'Lamp',
+        n: 3,
+        resolution: '2K',
+        aspect_ratio: '4:3',
+        quality: 'medium',
+        output_format: 'webp',
+        background: 'opaque',
+        complexity: 'low',
+        thinking_level: 'high',
+      })
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const editor = screen.getByRole('textbox', { name: 'Request body JSON' })
+      for (const invalid of [
+        { n: 4 },
+        { quality: 'high' },
+        { output_format: 'png' },
+      ]) {
+        fireEvent.input(editor, {
+          target: { value: JSON.stringify({ ...body, ...invalid }) },
+        })
+        expect(generate).toBeDisabled()
+      }
+      fireEvent.input(editor, { target: { value: JSON.stringify(body) } })
+      expect(generate).toBeEnabled()
+    }
+  )
+
+  it.each([
+    { name: 'gpt-image-2.6-flare', capabilities: { modes: ['text'] } },
+    {
+      name: 'moss-image-sft-1.0',
+      capabilities: {
+        image_profile: 'moss-image-sft-1.0',
+        max_prompt_length: 4000,
+        max_outputs: 1,
+        max_images: 0,
+        watermark: false,
+        custom_pixels: false,
+        reference_route: 'always-generations' as const,
+      },
+    },
+  ])(
+    'submits $name without adding hidden v2 size or format defaults',
+    async ({ name, capabilities }) => {
+      const user = await renderImagePlayground(name, {
+        pricingOverride: {
+          model_contract: {
+            version: 'image-sparse',
+            spec_version: 2,
+            variants: [
+              {
+                group: 'default',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities,
+              },
+            ],
+          },
+        },
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+      vi.stubGlobal('fetch', send)
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+      const generate = screen.getByRole('button', { name: /^Generate/ })
+      expect(generate).toBeEnabled()
+      await user.click(generate)
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      const request = JSON.parse(send.mock.calls[0][1].body)
+      expect(request).toMatchObject({ model: name, prompt: 'Lamp', n: 1 })
+      for (const key of [
+        'size',
+        'aspect_ratio',
+        'quality',
+        'output_format',
+        'complexity',
+        'background',
+      ]) {
+        expect(request).not.toHaveProperty(key)
+      }
+    }
+  )
+
+  it.each(['jpeg', 'svg'])(
+    'uses an allowed WEBP instead of inventing PNG when %s becomes incompatible',
+    async (format) => {
+      const name = 'catalog-photo'
+      const user = await renderImagePlayground(name, {
+        pricingOverride: {
+          model_contract: {
+            version: 'image-format',
+            spec_version: 2,
+            variants: [
+              {
+                group: 'default',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation', 'image-edits'],
+                capabilities: {
+                  image_profile: 'gpt-image-2.6',
+                  modes: ['text', 'image'],
+                  max_images: 1,
+                  output_formats: [format, 'webp'],
+                  default_output_format: format,
+                  backgrounds: ['auto', 'transparent'],
+                  default_background: 'auto',
+                },
+              },
+            ],
+          },
+        },
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+      vi.stubGlobal('fetch', send)
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+      if (format === 'svg') {
+        await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+        await user.type(
+          screen.getByPlaceholderText('Paste image URL and press Enter'),
+          'https://example.test/lamp.png{Enter}'
+        )
+      } else {
+        await user.click(
+          screen.getByRole('button', { name: 'Transparent (RGBA)' })
+        )
+      }
+      const generate = screen.getByRole('button', { name: /^Generate/ })
+      expect(generate).toBeEnabled()
+      await user.click(generate)
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+        output_format: 'webp',
+        background: format === 'svg' ? 'auto' : 'transparent',
+      })
+    }
+  )
+
+  it.each([true, false])(
+    'uses only published backgrounds for JPEG with transparent output available: %s',
+    async (supportsAlpha) => {
+      const user = await renderImagePlayground('catalog-photo', {
+        pricingOverride: {
+          model_contract: {
+            version: 'image-alpha',
+            spec_version: 2,
+            variants: [
+              {
+                group: 'default',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  image_profile: 'gpt-image-2.6',
+                  modes: ['text'],
+                  output_formats: supportsAlpha ? ['webp', 'jpeg'] : ['jpeg'],
+                  default_output_format: supportsAlpha ? 'webp' : 'jpeg',
+                  backgrounds: ['auto', 'transparent'],
+                  default_background: supportsAlpha ? 'transparent' : 'auto',
+                },
+              },
+            ],
+          },
+        },
+      })
+      if (!supportsAlpha) {
+        expect(
+          screen.getByRole('button', { name: 'Transparent (RGBA)' })
+        ).toBeDisabled()
+      }
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+      await user.click(screen.getByRole('button', { name: 'JPEG' }))
+      expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const editor = screen.getByRole('textbox', {
+        name: 'Request body JSON',
+      }) as HTMLTextAreaElement
+      expect(JSON.parse(editor.value)).toMatchObject({
+        output_format: 'jpeg',
+        background: 'auto',
+      })
+    }
+  )
+
   it('shows all seven authorized native levels and submits the selected level', async () => {
     const user = await renderImagePlayground('nano-banana-3', {
       supportedEndpointTypes: ['gemini'],
@@ -390,6 +1599,43 @@ describe('Image Playground Studio', () => {
     }
   )
 
+  it('collapses identical image offers and uses the key’s Auto priority rather than the cheapest price', async () => {
+    const name = 'gpt-image-2.6-flare'
+    const user = await renderImagePlayground(name, {
+      group: 'auto',
+      tokenAutoGroups: ['first', 'cheap'],
+      pricingOverride: {
+        enable_groups: ['cheap', 'first'],
+        model_contract: {
+          version: 'shared',
+          variants: ['cheap', 'first'].map((group) => ({
+            group,
+            variant_id: `pick-${group}`,
+            category: 'image',
+            protocol: 'openai-images',
+            endpoints: ['image-generation'],
+            capabilities: { modes: ['text'], max_images: 0 },
+          })),
+        },
+      },
+    })
+    expect(screen.queryByRole('combobox', { name: 'Capabilities' })).toBeNull()
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+    vi.stubGlobal('fetch', send)
+    await user.type(
+      screen.getByRole('textbox', { name: /Prompt/ }),
+      'Still life'
+    )
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    expect(send.mock.calls[0][1].headers['X-Magi-Contract-Variant']).toBe(
+      'pick-first'
+    )
+  })
+
   it('does not switch to a cheaper group when the first effective candidate lacks a rate', async () => {
     await renderImagePlayground('gpt-image-2.6-sunburst', {
       group: 'auto',
@@ -402,6 +1648,136 @@ describe('Image Playground Studio', () => {
     expect(screen.getByLabelText('Reference price')).toHaveTextContent(
       'Unset price'
     )
+  })
+
+  it('submits local inline references without uploading and rejects invalid JSON references', async () => {
+    const name = 'custom-image'
+    const capabilities = {
+      image_profile: 'midjourney-v8.2',
+      max_images: 4,
+      max_outputs: 1,
+      reference_input: 'inline-image' as const,
+      max_reference_bytes: 52,
+      reference_route: 'always-generations' as const,
+    }
+    const user = await renderImagePlayground(name, {
+      pricingOverride: {
+        model_contract: {
+          version: 'inline',
+          spec_version: 2,
+          variants: [
+            {
+              group: 'default',
+              category: 'image',
+              protocol: 'openai-images',
+              endpoints: ['image-generation'],
+              capabilities,
+            },
+          ],
+        },
+      },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+    vi.stubGlobal('fetch', send)
+    expect(screen.queryByRole('button', { name: 'Add image URL' })).toBeNull()
+    const input = screen.getByLabelText('Upload reference image')
+    expect(input).toHaveAttribute('accept', 'image/png,image/jpeg,image/webp')
+    const png = new File(['abc'], 'one.png', { type: 'image/png' })
+    const gif = new File(['gif'], 'invalid.gif', { type: 'image/gif' })
+    fireEvent.drop(screen.getByTestId('pg-ref-slot-empty'), {
+      dataTransfer: { files: [gif] },
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'reference_input'
+    )
+    expect(screen.queryByTestId('pg-ref-slot-filled')).toBeNull()
+    await user.upload(input, [png, png])
+    await waitFor(() =>
+      expect(screen.getAllByTestId('pg-ref-slot-filled')).toHaveLength(2)
+    )
+    await user.upload(input, png)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'max_reference_bytes'
+    )
+    expect(screen.getAllByTestId('pg-ref-slot-filled')).toHaveLength(2)
+    expect(post).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    const [path, request] = send.mock.calls[0]
+    const body = JSON.parse(request.body)
+    const inline = 'data:image/png;base64,YWJj'
+    expect(path).toBe('/v1/images/generations')
+    expect(body.images).toEqual([inline, inline])
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', { name: 'Request body JSON' })
+    for (const images of [
+      [inline, inline, inline],
+      ['https://example.test/one.png'],
+    ]) {
+      fireEvent.input(editor, {
+        target: { value: JSON.stringify({ ...body, images }) },
+      })
+      expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+    }
+    await user.click(screen.getByRole('tab', { name: 'Form' }))
+    expect(editor).toHaveValue(
+      JSON.stringify({ ...body, images: ['https://example.test/one.png'] })
+    )
+    fireEvent.input(editor, { target: { value: JSON.stringify(body) } })
+    expect(screen.getByRole('button', { name: /^Generate/ })).toBeEnabled()
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('does not expose layers or automatic sequences on a single text-only product', async () => {
+    const user = await renderImagePlayground('alias', {
+      pricingOverride: {
+        model_contract: {
+          version: 'single',
+          spec_version: 2,
+          variants: [
+            {
+              group: 'default',
+              category: 'image',
+              protocol: 'openai-images',
+              endpoints: ['image-generation'],
+              capabilities: {
+                image_profile: 'seedream-4',
+                max_images: 0,
+                max_outputs: 1,
+                resolutions: ['2K'],
+                aspect_ratios: ['1:1'],
+              },
+            },
+          ],
+        },
+      },
+    })
+    expect(screen.queryByRole('button', { name: 'Auto group' })).toBeNull()
+    expect(
+      screen.queryByRole('switch', { name: 'Layer decomposition' })
+    ).toBeNull()
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const body = JSON.parse(editor.value)
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    expect(generate).toBeEnabled()
+    for (const patch of [
+      { sequential_image_generation: 'auto' },
+      { layer_decomposition: true },
+    ]) {
+      fireEvent.input(editor, {
+        target: { value: JSON.stringify({ ...body, ...patch }) },
+      })
+      expect(generate).toBeDisabled()
+    }
   })
 
   it('offers only public HTTPS links for Kolors and blocks inline JSON edits', async () => {
@@ -432,6 +1808,85 @@ describe('Image Playground Studio', () => {
     })
     expect(generate).toBeDisabled()
   })
+
+  it.each([
+    ['midjourney-v8.2-特惠', '「生图」专线', 1024, 1, ['1:1', '16:9', '9:16']],
+    [
+      'midjourney-v8.2',
+      '「生图」特惠',
+      4000,
+      5,
+      [
+        'auto',
+        '1:1',
+        '3:2',
+        '2:3',
+        '4:3',
+        '3:4',
+        '5:4',
+        '4:5',
+        '16:9',
+        '9:16',
+        '21:9',
+      ],
+    ],
+  ] as const)(
+    'uses the %s specification for prompt length, choices and JSON, not the group',
+    async (name, group, max, images, ratios) => {
+      const user = await renderImagePlayground(name, {
+        group,
+        pricingOverride: {
+          model_contract: {
+            version: 'v2',
+            spec_version: 2,
+            variants: [
+              {
+                protocol: 'openai-images',
+                group,
+                category: 'image',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  image_profile: name,
+                  max_prompt_length: max,
+                  max_images: images,
+                  max_outputs: 1,
+                  aspect_ratios: [...ratios],
+                  default_aspect_ratio: '1:1',
+                  modes: ['text', 'image'],
+                },
+              },
+            ],
+          },
+        },
+      })
+      const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+      const generate = screen.getByRole('button', { name: /^Generate/ })
+      fireEvent.input(prompt, { target: { value: '🌅'.repeat(max + 1) } })
+      expect(generate).toBeDisabled()
+      expect(screen.getByRole('status')).toHaveTextContent(String(max))
+      fireEvent.input(prompt, { target: { value: '🌅'.repeat(max) } })
+      expect(generate).toBeEnabled()
+      await user.click(screen.getByRole('combobox', { name: 'Aspect ratio' }))
+      expect(await screen.findAllByRole('option')).toHaveLength(ratios.length)
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const editor = screen.getByRole('textbox', {
+        name: 'Request body JSON',
+      }) as HTMLTextAreaElement
+      const payload = JSON.parse(editor.value)
+      expect(payload).toMatchObject({
+        model: name,
+        n: 1,
+        [images === 1 ? 'size' : 'aspect_ratio']: '1:1',
+      })
+      fireEvent.input(editor, {
+        target: {
+          value: JSON.stringify({ ...payload, prompt: '🌅'.repeat(max + 1) }),
+        },
+      })
+      expect(generate).toBeDisabled()
+    }
+  )
 
   it('selects the synchronous four-image contract from the V8.2 billing group', async () => {
     const model = 'midjourney-v8.2'
@@ -1088,6 +2543,172 @@ describe('Image Playground Studio', () => {
       within(formatGroup).getByRole('button', { name: 'SVG' })
     ).toBeDisabled()
   })
+
+  it.each([
+    {
+      name: 'seedream-5-5-官转',
+      image_profile: 'seedream-5.5',
+      low: 0.095,
+      high: 0.165,
+      reference_image_price: 0.04,
+      free_reference_images: 0,
+      batch: '¥1.2775',
+      layers: '¥1.295',
+    },
+    {
+      name: 'seedream-5.0-pro-官转',
+      image_profile: 'seedream-5.0-pro',
+      low: 0.22,
+      high: 0.43,
+      reference_image_price: 0.015,
+      free_reference_images: 1,
+      batch: '¥2.3625',
+      layers: '¥3.01',
+    },
+  ])(
+    'quotes and posts a v2 Seedream batch and promptless layers on $name',
+    async ({
+      name,
+      image_profile,
+      low,
+      high,
+      reference_image_price,
+      free_reference_images,
+      batch,
+      layers,
+    }) => {
+      const user = await renderImagePlayground(name, {
+        group: 'cheap',
+        pricingOverride: {
+          quota_type: 0,
+          model_price: 0,
+          billing_mode: 'tiered_expr',
+          billing_expr: `(param("size") in ["1K","1k","1024x1024","1424x800"] ? tier("1k", fixed(${low})) : tier("2k", fixed(${high}))) * image_count`,
+          model_contract: {
+            version: 'image-v2',
+            spec_version: 2,
+            variants: [
+              {
+                group: 'cheap',
+                variant_id: 'seedream',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  image_profile,
+                  max_images: 14,
+                  max_outputs: 16,
+                  max_layers: 30,
+                  mask: false,
+                  sequential_generation: false,
+                  output_formats: ['png'],
+                  watermark: false,
+                  reference_route: 'always-generations',
+                  resolutions: ['1K', '1.5K', '2K'],
+                  default_resolution: '2K',
+                  aspect_ratios: ['1:1', '16:9'],
+                  reference_image_price,
+                  free_reference_images,
+                },
+              },
+            ],
+          },
+        },
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi
+        .fn()
+        .mockImplementation(async () =>
+          Response.json({ data: [{ url: 'https://example.test/output.png' }] })
+        )
+      vi.stubGlobal('fetch', send)
+      const refs = ['https://example.test/a.png', 'https://example.test/b.png']
+      expect(screen.getByText('0 / 14')).toBeVisible()
+      const input = screen.getByLabelText('Upload reference image')
+      await user.upload(
+        input,
+        Array.from(
+          { length: 15 },
+          (_, i) => new File(['x'], `${i}.png`, { type: 'image/png' })
+        )
+      )
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'max_images: 14'
+      )
+      expect(screen.queryAllByTestId('pg-ref-slot-filled')).toHaveLength(0)
+      expect(screen.queryByRole('button', { name: 'Auto group' })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: 'Stream keepalive' })
+      ).toBeNull()
+      const counts = within(screen.getByRole('group', { name: 'Image count' }))
+      expect(counts.getAllByRole('button')).toHaveLength(16)
+      await user.click(counts.getByRole('button', { name: /^3 / }))
+      await user.click(screen.getByRole('button', { name: '1K' }))
+      for (const ref of refs) {
+        await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+        await user.type(
+          screen.getByPlaceholderText('Paste image URL and press Enter'),
+          `${ref}{Enter}`
+        )
+      }
+      const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+      await user.type(prompt, 'Edit')
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(batch)
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      const [path, request] = send.mock.calls[0]
+      expect(path).toBe('/v1/images/generations')
+      expect(JSON.parse(request.body)).toEqual({
+        model: name,
+        prompt: 'Edit',
+        images: refs,
+        n: 3,
+        size: '1024x1024',
+        output_format: 'png',
+        response_format: 'url',
+      })
+      await user.clear(prompt)
+      await user.click(
+        screen.getByRole('switch', { name: 'Layer decomposition' })
+      )
+      expect(screen.queryByRole('group', { name: 'Image count' })).toBeNull()
+      expect(screen.queryByRole('switch', { name: 'Rich text OCR' })).toBeNull()
+      expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+      await user.click(
+        within(screen.getAllByTestId('pg-ref-slot-filled')[1]).getByRole(
+          'button',
+          { name: /Remove/ }
+        )
+      )
+      const slider = screen.getByRole('slider', { name: 'Max output images' })
+      expect(slider).toHaveAttribute('max', '30')
+      fireEvent.change(slider, { target: { value: '2' } })
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(layers)
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+      const submitted = JSON.parse(send.mock.calls[1][1].body)
+      expect(submitted).toEqual({
+        model: name,
+        image: refs[0],
+        n: 1,
+        size: '2K',
+        layer_decomposition: true,
+        layer_decomposition_options: { max_images: 2 },
+        output_format: 'png',
+        response_format: 'url',
+      })
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const editor = screen.getByRole('textbox', { name: 'Request body JSON' })
+      const invalid = JSON.stringify({ ...submitted, mask: refs[0] })
+      fireEvent.input(editor, { target: { value: invalid } })
+      expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+      await user.click(screen.getByRole('tab', { name: 'Form' }))
+      expect(editor).toHaveValue(invalid)
+      expect(send).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('limits seedream-5.0-pro to 1K/1.5K/2K, 10 references, and no group, web search, or stream controls', async () => {
     await renderImagePlayground('seedream-5.0-pro')

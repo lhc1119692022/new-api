@@ -38,7 +38,11 @@ import {
 import { usePricingData } from '@/features/pricing/hooks'
 import { getModelPlaygroundModes } from '@/features/pricing/lib/filters'
 import type { PricingModel } from '@/features/pricing/types'
-import { scopeModelContract, withGroupContract } from '@/lib/model-contract'
+import {
+  scopeModelContract,
+  supportsSpeechTask,
+  withGroupContract,
+} from '@/lib/model-contract'
 import {
   getConfiguredModelCategories,
   getConfiguredTaskCapabilities,
@@ -75,7 +79,10 @@ import {
   usePlaygroundState,
 } from './hooks'
 import { usePlaygroundKeySelection } from './hooks/use-playground-key-selection'
-import { resolveQuoteGroup } from './lib/default-billing-key'
+import {
+  resolveEffectiveGroups,
+  resolveQuoteGroup,
+} from './lib/default-billing-key'
 import { previewChatAttachments } from './lib/input/input-tool-utils'
 import { resolveChatControls } from './lib/parameters/playground-parameters'
 import {
@@ -126,9 +133,6 @@ export function Playground(props: {
     Partial<Record<MultimodalMode, string>>
   >({})
   const [mediaRunning, setMediaRunning] = useState(false)
-  const [mediaRequestBody, setMediaRequestBody] = useState<
-    Record<string, unknown> | undefined
-  >(undefined)
   const [parametersOpen, setParametersOpen] = useState(false)
   const parametersId = useId()
   const parameterButton = useRef<HTMLButtonElement>(null)
@@ -235,11 +239,14 @@ export function Playground(props: {
     const matchesMode = (option: ModelOption) => {
       const model = catalogByName.get(option.value)
       if (model?.model_contract || option.modelContract) {
+        if (model?.model_contract?.variants.length === 0) return false
         const category = activeTab === 'chat' ? 'text' : activeTab
         return (
           !!model &&
           !!option.modelContract?.variants.some(
-            (item) => item.category === category
+            (item) =>
+              item.category === category &&
+              (category !== 'audio' || supportsSpeechTask(item))
           )
         )
       }
@@ -308,11 +315,33 @@ export function Playground(props: {
     const model = catalogByName.get(activeModel)
     if (!model) return undefined
     const contract = selectedModel?.modelContract
-    const scoped = contract?.variants.length
-      ? { ...model, model_contract: contract }
-      : model
-    return withGroupContract(scoped, activeGroup)
-  }, [activeGroup, activeModel, catalogByName, selectedModel])
+    if (!contract?.variants.length) return withGroupContract(model, activeGroup)
+    let variants = contract.variants
+    if (activeGroup === 'auto' && selectedKey && !selectedKey.routePolicy) {
+      const groups = resolveEffectiveGroups(
+        selectedKey,
+        activeGroup,
+        catalog.autoGroups
+      )
+      const order = new Map(groups.map((name, i) => [name, i]))
+      variants = [...variants].sort(
+        (a, b) =>
+          (order.get(a.group) ?? groups.length) -
+          (order.get(b.group) ?? groups.length)
+      )
+    }
+    return withGroupContract(
+      { ...model, model_contract: { ...contract, variants } },
+      activeGroup
+    )
+  }, [
+    activeGroup,
+    activeModel,
+    catalogByName,
+    selectedModel,
+    selectedKey,
+    catalog.autoGroups,
+  ])
   const canGenerate = !!scope && !!executionModel && !!selectedKey
   const sessionKey = JSON.stringify([activeTab, billingKeyId, activeModel])
   const activeImageSession =
@@ -535,15 +564,20 @@ export function Playground(props: {
         requestBody={requestPayload}
       />
     ) : undefined
-  const mediaPriceQuote =
-    activeTab !== 'chat' && scope && metadata ? (
+  const mediaPriceQuote = (
+    requestBody: Record<string, unknown> | undefined,
+    model?: PricingModel,
+    imageRequests?: readonly object[]
+  ) =>
+    activeTab !== 'chat' && scope && model ? (
       <PlaygroundPriceQuote
         minimal
         group={quoteGroup}
         mode={activeTab}
         groups={groups}
-        model={metadata}
-        requestBody={mediaRequestBody}
+        model={model}
+        requestBody={requestBody}
+        imageRequests={imageRequests}
       />
     ) : undefined
   const loadingWorkspace = isLoadingMessages && !selectedTab
@@ -1192,7 +1226,6 @@ export function Playground(props: {
             }
             billingKeyId={canGenerate ? (scope?.keyId ?? null) : null}
             onRunningChange={setMediaRunning}
-            onRequestBodyChange={setMediaRequestBody}
           />
         ))}
       <StudioDiscovery

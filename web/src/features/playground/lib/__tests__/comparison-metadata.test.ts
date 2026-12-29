@@ -25,6 +25,139 @@ function makeModel(overrides: Partial<PricingModel>): PricingModel {
 }
 
 describe('Playground comparison metadata auto-recognition', () => {
+  it('displays the shared image specification when only sales groups and order differ', () => {
+    const model = makeModel({
+      model_name: 'gpt-image-2.6-flare',
+      enable_groups: ['standard', 'premium'],
+      group_ratio: { standard: 0.5, premium: 2 },
+      model_contract: {
+        version: 'v1',
+        variants: ['standard', 'premium'].map((group, i) => ({
+          group,
+          variant_id: `variant-${i}`,
+          summary: group,
+          category: 'image',
+          protocol: 'openai-images',
+          endpoints: ['image-generation', 'image-edits'],
+          capabilities: {
+            modes: i ? ['image', 'text'] : ['text', 'image'],
+            max_images: 2,
+          },
+        })),
+      },
+    })
+    const [inputs, outputs, tasks] = resolveComparisonFacts(model, 'image', {
+      t: identityT,
+    })
+    expect(inputs).toBe('Text · Image')
+    expect(outputs).toContain('PNG')
+    expect(tasks).toContain('Text to Image · Image to image')
+    const first = model.model_contract?.variants[0]
+    if (!first) throw new Error('Expected the standard image offer')
+    first.capabilities.max_images = 0
+    expect(resolveComparisonFacts(model, 'image', { t: identityT })[2]).toBe(
+      'Partially available'
+    )
+  })
+
+  it.each(['catalog-photo', 'gpt-image-2.6-flare'])(
+    'describes a v2 image offer without borrowing the controls of %s',
+    (model_name) => {
+      const model = makeModel({
+        model_name,
+        model_contract: {
+          spec_version: 2,
+          version: 'image',
+          variants: [
+            {
+              group: 'default',
+              category: 'image',
+              protocol: 'openai-images',
+              endpoints: ['image-generation'],
+              capabilities: { modes: ['text'], output_formats: ['webp'] },
+            },
+          ],
+        },
+      })
+      expect(resolveComparisonFacts(model, 'image', { t: identityT })).toEqual([
+        'Text',
+        'Image (WEBP)',
+        'Text to Image',
+      ])
+    }
+  )
+
+  it('does not split a public standard video contract solely by private encoders', () => {
+    const model = makeModel({
+      model_name: 'clip',
+      model_contract: {
+        spec_version: 2,
+        version: 'v2',
+        variants: ['flat-media', 'multishot'].map((video_profile) => ({
+          group: video_profile,
+          category: 'video',
+          protocol: 'video-api',
+          endpoints: ['openai-video'],
+          video_profile,
+          capabilities: { modes: ['text'], resolutions: ['720p'], durations: [5] },
+        })),
+      },
+    })
+    expect(resolveComparisonFacts(model, 'video', { t: identityT })[2]).not.toBe('Partially available')
+  })
+
+  it('keeps speech facts separate from specialist audio tools', () => {
+    const specialist = makeModel({
+      output_modalities: ['audio'],
+      model_contract: {
+        version: 'rev',
+        variants: [
+          {
+            category: 'audio',
+            group: 'shared',
+            protocol: 'audio-speech',
+            native_only: true,
+            endpoints: ['music-generation'],
+            capabilities: {},
+          },
+        ],
+      },
+    })
+    expect(
+      resolveComparisonFacts(specialist, 'audio', { t: identityT })[2]
+    ).not.toContain('Text to speech')
+  })
+
+  it('describes both modes of one video offer rather than marking it partially available', () => {
+    const model = makeModel({
+      model_name: 'alias-video',
+      input_modalities: ['text'],
+      model_contract: {
+        version: 'v1',
+        variants: ['text', 'image'].map((mode) => ({
+          group: 'default',
+          category: 'video',
+          protocol: 'video-api',
+          video_profile: 'flat-media',
+          endpoints: ['openai-video'],
+          capabilities: {
+            modes: [mode],
+            max_images: mode === 'image' ? 1 : 0,
+            native_audio: false,
+            resolutions: ['720p'],
+            durations: mode === 'image' ? [4] : [8],
+          },
+        })),
+      },
+    })
+    const [inputs, outputs, tasks] = resolveComparisonFacts(model, 'video', {
+      t: identityT,
+    })
+    expect(inputs).toBe('Text · Image')
+    expect(outputs).toBe('Video (720p)')
+    expect(tasks).toContain('Text to Video · Image to Video')
+  })
+
   it.each([0, 1])(
     'respects max_images=%i over stale image endpoints and input modalities',
     (max_images) => {

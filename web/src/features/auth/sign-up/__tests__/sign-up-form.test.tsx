@@ -70,7 +70,7 @@ async function renderRegistration(
   )
 
   await waitFor(() => expect(queryClient.isFetching()).toBe(0))
-  return screen.getByLabelText('邮箱')
+  return screen.getByLabelText<HTMLInputElement>('邮箱', { selector: 'input' })
 }
 
 test('registration always shows the fixed QQ suffix and code field even with a disabled legacy setting', async () => {

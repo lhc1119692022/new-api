@@ -24,6 +24,7 @@ import { fetchChannelUpstreamRatios } from '../../api'
 import {
   costMode,
   quotedChannelCost,
+  referenceCostLabel,
   ruleForRoute,
   usesChannelRatio,
   validChannelCostRule,
@@ -246,7 +247,11 @@ export function ChannelCosts(props: Props) {
       case 'per_1k_chars':
         if (applied.image_rates) {
           const tiers = Object.entries(applied.image_rates).map(
-            ([name, value]) => `${name}: ${formatEditableDecimal(value)}`
+            ([name, value]) => {
+              const reference = referenceCostLabel(name)
+              const label = reference ? t(reference) : name
+              return `${label}: ${formatEditableDecimal(value)}`
+            }
           )
           return `${unitLabels[mode]} (${symbol})\n${tiers.join('\n')}`
         }
@@ -350,7 +355,9 @@ export function ChannelCosts(props: Props) {
     for (const route of routes) {
       const applied = route.rule ?? rule
       if (applied.image_rates?.['1k'] != null) {
-        for (const tier of ['2k', '4k']) {
+        const capped =
+          applied.image_rates.reference || applied.image_rates.reference_after_first
+        for (const tier of capped ? ['2k'] : ['2k', '4k']) {
           if (applied.image_rates[tier] != null) continue
           partial = true
           warnings.push(`${route.name} · ${tier} · ${t('Price pending')}`)

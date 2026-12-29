@@ -6,8 +6,13 @@ import {
   buildDocMarkdown,
   buildDocsModelFamilies,
   buildModelDocArticle,
+  buildStaticDocs,
 } from '../data/docs-data'
-import { parseDocsConfig, serializeDocsConfig } from '../lib/docs-config'
+import {
+  parseDocsConfig,
+  resolveDocsExampleModels,
+  serializeDocsConfig,
+} from '../lib/docs-config'
 import { parseDocsContractDraft } from '../lib/docs-contract'
 
 it('keeps one override per model and refuses malformed declarations or duplicate selectors', () => {
@@ -89,6 +94,379 @@ it('checks overlaps on save without losing stored selectors on read', () => {
     parseDocsConfig({ model_overrides: [{ model_id: 'm', variants }] })
       .model_overrides?.[0]?.variants
   ).toEqual(variants)
+})
+
+it.each(['midjourney-v8.2-特惠', 'midjourney-v8.2'])(
+  'documents one Midjourney specification for %s without group switching',
+  (name) => {
+    const discount = name.endsWith('特惠')
+    const model: PricingModel = {
+      id: 1,
+      quota_type: 1,
+      model_ratio: 1,
+      completion_ratio: 1,
+      model_name: name,
+      enable_groups: ['first', 'second'],
+      model_contract: {
+        version: 'rev',
+        spec_version: 2,
+        variants: ['first', 'second'].map((group) => ({
+          category: 'image',
+          protocol: 'openai-images',
+          group,
+          variant_id: group,
+          endpoints: ['image-generation'],
+          capabilities: {
+            image_profile: name,
+            modes: ['text', 'image'],
+            max_images: discount ? 1 : 5,
+            max_prompt_length: discount ? 1024 : 4000,
+            max_outputs: 1,
+            aspect_ratios: discount ? ['1:1', '16:9', '9:16'] : ['1:1', '4:3'],
+            default_aspect_ratio: '1:1',
+          },
+        })),
+      },
+    }
+    const article = buildModelDocArticle(
+      name,
+      'https://example.com',
+      buildDocsModelFamilies([model])[0],
+      model
+    )
+    const markdown = buildDocMarkdown(article)
+    expect(markdown).not.toContain('使用密钥分组选择线路')
+    expect(markdown).not.toContain('Partially available')
+    expect(markdown).toContain(`max_prompt_length: ${discount ? 1024 : 4000}`)
+    expect(markdown).not.toContain(discount ? '4000' : '1024')
+    expect(article.endpoints).toHaveLength(discount ? 1 : 2)
+    expect(JSON.parse(article.snippets.json)).toMatchObject({
+      model: name,
+      [discount ? 'size' : 'aspect_ratio']: '1:1',
+      n: 1,
+    })
+    expect(JSON.parse(article.responseJson ?? '').data).toHaveLength(4)
+  }
+)
+
+it('publishes the shared contract defaults and the actual image example instead of examples guessed from a legacy ID', () => {
+  const model = {
+    model_name: 'midjourney-v8.2',
+    enable_groups: ['standard'],
+    model_contract: {
+      version: 'rev',
+      spec_version: 2,
+      variants: [
+        {
+          group: 'standard',
+          category: 'image',
+          protocol: 'openai-images',
+          endpoints: ['image-generation'],
+          capabilities: {
+            image_profile: 'gpt-image-2.6',
+            max_images: 0,
+            modes: ['text'],
+            aspect_ratios: ['4:3'],
+            resolutions: ['2K'],
+            qualities: ['low', 'high'],
+            default_quality: 'high',
+            output_formats: ['webp'],
+            max_outputs: 2,
+          },
+        },
+      ],
+    },
+  } as PricingModel
+  const article = buildModelDocArticle(
+    model.model_name,
+    'https://example.com',
+    buildDocsModelFamilies([model])[0],
+    model
+  )
+  const markdown = buildDocMarkdown(article)
+  expect(markdown).toContain('default_quality: high')
+  expect(markdown).toContain('max_outputs: 2')
+  expect(markdown).not.toContain('4 张候选图')
+  expect(JSON.parse(article.snippets.json)).toMatchObject({
+    model: 'midjourney-v8.2',
+    size: '2048x1536',
+    quality: 'high',
+    output_format: 'webp',
+  })
+  expect(article.endpoints).toHaveLength(1)
+})
+
+it.each([
+  {
+    image_profile: 'seedream-5.5',
+    reference_image_price: 0.04,
+    free_reference_images: 0,
+    low: 0.095,
+    high: 0.165,
+  },
+  {
+    image_profile: 'seedream-5.0-pro',
+    reference_image_price: 0.015,
+    free_reference_images: 1,
+    low: 0.22,
+    high: 0.43,
+  },
+])(
+  'documents batch, reference and layer costs for $image_profile from the selected contract, not the alias',
+  ({
+    image_profile,
+    reference_image_price,
+    free_reference_images,
+    low,
+    high,
+  }) => {
+    const model: PricingModel = {
+      id: 7,
+      model_name: 'image-alias',
+      quota_type: 0,
+      model_ratio: 0,
+      completion_ratio: 0,
+      enable_groups: ['standard'],
+      billing_mode: 'tiered_expr',
+      billing_expr: `(param("size") in ["1K","1k","1024x1024"] ? tier("1k", fixed(${low})) : tier("2k", fixed(${high}))) * image_count`,
+      model_contract: {
+        version: 'image',
+        spec_version: 2,
+        variants: [
+          {
+            group: 'standard',
+            category: 'image',
+            protocol: 'openai-images',
+            endpoints: ['image-generation'],
+            capabilities: {
+              image_profile,
+              max_images: 14,
+              max_outputs: 16,
+              max_layers: 30,
+              mask: false,
+              sequential_generation: false,
+              output_formats: ['png'],
+              watermark: false,
+              reference_route: 'always-generations',
+              resolutions: ['1K', '1.5K', '2K'],
+              default_resolution: '2K',
+              min_pixels: 921600,
+              max_pixels: 4624220,
+              reference_image_price,
+              free_reference_images,
+            },
+          },
+        ],
+      },
+    }
+    const article = buildModelDocArticle(
+      model.model_name,
+      'https://example.com',
+      buildDocsModelFamilies([model])[0],
+      model
+    )
+    const markdown = buildDocMarkdown(article)
+    expect(JSON.parse(article.snippets.json)).toMatchObject({
+      model: 'image-alias',
+      size: '2K',
+      n: 1,
+    })
+    for (const value of [
+      '1–16',
+      '2–30',
+      'layer_decomposition_options.max_images',
+      'max_pixels: 4624220',
+      'mask: false',
+      'sequential_generation: false',
+      `free_reference_images: ${free_reference_images}`,
+      `reference_image_price: ${reference_image_price}`,
+      `$${low}`,
+      `$${high}`,
+    ]) {
+      expect(markdown).toContain(value)
+    }
+    expect(markdown).not.toContain('需要 4 张请提交 4 次请求')
+  }
+)
+
+it('uses an unnamed v2 image contract in the model and overview examples', () => {
+  const name = 'midjourney-v8.2'
+  const model: PricingModel = {
+    id: 1,
+    model_name: name,
+    quota_type: 1,
+    model_ratio: 1,
+    completion_ratio: 1,
+    enable_groups: ['default'],
+    model_contract: {
+      version: 'image',
+      spec_version: 2,
+      variants: [
+        {
+          group: 'default',
+          category: 'image',
+          protocol: 'openai-images',
+          endpoints: ['image-generation'],
+          capabilities: {
+            modes: ['text'],
+            max_images: 0,
+            qualities: ['low', 'high'],
+            default_quality: 'high',
+          },
+        },
+      ],
+    },
+  }
+  const article = buildModelDocArticle(
+    name,
+    'https://example.com',
+    buildDocsModelFamilies([model])[0],
+    model
+  )
+  const guide = buildStaticDocs('https://example.com', {
+    imageModel: model,
+    exampleModels: resolveDocsExampleModels([model], { image: name }),
+  }).find((item) => item.id === 'task-media-ops')
+  expect(JSON.parse(article.snippets.json)).toEqual({
+    model: name,
+    prompt: expect.any(String),
+    quality: 'high',
+    n: 1,
+  })
+  expect(guide?.snippets.json).toBe(article.snippets.json)
+  expect(article.endpoints).toHaveLength(1)
+  expect(buildDocMarkdown(article)).not.toContain('4 张候选图')
+})
+
+it.each(['midjourney-v8.2', 'midjourney-v9'])(
+  'documents only permitted data URLs for an inline %s contract',
+  (image_profile) => {
+    const name = 'example-alias'
+    const capabilities = {
+      image_profile,
+      max_images: 4,
+      max_outputs: 1,
+      reference_input: 'inline-image' as const,
+      max_reference_bytes: 8388608,
+      reference_route: 'always-generations' as const,
+    }
+    const model: PricingModel = {
+      id: 1,
+      model_name: name,
+      quota_type: 1,
+      model_ratio: 1,
+      completion_ratio: 1,
+      enable_groups: ['default'],
+      model_contract: {
+        version: 'image',
+        spec_version: 2,
+        variants: [
+          {
+            group: 'default',
+            category: 'image',
+            protocol: 'openai-images',
+            endpoints: ['image-generation'],
+            capabilities,
+          },
+        ],
+      },
+    }
+    const article = buildModelDocArticle(
+      name,
+      'https://example.com',
+      buildDocsModelFamilies([model])[0],
+      model
+    )
+    const markdown = buildDocMarkdown(article)
+    expect(markdown).toContain('reference_input: inline-image')
+    expect(markdown).toContain('PNG / JPEG / WebP')
+    expect(markdown).toContain('max_reference_bytes: 8388608')
+    expect(markdown).not.toContain('「生图」专线')
+    const { images } = JSON.parse(article.snippets.json)
+    expect(images).toEqual([expect.stringMatching(/^data:image\/png;base64,/u)])
+    for (const sample of Object.values(article.snippets)) {
+      expect(sample).toContain(images[0])
+      expect(sample).not.toContain('https://example.com/input')
+    }
+  }
+)
+
+it('keeps specialist audio documents without projecting them as general speech examples', () => {
+  const base = {
+    tags: '@mr:catalog:v1=audio',
+    enable_groups: ['default'],
+    quota_type: 1,
+    model_ratio: 1,
+    completion_ratio: 1,
+  }
+  const music: PricingModel = {
+    ...base,
+    id: 1,
+    model_name: 'suno-v6',
+    model_contract: { version: 'rev', variants: [] },
+    supported_endpoint_types: ['openai'],
+  }
+  const speech: PricingModel = {
+    ...base,
+    id: 2,
+    model_name: 'ordinary-speech',
+    supported_endpoint_types: ['audio-speech'],
+  }
+  const family = buildDocsModelFamilies([music])[0]
+  const article = buildModelDocArticle(
+    music.model_name,
+    'https://example.com',
+    family,
+    music
+  )
+  expect(article.urlValue).toContain('/v1/chat/completions')
+  expect(article.snippets.curl).not.toContain('/v1/audio/speech')
+  expect(buildDocMarkdown(article)).not.toContain('Playground')
+  expect(resolveDocsExampleModels([speech, music]).audio).toBe(
+    'ordinary-speech'
+  )
+})
+
+it('keeps the transcription endpoint and examples for a specialist alias without advertising speech generation', () => {
+  const model: PricingModel = {
+    id: 1,
+    model_name: 'transcriber',
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 1,
+    tags: '@mr:catalog:v1=transcription',
+    supported_endpoint_types: ['audio-transcriptions'],
+    enable_groups: ['shared'],
+    model_contract: { version: 'rev', variants: [] },
+  }
+  const article = buildModelDocArticle(
+    model.model_name,
+    'https://example.com',
+    buildDocsModelFamilies([model])[0],
+    model
+  )
+  expect(article.urlValue).toBe('https://example.com/v1/audio/transcriptions')
+  expect(article.snippets.curl).toContain('file=@sample.mp3')
+  expect(article.snippets.json).not.toContain('voice')
+  expect(article.snippets.python).toContain('audio.transcriptions.create')
+})
+
+it('uses a synchronous example for the discount ID in the general image guide', () => {
+  const exampleModels = resolveDocsExampleModels([], {
+    image: 'midjourney-v8.2-特惠',
+  })
+  const guide = buildStaticDocs('https://example.com', { exampleModels }).find(
+    (item) => item.id === 'task-media-ops'
+  )
+  expect(JSON.parse(guide?.snippets.json ?? '{}')).toEqual({
+    model: exampleModels.image,
+    n: 1,
+    prompt: expect.any(String),
+    size: '16:9',
+  })
+  expect(guide?.snippets.curl).not.toContain('"async"')
+  expect(guide?.snippets.curl).not.toContain('"stream"')
+  expect(guide?.responseTitle).toBe('Response · 200 OK')
 })
 
 it('builds a native image example from one visible group without hard-coded fallback tiers', () => {

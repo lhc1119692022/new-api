@@ -1,3 +1,5 @@
+import type { ImageModelProfile } from './image-model-params'
+
 export type ImageRouteIntent =
   | 'text-to-image'
   | 'reference-generation'
@@ -265,12 +267,58 @@ export function resolveImageRoute(options: {
   }
 }
 
+/** 网关合并 image 和 images 计数；保留原始项供契约校验，不能先过滤无效值。 */
+export function imageReferenceValues(
+  payload: Record<string, unknown>
+): unknown[] | undefined {
+  const values = [payload.image, payload.images, payload.input_images].filter(
+    (value) => value !== undefined
+  )
+  return values.length ? values.flat() : undefined
+}
+
+export type ImageReferenceLimits = Pick<
+  ImageModelProfile,
+  'maxReferences' | 'referenceInput' | 'maxReferenceBytes'
+>
+
+export const INLINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+
+/** 长度上限按完整 Data URL（含前缀）计算，不能使用解码后的文件大小。 */
+export function imageReferenceError(
+  limits: ImageReferenceLimits,
+  values: readonly unknown[]
+): string | undefined {
+  if (values.length > limits.maxReferences) return 'max_images'
+  let bytes = 0
+  for (const value of values) {
+    if (limits.referenceInput === 'inline-image') {
+      if (
+        typeof value !== 'string' ||
+        !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(
+          value
+        )
+      ) {
+        return 'reference_input'
+      }
+      bytes += value.length
+    } else if (limits.maxReferenceBytes) {
+      const raw = typeof value === 'string' ? value : JSON.stringify(value)
+      bytes += new TextEncoder().encode(raw).length
+    }
+    if (limits.maxReferenceBytes && bytes > limits.maxReferenceBytes) {
+      return 'max_reference_bytes'
+    }
+  }
+  return undefined
+}
+
 export function extractImageReferenceCountFromPayload(
   payload: Record<string, unknown>
 ): number {
-  const imagesField = payload.images ?? payload.input_images
-  if (Array.isArray(imagesField)) {
-    return imagesField.filter((item) => {
+  const refs = imageReferenceValues(payload)
+  if (refs) {
+    return refs.filter((item) => {
       if (typeof item === 'string') {
         return item.trim().length > 0
       }
@@ -286,19 +334,6 @@ export function extractImageReferenceCountFromPayload(
       }
       return false
     }).length
-  }
-  const imageField = payload.image
-  if (typeof imageField === 'string') {
-    return imageField.trim() ? 1 : 0
-  }
-  if (imageField && typeof imageField === 'object' && 'url' in imageField) {
-    return typeof imageField.url === 'string' && imageField.url.trim() ? 1 : 0
-  }
-  if (Array.isArray(imageField)) {
-    return imageField.filter(
-      (item): item is string =>
-        typeof item === 'string' && item.trim().length > 0
-    ).length
   }
   const contentsField = payload.contents
   if (Array.isArray(contentsField)) {

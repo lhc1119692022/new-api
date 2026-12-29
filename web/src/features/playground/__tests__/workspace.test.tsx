@@ -1327,6 +1327,123 @@ it('stopping video polling preserves the pending task and links to that task in 
   expect(screen.queryByText('已完成')).toBeNull()
 })
 
+it.each([true, false, undefined])(
+  'honors voice_instructions=%s for an identical speech alias in the form, JSON and request',
+  async (enabled) => {
+    const model = 'tts-1'
+    const flags = enabled === undefined ? {} : { voice_instructions: enabled }
+    const contract: ModelContract = {
+      version: 'voice',
+      variants: [
+        {
+          category: 'audio',
+          protocol: 'audio-speech',
+          group: 'default',
+          endpoints: ['audio-speech'],
+          capabilities: flags,
+        },
+      ],
+    }
+    const gateway = vi.fn().mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', gateway)
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const user = userEvent.setup()
+    await renderPlayground(
+      model,
+      undefined,
+      [model],
+      undefined,
+      { contracts: { [model]: contract } },
+      'audio'
+    )
+    await chooseWorkspaceOption(user, 'API Key', 'Test key')
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Select model' })
+      ).toHaveValue(model)
+    )
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Hello')
+    const cue = screen.queryByPlaceholderText(/平稳专业/)
+    const generate = screen.getByRole('button', { name: /^Generate/ })
+    if (enabled === false) {
+      expect(cue).toBeNull()
+    } else {
+      await user.type(screen.getByPlaceholderText(/平稳专业/), 'Softly')
+    }
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const body = JSON.parse(editor.value)
+    if (enabled === false) {
+      expect(body).not.toHaveProperty('instructions')
+      const incompatible = JSON.stringify({ ...body, instructions: 'Softly' })
+      fireEvent.input(editor, { target: { value: incompatible } })
+      expect(generate).toBeDisabled()
+      expect(screen.getByRole('status')).toHaveTextContent('instructions')
+      await user.click(screen.getByRole('tab', { name: 'Form' }))
+      expect(editor).toHaveValue(incompatible)
+      expect(gateway).not.toHaveBeenCalled()
+      fireEvent.input(editor, {
+        target: { value: JSON.stringify({ ...body, instructions: '   ' }) },
+      })
+    } else {
+      expect(body.instructions).toBe('Softly')
+    }
+    expect(generate).toBeEnabled()
+    await user.click(generate)
+    await waitFor(() => expect(gateway).toHaveBeenCalledOnce())
+    expect(JSON.parse(gateway.mock.calls[0][1].body)).toEqual(body)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  }
+)
+
+it('blocks an incompatible voice instruction preset without sending it as ordinary speech', async () => {
+  const model = 'gpt-4o-mini-tts'
+  const flags = { voice_instructions: false }
+  const gateway = vi.fn()
+  vi.stubGlobal('fetch', gateway)
+  const user = userEvent.setup()
+  await renderPlayground(
+    model,
+    {
+      id: 'soft',
+      title: 'Soft',
+      mode: 'audio',
+      model,
+      prompt: 'Hello',
+      parameters: { instructions: 'Softly' },
+    },
+    [model],
+    undefined,
+    {
+      contracts: {
+        [model]: {
+          version: 'voice',
+          variants: [
+            {
+              category: 'audio',
+              protocol: 'audio-speech',
+              group: 'default',
+              endpoints: ['audio-speech'],
+              capabilities: flags,
+            },
+          ],
+        },
+      },
+    }
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  expect(
+    await screen.findByText('This model is not available for this preset.')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
+  expect(screen.queryByPlaceholderText(/平稳专业/)).toBeNull()
+  expect(gateway).not.toHaveBeenCalled()
+})
+
 it('stopping a pending audio request unlocks the other generation modes', async () => {
   const gateway = vi.fn().mockImplementation(() => new Promise(() => {}))
   vi.stubGlobal('fetch', gateway)

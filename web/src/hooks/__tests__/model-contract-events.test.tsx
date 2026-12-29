@@ -26,6 +26,52 @@ afterEach(() => {
   TestStream.opened = []
 })
 
+it('revalidates an older response even when the first event or a replay has the same target', async () => {
+  vi.stubGlobal('EventSource', TestStream)
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+  const read = vi.fn(async () => ({ catalog_version: 'B' }))
+    .mockResolvedValueOnce({ catalog_version: 'A' })
+    .mockResolvedValueOnce({ catalog_version: 'A' })
+  function Directory() {
+    useModelContractEvents()
+    const { data } = useQuery({ queryKey: ['pricing'], queryFn: read })
+    return <span>{data?.catalog_version}</span>
+  }
+  const view = render(<QueryClientProvider client={client}><Directory /></QueryClientProvider>)
+  await view.findByText('A')
+  const stream = TestStream.opened[0]
+  stream.publish('B')
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  stream.publish('B')
+  await view.findByText('B')
+  stream.publish('B')
+  expect(read).toHaveBeenCalledTimes(3)
+  view.unmount()
+  client.clear()
+})
+
+it('checks the actual version when the first event arrives before the first scoped response', async () => {
+  vi.stubGlobal('EventSource', TestStream)
+  const client = new QueryClient()
+  let done!: () => void
+  const delayed = new Promise<void>((resolve) => { done = resolve })
+  const read = vi.fn(async () => ({ catalog_version: 'B' }))
+    .mockImplementationOnce(async () => { await delayed; return { catalog_version: 'A' } })
+  function Directory() {
+    useModelContractEvents()
+    const { data } = useQuery({ queryKey: ['playground-key-models', 1], queryFn: read })
+    return <span>{data?.catalog_version}</span>
+  }
+  const view = render(<QueryClientProvider client={client}><Directory /></QueryClientProvider>)
+  TestStream.opened[0].publish('B')
+  done()
+  await view.findByText('B')
+  expect(read).toHaveBeenCalledTimes(2)
+  view.unmount()
+  client.clear()
+})
+
 it('refreshes the latest key once when its event arrives while the old key is fetching', async () => {
   vi.stubGlobal('EventSource', TestStream)
   const client = new QueryClient({

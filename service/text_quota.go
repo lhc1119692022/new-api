@@ -404,6 +404,10 @@ func AppendProcurementUsage(other *model.LogOther, info *relaycommon.RelayInfo, 
 	if info.ImageCostTier != "" {
 		other.SetAdmin("image_cost_tier", info.ImageCostTier)
 	}
+	if request := info.BillingRequestInput; request != nil && request.ReferenceImageCount != nil {
+		other.SetPublic("reference_image_count", *request.ReferenceImageCount)
+		other.SetPublic("image_input_charge", request.ImageInputCharge)
+	}
 	if info.DeliveredImageCount > 0 && info.DeliveredImageCount <= dto.MaxImageN {
 		other.SetPublic("image_count", info.DeliveredImageCount)
 	}

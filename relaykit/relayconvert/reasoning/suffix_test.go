@@ -7,6 +7,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestClaudeVersionEffortEquivalence(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{{"claude-sonnet-4-6", "claude-sonnet-4.6"}, {"claude-opus-5-5", "claude-opus-5.5"}, {"claude-sonnet-5-5", "claude-sonnet-5.5"}, {"claude-fable-5-1", "claude-fable-5.1"}, {"claude-fable-5-2", "claude-fable-5.2"}} {
+		base, wire := pair[0], pair[1]
+		assert.True(t, IsKnownClaudeModel(wire), wire)
+		assert.Equal(t, ClaudeDefaultEffort(base), ClaudeDefaultEffort(wire), wire)
+		for _, level := range []Effort{EffortHigh, EffortXHigh, EffortMax} {
+			intent := Intent{Mode: ModeAdaptive, Effort: level}
+			want, err := RenderClaude(base, intent, nil, 0.8)
+			require.NoError(t, err)
+			got, err := RenderClaude(wire, intent, nil, 0.8)
+			require.NoError(t, err)
+			assert.Equal(t, want.OutputEffort, got.OutputEffort, wire)
+			assert.Equal(t, want.Thinking, got.Thinking, wire)
+		}
+	}
+	assert.False(t, IsKnownClaudeModel("vendor/claude-sonnet-4.6"))
+}
+
 func TestParseGeminiModelSuffixNoThinkingDisablesReasoning(t *testing.T) {
 	t.Parallel()
 

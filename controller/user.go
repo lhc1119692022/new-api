@@ -772,6 +772,7 @@ func GetUserModels(c *gin.Context) {
 			for availableGroup := range groups {
 				groupsToQuery = append(groupsToQuery, availableGroup)
 			}
+			slices.Sort(groupsToQuery)
 		case "auto":
 			if _, ok := groups[group]; ok {
 				groupsToQuery = service.GetUserAutoGroup(user.Group)
@@ -828,13 +829,17 @@ func GetUserModels(c *gin.Context) {
 		}
 		response["chat_controls"] = visibleControls
 		contracts := make(map[string]*model.ModelContract)
-		declarations := model.ContractDeclarations()
 		allowUnset := operation_setting.SelfUseModeEnabled || user.GetSetting().AcceptUnsetRatioModel
+		catalog := model.GetCatalogSnapshot()
 		for _, name := range modelNames {
-			if pricing, found := model.ContractPricing(name); found {
-				contracts[name] = pricing.ScopedContract(groupsToQuery, user.Group, declarations[name], allowUnset)
+			if pricing, found := catalog.Pricing(name); found {
+				contracts[name] = pricing.PublishedContract(groupsToQuery, user.Group, allowUnset)
+			} else {
+				// An orphaned ability is not permission to infer a legacy model.
+				contracts[name] = &model.ModelContract{SpecVersion: 2, Version: catalog.Revision, Variants: []model.ModelContractVariant{}}
 			}
 		}
+		response["catalog_version"] = catalog.Revision
 		response["model_contracts"] = contracts
 	}
 	c.JSON(http.StatusOK, response)

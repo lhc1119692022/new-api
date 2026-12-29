@@ -12,21 +12,28 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
+import {
+  imageReferenceError,
+  INLINE_IMAGE_TYPES,
+  type ImageReferenceLimits,
+} from '../lib/image-routing'
 import { isPublicMediaLink } from '../lib/public-media-url'
 
 export interface ImageReferenceItem {
   id: string
   url: string
   name?: string
+  measuredSize?: string
 }
 
-interface ImageReferenceSlotsProps {
+interface ImageReferenceSlotsProps extends ImageReferenceLimits {
   references: readonly ImageReferenceItem[]
-  maxReferences: number
   publicHttpsOnly?: boolean
+  rejectOverflow?: boolean
   layerDecomposition?: boolean
   disabled?: boolean
   onAddUrl: (url: string, name?: string) => void
+  onMeasure?: (id: string, width: number, height: number) => void
   onReorder: (fromIndex: number, toIndex: number) => void
   onRemove: (index: number) => void
 }
@@ -83,6 +90,18 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
 
+  const inlineOnly = props.referenceInput === 'inline-image'
+  let referenceHint = t(
+    'Upload local images or paste image URLs. Drag the handle to reorder multiple references.'
+  )
+  if (props.publicHttpsOnly) {
+    referenceHint = t('Use public HTTPS URLs for all reference media.')
+  } else if (inlineOnly) {
+    referenceHint = 'PNG / JPEG / WebP · Data URL'
+    if (props.maxReferenceBytes) {
+      referenceHint += ` · max_reference_bytes: ${props.maxReferenceBytes}`
+    }
+  }
   const canAddMore = props.references.length < props.maxReferences
   const canReorder = props.references.length > 1 && !props.disabled
 
@@ -90,16 +109,43 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
     if (!files?.length || props.disabled || props.publicHttpsOnly) return
     setUploadError(null)
     const remaining = Math.max(0, props.maxReferences - props.references.length)
-    const accepted = [...files]
+    const selected = [...files]
+    if (
+      inlineOnly &&
+      selected.some((file) => !INLINE_IMAGE_TYPES.includes(file.type))
+    ) {
+      setUploadError(
+        t('Invalid request parameters: {{error}}', {
+          error: `reference_input: ${referenceHint}`,
+        })
+      )
+      return
+    }
+    if ((inlineOnly || props.rejectOverflow) && selected.length > remaining) {
+      setUploadError(
+        t('Invalid request parameters: {{error}}', {
+          error: `max_images: ${props.maxReferences}`,
+        })
+      )
+      return
+    }
+    const accepted = selected
       .filter((file) => file.type.startsWith('image/'))
       .slice(0, remaining)
     if (accepted.length === 0) {
       setUploadError(t('Please select a valid image file.'))
       return
     }
+    const values = props.references.map((entry) => entry.url)
     for (const file of accepted) {
       try {
         const dataUrl = await readImageFileAsDataUrl(file)
+        values.push(dataUrl)
+        const error = imageReferenceError(props, values)
+        if (error) {
+          setUploadError(t('Invalid request parameters: {{error}}', { error }))
+          return
+        }
         props.onAddUrl(dataUrl, file.name)
       } catch {
         setUploadError(t('Failed to read the selected image file.'))
@@ -114,7 +160,7 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
 
   const handleSubmitUrl = () => {
     const cleaned = urlDraft.trim()
-    if (!cleaned || !canAddMore || props.disabled) return
+    if (!cleaned || !canAddMore || props.disabled || inlineOnly) return
     if (props.publicHttpsOnly && !isPublicMediaLink(cleaned, 'kolors')) {
       setUploadError(t('Use public HTTPS URLs for all reference media.'))
       return
@@ -221,16 +267,7 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
       <div className='pg-field-head'>
         <span className='pg-upload-lead'>
           <span className='pg-field-label'>{t('Reference images')}</span>
-          <span
-            className='pg-upload-info'
-            title={
-              props.publicHttpsOnly
-                ? t('Use public HTTPS URLs for all reference media.')
-                : t(
-                    'Upload local images or paste image URLs. Drag the handle to reorder multiple references.'
-                  )
-            }
-          >
+          <span className='pg-upload-info' title={referenceHint}>
             ?
           </span>
         </span>
@@ -283,6 +320,15 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
                   alt={displayName}
                   className='pg-ref-slot-img'
                   draggable={false}
+                  onLoad={(event) => {
+                    if (!/^data:image\/(?!svg\+xml)/i.test(entry.url)) return
+                    const image = event.currentTarget
+                    props.onMeasure?.(
+                      entry.id,
+                      image.naturalWidth,
+                      image.naturalHeight
+                    )
+                  }}
                 />
                 <span className='pg-ref-slot-idx'>#{index + 1}</span>
               </div>
@@ -324,7 +370,7 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
                 <input
                   ref={fileInputRef}
                   type='file'
-                  accept='image/*'
+                  accept={inlineOnly ? INLINE_IMAGE_TYPES.join(',') : 'image/*'}
                   multiple={props.maxReferences - props.references.length > 1}
                   className='sr-only'
                   tabIndex={-1}
@@ -344,7 +390,7 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
               </>
             )}
 
-            {props.publicHttpsOnly || urlInputOpen ? (
+            {props.publicHttpsOnly || (urlInputOpen && !inlineOnly) ? (
               <div className='pg-ref-slot-url-form'>
                 <Input
                   type='url'
@@ -372,16 +418,18 @@ export function ImageReferenceSlots(props: ImageReferenceSlotsProps) {
                   {t('Add reference image')}
                 </span>
                 <div className='pg-ref-slot-actions'>
-                  <button
-                    type='button'
-                    className='pg-ref-slot-link-btn'
-                    disabled={props.disabled}
-                    title={t('Add image URL')}
-                    aria-label={t('Add image URL')}
-                    onClick={() => setUrlInputOpen(true)}
-                  >
-                    <Link2 size={13} aria-hidden='true' />
-                  </button>
+                  {!inlineOnly && (
+                    <button
+                      type='button'
+                      className='pg-ref-slot-link-btn'
+                      disabled={props.disabled}
+                      title={t('Add image URL')}
+                      aria-label={t('Add image URL')}
+                      onClick={() => setUrlInputOpen(true)}
+                    >
+                      <Link2 size={13} aria-hidden='true' />
+                    </button>
+                  )}
                   <Button
                     type='button'
                     variant='outline'

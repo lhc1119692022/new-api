@@ -7,9 +7,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { formatTimestampToDate } from '@/lib/format'
+import {
+  scopeModelContract,
+  withGroupContract,
+  type ModelContract,
+} from '@/lib/model-contract'
 
 import { ModelDetailsApi } from '../components/model-details-api'
 import { ZmModelCardGrid } from '../components/zm-model-card-grid'
+import { usePricingData } from '../hooks/use-pricing-data'
+import { getCatalogFacets } from '../lib/filters'
+import { resolveDisplayGroup } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 
 const navigate = vi.fn()
@@ -51,6 +59,80 @@ function renderCatalog(selectedGroup?: string) {
     </QueryClientProvider>
   )
 }
+
+it('keeps empty contracts out of creation without erasing specialist prices or legacy models', async () => {
+  const contract = { version: 'v1', variants: [] }
+  const image = {
+    ...models[0],
+    tags: '@mr:catalog:v1=image',
+    supported_endpoint_types: ['image-generation'],
+  }
+  const audio = {
+    ...models[1],
+    tags: '@mr:catalog:v1=audio',
+    supported_endpoint_types: ['music-generation'],
+  }
+  const tool = {
+    ...models[2],
+    tags: '@mr:catalog:v1=transcription',
+    supported_endpoint_types: ['audio-transcriptions'],
+    model_contract: contract,
+  }
+  client.setQueryData(['pricing'], {
+    success: true,
+    vendors: [],
+    group_ratio: { shared: 0.9 },
+    usable_group: { shared: {} },
+    data: [
+      { ...image, model_contract: contract },
+      { ...audio, model_contract: contract },
+      tool,
+      { ...image, id: 4, model_name: 'legacy' },
+      { ...audio, id: 5, model_name: 'legacy-music' },
+      {
+        ...audio,
+        id: 6,
+        model_name: 'speech',
+        supported_endpoint_types: ['audio-speech'],
+      },
+    ],
+  })
+  client.setQueryData(['status'], {})
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { models: [] } },
+  })
+  const catalog: { current?: ReturnType<typeof usePricingData> } = {}
+  function Directory() {
+    const data = usePricingData(false)
+    catalog.current = data
+    return <ZmModelCardGrid models={data.models} onModelClick={vi.fn()} />
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <Directory />
+    </QueryClientProvider>
+  )
+  const cards = await screen.findAllByRole('article')
+  expect(
+    cards.map(
+      (card) => !!within(card).queryByRole('button', { name: 'Create' })
+    )
+  ).toEqual([false, false, false, true, false, true])
+  if (!catalog.current) throw new Error('Expected the pricing directory')
+  expect(catalog.current.models[0].model_contract).toEqual(contract)
+  const specialist = catalog.current.models[2]
+  expect(specialist.supported_endpoint_types).toEqual(['audio-transcriptions'])
+  expect(resolveDisplayGroup(specialist)).toMatchObject({
+    group: 'shared',
+    ratio: 0.9,
+  })
+  expect(getCatalogFacets([specialist], { shared: {} }).categories).toEqual([
+    'transcription',
+  ])
+  expect(
+    catalog.current.modelsByGroup.get('shared')?.map((row) => row.model_name)
+  ).toEqual(['legacy', 'legacy-music', 'speech'])
+})
 
 it('passes the selected price group when opening the creation workspace', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -372,6 +454,258 @@ it('limits the public image sample to the contract instead of offering a disable
   )
   expect(screen.queryByRole('tab', { name: 'image-edits' })).toBeNull()
   expect(document.body).toHaveTextContent('"size": "2048x1536"')
+})
+
+it.each(['flux-3-image', 'seedream-5.0-pro'])(
+  'uses declared v2 parameter defaults and limits rather than the public sample for %s',
+  (model_name) => {
+    client.setQueryData(['status'], {})
+    render(
+      <QueryClientProvider client={client}>
+        <ModelDetailsApi
+          model={{
+            ...models[0],
+            model_name,
+            model_contract: {
+              version: 'image-defaults',
+              spec_version: 2,
+              variants: [
+                {
+                  group: 'shared',
+                  category: 'image',
+                  protocol: 'openai-images',
+                  endpoints: ['image-generation'],
+                  capabilities: {
+                    modes: ['text'],
+                    max_outputs: 3,
+                    qualities: ['high', 'low'],
+                    default_quality: 'low',
+                  },
+                },
+              ],
+            },
+          }}
+          endpointMap={{
+            'image-generation': { path: '/v1/images/generations' },
+          }}
+        />
+      </QueryClientProvider>
+    )
+    expect(document.body).toHaveTextContent('"quality": "low"')
+    expect(document.body).toHaveTextContent('1–3')
+    expect(document.body).not.toHaveTextContent('"size":')
+    expect(document.body).not.toHaveTextContent('"resolution":')
+    expect(document.body).not.toHaveTextContent('sequential_image_generation')
+    expect(document.body).not.toHaveTextContent(
+      'size / quality / image / images'
+    )
+  }
+)
+
+it('selects only the requested group from a group-scoped price listing', () => {
+  const listing = {
+    version: 'listing',
+    spec_version: 2,
+    group_scoped: true,
+    variants: ['direct', 'transfer'].map((group) => ({
+      group,
+      category: 'image' as const,
+      protocol: 'openai-images' as const,
+      endpoints: ['image-generation'],
+      capabilities: { max_outputs: group === 'transfer' ? 16 : 1 },
+    })),
+  } as ModelContract
+  const catalog = withGroupContract({ model_contract: listing })
+  expect(catalog.model_contract.variants).toHaveLength(2)
+  expect(
+    withGroupContract(catalog, 'transfer').model_contract.variants
+  ).toEqual([listing.variants[1]])
+  expect(scopeModelContract(listing, 'transfer')?.variants).toEqual([
+    listing.variants[1],
+  ])
+  expect(scopeModelContract(listing, 'direct')?.variants).toEqual([
+    listing.variants[0],
+  ])
+  expect(scopeModelContract(listing, 'missing')?.variants).toEqual([])
+  expect(scopeModelContract(listing, 'auto')?.variants).toEqual([])
+  expect(
+    scopeModelContract({ ...listing, group_scoped: false }, 'direct')?.variants
+  ).toEqual([])
+})
+
+it('distinguishes independent outputs, layer limits and per-reference charges in the public API panel', () => {
+  client.setQueryData(['status'], {})
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'seedream-5.0-pro',
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            '(param("size") in ["1K","1k","1024x1024"] ? tier("1k", fixed(0.22)) : tier("2k", fixed(0.43))) * image_count',
+          model_contract: {
+            version: 'image-v2',
+            spec_version: 2,
+            variants: [
+              {
+                group: 'shared',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  image_profile: 'seedream-5.0-pro',
+                  max_outputs: 16,
+                  max_images: 14,
+                  max_layers: 30,
+                  resolutions: ['1K', '1.5K', '2K'],
+                  default_resolution: '2K',
+                  reference_image_price: 0.015,
+                  free_reference_images: 1,
+                  reference_route: 'always-generations',
+                  mask: false,
+                  sequential_generation: false,
+                },
+              },
+            ],
+          },
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  for (const value of [
+    '1–16',
+    '2–30',
+    'image / images',
+    'layer_decomposition_options.max_images',
+    '$0.015',
+    '$0.22',
+    '$0.43',
+  ]) {
+    expect(document.body).toHaveTextContent(value)
+  }
+  expect(document.body).not.toHaveTextContent(
+    'Layers of one composition are billed together.'
+  )
+  expect(document.body).not.toHaveTextContent(
+    'sequential_image_generation_options'
+  )
+})
+
+it('illustrates inline-only image references and their shared encoded byte limit', () => {
+  client.setQueryData(['status'], {})
+  const capabilities = {
+    image_profile: 'midjourney-v9',
+    max_images: 4,
+    max_outputs: 1,
+    reference_input: 'inline-image' as const,
+    max_reference_bytes: 8388608,
+    reference_route: 'always-generations' as const,
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'example-alias',
+          model_contract: {
+            spec_version: 2,
+            version: 'inline',
+            variants: [
+              {
+                group: 'shared',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities,
+              },
+            ],
+          },
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent('data:image/png;base64,')
+  expect(document.body).not.toHaveTextContent('https://example.com/input')
+  expect(document.body).toHaveTextContent('PNG / JPEG / WebP')
+  expect(document.body).toHaveTextContent('8388608')
+  expect(document.body).toHaveTextContent('≤ 4')
+})
+
+it('does not advertise sequences or layers for a text-only single-output profile', () => {
+  client.setQueryData(['status'], {})
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: 'example-alias',
+          model_contract: {
+            spec_version: 2,
+            version: 'single',
+            variants: [
+              {
+                group: 'shared',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  image_profile: 'seedream-4',
+                  max_outputs: 1,
+                  max_images: 0,
+                },
+              },
+            ],
+          },
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent('One image per request')
+  expect(document.body).not.toHaveTextContent('Layers of one composition')
+  expect(document.body).not.toHaveTextContent('sequential_image_generation')
+})
+
+it('uses the independent discount profile for public request samples even outside the old discount group', () => {
+  client.setQueryData(['status'], {})
+  const name = 'midjourney-v8.2-特惠'
+  render(
+    <QueryClientProvider client={client}>
+      <ModelDetailsApi
+        model={{
+          ...models[0],
+          model_name: name,
+          model_contract: {
+            version: 'v2',
+            spec_version: 2,
+            variants: [
+              {
+                group: 'shared',
+                category: 'image',
+                protocol: 'openai-images',
+                endpoints: ['image-generation'],
+                capabilities: {
+                  image_profile: name,
+                  max_prompt_length: 1024,
+                  max_images: 1,
+                  aspect_ratios: ['16:9', '1:1', '9:16'],
+                  default_aspect_ratio: '16:9',
+                },
+              },
+            ],
+          },
+        }}
+        endpointMap={{ 'image-generation': { path: '/v1/images/generations' } }}
+      />
+    </QueryClientProvider>
+  )
+  expect(document.body).toHaveTextContent('No U/V follow-ups')
+  expect(document.body).toHaveTextContent('1024')
+  expect(document.body).toHaveTextContent('"size": "16:9"')
+  expect(document.body).not.toHaveTextContent('Upscaling is a separate task')
 })
 
 it('explains the synchronous V8.2 discount group without recommending paid upscales', () => {

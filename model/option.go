@@ -479,7 +479,7 @@ func contractConfigDigest() string {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 	var entries []string
-	for _, key := range []string{"console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "UserUsableGroups", "GroupRatio", "GroupGroupRatio", "group_ratio_setting.group_special_usable_group", "group_ratio_setting.user_management_groups"} {
+	for _, key := range []string{"console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "UserUsableGroups", "group_ratio_setting.group_special_usable_group", "group_ratio_setting.user_management_groups"} {
 		entries = append(entries, common.OptionMap[key])
 	}
 	return contractDigest(entries)
@@ -513,8 +513,11 @@ func updateOptionMap(key string, value string) (err error) {
 	if !hadPrev || prevValue != value {
 		switch key {
 		case "console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "ModelRatio", "ModelPrice",
-			"CompletionRatio", "CacheRatio", "CreateCacheRatio", "ImageRatio", "AudioRatio", "AudioCompletionRatio":
+			"CompletionRatio", "CacheRatio", "CreateCacheRatio", "ImageRatio", "AudioRatio", "AudioCompletionRatio",
+			"GroupRatio", "GroupGroupRatio", "UserUsableGroups", "TaskPluginEnabled", setting.TaskPluginDisabledFactoryKeysKey:
 			refreshContract = true
+		default:
+			refreshContract = strings.HasPrefix(key, "billing_setting.") || strings.HasPrefix(key, "group_ratio_setting.")
 		}
 	}
 
@@ -626,7 +629,11 @@ func updateOptionMap(key string, value string) (err error) {
 		}
 	}
 	if key == setting.TaskPluginDisabledFactoryKeysKey {
+		// The admin endpoint normalizes OptionMap before persistence. Compare
+		// the published generation too, not just the pre-written option value.
+		before := jsplugin.DefaultRegistry.Generation()
 		jsplugin.DefaultRegistry.SetDisabledFactoryKeys(setting.ParseTaskPluginDisabledFactoryKeys(value))
+		refreshContract = refreshContract || before != jsplugin.DefaultRegistry.Generation()
 	}
 	switch key {
 	case "EmailDomainWhitelist":
@@ -837,19 +844,16 @@ func updateOptionMap(key string, value string) (err error) {
 	case "GroupRatio":
 		err = ratio_setting.UpdateGroupRatioByJSONString(value)
 		if err == nil {
-			InvalidatePricingCache()
 			ratio_setting.InvalidateExposedDataCache()
 		}
 	case "GroupGroupRatio":
 		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
 		if err == nil {
-			InvalidatePricingCache()
 			ratio_setting.InvalidateExposedDataCache()
 		}
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 		if err == nil {
-			InvalidatePricingCache()
 			ratio_setting.InvalidateExposedDataCache()
 		}
 	case "CompletionRatio":
@@ -922,11 +926,9 @@ func handleConfigUpdate(key, value string) bool {
 	// 特定配置的后处理
 	if configName == "performance_setting" {
 		performance_setting.UpdateAndSync()
-	} else if configName == "billing_setting" {
-		InvalidatePricingCache()
-		ratio_setting.InvalidateExposedDataCache()
-	} else if configName == "group_ratio_setting" {
-		InvalidatePricingCache()
+	} else if configName == "billing_setting" || configName == "group_ratio_setting" {
+		// Pricing compilation reads docs under OptionMapRWMutex. Pricing must
+		// be invalidated only after updateOptionMap releases that lock.
 		ratio_setting.InvalidateExposedDataCache()
 	} else if configName == "upstream_balance_setting" {
 		ClearManualSpentCache()

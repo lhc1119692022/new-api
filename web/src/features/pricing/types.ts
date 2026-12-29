@@ -150,6 +150,8 @@ export type ModelCapability =
 export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
 
 export type PricingData = {
+  catalog_version?: string
+  pricing_version?: string
   success: boolean
   message?: string
   data: PricingModel[]

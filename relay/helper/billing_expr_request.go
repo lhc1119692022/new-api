@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -74,12 +75,27 @@ func ResolveImageBillingRequestInput(c *gin.Context, info *relaycommon.RelayInfo
 		return input, err
 	}
 	body := map[string]any{"model": request.Model, "n": count, "size": request.Size, "quality": request.Quality}
-	count, _, err = RequestImageBatch(request).Quantity(request.Model, request)
+	product := ImageContractProduct(c, request.Model)
+	count, _, err = RequestImageBatch(request).Quantity(product, request)
 	if err != nil {
 		return input, err
 	}
+	if limits, split := model.SplitProductLimits(product); split && limits.ReferenceImagePrice > 0 {
+		refs, err := ImageReferences(request)
+		if err != nil {
+			return input, err
+		}
+		input.ReferenceImageCount = common.GetPointer(len(refs))
+		input.ImageInputCharge = float64(max(0, len(refs)-limits.FreeReferenceImages)) * limits.ReferenceImagePrice
+	}
 	if request.BillingParameters != nil {
 		body["parameters"] = request.BillingParameters
+	}
+	if raw := request.Extra["aspect_ratio"]; len(raw) > 0 && len(raw) <= 48 {
+		var aspect string
+		if common.Unmarshal(raw, &aspect) == nil {
+			body["aspect_ratio"] = aspect
+		}
 	}
 	if raw, exists := request.Extra["resolution"]; exists && len(raw) > 0 && len(raw) <= 32 {
 		var str string
@@ -337,7 +353,10 @@ func compactBillingMap(src map[string]any, depth int) map[string]any {
 
 func cloneRequestInput(src billingexpr.RequestInput) billingexpr.RequestInput {
 	input := billingexpr.RequestInput{
-		Headers: cloneStringMap(src.Headers),
+		Headers: cloneStringMap(src.Headers), ImageInputCharge: src.ImageInputCharge,
+	}
+	if src.ReferenceImageCount != nil {
+		input.ReferenceImageCount = common.GetPointer(*src.ReferenceImageCount)
 	}
 	if src.ImageCount != nil {
 		count := *src.ImageCount

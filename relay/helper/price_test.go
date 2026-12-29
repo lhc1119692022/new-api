@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -22,6 +24,62 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestImageTransferReservationAndSettlement(t *testing.T) {
+	old := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(old)) })
+	const id = "seedream-5.0-pro-官转"
+	const expr = `(param("size") in ["1K","1024x1024"] ? tier("1k",fixed(0.22)) : tier("2k",fixed(0.43))) * image_count`
+	raw, err := common.Marshal(map[string]string{id: expr})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.billing_mode": `{"seedream-5.0-pro-官转":"tiered_expr"}`, "billing_setting.billing_expr": string(raw)}))
+	for _, tc := range []struct {
+		body                string
+		reserved, delivered int
+		unit, extra         float64
+	}{
+		{`"size":"1024x1024","images":["https://cdn.example/a","https://cdn.example/b","https://cdn.example/c"],"n":4`, 4, 2, 0.22, 0.03},
+		{`"size":"2K","image":"https://cdn.example/a","layer_decomposition":true,"layer_decomposition_options":{"max_images":8}`, 8, 3, 0.43, 0},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		var req dto.ImageRequest
+		require.NoError(t, common.UnmarshalJsonStr(`{"model":"`+id+`","prompt":"lamp",`+tc.body+`}`, &req))
+		info := &relaycommon.RelayInfo{Request: &req, OriginModelName: id, UsingGroup: "default", UserGroup: "default"}
+		price, err := ModelPriceHelper(c, info, 0, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		require.Equal(t, common.QuotaRound((float64(tc.reserved)*tc.unit+tc.extra)*common.QuotaPerUnit), price.QuotaToPreConsume)
+		info.UpdateImageCount(int64(tc.delivered))
+		ok, actual, result := service.TryTieredSettle(info, billingexpr.TokenParams{})
+		require.True(t, ok)
+		require.NotNil(t, result)
+		require.Equal(t, common.QuotaRound((float64(tc.delivered)*tc.unit+tc.extra)*common.QuotaPerUnit), actual)
+	}
+}
+
+func TestModelPriceHelperTieredNormalizedEdit(t *testing.T) {
+	const id = "edit-price"
+	const expr = `param("size") == "1280x720" && param("quality") == "high" ? tier("edited",fixed(0.20)) : tier("other",fixed(0.10))`
+	old := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(old)) })
+	raw, err := common.Marshal(map[string]string{id: expr})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.billing_mode": `{"edit-price":"tiered_expr"}`, "billing_setting.billing_expr": string(raw)}))
+	for _, size := range []string{"1280x720", "1024x1024"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", strings.NewReader(`{"model":"edit-price","size":"auto","quality":"high"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		info := &relaycommon.RelayInfo{Request: &dto.ImageRequest{Model: id, Size: size, Quality: "high"}, OriginModelName: id, UsingGroup: "default", UserGroup: "default"}
+		c.Set(model.ContractImageVariantKey, &model.ModelContractVariant{EditSize: size})
+		_, err := ModelPriceHelper(c, info, 0, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		want := "other"
+		if size == "1280x720" {
+			want = "edited"
+		}
+		assert.Equal(t, want, info.TieredBillingSnapshot.EstimatedTier)
+		common.CleanupBodyStorage(c)
+	}
+}
 
 func TestModelPriceHelperTieredUsesPreloadedRequestInput(t *testing.T) {
 	gin.SetMode(gin.TestMode)

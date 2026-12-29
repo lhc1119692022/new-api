@@ -76,6 +76,96 @@ func TestImagePurchaseTierUsesOutboundFields(t *testing.T) {
 	}
 }
 
+func TestImageTransferActualSettlement(t *testing.T) {
+	service.InitHttpClient()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Log{}, &model.QuotaData{}))
+	oldDB, oldLog, oldEnabled := model.DB, model.LOG_DB, common.LogConsumeEnabled
+	model.DB, model.LOG_DB, common.LogConsumeEnabled = db, db, false
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.LogConsumeEnabled = oldDB, oldLog, oldEnabled
+		conn, _ := db.DB()
+		_ = conn.Close()
+	})
+	const name = "seedream-5-5"
+	const path = "/v1/images/generations"
+	const expression = `tier("2k",fixed(0.165))*image_count`
+	for _, tc := range []struct {
+		name, fields string
+		units, refs  int
+		override     bool
+	}{
+		{"layers", `"image":"https://cdn.example/a.png","layer_decomposition":true,"layer_decomposition_options":{"max_images":6}`, 6, 1, false},
+		{"independent", `"images":["https://cdn.example/a.png","https://cdn.example/b.png"],"n":4`, 4, 2, false},
+		{"stale n override", `"image":"https://cdn.example/a.png","n":4`, 4, 1, true},
+		{"removed n", `"image":"https://cdn.example/a.png","n":4`, 4, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submissions atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				submissions.Add(1)
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Equal(t, "2816x1584", ojson.GetBytes(data, "resolution").String())
+				assert.Equal(t, "seedream-5.5-官转", ojson.GetBytes(data, "model").String())
+				if tc.name == "layers" {
+					assert.EqualValues(t, 6, ojson.GetBytes(data, "provider_options.layer_max_count").Int())
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"data":[{"url":"https://cdn.example/result1.png"},{"url":"https://cdn.example/result2.png"}]}`)
+			}))
+			defer srv.Close()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"`+name+`","prompt":"lamp","size":"2816x1584",`+tc.fields+`}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAdvancedCustom)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, srv.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, name)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: path, UpstreamPath: path}}}})
+			c.Set("model_mapping", `{"seedream-5-5":"seedream-5.5-官转"}`)
+			limits, ok := model.SplitProductLimits(name, "seedream-5.5-官转")
+			require.True(t, ok)
+			c.Set(model.ContractImageVariantKey, &model.ModelContractVariant{ImageProduct: "seedream-5-5-官转", Capabilities: limits})
+			if tc.name == "removed n" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"mode": "delete", "path": "n"}}})
+			} else if tc.override {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"n": 1})
+			}
+			req, err := helper.GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+			require.NoError(t, err)
+			info := relaycommon.GenRelayInfoImage(c, req)
+			bill := &recordedSettlement{}
+			info.Billing = bill
+			in, err := helper.ResolveImageBillingRequestInput(c, info, billingexpr.RequestInput{})
+			require.NoError(t, err)
+			info.BillingRequestInput = &in
+			info.PriceData = hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}}
+			info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: common.QuotaPerUnit, EstimatedImageCount: in.ImageCount}
+			apiErr := ImageHelper(c, info)
+			if tc.override {
+				require.NotNil(t, apiErr)
+				require.Equal(t, 409, apiErr.StatusCode)
+				require.Zero(t, submissions.Load())
+				require.Empty(t, bill.settled)
+				return
+			}
+			require.Nil(t, apiErr)
+			require.EqualValues(t, 1, submissions.Load())
+			require.Equal(t, tc.units, info.RequestedImageCount())
+			require.Equal(t, []int{common.QuotaRound((0.165*2 + float64(tc.refs)*0.04) * common.QuotaPerUnit)}, bill.settled)
+			log, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](c, constant.ContextKeyConsumeLog)
+			require.True(t, ok)
+			other := log.Other.Snapshot()
+			require.Equal(t, 2, other["image_count"])
+			require.Equal(t, tc.refs, other["reference_image_count"])
+			require.Equal(t, "2k", info.ImageCostTier)
+		})
+	}
+}
+
 func TestImageSizeConsumeLog(t *testing.T) {
 	service.InitHttpClient()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

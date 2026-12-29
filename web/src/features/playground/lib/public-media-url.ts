@@ -1,7 +1,7 @@
-/** Kolors 和 Omni Edit 只允许域名；端口与根路径查询串仅后者接受。 */
+/** 公网媒体仅允许域名；按协议限定端口和根路径查询串。 */
 export function isPublicMediaLink(
   raw: unknown,
-  protocol: 'kolors' | 'omni-edit'
+  protocol: 'kolors' | 'omni-edit' | 'seedream'
 ): raw is string {
   if (typeof raw !== 'string') return false
   const match =
@@ -11,6 +11,7 @@ export function isPublicMediaLink(
   if (!match || /\.(?:local|localhost|internal)$/i.test(match[1])) return false
   const [, host, port, path] = match
   if (protocol === 'kolors' && (port || path?.startsWith('?'))) return false
+  if (protocol === 'seedream' && port && Number(port) !== 443) return false
   if (port && (Number(port) < 1 || Number(port) > 65535)) return false
   for (const char of raw) {
     const code = char.charCodeAt(0)

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -208,6 +210,8 @@ func GetAndValidateResponsesCompactionRequest(c *gin.Context) (*dto.OpenAIRespon
 
 func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageRequest, error) {
 	imageRequest := &dto.ImageRequest{}
+	selected, verified := common.GetContextKeyType[*model.ModelContractVariant](c, model.ContractImageVariantKey)
+	resolvedSize := verified && (selected.EditSize != "" || selected.EditRatio != "")
 
 	switch relayMode {
 	case relayconstant.RelayModeImagesEdits:
@@ -222,7 +226,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			imageRequest.Prompt = formData.Get("prompt")
 			imageRequest.Model = formData.Get("model")
 			imageRequest.ResponseFormat = formData.Get("response_format")
-			for _, key := range []string{"n", "output_format", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition", "resolution", "prompt_enhance"} {
+			for _, key := range []string{"n", "size", "output_format", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition", "resolution", "prompt_enhance"} {
 				if len(formData[key]) > 1 {
 					return nil, fmt.Errorf("duplicate image parameter: %s", key)
 				}
@@ -239,6 +243,9 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			}
 			imageRequest.Quality = formData.Get("quality")
 			imageRequest.Size = formData.Get("size")
+			if resolvedSize {
+				imageRequest.Size = selected.EditSize
+			}
 			imageRequest.Extra = make(map[string]json.RawMessage)
 			for _, key := range []string{"parameters", "sequential_image_generation_options", "layer_decomposition"} {
 				if value := formData.Get(key); value != "" {
@@ -248,7 +255,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			if mode := formData.Get("sequential_image_generation"); mode != "" {
 				imageRequest.Extra["sequential_image_generation"], _ = common.Marshal(mode)
 			}
-			if resolution := strings.TrimSpace(formData.Get("resolution")); resolution != "" {
+			if resolution := strings.TrimSpace(formData.Get("resolution")); resolution != "" && !resolvedSize {
 				imageRequest.Extra["resolution"], _ = common.Marshal(resolution)
 			}
 			if enhanceValue := strings.TrimSpace(formData.Get("prompt_enhance")); enhanceValue != "" {
@@ -294,6 +301,52 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			return nil, errors.New("model is required")
 		}
 
+		if resolvedSize {
+			imageRequest.Size = selected.EditSize
+			delete(imageRequest.Extra, "resolution")
+			delete(imageRequest.Extra, "aspect_ratio")
+		}
+		if limits, split := model.SplitProductLimits(ImageContractProduct(c, imageRequest.Model)); split && limits.ReferenceImagePrice > 0 {
+			if relayMode != relayconstant.RelayModeImagesGenerations || !isJSONContentType(c.ContentType()) {
+				return nil, errors.New("use JSON image generations for this model")
+			}
+			// The adapter constructs provider_options from the public layer
+			// controls. Do not pass an unmetered provider parameter through.
+			for key := range imageRequest.Extra {
+				switch key {
+				case "async", "resolution", "layer_decomposition", "layer_decomposition_options", "sequential_image_generation":
+				default:
+					return nil, errors.New("unsupported transfer image parameter")
+				}
+			}
+			if imageRequest.N != nil && *imageRequest.N == 0 {
+				return nil, errors.New("n must be positive")
+			}
+			if raw, ok := imageRequest.Extra["resolution"]; ok {
+				if imageRequest.Size != "" || common.Unmarshal(raw, &imageRequest.Size) != nil || imageRequest.Size == "" {
+					return nil, errors.New("use either size or resolution")
+				}
+				delete(imageRequest.Extra, "resolution")
+			}
+			if verified {
+				limits = selected.Capabilities
+				// Materialize a narrowed maximum before both the precharge and
+				// conversion. An omitted max must not reserve the factory limit.
+				if string(imageRequest.Extra["layer_decomposition"]) == "true" && len(imageRequest.Extra["layer_decomposition_options"]) == 0 && limits.MaxLayers != nil {
+					options, err := common.Marshal(map[string]int{"max_images": *limits.MaxLayers})
+					if err != nil {
+						return nil, err
+					}
+					imageRequest.Extra["layer_decomposition_options"] = options
+				}
+			}
+			if imageRequest.Size == "" {
+				imageRequest.Size = limits.DefaultResolution
+			}
+			if !limits.ValidImagePixels(imageRequest.Size) && !slices.ContainsFunc(limits.Resolutions, func(size string) bool { return strings.EqualFold(size, imageRequest.Size) }) {
+				return nil, errors.New("invalid image resolution or pixel area")
+			}
+		}
 		if strings.Contains(imageRequest.Size, "×") {
 			return nil, errors.New("size an unexpected error occurred in the parameter, please use 'x' instead of the multiplication sign '×'")
 		}
@@ -321,6 +374,14 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 		}
 	}
 
+	if verified && selected.EditRatio != "" {
+		imageRequest.Extra["aspect_ratio"], _ = common.Marshal(selected.EditRatio)
+	}
+	// Resolve provider aliases before both billing and conversion, so the
+	// selected batch cannot become the DTO's default n=1 on another route.
+	if verified && selected.RequestedOutputs > 0 {
+		imageRequest.N = common.GetPointer(uint(selected.RequestedOutputs))
+	}
 	if IsFlux3ImageModel(imageRequest.Model) {
 		return DecodeFlux3ImageRequest(c, relayMode, nil)
 	}
@@ -338,7 +399,7 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 	if _, err := imageRequest.ImageCount(false); err != nil {
 		return nil, err
 	}
-	if _, _, err := RequestImageBatch(imageRequest).Quantity(imageRequest.Model, imageRequest); err != nil {
+	if _, _, err := RequestImageBatch(imageRequest).Quantity(ImageContractProduct(c, imageRequest.Model), imageRequest); err != nil {
 		return nil, err
 	}
 	return imageRequest, nil

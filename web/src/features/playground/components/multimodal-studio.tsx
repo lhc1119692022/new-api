@@ -46,11 +46,17 @@ import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
-import type { ModelVariant } from '@/lib/model-contract'
+import {
+  distinctModelVariants,
+  mediaContractHeaders,
+  supportsSpeechTask,
+  type ModelVariant,
+} from '@/lib/model-contract'
 import { getRetryAfterSeconds } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { MAX_INDEPENDENT_IMAGES } from '../constants'
 import {
   isLayerDecompositionOutput,
   type GeneratedImageItem,
@@ -59,7 +65,6 @@ import {
   type LayerTextStyle,
 } from '../lib/image-layers'
 import {
-  buildImageRequestPayload,
   createDefaultImageParams,
   evaluateImageBatchPixelMismatch,
   extractPromptFromImagePayload,
@@ -69,6 +74,7 @@ import {
   getActiveImageSize,
   getGeminiImageEndpointPath,
   getReturnedImagePixelSize,
+  imageEditOutputFormat,
   midjourneyParameterError,
   normalizePixelSize,
   parseEditedJsonPayload,
@@ -84,6 +90,12 @@ import {
   type RequestedImageSizeInfo,
 } from '../lib/image-model-params'
 import {
+  isFixedImageGrid,
+  planImageRequests,
+  runImageRequests,
+  splitImagePrompts,
+} from '../lib/image-requests'
+import {
   extractImageReferenceCountFromPayload,
   resolveImageRoute,
   type ImageRouteResolution,
@@ -91,8 +103,8 @@ import {
 import { mediaContractError, mediaVariantModel } from '../lib/media-contract'
 import {
   imageTaskStorageKey,
-  loadPendingImageTask,
-  savePendingImageTask,
+  loadPendingImageTasks,
+  savePendingImageTasks,
   type PendingImageTask,
 } from '../lib/storage/storage'
 import {
@@ -144,12 +156,15 @@ interface MultimodalStudioProps {
   keyGuide: ReactNode
   needsKeySelection?: boolean
   onOpenKeyPicker?: () => void
-  priceQuote?: ReactNode
+  priceQuote?: (
+    body: Record<string, unknown> | undefined,
+    model?: PricingModel,
+    imageRequests?: readonly object[]
+  ) => ReactNode
   statusNotice?: ReactNode
   preset?: CreationPreset
   billingKeyId: number | null
   onRunningChange: (running: boolean) => void
-  onRequestBodyChange?: (body: Record<string, unknown> | undefined) => void
 }
 
 interface MediaOption {
@@ -370,6 +385,13 @@ function getPromptPlaceholder(
   }
   if (mode === 'image') return '描述画面主体、光影、材质与构图…'
   return '输入要合成为拟真语音的文本内容…'
+}
+
+function imageTaskFor(
+  route: ImageRouteResolution,
+  variant?: ModelVariant
+): 'generate' | 'edit' {
+  return variant && route.intent !== 'text-to-image' ? 'edit' : route.task
 }
 
 function getImageIntentLabelKey(
@@ -929,31 +951,32 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
     null
   )
   const [inputView, setInputView] = useState<'form' | 'json'>('form')
+  const [allowMultipleRequests, setAllowMultipleRequests] = useState(false)
   const [promptOptionalMode, setPromptOptionalMode] = useState<
     'none' | 'layer' | 'upscale' | 'video'
   >('none')
-  const syncFromJsonRef = useRef<(() => void) | null>(null)
+  const syncFromJsonRef = useRef<(() => false | void) | null>(null)
 
   useEffect(() => {
     setInputView('form')
-    setPromptOptionalMode('none')
   }, [props.mode])
 
   useEffect(() => {
     setPromptOptionalMode('none')
-  }, [props.sessionKey])
+    setAllowMultipleRequests(false)
+  }, [props.sessionKey, props.mode])
 
   const handleSelectInputView = (nextView: 'form' | 'json') => {
     if (nextView === inputView) return
     if (inputView === 'json' && nextView === 'form') {
-      syncFromJsonRef.current?.()
+      if (syncFromJsonRef.current?.() === false) return
     }
     setInputView(nextView)
   }
 
   const handleOpenKeyPicker = () => {
     if (inputView === 'json') {
-      syncFromJsonRef.current?.()
+      if (syncFromJsonRef.current?.() === false) return
       setInputView('form')
       window.setTimeout(() => props.onOpenKeyPicker?.(), 0)
       return
@@ -967,9 +990,13 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
   const [capabilityChoice, setCapabilityChoice] = useState('')
   const variants = useMemo(
     () =>
-      props.currentModel?.model_contract?.variants.filter(
-        (item) => item.category === props.mode
-      ) ?? [],
+      distinctModelVariants(
+        props.currentModel?.model_contract?.variants.filter(
+          (item) =>
+            item.category === props.mode &&
+            (props.mode !== 'audio' || supportsSpeechTask(item))
+        ) ?? []
+      ),
     [props.currentModel, props.mode]
   )
   const choiceKey = (item: ModelVariant) =>
@@ -1031,11 +1058,34 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
     props.mode === 'video' &&
     videoProfile.protocol === 'video-tool' &&
     videoProfile.promptOptionalWithMedia
+  const specVersion = currentModel?.model_contract?.spec_version
   const imageProfile = useMemo(
     () =>
-      resolveImageModelProfile(currentModel?.model_name, props.group, variant),
-    [currentModel?.model_name, props.group, variant]
+      resolveImageModelProfile(
+        currentModel?.model_name,
+        props.group,
+        variant,
+        specVersion
+      ),
+    [currentModel?.model_name, props.group, variant, specVersion]
   )
+  const imagePrompts = useMemo(
+    () =>
+      allowMultipleRequests && props.mode === 'image'
+        ? splitImagePrompts(props.draft)
+        : undefined,
+    [allowMultipleRequests, props.mode, props.draft]
+  )
+  let promptLength = props.draft.length
+  if (
+    props.mode === 'image' ||
+    (props.mode === 'video' && videoProfile.protocol !== 'video-tool')
+  ) {
+    promptLength = [...props.draft].length
+  }
+  if (imagePrompts && !promptOptional && !isFixedImageGrid(imageProfile)) {
+    promptLength = Math.max(...imagePrompts.map((value) => [...value].length))
+  }
   let promptMaxLength: number | undefined = 2000
   if (props.mode === 'image') promptMaxLength = imageProfile.maxPromptLength
   if (props.mode === 'video') promptMaxLength = videoProfile.maxPromptLength
@@ -1119,13 +1169,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
                     )}
                   </span>
                   <span className='pg-char-count' aria-hidden='true'>
-                    {(props.mode === 'video' &&
-                      videoProfile.protocol === 'relay-video') ||
-                    (props.mode === 'image' &&
-                      (imageProfile.midjourneySyncGrid ||
-                        imageProfile.family === 'midjourney-niji-8'))
-                      ? [...props.draft].length
-                      : props.draft.length}
+                    {promptLength}
                     {promptMaxLength != null && ` / ${promptMaxLength}`}
                   </span>
                 </span>
@@ -1161,6 +1205,9 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               onSelectVariant={(item) => setCapabilityChoice(choiceKey(item))}
               contractVersion={props.contractVersion}
               imageProfile={imageProfile}
+              imagePrompts={imagePrompts}
+              allowMultipleRequests={allowMultipleRequests}
+              onAllowMultipleRequests={setAllowMultipleRequests}
               videoProfile={videoProfile}
               draft={hidePrompt ? '' : props.draft}
               onDraftChange={props.onDraftChange}
@@ -1172,7 +1219,6 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               preset={props.preset}
               billingKeyId={props.billingKeyId}
               onRunningChange={props.onRunningChange}
-              onRequestBodyChange={props.onRequestBodyChange}
               inputView={inputView}
               onPromptOptionalModeChange={setPromptOptionalMode}
               syncFromJsonRef={syncFromJsonRef}
@@ -1204,12 +1250,15 @@ function MediaSession(
     videoVariants: { variant: ModelVariant; profile: VideoModelProfile }[]
     onSelectVariant: (item: ModelVariant) => void
     imageProfile: ImageModelProfile
+    imagePrompts?: string[]
+    allowMultipleRequests: boolean
+    onAllowMultipleRequests: (allow: boolean) => void
     videoProfile: VideoModelProfile
     inputView: 'form' | 'json'
     onPromptOptionalModeChange: (
       mode: 'none' | 'layer' | 'upscale' | 'video'
     ) => void
-    syncFromJsonRef: MutableRefObject<(() => void) | null>
+    syncFromJsonRef: MutableRefObject<(() => false | void) | null>
     stage: HTMLDivElement
     footerSlot: HTMLDivElement | null
     videoModeSlot: HTMLDivElement | null
@@ -1256,7 +1305,12 @@ function MediaSession(
   )
   const [videoMedia, setVideoMedia] = useState<VideoMediaItem[]>([])
   const userChangedDeliveryModeRef = useRef(false)
-  const [imageParams, setImageParams] = useState<ImageStudioParams>(() =>
+  const [autoImageSize, setAutoImageSize] = useState(
+    () =>
+      (!imagePreset?.imageSize || imagePreset.imageSize === 'auto') &&
+      (!imagePreset?.aspectRatio || imagePreset.aspectRatio === 'auto')
+  )
+  const [imageFormParams, setImageParams] = useState<ImageStudioParams>(() =>
     createDefaultImageParams(
       imageProfile,
       imagePreset,
@@ -1307,6 +1361,32 @@ function MediaSession(
       sizeMode: imageProfile.sizeSpec.supportsCustomPixels
         ? prev.sizeMode
         : imageProfile.defaultSizeMode,
+      quality: imageProfile.qualityOptions.includes(prev.quality)
+        ? prev.quality
+        : imageProfile.defaultQuality,
+      outputFormat: imageProfile.outputFormats.includes(prev.outputFormat)
+        ? prev.outputFormat
+        : imageProfile.defaultOutputFormat,
+      background: imageProfile.backgroundOptions.includes(prev.background)
+        ? prev.background
+        : imageProfile.defaultBackground,
+      complexity: imageProfile.complexityOptions.includes(prev.complexity)
+        ? prev.complexity
+        : imageProfile.defaultComplexity,
+      imageCount: Math.min(
+        prev.imageCount,
+        Math.max(MAX_INDEPENDENT_IMAGES, imageProfile.maxImageCount)
+      ),
+      layerDecomposition:
+        imageProfile.supportsLayerDecomposition && prev.layerDecomposition,
+      layerSizeTier: imageProfile.layerResolutionTiers.includes(
+        prev.layerSizeTier
+      )
+        ? prev.layerSizeTier
+        : imageProfile.defaultLayerSizeTier,
+      layerMaxImages: imageProfile.supportsLayerDecompositionOptions
+        ? Math.min(prev.layerMaxImages, imageProfile.maxLayers)
+        : prev.layerMaxImages,
       thinkingLevel: imageProfile.thinkingLevelOptions.includes(
         prev.thinkingLevel
       )
@@ -1327,10 +1407,48 @@ function MediaSession(
     'mp3' | 'wav' | 'opus' | 'aac' | 'flac'
   >(audioPreset?.audioFormat ?? 'mp3')
   const [speed, setSpeed] = useState(audioPreset?.speed ?? 1)
+  const allowVoiceInstructions =
+    props.variant?.capabilities.voice_instructions !== false
   const [instructions, setInstructions] = useState(
     audioPreset?.instructions ?? ''
   )
   const [references, setReferences] = useState<ImageReferenceItem[]>([])
+  const v2Image =
+    mode === 'image' &&
+    current?.model_contract?.spec_version === 2 &&
+    props.variant?.category === 'image'
+  // 仅派生本次编辑的有效参数，移除或重排首图时不能把上张图的尺寸带给下一次请求。
+  const sourceSize =
+    v2Image && autoImageSize ? references[0]?.measuredSize : undefined
+  const effectivePrompt = prompt.trim()
+  const imagePlan = useMemo(
+    () =>
+      planImageRequests({
+        model: activeModel.id,
+        prompt: effectivePrompt,
+        allowMultipleRequests: props.allowMultipleRequests,
+        prompts: props.imagePrompts,
+        profile: imageProfile,
+        params: imageFormParams,
+        references: references.map((item) => item.url),
+        sourceSize,
+        useGeminiNative,
+      }),
+    [
+      activeModel.id,
+      effectivePrompt,
+      props.allowMultipleRequests,
+      props.imagePrompts,
+      imageProfile,
+      imageFormParams,
+      references,
+      sourceSize,
+      useGeminiNative,
+    ]
+  )
+  const imageParams = imagePlan.params
+  const formImage = mode === 'image' && props.inputView === 'form'
+  const independent = formImage && imagePlan.requests.length > 1
   const [jsonDraft, setJsonDraft] = useState('')
   const [jsonDirty, setJsonDirty] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
@@ -1369,9 +1487,12 @@ function MediaSession(
     videoPromptOptional,
   ])
 
-  const [pendingImageTask, setPendingImageTask] = useState(() =>
-    loadPendingImageTask(props.imageTaskKey)
+  const [pendingImageTasks, setPendingImageTasks] = useState(() =>
+    loadPendingImageTasks(props.imageTaskKey)
   )
+  const pendingImageTask = pendingImageTasks[0]
+  const receipts = useRef(pendingImageTasks)
+  const batchResults = useRef<GeneratedImageItem[][]>([])
   const [confirmNewTask, setConfirmNewTask] = useState(false)
   const [runStatus, setRunStatus] = useState<
     'idle' | 'running' | 'done' | 'error' | 'paused' | 'stopped'
@@ -1439,25 +1560,7 @@ function MediaSession(
     }
   }, [generatedVideoUrl])
 
-  const effectivePrompt = prompt.trim()
-  const formImageRoute = useMemo(
-    () =>
-      resolveImageRoute({
-        prompt: effectivePrompt,
-        referenceCount: references.length,
-        layerDecomposition: layerDecompositionEnabled,
-        alwaysUseEditsWithReferences:
-          imageProfile.referenceRoutingMode === 'always-edits',
-        alwaysUseGenerationsWithReferences:
-          imageProfile.referenceRoutingMode === 'always-generations',
-      }),
-    [
-      effectivePrompt,
-      imageProfile.referenceRoutingMode,
-      layerDecompositionEnabled,
-      references.length,
-    ]
-  )
+  const formImageRoute = imagePlan.requests[0].route
 
   const payloadObject = useMemo(() => {
     if (props.mode === 'video') {
@@ -1470,14 +1573,7 @@ function MediaSession(
       })
     }
     if (props.mode === 'image') {
-      return buildImageRequestPayload({
-        model: activeModel.id,
-        prompt: effectivePrompt,
-        references: references.map((item) => item.url),
-        profile: imageProfile,
-        params: imageParams,
-        useGeminiNative,
-      })
+      return imagePlan.requests[0].payload
     }
     return {
       model: activeModel.id,
@@ -1485,19 +1581,19 @@ function MediaSession(
       input: effectivePrompt,
       response_format: audioFormat,
       speed,
-      ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
+      ...(allowVoiceInstructions && instructions.trim()
+        ? { instructions: instructions.trim() }
+        : {}),
     }
   }, [
     activeModel.id,
+    allowVoiceInstructions,
     audioFormat,
     effectivePrompt,
-    imageParams,
-    imageProfile,
+    imagePlan,
     instructions,
     props.mode,
-    references,
     speed,
-    useGeminiNative,
     videoMedia,
     videoParams,
     videoProfile,
@@ -1512,15 +1608,18 @@ function MediaSession(
   const activeJsonText =
     props.inputView === 'json' && jsonDirty ? jsonDraft : payloadJson
   const editedImageProfile =
-    mode === 'image' &&
-    props.inputView === 'json' &&
-    (jsonDirty ||
-      imageProfile.midjourneySyncGrid ||
-      imageProfile.family === 'midjourney-niji-8')
-      ? imageProfile
-      : undefined
+    mode === 'image' && props.inputView === 'json' ? imageProfile : undefined
   const parsedJson = useMemo(() => {
     const result = parseEditedJsonPayload(activeJsonText, editedImageProfile)
+    if (
+      result.ok &&
+      mode === 'audio' &&
+      !allowVoiceInstructions &&
+      typeof result.value.instructions === 'string' &&
+      !result.value.instructions.trim()
+    ) {
+      delete result.value.instructions
+    }
     if (result.ok && mode === 'video' && props.inputView === 'json') {
       const error = orbisVideoParameterError(result.value, videoProfile)
       if (error) {
@@ -1532,7 +1631,14 @@ function MediaSession(
       }
     }
     return result
-  }, [activeJsonText, editedImageProfile, mode, props.inputView, videoProfile])
+  }, [
+    activeJsonText,
+    allowVoiceInstructions,
+    editedImageProfile,
+    mode,
+    props.inputView,
+    videoProfile,
+  ])
 
   const effectiveImageRoute = useMemo(() => {
     if (props.mode !== 'image') return formImageRoute
@@ -1575,17 +1681,40 @@ function MediaSession(
   if (props.inputView === 'json') {
     activePayloadForSend = parsedJson.ok ? parsedJson.value : null
   }
-  const { onRequestBodyChange } = props
-  useEffect(() => {
-    onRequestBodyChange?.(activePayloadForSend ?? undefined)
-    return () => {
-      onRequestBodyChange?.(undefined)
-    }
-  }, [activePayloadForSend, onRequestBodyChange])
   const activePayloadJson =
     props.inputView === 'json' ? activeJsonText : payloadJson
 
   props.syncFromJsonRef.current = () => {
+    // 表单没有蒙版输入，也不能无损表示不受支持的尺寸；保留原稿，不改写编辑区域。
+    if (
+      v2Image &&
+      jsonDirty &&
+      parsedJson.ok &&
+      ('mask' in parsedJson.value ||
+        (imageProfile.sizeSpec.strategy === 'lookup_table' &&
+          !useGeminiNative &&
+          ('aspect_ratio' in parsedJson.value ||
+            'aspectRatio' in parsedJson.value ||
+            'ratio' in parsedJson.value ||
+            'resolution' in parsedJson.value)) ||
+        contractError === 'size' ||
+        contractError === 'resolution' ||
+        contractError === 'aspect_ratio')
+    ) {
+      return false
+    }
+    // 无效的参考图不能回填为远程预览或被表单静默丢弃，保留原稿供用户修正。
+    if (
+      jsonDirty &&
+      contractError &&
+      (contractError === 'instructions' ||
+        (props.mode === 'image' &&
+          (imageProfile.referenceInput ||
+            imageProfile.maxReferenceBytes ||
+            imageProfile.seedreamTransfer)))
+    ) {
+      return false
+    }
     if (!jsonDirty || !parsedJson.ok) {
       setJsonDirty(false)
       setJsonDraft('')
@@ -1596,6 +1725,8 @@ function MediaSession(
       const extractedPrompt = extractPromptFromImagePayload(record)
       if (extractedPrompt !== undefined) {
         setPrompt(extractedPrompt)
+      } else if (record.layer_decomposition === true) {
+        setPrompt('')
       }
       const extractedRefs = extractReferencesFromPayload(record)
       if (extractedRefs !== undefined) {
@@ -1614,8 +1745,13 @@ function MediaSession(
       ) {
         userChangedDeliveryModeRef.current = true
       }
+      setAutoImageSize(false)
+      props.onAllowMultipleRequests(false)
       setImageParams((prev) =>
-        syncImageParamsFromJson(record, imageProfile, prev)
+        syncImageParamsFromJson(record, imageProfile, {
+          ...prev,
+          imageCount: 1,
+        })
       )
     } else if (props.mode === 'video') {
       if (typeof record.prompt === 'string') setPrompt(record.prompt)
@@ -1640,20 +1776,15 @@ function MediaSession(
       if (typeof record.speed === 'number') {
         setSpeed(Math.min(2, Math.max(0.5, record.speed)))
       }
-      if (typeof record.instructions === 'string') {
-        setInstructions(record.instructions)
-      }
+      setInstructions(
+        typeof record.instructions === 'string' ? record.instructions : ''
+      )
     }
     setJsonDirty(false)
     setJsonDraft('')
   }
 
-  const effectiveImageTask: 'generate' | 'edit' =
-    props.variant &&
-    (effectiveImageRoute.intent === 'reference-generation' ||
-      effectiveImageRoute.intent === 'layer-decomposition')
-      ? 'edit'
-      : effectiveImageRoute.task
+  const effectiveImageTask = imageTaskFor(effectiveImageRoute, props.variant)
 
   const layerNeedsSingleReference =
     mode === 'image' &&
@@ -1714,17 +1845,38 @@ function MediaSession(
   )
 
   const checkPayload =
-    (mode === 'image' && imageProfile.publicHttpsReferencesOnly) ||
+    (mode === 'image' &&
+      (imageProfile.publicHttpsReferencesOnly ||
+        imageProfile.referenceInput ||
+        imageProfile.maxReferenceBytes ||
+        imageProfile.seedreamTransfer)) ||
     (props.inputView === 'json' && jsonDirty && parsedJson.ok)
+  const contractInput = useMemo(
+    () => ({
+      model: current,
+      variant: props.variant,
+      voiceInstructions: instructions,
+      image: imageParams,
+      imageProfile,
+      imageReferences: references.length,
+      video: videoParams,
+      videoProfile,
+      videoMedia: activeVideoMedia,
+    }),
+    [
+      current,
+      props.variant,
+      instructions,
+      imageParams,
+      imageProfile,
+      references.length,
+      videoParams,
+      videoProfile,
+      activeVideoMedia,
+    ]
+  )
   const contractError = mediaContractError({
-    model: current,
-    variant: props.variant,
-    image: imageParams,
-    imageProfile,
-    imageReferences: references.length,
-    video: videoParams,
-    videoProfile,
-    videoMedia: activeVideoMedia,
+    ...contractInput,
     edited:
       checkPayload && activePayloadForSend ? activePayloadForSend : undefined,
   })
@@ -1740,10 +1892,50 @@ function MediaSession(
   const selectedKey = props.billingKeyId
   const keyAllowed = !!selectedKey
   const jsonInvalid = props.inputView === 'json' && !parsedJson.ok
-  const imageParamError =
-    mode === 'image' && props.inputView === 'form' && effectivePrompt
-      ? midjourneyParameterError(payloadObject, imageProfile)
-      : undefined
+  // 逐图先校验整组，不能在最后一段被拒绝前就发出前面的付费请求。
+  const imageParamError = useMemo(() => {
+    if (!formImage || !effectivePrompt) return
+    for (const [index, job] of imagePlan.requests.entries()) {
+      // 同词复用完全相同的请求对象，无需多次校验同一份内联图像。
+      if (index > 0 && job === imagePlan.requests[0]) continue
+      let error = midjourneyParameterError(job.payload, imageProfile)
+      if (independent && current) {
+        error ??= mediaContractError({ ...contractInput, edited: job.payload })
+        if (
+          extractImageReferenceCountFromPayload(job.payload) !==
+          references.length
+        ) {
+          error ??= t('Reference images')
+        }
+        if (
+          !supportsStudioTask(
+            current,
+            'image',
+            imageTaskFor(job.route, props.variant)
+          )
+        ) {
+          error ??= job.endpoint
+        }
+      }
+      if (error) return independent ? `#${index + 1} · ${error}` : error
+    }
+  }, [
+    formImage,
+    effectivePrompt,
+    imagePlan,
+    imageProfile,
+    independent,
+    current,
+    contractInput,
+    references.length,
+    props.variant,
+    t,
+  ])
+  const imagePromptInvalid =
+    formImage &&
+    (imagePlan.overLimit ||
+      imagePlan.invalidPrompts ||
+      imagePlan.needsSelection)
 
   const jsonHasPromptOrLayer = (() => {
     if (props.inputView !== 'json') return true
@@ -1802,6 +1994,20 @@ function MediaSession(
     blockingReason = t('Add reference materials first ({{count}} required).', {
       count: 1,
     })
+  } else if (layerNeedsSingleReference) {
+    blockingReason = t(
+      'Layer decomposition requires exactly 1 reference image.'
+    )
+  } else if (formImage && imagePlan.needsSelection) {
+    blockingReason = t(
+      'Select the image count again to allow separate requests.'
+    )
+  } else if (imagePromptInvalid) {
+    blockingReason = imagePlan.overLimit
+      ? t('Use up to {{limit}} independent image prompts.', {
+          limit: MAX_INDEPENDENT_IMAGES,
+        })
+      : t('Use one --- line and a non-empty prompt for each selected image.')
   } else if (imageParamError || contractError) {
     blockingReason = t('Invalid request parameters: {{error}}', {
       error: imageParamError || contractError,
@@ -1814,10 +2020,6 @@ function MediaSession(
     } else {
       blockingReason = t('This model is not available for this preset.')
     }
-  } else if (layerNeedsSingleReference) {
-    blockingReason = t(
-      'Layer decomposition requires exactly 1 reference image.'
-    )
   } else if (geminiUpscaleNeedsReference) {
     blockingReason = t(
       'Please add at least one reference image for direct upsampling.'
@@ -1839,10 +2041,14 @@ function MediaSession(
         maxEdge: imageProfile.pixelRange?.maxEdge ?? 3840,
       })
     } else if (customPixelValidation.reason === 'ratio') {
-      blockingReason =
-        imageProfile.pixelRange?.maxRatio === 3
-          ? t('Aspect ratio must stay between 1:3 and 3:1.')
-          : t('Aspect ratio must stay between 1:16 and 16:1.')
+      const limit = imageProfile.pixelRange?.maxRatio
+      if (limit === 3) {
+        blockingReason = t('Aspect ratio must stay between 1:3 and 3:1.')
+      } else if (limit === 16) {
+        blockingReason = t('Aspect ratio must stay between 1:16 and 16:1.')
+      } else {
+        blockingReason = `${t('Aspect ratio')}: 1:${limit} – ${limit}:1`
+      }
     } else {
       blockingReason = t(
         'Total pixels are outside the supported range for this model.'
@@ -1899,10 +2105,25 @@ function MediaSession(
       imageProfile.supportsSvgOutput &&
       imageParams.outputFormat === 'svg'
     ) {
-      setImageParams((prev) =>
-        prev.outputFormat === 'svg' ? { ...prev, outputFormat: 'png' } : prev
-      )
+      const outputFormat = imageEditOutputFormat(imageProfile)
+      if (outputFormat) {
+        setImageParams((prev) =>
+          prev.outputFormat === 'svg' ? { ...prev, outputFormat } : prev
+        )
+      }
     }
+  }
+
+  const measureReference = (id: string, width: number, height: number) => {
+    const measuredSize = formatPixelSizeFromDimensions(width, height)
+    if (!measuredSize) return
+    setReferences((prev) => {
+      const index = prev.findIndex((entry) => entry.id === id)
+      if (index < 0 || prev[index].measuredSize === measuredSize) return prev
+      const next = [...prev]
+      next[index] = { ...prev[index], measuredSize }
+      return next
+    })
   }
 
   const reorderReference = (fromIndex: number, toIndex: number) => {
@@ -2025,6 +2246,7 @@ function MediaSession(
     setVideoParams(createDefaultVideoParams(videoProfile))
     setVideoMedia([])
     userChangedDeliveryModeRef.current = false
+    setAutoImageSize(true)
     setImageParams(
       createDefaultImageParams(
         imageProfile,
@@ -2044,8 +2266,26 @@ function MediaSession(
   }
 
   const handlePatchImageParams = (patch: Partial<ImageStudioParams>) => {
+    if (patch.imageCount !== undefined) {
+      props.onAllowMultipleRequests(patch.imageCount > 1)
+    }
     if ('stream' in patch || 'asyncTask' in patch) {
       userChangedDeliveryModeRef.current = true
+    }
+    if (
+      'sizeMode' in patch ||
+      'layerSizeTier' in patch ||
+      'sizeTier' in patch ||
+      'aspectRatio' in patch ||
+      'pixelSize' in patch
+    ) {
+      setAutoImageSize(false)
+      setImageParams({
+        ...imageParams,
+        imageCount: imageFormParams.imageCount,
+        ...patch,
+      })
+      return
     }
     setImageParams((prev) => ({ ...prev, ...patch }))
   }
@@ -2348,10 +2588,25 @@ function MediaSession(
     }
   }
 
-  const clearImageTask = () => {
+  // 多个回执可能在同一轮渲染前到达，必须用最新列表同步更新本地记录。
+  const saveReceipts = (tasks: PendingImageTask[]) => {
+    receipts.current = tasks
+    setPendingImageTasks(tasks)
+    savePendingImageTasks(props.imageTaskKey, tasks)
+  }
+
+  const clearImageTask = (taskId: string) => {
     setImageAsyncStatus(null)
-    setPendingImageTask(null)
-    savePendingImageTask(props.imageTaskKey, null)
+    saveReceipts(receipts.current.filter((task) => task.taskId !== taskId))
+  }
+
+  const collectImages = (items: GeneratedImageItem[], index: number) => {
+    batchResults.current[index] = items.map((item) => ({
+      ...item,
+      id: `${index}:${item.id}`,
+      label: `#${index + 1}`,
+    }))
+    return batchResults.current.flat()
   }
 
   const pauseImagePolling = (error: unknown) => {
@@ -2369,7 +2624,6 @@ function MediaSession(
     durationMs: number | undefined,
     taskId?: string
   ) => {
-    clearImageTask()
     setGeneratedImages(items)
     setSelectedImageIndex(0)
     setPartialPreviewImage(null)
@@ -2413,7 +2667,8 @@ function MediaSession(
     authorization: string,
     request: AbortController,
     interval = 0,
-    suppliedUrl?: unknown
+    suppliedUrl?: unknown,
+    onComplete?: (items: GeneratedImageItem[]) => void
   ) => {
     const pollUrl = imageTaskPollPath(task.taskId, suppliedUrl)
     let delay = interval
@@ -2457,8 +2712,15 @@ function MediaSession(
           task.outputFormat
         )
         if (items.length === 0) throw new Error(t('No image returned.'))
+        clearImageTask(task.taskId)
+        if (onComplete) {
+          onComplete(items)
+          return
+        }
         finishImageRun(
-          items,
+          task.batchIndex === undefined
+            ? items
+            : collectImages(items, task.batchIndex),
           task,
           task.outputFormat,
           imageTaskDurationMs(task, pollRecord),
@@ -2467,7 +2729,7 @@ function MediaSession(
         return
       }
       if (['failed', 'error', 'cancelled', 'canceled'].includes(pollStatus)) {
-        clearImageTask()
+        clearImageTask(task.taskId)
         const pollErrorObj =
           pollRecord?.error && typeof pollRecord.error === 'object'
             ? (pollRecord.error as Record<string, unknown>)
@@ -2476,6 +2738,7 @@ function MediaSession(
           (typeof pollErrorObj?.message === 'string' &&
             pollErrorObj.message.trim()) ||
           extractErrorMessage(pollJson, t('Async image task failed.'))
+        if (onComplete) throw new Error(failMessage)
         setRunStatus('error')
         setErrorMessage(failMessage)
         appendRunRecord('error', failMessage, { taskId: task.taskId })
@@ -2487,30 +2750,32 @@ function MediaSession(
         throw new Error(t('Invalid response'))
       }
       delay = imagePollInterval(pollRecord.poll_interval_ms ?? delay)
-      setImageAsyncStatus({
-        taskId: task.taskId,
-        status: pollStatus,
-        progress: imageProgress(pollRecord.progress),
-      })
+      if (!onComplete) {
+        setImageAsyncStatus({
+          taskId: task.taskId,
+          status: pollStatus,
+          progress: imageProgress(pollRecord.progress),
+        })
+      }
     }
   }
 
-  const resumeImageTask = async () => {
-    if (!pendingImageTask || !selectedKey || pendingRun.current) return
-    imageRunStartedAt.current = pendingImageTask.startedAt
+  const resumeImageTask = async (task: PendingImageTask) => {
+    if (!selectedKey || pendingRun.current) return
+    imageRunStartedAt.current = task.startedAt
     const request = new AbortController()
     pendingRun.current = request
     setRunStatus('running')
     setErrorMessage(null)
     setImageAsyncStatus({
-      taskId: pendingImageTask.taskId,
+      taskId: task.taskId,
       status: 'in_progress',
     })
     try {
       const apiKeyValue = await resolveApiKeyValue(selectedKey)
       const authHeader = `Bearer ${apiKeyValue}`
       if (request.signal.aborted) return
-      await pollImageTask(pendingImageTask, authHeader, request)
+      await pollImageTask(task, authHeader, request)
     } catch (error) {
       if (!request.signal.aborted) pauseImagePolling(error)
     } finally {
@@ -2524,6 +2789,7 @@ function MediaSession(
       !selectedKey ||
       insufficientReferences ||
       invalidCustomPixels ||
+      imagePromptInvalid ||
       imageParamError ||
       jsonInvalid ||
       !activePayloadForSend ||
@@ -2545,6 +2811,7 @@ function MediaSession(
     const runStartedAt = Date.now()
     if (mode === 'image') {
       imageRunStartedAt.current = runStartedAt
+      batchResults.current = []
       setGeneratedImages([])
       setGeneratedImageBatch(null)
       setSelectedImageIndex(0)
@@ -2554,14 +2821,10 @@ function MediaSession(
       const apiKeyValue = await resolveApiKeyValue(selectedKey)
       const authHeader = `Bearer ${apiKeyValue}`
       if (request.signal.aborted) return
-      const contractHeader = props.contractVersion
-        ? {
-            'X-Magi-Contract-Version': props.contractVersion,
-            ...(props.variant?.variant_id && {
-              'X-Magi-Contract-Variant': props.variant.variant_id,
-            }),
-          }
-        : undefined
+      const contractHeader = mediaContractHeaders(
+        props.contractVersion,
+        props.variant
+      )
       if (props.mode === 'image') {
         const requestHeaders: Record<string, string> = useGeminiNative
           ? {
@@ -2572,164 +2835,233 @@ function MediaSession(
               Authorization: authHeader,
               'Content-Type': 'application/json',
             }
-        const response = await fetch(endpointPath, {
-          signal: request.signal,
-          redirect: 'error',
-          credentials: 'omit',
-          method: 'POST',
-          headers: { ...requestHeaders, ...contractHeader },
-          body: JSON.stringify(activePayloadForSend),
-        })
-        const contentType = response.headers.get('content-type') ?? ''
-        let items: GeneratedImageItem[] = []
-        let sseErrorMessage: string | null = null
-        if (response.ok && contentType.includes('text/event-stream')) {
-          if (response.body?.getReader) {
-            const reader = response.body.getReader()
-            const decoder = new TextDecoder()
-            let fullText = ''
-            let lineBuffer = ''
-            while (true) {
-              const chunk = await reader.read()
-              if (request.signal.aborted) return
-              if (chunk.done) break
-              const decoded = decoder.decode(chunk.value, { stream: true })
-              fullText += decoded
-              lineBuffer += decoded
-              const lines = lineBuffer.split(/\r?\n/)
-              lineBuffer = lines.pop() ?? ''
-              for (const line of lines) {
-                const trimmed = line.trim()
-                if (!trimmed.startsWith('data:')) continue
-                const dataStr = trimmed.slice(5).trim()
-                if (!dataStr || dataStr === '[DONE]') continue
-                try {
-                  const parsed: unknown = JSON.parse(dataStr)
-                  if (parsed && typeof parsed === 'object') {
-                    const eventType = (parsed as Record<string, unknown>).type
-                    if (
-                      eventType === 'image_generation.partial_image' ||
-                      eventType === 'image_edit.partial_image'
-                    ) {
-                      const partialItems = extractGeneratedImagesFromPayload(
-                        { data: [parsed] },
-                        imageParams.outputFormat
-                      )
-                      if (partialItems[0]) {
-                        setPartialPreviewImage(partialItems[0])
-                        setPartialPreviewCount((prev) => prev + 1)
+        let replacingPending = receipts.current.length > 0
+        const sendImage = async (
+          job: { endpoint: string; payload: Record<string, unknown> },
+          index: number
+        ) => {
+          const publish = (items: GeneratedImageItem[]) => {
+            setGeneratedImages(collectImages(items, index))
+            setPartialPreviewImage(items[0])
+          }
+          const response = await fetch(job.endpoint, {
+            signal: request.signal,
+            redirect: 'error',
+            credentials: 'omit',
+            method: 'POST',
+            headers: { ...requestHeaders, ...contractHeader },
+            body: JSON.stringify(job.payload),
+          })
+          const contentType = response.headers.get('content-type') ?? ''
+          let items: GeneratedImageItem[] = []
+          let sseErrorMessage: string | null = null
+          if (response.ok && contentType.includes('text/event-stream')) {
+            if (response.body?.getReader) {
+              const reader = response.body.getReader()
+              const decoder = new TextDecoder()
+              let fullText = ''
+              let lineBuffer = ''
+              while (true) {
+                const chunk = await reader.read()
+                if (request.signal.aborted) return
+                if (chunk.done) break
+                const decoded = decoder.decode(chunk.value, { stream: true })
+                fullText += decoded
+                lineBuffer += decoded
+                const lines = lineBuffer.split(/\r?\n/)
+                lineBuffer = lines.pop() ?? ''
+                for (const line of lines) {
+                  const trimmed = line.trim()
+                  if (!trimmed.startsWith('data:')) continue
+                  const dataStr = trimmed.slice(5).trim()
+                  if (!dataStr || dataStr === '[DONE]') continue
+                  try {
+                    const parsed: unknown = JSON.parse(dataStr)
+                    if (parsed && typeof parsed === 'object') {
+                      const eventType = (parsed as Record<string, unknown>).type
+                      if (
+                        eventType === 'image_generation.partial_image' ||
+                        eventType === 'image_edit.partial_image'
+                      ) {
+                        const partialItems = extractGeneratedImagesFromPayload(
+                          { data: [parsed] },
+                          imageParams.outputFormat
+                        )
+                        if (partialItems[0]) {
+                          setPartialPreviewImage(partialItems[0])
+                          setPartialPreviewCount((prev) => prev + 1)
+                        }
                       }
                     }
+                  } catch {
+                    // ignore incomplete or keepalive SSE lines
                   }
-                } catch {
-                  // ignore incomplete or keepalive SSE lines
                 }
               }
-            }
-            fullText += decoder.decode()
-            if (request.signal.aborted) return
-            items = parseSseGeneratedImages(fullText, imageParams.outputFormat)
-            if (items.length === 0) {
-              sseErrorMessage = extractSseErrorMessage(fullText)
+              fullText += decoder.decode()
+              if (request.signal.aborted) return
+              items = parseSseGeneratedImages(
+                fullText,
+                imageParams.outputFormat
+              )
+              if (items.length === 0) {
+                sseErrorMessage = extractSseErrorMessage(fullText)
+              }
+            } else {
+              const rawText = await response.text()
+              if (request.signal.aborted) return
+              items = parseSseGeneratedImages(rawText, imageParams.outputFormat)
+              if (items.length === 0) {
+                sseErrorMessage = extractSseErrorMessage(rawText)
+              }
             }
           } else {
-            const rawText = await response.text()
+            const json = await response.json().catch(() => null)
             if (request.signal.aborted) return
-            items = parseSseGeneratedImages(rawText, imageParams.outputFormat)
-            if (items.length === 0) {
-              sseErrorMessage = extractSseErrorMessage(rawText)
+            if (!response.ok) {
+              throw new Error(
+                extractErrorMessage(
+                  json,
+                  `${t('Request failed')} (HTTP ${response.status})`
+                )
+              )
             }
-          }
-        } else {
-          const json = await response.json().catch(() => null)
-          if (request.signal.aborted) return
-          if (!response.ok) {
-            throw new Error(
-              extractErrorMessage(json, `请求失败（HTTP ${response.status}）`)
-            )
-          }
-          const record =
-            json && typeof json === 'object'
-              ? (json as Record<string, unknown>)
-              : null
-          let rawTaskId = ''
-          if (typeof record?.task_id === 'string' && record.task_id.trim()) {
-            rawTaskId = record.task_id.trim()
-          } else if (typeof record?.id === 'string' && record.id.trim()) {
-            rawTaskId = record.id.trim()
-          }
-          const rawStatus =
-            typeof record?.status === 'string'
-              ? record.status.trim().toLowerCase()
-              : ''
-          const hasImmediateImages =
-            Array.isArray(record?.data) && record.data.length > 0
-          const isAsyncTaskAccepted =
-            Boolean(rawTaskId) &&
-            !hasImmediateImages &&
-            (activePayloadForSend.async === true ||
-              rawStatus === 'queued' ||
-              rawStatus === 'in_progress' ||
-              rawStatus === 'submitted' ||
-              rawStatus === 'running')
-          if (isAsyncTaskAccepted) {
-            const task = {
-              taskId: rawTaskId,
-              startedAt: runStartedAt,
-              outputFormat:
-                typeof activePayloadForSend.output_format === 'string'
-                  ? activePayloadForSend.output_format
-                  : imageParams.outputFormat,
-              ...resolveRequestedImageSize({
-                payload: activePayloadForSend,
-                profile: imageProfile,
-                params: imageParams,
-                autoLabel: t('Auto'),
-              }),
+            const record =
+              json && typeof json === 'object'
+                ? (json as Record<string, unknown>)
+                : null
+            let rawTaskId = ''
+            if (typeof record?.task_id === 'string' && record.task_id.trim()) {
+              rawTaskId = record.task_id.trim()
+            } else if (typeof record?.id === 'string' && record.id.trim()) {
+              rawTaskId = record.id.trim()
             }
-            setPendingImageTask(task)
-            savePendingImageTask(props.imageTaskKey, task)
-            setImageAsyncStatus({
-              taskId: rawTaskId,
-              status: rawStatus || 'queued',
-              progress: imageProgress(record?.progress),
-            })
-            await pollImageTask(
-              task,
-              authHeader,
-              request,
-              imagePollInterval(record?.poll_interval_ms),
-              record?.poll_url
-            ).catch((error: unknown) => {
-              if (!request.signal.aborted) pauseImagePolling(error)
-            })
-            return
-          } else {
+            const rawStatus =
+              typeof record?.status === 'string'
+                ? record.status.trim().toLowerCase()
+                : ''
+            const hasImmediateImages =
+              Array.isArray(record?.data) && record.data.length > 0
+            const isAsyncTaskAccepted =
+              Boolean(rawTaskId) &&
+              !hasImmediateImages &&
+              (job.payload.async === true ||
+                rawStatus === 'queued' ||
+                rawStatus === 'in_progress' ||
+                rawStatus === 'submitted' ||
+                rawStatus === 'running')
+            if (isAsyncTaskAccepted) {
+              const task: PendingImageTask = {
+                batchIndex: independent ? index : undefined,
+                taskId: rawTaskId,
+                startedAt: runStartedAt,
+                outputFormat:
+                  typeof job.payload.output_format === 'string'
+                    ? job.payload.output_format
+                    : imageParams.outputFormat,
+                ...resolveRequestedImageSize({
+                  payload: job.payload,
+                  profile: imageProfile,
+                  params: imageParams,
+                  autoLabel: t('Auto'),
+                }),
+              }
+              saveReceipts(
+                replacingPending ? [task] : [...receipts.current, task]
+              )
+              replacingPending = false
+              if (!independent) {
+                setImageAsyncStatus({
+                  taskId: rawTaskId,
+                  status: rawStatus || 'queued',
+                  progress: imageProgress(record?.progress),
+                })
+              }
+              await pollImageTask(
+                task,
+                authHeader,
+                request,
+                imagePollInterval(record?.poll_interval_ms),
+                record?.poll_url,
+                independent ? publish : undefined
+              ).catch((error: unknown) => {
+                if (independent) throw error
+                if (!request.signal.aborted) pauseImagePolling(error)
+              })
+              return
+            }
             items = extractGeneratedImagesFromPayload(
               json,
               imageParams.outputFormat
             )
           }
-        }
-        if (items.length === 0) {
-          if (sseErrorMessage) {
-            throw new Error(sseErrorMessage)
+          if (!items.length) {
+            throw new Error(sseErrorMessage || t('No image returned.'))
           }
-          throw new Error('接口已返回成功，但未包含可预览的图像地址或 Base64。')
+          if (replacingPending) {
+            saveReceipts([])
+            replacingPending = false
+          }
+          if (independent) {
+            publish(items)
+            return
+          }
+          finishImageRun(
+            items,
+            resolveRequestedImageSize({
+              payload: job.payload,
+              profile: imageProfile,
+              params: imageParams,
+              autoLabel: t('Auto'),
+            }),
+            typeof job.payload.output_format === 'string'
+              ? job.payload.output_format
+              : imageParams.outputFormat,
+            Date.now() - runStartedAt
+          )
         }
-        finishImageRun(
-          items,
-          resolveRequestedImageSize({
-            payload: activePayloadForSend,
-            profile: imageProfile,
-            params: imageParams,
-            autoLabel: t('Auto'),
-          }),
-          typeof activePayloadForSend.output_format === 'string'
-            ? activePayloadForSend.output_format
-            : imageParams.outputFormat,
-          Date.now() - runStartedAt
+        if (!independent) {
+          await sendImage(
+            { endpoint: endpointPath, payload: activePayloadForSend },
+            0
+          )
+          return
+        }
+        const failures: string[] = []
+        await runImageRequests(
+          imagePlan.requests,
+          request.signal,
+          sendImage,
+          (error, index) => {
+            const message =
+              error instanceof Error ? error.message : t('Request failed')
+            failures[index] = `#${index + 1} · ${message}`
+          }
         )
+        if (request.signal.aborted) return
+        const items = batchResults.current.flat()
+        if (items.length) {
+          finishImageRun(
+            items,
+            resolveRequestedImageSize({
+              payload: activePayloadForSend,
+              profile: imageProfile,
+              params: imageParams,
+              autoLabel: t('Auto'),
+            }),
+            imageParams.outputFormat,
+            Date.now() - runStartedAt
+          )
+        }
+        if (failures.length) {
+          const message = `${t('Failed requests')}: ${failures.filter(Boolean).join(' · ')}`
+          setErrorMessage(message)
+          if (receipts.current.length) setRunStatus('paused')
+          else if (!items.length) {
+            setRunStatus('error')
+            appendRunRecord('error', message)
+          }
+        }
         return
       }
 
@@ -2956,7 +3288,7 @@ function MediaSession(
     imageProfile.protocol === 'midjourney' ||
     imageProfile.protocol === 'flux' ||
     imageProfile.protocol === 'moss-image' ||
-    (imageProfile.isXaiImage && imageProfile.qualityOptions.length === 0)
+    imageProfile.qualityOptions.length === 0
       ? `IMAGE · ${imageIntentLabel} · ${imageProfile.family}`
       : `IMAGE · ${imageIntentLabel} · ${imageParams.quality}`
   const stageModeBadge = mode === 'video' ? videoStageBadge : imageStageBadge
@@ -2970,7 +3302,10 @@ function MediaSession(
     let ratioDisplay: string = imageParams.aspectRatio
     if (imageParams.aspectRatio === 'auto') {
       ratioDisplay = t('Auto')
-    } else if (imageProfile.sizeSpec.strategy !== 'tier_and_ratio') {
+    } else if (
+      activeImageSize &&
+      imageProfile.sizeSpec.strategy !== 'tier_and_ratio'
+    ) {
       ratioDisplay = `${imageParams.aspectRatio} · ${formatPixelDisplay(activeImageSize)}`
     }
     let effectiveFormat = imageParams.outputFormat
@@ -3004,8 +3339,8 @@ function MediaSession(
     imageStageSpec = [
       imageParams.sizeTier || null,
       ratioDisplay,
-      imageProfile.maxImageCount > 1
-        ? t('{{count}} image(s)', { count: imageParams.imageCount })
+      imageProfile.maxImageCount > 1 || imagePlan.count > 1
+        ? t('{{count}} image(s)', { count: imagePlan.count })
         : null,
       imageParams.responseFormat,
     ]
@@ -3044,11 +3379,8 @@ function MediaSession(
   } else {
     imageStageSpec = [
       activeImageSize,
-      imageProfile.maxImageCount > 1
-        ? t('{{count}} image(s)', {
-            count:
-              imageParams.outputFormat === 'svg' ? 1 : imageParams.imageCount,
-          })
+      imageProfile.maxImageCount > 1 || imagePlan.count > 1
+        ? t('{{count}} image(s)', { count: imagePlan.count })
         : null,
       imageProfile.outputFormats.length > 0
         ? imageParams.outputFormat.toUpperCase()
@@ -3110,9 +3442,13 @@ function MediaSession(
       'Image task accepted. Resume polling to check the result without submitting again.'
     )
   } else if (mode === 'image' && layerDecompositionEnabled) {
-    stageIdleDescription = t(
-      'Layer decomposition splits 1 reference image into a base canvas plus transparent RGBA layers with coordinates and optional OCR text.'
-    )
+    stageIdleDescription = imageProfile.seedreamTransfer
+      ? t(
+          'Layers are estimated at the selected limit and billed by the number delivered.'
+        )
+      : t(
+          'Layer decomposition splits 1 reference image into a base canvas plus transparent RGBA layers with coordinates and optional OCR text.'
+        )
   }
 
   const jsonEditorView = (
@@ -3180,6 +3516,7 @@ function MediaSession(
     keyAllowed &&
     !insufficientReferences &&
     !invalidCustomPixels &&
+    !imagePromptInvalid &&
     !imageParamError &&
     !jsonInvalid &&
     supportedSceneModel
@@ -3301,9 +3638,13 @@ function MediaSession(
           ...(tierAndRatio && imageProfile.sizeSpec.aspectRatios.length
             ? { aspectRatio: image.aspectRatio }
             : {}),
-          quality: image.quality,
+          ...(imageProfile.qualityOptions.length > 0 && {
+            quality: image.quality,
+          }),
           imageCount: typeof count === 'number' ? count : image.imageCount,
-          imageFormat: image.outputFormat,
+          ...(imageProfile.outputFormats.length > 0 && {
+            imageFormat: image.outputFormat,
+          }),
         },
       }
     }
@@ -3361,15 +3702,29 @@ function MediaSession(
     <>
       {props.inputView === 'form' ? (
         <div className='pg-form-body'>
+          {formImage && imagePlan.canSplit && (
+            <span className='pg-field-hint'>
+              {t(
+                'Select multiple images first. Write shared details, then a separate --- line before each image prompt. All images share the references.'
+              )}
+            </span>
+          )}
           {props.mode === 'image' &&
             (maxImageReferences > 0 || references.length > 0) && (
               <ImageReferenceSlots
                 references={references}
                 maxReferences={maxImageReferences}
+                referenceInput={imageProfile.referenceInput}
+                maxReferenceBytes={imageProfile.maxReferenceBytes}
                 publicHttpsOnly={imageProfile.publicHttpsReferencesOnly}
+                rejectOverflow={
+                  props.variant?.capabilities.reference_image_price !==
+                  undefined
+                }
                 layerDecomposition={layerDecompositionEnabled}
                 disabled={runStatus === 'running'}
                 onAddUrl={appendReferenceItem}
+                onMeasure={v2Image ? measureReference : undefined}
                 onReorder={reorderReference}
                 onRemove={removeReference}
               />
@@ -3403,6 +3758,7 @@ function MediaSession(
               <ImageParameterControls
                 profile={imageProfile}
                 params={imageParams}
+                creationCount={imagePlan.canSplit ? imagePlan.count : undefined}
                 referenceCount={references.length}
                 useGeminiNative={useGeminiNative}
                 preferredDeliveryMode={current?.image_delivery_mode}
@@ -3479,16 +3835,18 @@ function MediaSession(
                   />
                 </div>
 
-                <div className='pg-field'>
-                  <span className='pg-field-label'>语气指令（可选）</span>
-                  <input
-                    type='text'
-                    className='pg-input'
-                    value={instructions}
-                    onChange={(event) => setInstructions(event.target.value)}
-                    placeholder='例如：平稳专业、略带温暖播报语气'
-                  />
-                </div>
+                {allowVoiceInstructions && (
+                  <div className='pg-field'>
+                    <span className='pg-field-label'>语气指令（可选）</span>
+                    <input
+                      type='text'
+                      className='pg-input'
+                      value={instructions}
+                      onChange={(event) => setInstructions(event.target.value)}
+                      placeholder='例如：平稳专业、略带温暖播报语气'
+                    />
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -3509,10 +3867,25 @@ function MediaSession(
                 {t('Reset')}
               </button>
               <div className='pg-cost-footer-right'>
-                {props.priceQuote}
+                {!imagePromptInvalid &&
+                  props.priceQuote?.(
+                    activePayloadForSend ?? undefined,
+                    current,
+                    independent
+                      ? imagePlan.requests.map((job) => job.payload)
+                      : undefined
+                  )}
                 {renderPrimaryActionButton()}
               </div>
             </div>
+            {independent && (
+              <p className='pg-field-hint'>
+                {t(
+                  '{{count}} requests, billed separately. JSON and cURL show the first request only.',
+                  { count: imagePlan.requests.length }
+                )}
+              </p>
+            )}
             {props.keyGuide}
             {keyAllowed && blockingReason && (
               <p className='el-body-sm' role='status'>
@@ -3613,27 +3986,32 @@ function MediaSession(
               void handleSubmit()
             }}
           />
-          {mode === 'image' && pendingImageTask && runStatus !== 'running' && (
-            <ImageTaskReceipt
-              taskId={pendingImageTask.taskId}
-              onRemove={() => {
-                clearImageTask()
-                setErrorMessage(null)
-                setRunStatus('idle')
-              }}
-            >
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={!selectedKey}
-                onClick={() => void resumeImageTask()}
+          {mode === 'image' &&
+            runStatus !== 'running' &&
+            pendingImageTasks.map((task) => (
+              <ImageTaskReceipt
+                key={task.taskId}
+                taskId={task.taskId}
+                onRemove={() => {
+                  clearImageTask(task.taskId)
+                  if (!receipts.current.length) {
+                    setErrorMessage(null)
+                    setRunStatus(generatedImages.length ? 'done' : 'idle')
+                  }
+                }}
               >
-                <RefreshCw aria-hidden='true' />
-                {t('Resume polling')}
-              </Button>
-            </ImageTaskReceipt>
-          )}
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!selectedKey}
+                  onClick={() => void resumeImageTask(task)}
+                >
+                  <RefreshCw aria-hidden='true' />
+                  {t('Resume polling')}
+                </Button>
+              </ImageTaskReceipt>
+            ))}
           {runStatus === 'stopped' && (
             <p role='status' className='text-muted-foreground text-sm'>
               {t(
@@ -3826,7 +4204,7 @@ function MediaSession(
                       </button>
                     </div>
                     <p className='pg-audio-script'>{effectivePrompt}</p>
-                    {instructions.trim() && (
+                    {allowVoiceInstructions && instructions.trim() && (
                       <div className='pg-audio-cue'>
                         语气指令：{instructions.trim()}
                       </div>

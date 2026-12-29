@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 
+import { mediaVariantModel } from '@/features/playground/lib/media-contract'
 import {
   buildVideoRequestPayload,
   createDefaultVideoParams,
@@ -162,6 +163,13 @@ export function buildVideoGuide(
   t: TFunction
 ): VideoGuide {
   const id = typeof model === 'string' ? model : model.model_name
+  // 示例必须使用一个完整组合，不能对多组报价的同款型号回退到本地模板。
+  if (typeof model !== 'string' && model.model_contract?.variants.length) {
+    const variant = model.model_contract.variants.find(
+      (item) => item.category === 'video'
+    )
+    model = mediaVariantModel(model, variant) ?? model
+  }
   const profile = resolveVideoModelProfile(model)
   const { family, protocol, mediaCaps: caps } = profile
   const tool = protocol === 'video-tool'
@@ -235,7 +243,11 @@ export function buildVideoGuide(
   rows.push(['model', id, required])
   if (
     protocol === 'generic' &&
-    !(typeof model !== 'string' && getConfiguredVideoConstraints(model.tags))
+    !(
+      typeof model !== 'string' &&
+      (model.model_contract?.variants.length ||
+        getConfiguredVideoConstraints(model.tags))
+    )
   ) {
     // Generic fallbacks have no verified resolution or duration contract.
     return {
@@ -459,7 +471,9 @@ export function buildVideoGuide(
   ) {
     rows.push([
       'reasoning_effort',
-      profile.supportsReasoningEffort ? 'low / high' : unavailable,
+      profile.supportsReasoningEffort
+        ? (profile.reasoningEfforts?.join(' / ') ?? 'low / high')
+        : unavailable,
       profile.supportsReasoningEffort ? optional : '—',
     ])
   }

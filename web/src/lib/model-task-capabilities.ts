@@ -249,6 +249,19 @@ export function getModelCategories(
     model.tags,
     model.model_contract
   )
+  if (model.model_contract?.variants.length === 0) {
+    // 转写、音乐等专用任务有目录分类，但没有通用创作协议。
+    const categories = getConfiguredModelCategories(model.tags)
+    if (categories) {
+      return categories.filter((item) =>
+        ['transcription', 'audio', 'other'].includes(item)
+      )
+    }
+    const tasks = getModelTaskCapabilities(model)
+    if (tasks.includes('speech-to-text')) return ['transcription']
+    if (tasks.includes('audio-generation')) return ['audio']
+    return []
+  }
   if (configured !== undefined) return configured
   const inferred = getModelTaskCapabilities({ ...model, tags: undefined })
   const detected = new Set(inferred.map((task) => TASK_CATEGORIES[task]))

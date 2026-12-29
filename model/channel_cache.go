@@ -183,14 +183,13 @@ func (trace *ChannelSelectionTrace) GetRandomSatisfiedChannel(group, model strin
 		}
 	}()
 
-	filters = dto.FiltersForGroup(filters, group)
-	// First, try to find channels with the exact model name.
-	channels, _ := trace.filterCandidateIDs(group2model2channels[group][model], model, filters)
+	// Bind permission and delivery constraints to this exact execution group.
+	channels, _ := trace.filterCandidateIDs(group2model2channels[group][model], model, filters, group)
 
 	// If no channels found, try to find channels with the normalized model name.
 	if len(channels) == 0 {
 		normalizedModel := ratio_setting.RoutingMatchModelName(model)
-		channels, _ = trace.filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters)
+		channels, _ = trace.filterCandidateIDs(group2model2channels[group][normalizedModel], model, filters, group)
 	}
 
 	if len(channels) == 0 {

@@ -180,6 +180,58 @@ func TestGetAndValidOpenAIImageRequestMultipartStream(t *testing.T) {
 // is a client error, but the billing quantity always follows the top-level n:
 // Ali image requests are served by the alibaba task plugin, which owns the
 // DashScope parameters.n semantics.
+func TestImageBatchSplitProducts(t *testing.T) {
+	n := uint(2)
+	for _, name := range []string{"midjourney-v8.2-特惠", "gpt-image-2.5-flare-受限", "gpt-image-2.6-flare-受限"} {
+		if _, _, err := (ImageBatch{N: &n}).Quantity(name, nil); err == nil {
+			t.Errorf("%s: public ID must not bypass the single-output limit", name)
+		}
+	}
+}
+
+func TestImageTransferQuantityAndInputCharge(t *testing.T) {
+	const ref = `"https://cdn.example/reference.png"`
+	for _, tc := range []struct {
+		fields string
+		units  int
+		fee    float64
+	}{
+		{`"n":16,"size":"1.5K","images":[` + ref + `,` + ref + `]`, 16, 0.08},
+		{`"n":1,"size":"2048x2048","image":` + ref + `,"layer_decomposition":true,"layer_decomposition_options":{"max_images":6}`, 6, 0.04},
+		{`"image":` + ref + `,"layer_decomposition":true`, 30, 0.04},
+		{`"n":17`, 0, 0}, {`"n":0`, 0, 0}, {`"size":"1024x1024","resolution":"2K"`, 0, 0}, {`"size":"4096x4096"`, 0, 0},
+		{`"image":` + ref + `,"images":[` + ref + `]`, 0, 0}, {`"image":""`, 0, 0}, {`"image_url":` + ref, 0, 0},
+		{`"image":` + ref + `,"provider_options":{"layer":true}`, 0, 0}, {`"mask":` + ref, 0, 0},
+		{`"layer_decomposition":true`, 0, 0}, {`"image":` + ref + `,"layer_decomposition":true,"n":2`, 0, 0},
+		{`"image":` + ref + `,"layer_decomposition":true,"layer_decomposition_options":{"max_images":31}`, 0, 0},
+		{`"sequential_image_generation":"auto"`, 0, 0}, {`"images":[` + strings.Repeat(ref+`,`, 14) + ref + `]`, 0, 0},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"seedream-5-5-官转","prompt":"lamp",`+tc.fields+`}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		request, err := GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesGenerations)
+		common.CleanupBodyStorage(c)
+		if tc.units == 0 {
+			assert.Error(t, err, tc.fields)
+			continue
+		}
+		if !assert.NoError(t, err, tc.fields) {
+			continue
+		}
+		in, err := ResolveImageBillingRequestInput(c, &relaycommon.RelayInfo{Request: request}, billingexpr.RequestInput{})
+		require.NoError(t, err)
+		assert.Equal(t, tc.units, *in.ImageCount)
+		assert.NotContains(t, string(in.Body), "cdn.example")
+		cost, _, err := billingexpr.RunExprWithRequest(`tier("2k", fixed(0.165)) * image_count`, billingexpr.TokenParams{}, in)
+		require.NoError(t, err)
+		assert.InDelta(t, (float64(tc.units)*0.165+tc.fee)*1e6, cost, 1e-6)
+		in.ImageCount = common.GetPointer(1)
+		cost, _, err = billingexpr.RunExprWithRequest(`tier("2k", fixed(0.165)) * image_count`, billingexpr.TokenParams{}, in)
+		require.NoError(t, err)
+		assert.InDelta(t, (0.165+tc.fee)*1e6, cost, 1e-6)
+	}
+}
+
 func TestImageBillingRequestValidatesProviderCountWithoutOverriding(t *testing.T) {
 	for _, tc := range []struct {
 		body    string

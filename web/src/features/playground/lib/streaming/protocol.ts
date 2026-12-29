@@ -126,19 +126,18 @@ export function resolveContractChat(
   const matching = variants.filter(
     (item) => toChatProtocol(item.protocol) === resolved
   )
-  const declared = matching.filter(
-    (item) =>
-      item.group === matching[0]?.group &&
-      item.capabilities.efforts !== undefined
-  )
-  if (!declared.length) {
-    const otherDeclaration = variants.some(
-      (item) => item.capabilities.efforts !== undefined
-    )
-    const fallback = otherDeclaration
-      ? { ...controls, efforts: undefined, default_effort: undefined }
-      : controls
-    return { protocol, resolved, protocols, controls: fallback }
+  if (!contract) return { protocol, resolved, protocols, controls }
+  const declared = matching.filter((item) => item.group === matching[0]?.group)
+  if (
+    !declared.length ||
+    matching.some((item) => !item.capabilities.efforts?.length)
+  ) {
+    return {
+      protocol,
+      resolved,
+      protocols,
+      controls: { ...controls, efforts: undefined, default_effort: undefined },
+    }
   }
   const efforts = CHAT_REASONING_EFFORTS.filter((effort) =>
     declared.some((item) => item.capabilities.efforts?.includes(effort))

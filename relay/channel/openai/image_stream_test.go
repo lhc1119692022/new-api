@@ -107,6 +107,7 @@ func TestIndependentImageSettlement(t *testing.T) {
 		{"repeated sequence event", "seedream-5.0-pro", "data: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"url\":\"a\"}\n\ndata: {\"type\":\"image_generation.partial_succeeded\",\"image_index\":0,\"b64_json\":\"YQ==\"}\n\ndata: [DONE]\n\n", true, false, 1},
 		{"only prompt", "grok-imagine-image-2.0", `{"data":[{"revised_prompt":"x"}]}`, true, false, 0},
 		{"layers are one composition", "seedream-5-5", `{"data":[{"url":"a","z_index":0},{"url":"b","z_index":1}]}`, false, true, 1},
+		{"transfer bills delivered layers", "seedream-5-5-官转", `{"data":[{"url":"a","z_index":0},{"url":"b","z_index":1}]}`, false, true, 2},
 		{"success events not summary", "seedream-5.0-pro", "data: {\"type\":\"image_generation.partial_succeeded\",\"url\":\"a\"}\n\ndata: {\"type\":\"image_generation.partial_failed\"}\n\ndata: {\"type\":\"image_generation.partial_succeeded\",\"url\":\"b\"}\n\ndata: {\"type\":\"image_generation.completed\"}\n\ndata: [DONE]\n\n", true, false, 2},
 		{"no final output", "gpt-image-2", "data: {\"type\":\"image_generation.partial_image\",\"b64_json\":\"preview\"}\n\ndata: {\"type\":\"image_generation.completed\"}\n\ndata: [DONE]\n\n", true, false, 0},
 	} {
@@ -155,7 +156,7 @@ func TestOpenAIImageSizeOnlyMeasuresFinalPayloads(t *testing.T) {
 		{"indexed JSON re-emitted as SSE", mixed, true, []string{"1x1", "2x1"}, 1},
 		{"object unpadded", `{"data":{"b64_json":"` + strings.TrimRight(png, "=") + `"}}`, false, []string{"1x1"}, 0},
 		{"stream summary", `data: {"type":"image_generation.completed","data":[{"b64_json":"` + png + `"}]}` + "\n\ndata: [DONE]\n\n", true, []string{"1x1"}, 0},
-		{"ignore previews and repeated completed events", `data: {"type":"image_generation.partial_image","b64_json":"` + png + `"}` + "\n\n" + strings.Repeat(`data: {"type":"image_generation.completed","image_index":1,"b64_json":"` + gif + `"}`+"\n\n", 2) + "data: [DONE]\n\n", true, []string{"2x1"}, 0},
+		{"ignore previews and repeated completed events", `data: {"type":"image_generation.partial_image","b64_json":"` + png + `"}` + "\n\n" + strings.Repeat(`data: {"type":"image_generation.completed","image_index":1,"b64_json":"`+gif+`"}`+"\n\n", 2) + "data: [DONE]\n\n", true, []string{"2x1"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contentType := "application/json"

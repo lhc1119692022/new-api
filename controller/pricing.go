@@ -165,21 +165,11 @@ func GetPricing(c *gin.Context) {
 	// The public catalog is identical for every role. Only the admin log
 	// inspector needs identifiers for looking up historical task schemas.
 	includeRoutes := c.GetInt("role") >= common.RoleAdminUser && c.Query("include_route_identity") == "true"
-	pricing := pricingForViewer(model.GetPricing(), usableGroup, includeRoutes)
+	catalog := model.GetCatalogSnapshot()
+	pricing := pricingForViewer(catalog.Prices, usableGroup, includeRoutes)
 	preferences, _ := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
 	references := console_setting.GetOfficialModelPrices()
-	groupRatio := ratio_setting.GetGroupRatioCopy()
-	for group := range groupRatio {
-		if _, ok := usableGroup[group]; !ok {
-			delete(groupRatio, group)
-			continue
-		}
-		if userGroup != "" {
-			if ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
-				groupRatio[group] = ratio
-			}
-		}
-	}
+	groupRatio := catalog.GroupRatios(userGroup, usableGroup)
 
 	allowedMetricGroups := make([]string, 0, len(usableGroup))
 	for group := range usableGroup {
@@ -194,10 +184,9 @@ func GetPricing(c *gin.Context) {
 		byGroup = nil
 	}
 
-	declarations := model.ContractDeclarations()
 	for index := range pricing {
 		item := &pricing[index]
-		item.ModelContract = item.ScopedContract(item.EnableGroup, userGroup, declarations[item.ModelName], true)
+		item.ModelContract = item.ScopedContract(item.EnableGroup, userGroup, console_setting.DocsModelOverride{}, true, true)
 		if preferences.AcceptUnsetRatioModel {
 			pricing[index].PriceUnconfigured = false
 		}
@@ -214,13 +203,14 @@ func GetPricing(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"success":            true,
 		"data":               pricing,
-		"vendors":            model.GetVendors(),
+		"vendors":            catalog.Vendors,
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
-		"supported_endpoint": model.GetSupportedEndpointMap(),
+		"supported_endpoint": catalog.Endpoints,
 		"auto_groups":        service.GetUserAutoGroup(userGroup),
 		"model_order":        service.BuildModelSquareOrder(pricing),
-		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
+		"pricing_version":    catalog.Revision,
+		"catalog_version":    catalog.Revision,
 	})
 }
 

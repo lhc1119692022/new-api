@@ -4,7 +4,13 @@ import type { StudioMode } from '@/features/creation/presets'
 import type { ModelCapability, PricingModel } from '@/features/pricing/types'
 import { REQUEST_PLUGIN_EFFORT_LABELS } from '@/features/task-plugins/lib/request-plugins'
 import { formatNumber } from '@/lib/format'
-import { supportsImageTask, variantEndpoints } from '@/lib/model-contract'
+import {
+  conflictingProtocols,
+  distinctModelVariants,
+  supportsImageTask,
+  supportsSpeechTask,
+  variantEndpoints,
+} from '@/lib/model-contract'
 import {
   getModelCategories,
   getModelTaskCapabilities,
@@ -20,6 +26,7 @@ import {
   usesGeminiNativeImageEndpoint,
   type ImageModelProfile,
 } from './image-model-params'
+import { mediaVariantModel } from './media-contract'
 import { resolveChatControls } from './parameters/playground-parameters'
 import { resolveContractChat } from './streaming/protocol'
 import {
@@ -224,9 +231,13 @@ function resolveImageComparisonFacts(
   const profile = resolveImageModelProfile(
     model.model_name,
     model.enable_groups?.length === 1 ? model.enable_groups[0] : undefined,
-    variant
+    variant,
+    model.model_contract?.spec_version
   )
-  const knownProfile = isKnownImageProfile(profile)
+  const knownProfile =
+    isKnownImageProfile(profile) ||
+    !!variant?.capabilities.image_profile ||
+    (!!variant && model.model_contract?.spec_version === 2)
   const tasks = getModelTaskCapabilities(model)
   const endpoints = normalizedEndpointSet(model.supported_endpoint_types)
   const supportsEdit = variant
@@ -328,11 +339,12 @@ function resolveVideoComparisonFacts(
 ): Array<string | undefined> {
   const profile = resolveVideoModelProfile(model)
   const configuredConstraints = getConfiguredVideoConstraints(model.tags)
+  const contracted = !!model.model_contract?.variants.length
   const detailedProfile =
-    profile.family !== 'generic' || Boolean(configuredConstraints)
+    contracted || profile.family !== 'generic' || Boolean(configuredConstraints)
   const tasks = getModelTaskCapabilities(model)
 
-  let inputs = localizeModalities(model.input_modalities, t)
+  let inputs = contracted ? [] : localizeModalities(model.input_modalities, t)
   if (inputs.length === 0) {
     inputs = []
     if (detailedProfile) {
@@ -362,7 +374,7 @@ function resolveVideoComparisonFacts(
     }
   }
 
-  let outputs = localizeModalities(model.output_modalities, t)
+  let outputs = contracted ? [] : localizeModalities(model.output_modalities, t)
   if (outputs.length === 0) {
     outputs = [t('Video')]
     if (detailedProfile && profile.supportsAudio) {
@@ -374,7 +386,9 @@ function resolveVideoComparisonFacts(
     outputText = `${outputText} (${profile.resolutions.join(' / ')})`
   }
 
-  let capabilities = localizeCapabilities(model.capabilities, t)
+  let capabilities = contracted
+    ? []
+    : localizeCapabilities(model.capabilities, t)
   if (capabilities.length === 0) {
     capabilities = []
     if (detailedProfile) {
@@ -416,11 +430,12 @@ function resolveAudioComparisonFacts(
 ): Array<string | undefined> {
   const tasks = getModelTaskCapabilities(model)
   const endpoints = normalizedEndpointSet(model.supported_endpoint_types)
-  const hasTTS =
-    tasks.includes('text-to-speech') ||
-    endpoints.has('audio-speech') ||
-    endpoints.has('/v1/audio/speech') ||
-    endpoints.has('tts')
+  const hasTTS = model.model_contract
+    ? model.model_contract.variants.some(supportsSpeechTask)
+    : tasks.includes('text-to-speech') ||
+      endpoints.has('audio-speech') ||
+      endpoints.has('/v1/audio/speech') ||
+      endpoints.has('tts')
   const hasSTT =
     tasks.includes('speech-to-text') ||
     endpoints.has('audio-transcriptions') ||
@@ -488,20 +503,29 @@ export function resolveComparisonFacts(
   const variants = model.model_contract?.variants.filter(
     (item) => item.category === mode
   )
-  if (variants && variants.length > 1) {
+  if (variants && conflictingProtocols(variants).size) {
     return [
       undefined,
       options.t(MODALITY_LABEL_KEYS[mode]),
       options.t('Partially available'),
     ]
   }
-  if (mode === 'image') {
-    return resolveImageComparisonFacts(model, options.t)
-  }
-  if (mode === 'video') {
-    return resolveVideoComparisonFacts(model, options.t)
-  }
-  return resolveAudioComparisonFacts(model, options.t)
+  const describe = {
+    image: resolveImageComparisonFacts,
+    video: resolveVideoComparisonFacts,
+    audio: resolveAudioComparisonFacts,
+  }[mode]
+  if (!variants?.length) return describe(model, options.t)
+  // 每个合法组合独立解析，仅对展示结果去重，不合成跨组合的输入限制。
+  const rows = distinctModelVariants(variants).map((variant) =>
+    describe(mediaVariantModel(model, variant) ?? model, options.t)
+  )
+  return rows[0].map((_, index) => {
+    const values = new Set(
+      rows.flatMap((row) => row[index]?.split(' · ') ?? [])
+    )
+    return [...values].join(' · ') || undefined
+  })
 }
 
 export function resolveComparisonFormats(
