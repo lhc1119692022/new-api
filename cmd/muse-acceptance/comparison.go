@@ -279,6 +279,12 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 		if !online {
 			return nil
 		}
+		if m.remaining {
+			var original approval
+			if !readState(filepath.Join(dir, route.role+".json"), &original) || proof != original {
+				return errRound
+			}
+		}
 		client := *service.GetHttpClient()
 		client.Timeout = 30 * time.Second
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -286,10 +292,6 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 			return errComparisonScope
 		}
 		if m.remaining {
-			var original approval
-			if !readState(filepath.Join(dir, route.role+".json"), &original) || proof != original {
-				return errRound
-			}
 			return nil
 		}
 		data, err := common.Marshal(proof)
