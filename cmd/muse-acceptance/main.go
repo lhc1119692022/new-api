@@ -393,8 +393,16 @@ func deliver(ctx context.Context, route videoRoute, bound *model.Channel, dir st
 		Properties:  model.Properties{OriginModelName: route.public, UpstreamModelName: route.upstream},
 		PrivateData: model.TaskPrivateData{UpstreamTaskID: order.Remote, PluginState: order.State}}
 	probe := &service.UpstreamTaskProbe{VideoTask: task, VideoAdaptor: a}
-	if service.FollowUpstreamGeneration(ctx, info, nil, probe) != nil {
-		return errors.New("original order not delivered; do not resubmit")
+	// A vendor may spend longer in its queue than one ten-minute probe window.
+	// Continue only a timed-out poll, with the same task, state and total deadline.
+	for {
+		issue := service.FollowUpstreamGeneration(ctx, info, nil, probe)
+		if issue == nil {
+			break
+		}
+		if !comparison || ctx.Err() != nil || issue.StatusCode != http.StatusGatewayTimeout {
+			return errors.New("original order not delivered; do not resubmit")
+		}
 	}
 	remote, err := route.deliveredID(task)
 	if err != nil {
@@ -432,7 +440,11 @@ func main() {
 	service.InitHttpClient()
 	service.GetHttpClient().Timeout = 45 * time.Second
 	service.GetHttpClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	deadline := 12 * time.Minute
+	if comparison.enabled() {
+		deadline = 30 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 	if comparison.enabled() {
 		if err := comparison.run(ctx, *name, *state, *check, os.Stdin); err != nil {

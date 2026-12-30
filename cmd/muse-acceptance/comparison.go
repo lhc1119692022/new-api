@@ -102,6 +102,7 @@ var errComparisonScope = errors.New("dedicated model scope not confirmed")
 type comparisonMode struct {
 	role      string
 	preflight bool
+	remaining bool
 	slot      int
 }
 
@@ -109,11 +110,14 @@ func comparisonFlags() *comparisonMode {
 	var mode comparisonMode
 	flag.StringVar(&mode.role, "comparison", "", "isolated comparison role: candidate or control")
 	flag.BoolVar(&mode.preflight, "preflight", false, "verify the dedicated key and reserve its role; no submission")
+	flag.BoolVar(&mode.remaining, "continue-pair", false, "query the accepted first control; allow only the two unclaimed final slots")
 	flag.IntVar(&mode.slot, "dispatch-slot", 0, "one previously authorized comparison slot, 1 through 4")
 	return &mode
 }
 
-func (m comparisonMode) enabled() bool { return m.role != "" || m.preflight || m.slot != 0 }
+func (m comparisonMode) enabled() bool {
+	return m.role != "" || m.preflight || m.remaining || m.slot != 0
+}
 
 type roundClaim struct {
 	Name               string  `json:"name"`
@@ -147,13 +151,29 @@ func (m comparisonMode) checkRound(dir, name string) error {
 		claim.Name != name || claim.ExpectedFen != 48 || !(claim.MinimumGainPercent > 0 && claim.MinimumGainPercent < 100) {
 		return errRound
 	}
-	if age := time.Since(time.UnixMilli(claim.StartedAt)); age < 0 || age > time.Hour {
+	start := claim.StartedAt
+	if m.remaining {
+		var continuation roundClaim
+		if !readState(filepath.Join(dir, "continuation.json"), &continuation) || continuation.Name != claim.Name ||
+			continuation.MinimumGainPercent != claim.MinimumGainPercent || continuation.ExpectedFen != claim.ExpectedFen ||
+			continuation.StartedAt < start || continuation.StartedAt-start > int64(24*time.Hour/time.Millisecond) {
+			return errRound
+		}
+		start = continuation.StartedAt
+	}
+	if age := time.Since(time.UnixMilli(start)); age < 0 || age > time.Hour {
 		return errRound
 	}
 	for i := range slotRoutes {
 		path := slotDir(dir, i+1)
 		stat, err := os.Lstat(path)
-		if i+1 < m.slot {
+		if m.remaining && i == 1 && m.slot <= 2 {
+			if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+				return errRound
+			}
+			continue
+		}
+		if i+1 < m.slot || (m.remaining && i == 0) {
 			if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
 				return errRound
 			}
@@ -162,8 +182,9 @@ func (m comparisonMode) checkRound(dir, name string) error {
 				Elapsed     int64  `json:"elapsedMs"`
 				Interrupted *bool  `json:"interrupted"`
 			}
+			// A recovered first control unlocks only the unused pair, never a speed verdict.
 			if !readState(filepath.Join(path, "verified.json"), &sample) || sample.Outcome != "verified" ||
-				sample.Elapsed <= 0 || sample.Interrupted == nil || *sample.Interrupted {
+				sample.Elapsed <= 0 || sample.Interrupted == nil || *sample.Interrupted != (m.remaining && i == 1) {
 				return errRound
 			}
 		} else if !os.IsNotExist(err) {
@@ -189,7 +210,7 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 		route = mxbRoute
 	}
 	online := m.preflight || m.slot != 0
-	if m.role != route.role || m.slot < 0 || m.slot > len(slotRoutes) || (m.slot > 0 && (m.preflight || slotRoutes[m.slot-1] != route)) ||
+	if (m.remaining && (!online || m.slot == 1)) || m.role != route.role || m.slot < 0 || m.slot > len(slotRoutes) || (m.slot > 0 && (m.preflight || slotRoutes[m.slot-1] != route)) ||
 		online != (dir != "") || (online && (check || name == "MagiRouter-Muse-preview" || !compareKey.MatchString(key))) || (!online && key != "") {
 		return errRound
 	}
@@ -264,6 +285,13 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 		if !verifyScope(ctx, &client, key, route) {
 			return errComparisonScope
 		}
+		if m.remaining {
+			var original approval
+			if !readState(filepath.Join(dir, route.role+".json"), &original) || proof != original {
+				return errRound
+			}
+			return nil
+		}
 		data, err := common.Marshal(proof)
 		if err != nil || reserve(filepath.Join(dir, route.role+".json"), data) != nil {
 			return errRound
@@ -279,6 +307,22 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 		return errRound
 	}
 	path := slotDir(dir, m.slot)
+	if m.remaining && m.slot == 2 {
+		// This branch must never reach the claim-and-submit path, even with a missing receipt.
+		var original receipt
+		var public struct {
+			PublicID    string `json:"publicId"`
+			SubmittedAt int64  `json:"submittedAt"`
+		}
+		identity, err := os.ReadFile(filepath.Join(path, "claim"))
+		if err != nil || !readState(filepath.Join(path, "receipt.json"), &original) || !readState(filepath.Join(path, "public.json"), &public) ||
+			original.Name != name || original.CredentialRef != proof.CredentialRef || original.Public != string(identity) ||
+			original.Public != public.PublicID || original.Started != public.SubmittedAt || original.Started <= 0 || !validID.MatchString(original.Public) ||
+			!route.validRemote(original.Remote) || len(original.State) == 0 || reserve(filepath.Join(path, "lookup"), []byte("query only")) != nil {
+			return errRound
+		}
+		return deliver(ctx, route, &draft, path, nil, original, true, true)
+	}
 	if os.Mkdir(path, 0700) != nil || reserve(filepath.Join(path, "claim"), []byte(order.Public)) != nil {
 		return errRound
 	}

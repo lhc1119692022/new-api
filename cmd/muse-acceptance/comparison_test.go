@@ -193,6 +193,68 @@ func TestComparisonOnlyWithTwoPreflightsAndOriginalSlots(t *testing.T) {
 		verify(i + 1)
 	}
 	require.Equal(t, []int{10, 4, 2, 4, 4}, []int{scopes, posts, recovered, probes, downloads})
+	t.Run("accepted control lookup never creates a second order", func(t *testing.T) {
+		dir = makeRound()
+		require.NoError(t, call(directRoute, 0))
+		require.NoError(t, call(mxbRoute, 0))
+		require.NoError(t, call(directRoute, 1))
+		verify(1)
+		// The original control was accepted and its receipt persisted before polling stopped.
+		partial = true
+		require.Error(t, call(mxbRoute, 2))
+		partial = false
+		before := posts
+		resume := func(route videoRoute, slot int) error {
+			mode := comparisonMode{role: route.role, preflight: slot == 0, remaining: true, slot: slot}
+			return mode.execute(ctx, name, dir, false, strings.NewReader(requests[route]), keys[route])
+		}
+		require.Error(t, resume(mxbRoute, 2))
+		data, err := common.Marshal(roundClaim{name, 15, 48, time.Now().UnixMilli()})
+		require.NoError(t, err)
+		require.NoError(t, reserve(filepath.Join(dir, "continuation.json"), data))
+		require.NoError(t, resume(directRoute, 0))
+		require.NoError(t, resume(mxbRoute, 0))
+		require.Error(t, resume(directRoute, 1))
+		require.Error(t, resume(mxbRoute, 3))
+		// A consumed remote identity remains unusable even if the file download failed.
+		require.Error(t, resume(mxbRoute, 2))
+		require.Equal(t, before, posts)
+	})
+	t.Run("query after interrupted polling can unlock only fresh slots", func(t *testing.T) {
+		dir = makeRound()
+		require.NoError(t, call(directRoute, 0))
+		require.NoError(t, call(mxbRoute, 0))
+		require.NoError(t, call(directRoute, 1))
+		verify(1)
+		working := client.Transport
+		client.Transport = mockRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				return nil, errors.New("interrupted after acceptance")
+			}
+			return working.RoundTrip(r)
+		})
+		require.Error(t, call(mxbRoute, 2))
+		client.Transport = working
+		before := posts
+		data, err := common.Marshal(roundClaim{name, 15, 48, time.Now().UnixMilli()})
+		require.NoError(t, err)
+		require.NoError(t, reserve(filepath.Join(dir, "continuation.json"), data))
+		resume := func(route videoRoute, slot int) error {
+			mode := comparisonMode{role: route.role, remaining: true, slot: slot}
+			return mode.execute(ctx, name, dir, false, strings.NewReader(requests[route]), keys[route])
+		}
+		require.NoError(t, resume(mxbRoute, 2))
+		require.Error(t, resume(mxbRoute, 2))
+		require.Equal(t, before, posts)
+		require.NoError(t, reserve(filepath.Join(slotDir(dir, 2), "verified.json"), []byte(`{"outcome":"verified","elapsedMs":1100000,"interrupted":true}`)))
+		require.Error(t, call(mxbRoute, 3))
+		require.NoError(t, resume(mxbRoute, 3))
+		require.Error(t, resume(mxbRoute, 3))
+		verify(3)
+		require.NoError(t, resume(directRoute, 4))
+		require.Error(t, resume(directRoute, 4))
+		require.Equal(t, before+2, posts)
+	})
 	for _, failure := range []string{"uncertain", "repeated", "partial"} {
 		dir = makeRound()
 		require.NoError(t, call(directRoute, 0))
