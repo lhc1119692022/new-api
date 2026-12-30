@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // UpstreamClient issues a single credential through the provider's authorized
@@ -17,6 +21,10 @@ import (
 type UpstreamClient struct {
 	Origin string
 	Issue  func(ctx context.Context, name, group string) (UpstreamTokenReceipt, error)
+	// A scoped adapter pins an exact upstream model. Unscoped providers retain
+	// their original same-origin behavior.
+	model   string
+	expires int64
 }
 
 // UpstreamTokenReceipt is the provider's acknowledgement, not a login session.
@@ -24,6 +32,7 @@ type UpstreamTokenReceipt struct {
 	Origin string
 	Name   string
 	Group  string
+	Model  string `json:",omitempty"`
 	Key    string `json:"-"`
 }
 
@@ -32,6 +41,7 @@ func (UpstreamTokenReceipt) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte(
 // UpstreamToken can only be consumed by a matching, disabled channel draft.
 type UpstreamToken struct {
 	receipt UpstreamTokenReceipt
+	expires int64
 }
 
 func (UpstreamToken) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte("[redacted]")) }
@@ -56,18 +66,41 @@ func CreateUpstreamToken(ctx context.Context, client *UpstreamClient, name strin
 	if err != nil {
 		return nil, errors.New("issuance unconfirmed; check the reserved name before retrying")
 	}
-	if receipt.Origin != client.Origin || receipt.Name != name || receipt.Group != group || receipt.Key == "" ||
+	if receipt.Origin != client.Origin || receipt.Name != name || receipt.Group != group || receipt.Model != client.model || receipt.Key == "" ||
 		strings.ContainsAny(receipt.Key, " \t\r\n\x00*…") {
 		return nil, errors.New("provider returned an invalid or mismatched credential")
 	}
-	return &UpstreamToken{receipt: receipt}, nil
+	return &UpstreamToken{receipt: receipt, expires: client.expires}, nil
+}
+
+func validateMuseDestination(draft model.Channel, name string) error {
+	var settings dto.ChannelSettings
+	var other dto.ChannelOtherSettings
+	if draft.Type != constant.ChannelTypeTaskPlugin || draft.Models != DirectAPIMuse || draft.GetModelMapping() != "" ||
+		draft.Status != common.ChannelStatusManuallyDisabled || draft.Name != name || draft.GetBaseURL() != DirectAPIGateway ||
+		draft.TestModel == nil || *draft.TestModel != DirectAPIMuse || draft.Setting == nil ||
+		common.UnmarshalJsonStr(*draft.Setting, &settings) != nil || settings.TaskPluginKey != "holo-omni" ||
+		settings.PassThroughBodyEnabled || len(settings.RequestPlugins)+len(settings.TaskExtendPluginKeys) != 0 ||
+		settings.Proxy != "" || settings.TLSInsecureSkipVerify || settings.UpstreamGroupName != "HOLO" ||
+		settings.UpstreamGroupRatio == nil || *settings.UpstreamGroupRatio != 1 ||
+		(draft.OtherSettings != "" && common.UnmarshalJsonStr(draft.OtherSettings, &other) != nil) ||
+		other.UpstreamModelUpdateAutoSyncEnabled {
+		return errors.New("unexpected scoped credential destination")
+	}
+	return nil
 }
 
 // BindDraft cannot switch suppliers, edit an already bound credential, or
 // enable traffic. The locked model operation validates the pricing group.
 func (t *UpstreamToken) BindDraft(draft model.Channel) error {
-	if t == nil || t.receipt.Origin != draft.GetBaseURL() {
-		return errors.New("unexpected credential destination")
+	if t == nil || t.receipt.Key == "" || t.receipt.Origin != draft.GetBaseURL() ||
+		(t.expires != 0 && t.expires <= time.Now().Unix()) {
+		return errors.New("unexpected or expired credential destination")
+	}
+	if t.receipt.Model != "" {
+		if err := validateMuseDestination(draft, t.receipt.Name); err != nil {
+			return err
+		}
 	}
 	if err := model.BindUpstreamToken(draft.Id, draft, t.receipt.Group, t.receipt.Key); err != nil {
 		return errors.New("credential was not confirmed on the expected disabled draft")

@@ -18,6 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ERROR_MESSAGES } from '../../constants'
 import type { ChatCompletionChunk } from '../../types'
+import {
+  getChatReasoning,
+  isVisibleOutput,
+} from '../message/message-reasoning-utils'
 
 const STREAM_DONE_MESSAGE = '[DONE]'
 const STREAM_CLOSED_READY_STATE = 2
@@ -92,25 +96,28 @@ export function parseStreamErrorDetails(data?: string): StreamErrorDetails {
   }
 }
 
-export function parseStreamMessageUpdates(data: string): StreamMessageUpdate[] {
+export function parseStreamMessageUpdates(
+  data: string,
+  received: Record<StreamUpdateType, string> = { reasoning: '', content: '' }
+): StreamMessageUpdate[] {
   const chunk = JSON.parse(data) as ChatCompletionChunk
-  const delta = chunk.choices?.[0]?.delta
-
-  if (!delta) {
-    return []
-  }
-
+  const choice = chunk.choices?.[0]
+  if (!choice || !isVisibleOutput(chunk) || !isVisibleOutput(choice)) return []
+  const delta = isVisibleOutput(choice.delta) ? choice.delta : undefined
+  const full = isVisibleOutput(choice.message) ? choice.message : undefined
   const updates: StreamMessageUpdate[] = []
-  const reasoning = delta.reasoning_content ?? delta.reasoning
-
-  if (reasoning) {
-    updates.push({ type: 'reasoning', chunk: reasoning })
+  // Repeated deltas are real text. Only the terminal message is cumulative.
+  function append(type: StreamUpdateType, part?: string, snapshot?: string) {
+    const next = typeof part === 'string' ? part : ''
+    const prefix = received[type]
+    const text =
+      typeof snapshot === 'string' && snapshot.startsWith(prefix + next)
+        ? snapshot.slice(prefix.length)
+        : next
+    if (text) updates.push({ type, chunk: text })
   }
-
-  if (delta.content) {
-    updates.push({ type: 'content', chunk: delta.content })
-  }
-
+  append('reasoning', getChatReasoning(delta), getChatReasoning(full))
+  append('content', delta?.content, full?.content)
   return updates
 }
 

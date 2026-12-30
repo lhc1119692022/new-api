@@ -85,9 +85,14 @@ export const STORAGE_KEYS = {
   PARAMETER_ENABLED: 'playground_parameter_enabled',
 } as const
 
+// Distinguish an unsent local turn from a provider's context rejection.
+export const LOCAL_CONTEXT_LIMIT = 'local_context_limit'
+
 // Error messages
 export const ERROR_MESSAGES = {
   API_REQUEST_ERROR: 'Request error occurred',
+  CONTEXT_LIMIT:
+    'This request exceeds the model context window. Shorten the input, reduce max tokens, or choose a larger context window.',
   NETWORK_ERROR: 'Network connection failed or server not responding',
   PARSE_ERROR: 'Error parsing response data',
   STREAM_START_ERROR: 'Error establishing connection',

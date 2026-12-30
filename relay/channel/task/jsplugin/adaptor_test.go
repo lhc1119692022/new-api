@@ -1826,6 +1826,60 @@ func TestStandardVideoOmni(t *testing.T) {
 	}
 }
 
+func TestStandardVideoHoloMuse(t *testing.T) {
+	const name = "muse-video-2.0"
+	const first, last = "https://cdn.example/a.png", "https://cdn.example/b.png"
+	const video, audio = "https://cdn.example/v.mp4", "https://cdn.example/a.mp3"
+	generation := pluginruntime.DefaultRegistry.Generation()
+	plugin, ok := generation.Get("holo-omni")
+	require.True(t, ok)
+	for _, mode := range []string{"text", "image", "frames", "reference"} {
+		t.Run(mode, func(t *testing.T) {
+			input := map[string]any{"model": name, "magi_contract_version": "v1", "magi_video_mode": mode, "prompt": "boat", "seconds": 4, "resolution": "720p", "generate_audio": false}
+			expected := map[string]any{"model": name, "prompt": "boat", "seconds": float64(4), "resolution": "720p", "aspect_ratio": "16:9", "generate_audio": false}
+			switch mode {
+			case "image", "frames":
+				input["first_frame_url"], expected["first_frame"] = first, first
+				if mode == "frames" {
+					input["last_frame_url"], expected["last_frame"] = last, last
+				}
+			case "reference":
+				input["prompt"] = "@Image3 @Video1 @Audio1"
+				expected["prompt"] = input["prompt"]
+				input["reference_images"] = []any{first, last, first}
+				input["reference_videos"], input["reference_audios"] = []any{video}, []any{audio}
+				input["reference_video_durations"] = []any{30}
+				expected["images"], expected["reference_videos"], expected["audios"] = []any{first, last, first}, []any{video}, []any{audio}
+			}
+			request := pluginruntime.ProtocolRequestContext{Protocol: "openai_video", Operation: "create", Model: name,
+				RouteRequestContext: pluginruntime.RouteRequestContext{Body: map[string]any{"kind": "json", "value": input}}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Set(pluginruntime.ContextKeyProtocolRequest, request)
+			c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Generation: generation, Plugin: plugin, Protocol: request.Protocol, Model: name})
+			info := &relaycommon.RelayInfo{OriginModelName: name, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public_12345"},
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: plugin.Meta.BaseURL, ApiKey: "fixture", UpstreamModelName: name}}
+			a := New(plugin)
+			a.Init(info)
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			facts, err := a.ExtractUsageFactsValidated(c, info)
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{"seconds": float64(4), "resolution": "720p"}, facts)
+			wire, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			var sent map[string]any
+			require.NoError(t, common.DecodeJson(wire, &sent))
+			require.Equal(t, expected, sent)
+			if mode == "reference" {
+				require.Equal(t, []any{30}, input["reference_video_durations"])
+				input["reference_video_durations"] = []any{30.01}
+				_, err = PrepareStandardVideoRequest(plugin.Meta.Key, request)
+				require.ErrorContains(t, err, "duration limit")
+			}
+		})
+	}
+}
+
 func TestStandardVideoManxiaobaiMagi(t *testing.T) {
 	const name = "magi-2-1080p-按条"
 	const image = "https://cdn.example.com/boat.jpg"

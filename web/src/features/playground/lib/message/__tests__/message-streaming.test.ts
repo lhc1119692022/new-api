@@ -117,7 +117,8 @@ describe('chat completion reasoning', () => {
     const completed = parseProtocolStreamEvent(
       'openai_responses',
       'response.completed',
-      JSON.stringify({ response: { output_text: '哈哈哈哈好' } })
+      JSON.stringify({ response: { output_text: '哈哈哈哈好' } }),
+      { content: message.versions[0].content, reasoning: '' }
     )
     expect(completed).toEqual({ updates: [], done: true })
     expect(completeAssistantMessage(message).versions[0].content).toBe(

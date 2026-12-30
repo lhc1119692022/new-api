@@ -26,7 +26,7 @@ func TestUpstreamCredentialDraftAndModelRoute(t *testing.T) {
 	require.False(t, missing.Configured)
 	require.Empty(t, missing.Enabled)
 
-	for _, field := range []string{"endpoint", "purchase", "name", "group", "mapping", "settings", "type", "models"} {
+	for _, field := range []string{"endpoint", "purchase", "name", "group", "mapping", "settings", "type", "models", "test-model"} {
 		other := ch
 		switch field {
 		case "endpoint":
@@ -45,6 +45,8 @@ func TestUpstreamCredentialDraftAndModelRoute(t *testing.T) {
 			other.Type = 24
 		case "models":
 			other.Models += ",extra"
+		case "test-model":
+			other.TestModel = common.GetPointer("stale-test-model")
 		}
 		require.Error(t, BindUpstreamToken(ch.Id, other, "test pool", "synthetic"), field)
 	}

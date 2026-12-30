@@ -8173,6 +8173,7 @@
     "Request count trend": "Request count trend",
     "Request decision flow": "Request decision flow",
     "Request error occurred": "Request error occurred",
+    "This request exceeds the model context window. Shorten the input, reduce max tokens, or choose a larger context window.": "This request exceeds the model context window. Shorten the input, reduce max tokens, or choose a larger context window.",
     "Request failed": "Request failed",
     "Request filter": "Request filter",
     "Request filter (Keywords / Regex)": "Request filter (Keywords / Regex)",

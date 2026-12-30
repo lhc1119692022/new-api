@@ -109,6 +109,16 @@ export function resolveChatControls(
     controls?.default_effort && efforts.includes(controls.default_effort)
       ? controls.default_effort
       : undefined
+  // A declared default can request the public summary without forcing a sampling/effort override.
+  const activeEffort = reasoning || defaultEffort
+  let reasoningSummary: boolean | undefined
+  if (config.reasoning_effort === 'none' || activeEffort === 'none') {
+    reasoningSummary = false
+  } else if (activeEffort || (efforts.length && !efforts.includes('none'))) {
+    reasoningSummary = true
+  } else if (efforts.length === 1 && efforts[0] === 'none') {
+    reasoningSummary = false
+  }
   const webSearchSupported = controls?.web_search === true
   const webSearchEnabled = webSearchSupported && config.web_search === true
   const sampling =
@@ -150,8 +160,8 @@ export function resolveChatControls(
     fields: PLAYGROUND_PARAMETER_CONTROLS,
     config: {
       ...config,
-      historyTurns: 0 as const,
       reasoning_effort: reasoning,
+      reasoningSummary,
       web_search: webSearchEnabled,
     } satisfies PlaygroundConfig,
   }

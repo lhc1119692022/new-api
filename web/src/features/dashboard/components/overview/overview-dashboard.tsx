@@ -30,7 +30,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { Main } from '@/components/layout'
+import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -564,7 +564,7 @@ function UserOverview({ user }: { user: AuthUser | null }) {
   }
 
   return (
-    <Main className='console-document-page overflow-visible'>
+    <SectionPageLayout documentWorkspace>
       <div className='dashboard-overview'>
         <Collapsible
           open={resourcesExpanded}
@@ -735,6 +735,6 @@ function UserOverview({ user }: { user: AuthUser | null }) {
           </Suspense>
         )}
       </div>
-    </Main>
+    </SectionPageLayout>
   )
 }

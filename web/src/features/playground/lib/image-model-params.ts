@@ -205,6 +205,7 @@ export interface ImageModelProfile {
   supportsGifOptions: boolean
   supportsSvgOutput: boolean
   supportsWatermark: boolean
+  omitDefaultWatermark?: boolean
   supportsPromptEnhance?: boolean
   supportsSafetyIdentifier: boolean
   supportsWebSearch: boolean
@@ -250,7 +251,7 @@ export interface ImageStudioParams {
   partialImages: number
   frameCount: number
   frameDurationMs: number
-  watermark: boolean
+  watermark?: boolean
   promptEnhance: boolean
   safetyIdentifier: string
   webSearch: boolean
@@ -2867,6 +2868,7 @@ export function resolveImageModelProfile(
         : supportsImageTask(variant, 'sequence')),
     referenceRoutingMode: caps.reference_route ?? referenceRoutingMode,
     supportsWatermark: caps.watermark ?? profile.supportsWatermark,
+    omitDefaultWatermark: caps.omit_default_watermark === true,
   }
 }
 
@@ -3231,7 +3233,6 @@ export function createDefaultImageParams(
     partialImages: 0,
     frameCount: 9,
     frameDurationMs: 200,
-    watermark: false,
     promptEnhance: false,
     safetyIdentifier: '',
     webSearch: false,
@@ -4191,8 +4192,12 @@ function buildImageBody(options: ImageRequestOptions): Record<string, unknown> {
     payload.tools = [{ type: 'web_search' }]
   }
 
-  if (profile.supportsWatermark) {
-    payload.watermark = params.watermark
+  // 旧线路默认关闭；混合线路未选时不传，不能把显式 false 当作省略。
+  if (
+    profile.supportsWatermark &&
+    (!profile.omitDefaultWatermark || params.watermark !== undefined)
+  ) {
+    payload.watermark = params.watermark ?? false
   }
 
   if (profile.supportsSafetyIdentifier && params.safetyIdentifier.trim()) {
@@ -5004,6 +5009,8 @@ export function syncImageParamsFromJson(
 
   if (profile.supportsWatermark && typeof payload.watermark === 'boolean') {
     next.watermark = payload.watermark
+  } else if (profile.omitDefaultWatermark) {
+    delete next.watermark
   }
 
   if (

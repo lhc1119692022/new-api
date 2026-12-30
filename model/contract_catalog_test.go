@@ -234,6 +234,52 @@ func TestModelContractExclusiveImageGroups(t *testing.T) {
 	}
 }
 
+func TestModelContractSeedreamWatermarkDelivery(t *testing.T) {
+	const name, group = "seedream-5-5", "special"
+	gen := contractFixtureRegistry(t).Generation()
+	meta := Model{ModelName: name, Status: 1, Tags: "@mr:catalog:v1=image"}
+	build := func(id int, base, mapped string) []contractRoute {
+		ch := Channel{Id: id, Type: constant.ChannelTypeNewAPI, BaseURL: &base, ModelMapping: common.GetPointer(`{"seedream-5-5":"` + mapped + `"}`)}
+		binding, err := readContractBinding(&ch)
+		require.NoError(t, err)
+		a := Ability{Model: name, Group: group, ChannelId: id, Enabled: true}
+		return splitChannelRoutes(a, ch.Type, binding, nil, meta, gen)
+	}
+	limited := build(265, "https://manxiaobai.top/", "seedream-5.5")
+	full := build(228, "https://full.example", "seedream-5.5-高速")
+	p := Pricing{ModelName: name, contractRoutes: append(slices.Clone(limited), full...)}
+	p.sealContract(console_setting.DocsModelOverride{})
+	assert.True(t, p.RequiresContract("openai-images"))
+	view := p.PublishedContract([]string{group}, "default", true)
+	require.Empty(t, view.Conflicts)
+	require.Len(t, view.Variants, 1)
+	require.Equal(t, common.GetPointer(true), view.Variants[0].Capabilities.Watermark)
+	require.True(t, view.Variants[0].Capabilities.OmitDefaultWatermark)
+	reversed := Pricing{ModelName: name, contractRoutes: append(slices.Clone(full), limited...)}
+	otherOrder := reversed.PublishedContract([]string{group}, "default", true)
+	require.Equal(t, view.Variants, otherOrder.Variants)
+	require.Equal(t, view.Version, otherOrder.Version)
+	intent := ContractIntent{Protocol: "openai-images", Path: "/v1/images/generations", Outputs: 1, Ratio: "1:1", Resolution: "2K", OutputFormat: "png", Background: "auto"}
+	assert.Equal(t, map[int]bool{265: true, 228: true}, view.MatchingChannels(intent)[group])
+	intent.WatermarkSet = true
+	for _, flag := range []bool{false, true} {
+		intent.Watermark = flag
+		assert.Equal(t, map[int]bool{228: true}, view.MatchingChannels(intent)[group])
+	}
+	other := Pricing{ModelName: name, contractRoutes: build(265, "https://other.example", "seedream-5.5")}
+	control := other.PublishedContract([]string{group}, "default", true)
+	assert.True(t, control.MatchingChannels(intent)[group][265])
+	assert.False(t, control.Variants[0].Capabilities.OmitDefaultWatermark)
+	alone := Pricing{ModelName: name, contractRoutes: limited}
+	view = alone.PublishedContract([]string{group}, "default", true)
+	require.Len(t, view.Variants, 1)
+	assert.Equal(t, common.GetPointer(false), view.Variants[0].Capabilities.Watermark)
+	intent.Watermark = false
+	assert.Empty(t, view.MatchingChannels(intent))
+	intent.WatermarkSet = false
+	assert.True(t, view.MatchingChannels(intent)[group][265])
+}
+
 func TestModelContractImageGroupsIndependent(t *testing.T) {
 	const id = "gpt-image-2.6-flare"
 	p := Pricing{ModelName: id, EnableGroup: []string{"single", "batch", "peer"}}

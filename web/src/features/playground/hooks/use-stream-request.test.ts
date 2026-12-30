@@ -225,6 +225,94 @@ describe('parseStreamErrorDetails', () => {
 })
 
 describe('multi-protocol SSE stream handling', () => {
+  test.each([
+    { deltas: [], expected: ['哈哈好'] },
+    { deltas: ['哈', '哈'], expected: ['哈', '哈', '好'] },
+    { deltas: ['哈', '哈', '好'], expected: ['哈', '哈', '好'] },
+  ])(
+    'recovers only the missing public summary from a completed Responses stream with $deltas',
+    async ({ deltas, expected }) => {
+      const source = new FakeStreamSource()
+      const events: string[] = []
+      const summaries: string[] = []
+      const controller = createStreamRequestController({
+        getHeaders: async () => ({}),
+        createSource: () => source,
+        setStreaming: () => undefined,
+      })
+      await controller.send(
+        payload,
+        {
+          onUpdate: (type, chunk) => {
+            if (type === 'reasoning') summaries.push(chunk)
+            else events.push(chunk)
+          },
+          onComplete: () => events.push('done'),
+          onError: (error) => events.push(error),
+        },
+        1,
+        'openai_responses'
+      )
+      for (const delta of deltas) {
+        source.emit(
+          'response.reasoning_summary_text.delta',
+          JSON.stringify({ delta })
+        )
+      }
+      source.emit('response.output_text.delta', JSON.stringify({ delta: 'OK' }))
+      const response = {
+        output: [
+          {
+            type: 'reasoning',
+            summary: [{ type: 'summary_text', text: '哈哈好' }],
+          },
+          { type: 'message', content: [{ type: 'output_text', text: 'OK' }] },
+        ],
+      }
+      source.emit('response.completed', JSON.stringify({ response }))
+      source.emit('message', '[DONE]')
+      expect(events).toEqual(['OK', 'done'])
+      expect(summaries).toEqual(expected)
+    }
+  )
+
+  test('keeps hidden reasoning out of the stream even when inline tags span multiple chunks', async () => {
+    const source = new FakeStreamSource()
+    const updates: Array<[string, string]> = []
+    const controller = createStreamRequestController({
+      getHeaders: async () => ({}),
+      createSource: () => source,
+      setStreaming: () => undefined,
+    })
+    await controller.send(
+      { ...payload, reasoning_effort: 'none' },
+      {
+        ...noopCallbacks,
+        onUpdate: (type, chunk) => updates.push([type, chunk]),
+      },
+      1,
+      'openai_responses'
+    )
+    source.emit(
+      'response.reasoning_summary_text.delta',
+      JSON.stringify({ delta: 'hidden' })
+    )
+    for (const delta of ['<thi', 'nk>private</thi', 'nk>OK']) {
+      source.emit('response.output_text.delta', JSON.stringify({ delta }))
+    }
+    source.emit(
+      'response.completed',
+      JSON.stringify({
+        response: {
+          output_text: '<think>private</think>OK',
+          output: [{ type: 'reasoning', summary: [{ text: 'hidden' }] }],
+        },
+      })
+    )
+    expect(updates).toEqual([['content', 'OK']])
+    expect(source.closed).toBe(true)
+  })
+
   test('streams named Anthropic Messages events and completes on message_stop', async () => {
     const source = new FakeStreamSource()
     const updates: Array<[string, string]> = []

@@ -99,6 +99,7 @@ const (
 	BodyMultipart            = pluginkit.BodyMultipart
 	BodyNone                 = pluginkit.BodyNone
 	CapabilityDurationAuto   = pluginkit.CapabilityDurationAuto
+	CapabilityFetchPrefix    = pluginkit.CapabilityFetchPrefix
 	CapabilityJSONClone      = pluginkit.CapabilityJSONClone
 	CapabilityJSONOrder      = pluginkit.CapabilityJSONOrder
 	CapabilitySubmitSSEDelta = pluginkit.CapabilitySubmitSSEDelta

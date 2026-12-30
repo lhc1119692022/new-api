@@ -59,7 +59,7 @@ export async function getUserModels(): Promise<{
   return res.data
 }
 
-export async function getUserGroups(): Promise<{
+type UserGroupResponse = {
   success: boolean
   message?: string
   data?: Record<
@@ -75,9 +75,30 @@ export async function getUserGroups(): Promise<{
   user_group?: string
   require_explicit_group?: boolean
   smart_routing_enabled?: boolean
-}> {
-  const res = await api.get('/api/user/self/groups')
-  return res.data
+}
+
+/** Provider consoles supply their own signed-in group reader; never forward site auth. */
+export async function getUserGroups(provider?: {
+  model: string
+  readGroups: () => Promise<UserGroupResponse>
+}): Promise<UserGroupResponse> {
+  if (!provider) {
+    const res = await api.get<UserGroupResponse>('/api/user/self/groups')
+    return res.data
+  }
+  const response = await provider.readGroups()
+  if (!response.success || !response.data) return { success: false }
+  const data = Object.fromEntries(
+    Object.entries(response.data).filter(
+      ([group, scope]) =>
+        group !== 'auto' &&
+        scope.has_active_channels !== false &&
+        scope.has_models !== false &&
+        Array.isArray(scope.models) &&
+        scope.models.includes(provider.model)
+    )
+  )
+  return { success: true, data, require_explicit_group: true }
 }
 
 // ============================================================================

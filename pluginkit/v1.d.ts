@@ -1,6 +1,6 @@
 export type JSONValue = null | boolean | number | string | readonly JSONValue[] | {readonly [key: string]: JSONValue};
 /** json-clone@1, submit-sse-delta@1 and duration-auto@1 are accepted for earlier hosts; new plugins need none of them. */
-export type HostCapability = "json-clone@1" | "submit-sse-delta@1" | "json-order@1" | "duration-auto@1";
+export type HostCapability = "json-clone@1" | "submit-sse-delta@1" | "json-order@1" | "duration-auto@1" | "fetch-prefix@1";
 /** Kinds of upstream a driver can address: the vendor API itself, or another New API gateway with the same plugin installed. */
 export type UpstreamKind = "vendor" | "new_api";
 /** Host-injected on every driver hook context. With "new_api" the driver uses its own native-route prefix and the host already set Bearer credentials. */
@@ -51,9 +51,9 @@ export type MediaTextUnchecked = "unsupported" | "no_text" | "too_large" | "unre
 /** How ctx.config and validateConfig read a property of format "keywords": the number of distinct non-empty trimmed lines and the UTF-16 length of the longest. The list itself stays in the host; see utils.keywords. */
 export interface KeywordsSummary {count: number; longest: number}
 /** POST and body are available only in login, refresh, revoke, exchangeKey, scheduled, ingress, egress, reply and report, which always verify TLS. body is at most 1 MiB. timeoutMs optionally narrows the per-request timeout to 100..15000 ms. */
-export interface FetchRequest {url: string; method?: "GET" | "HEAD" | "POST"; headers?: Record<string, string>; body?: string; responseType?: "json" | "bytes"; timeoutMs?: number}
+export interface FetchRequest {url: string; method?: "GET" | "HEAD" | "POST"; headers?: Record<string, string>; body?: string; responseType?: "json" | "bytes"; responsePrefixBytes?: number; timeoutMs?: number}
 /** headers holds the first value of each header under its canonical name; body is parsed JSON when the response parses, otherwise text, and "" for HEAD; with responseType "bytes" it is an ArrayBuffer of the response bytes. */
-export interface FetchResponse {status: number; headers: Record<string, string>; body: JSONValue | string | ArrayBuffer}
+export interface FetchResponse {status: number; headers: Record<string, string>; body: JSONValue | string | ArrayBuffer; truncated?: true}
 declare global {const utils: HostUtils;}
 export type SigningInput = string | ArrayBuffer | ArrayBufferView;
 /** Lowercase hex, padded base64, unpadded base64url, or an ArrayBuffer. */

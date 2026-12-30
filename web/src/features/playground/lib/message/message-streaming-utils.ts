@@ -20,7 +20,7 @@ import { t } from 'i18next'
 
 import { ERROR_MESSAGES, MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
 import type { ChatCompletionResponse, Message } from '../../types'
-import { parseThinkTags } from './message-reasoning-utils'
+import { getChatReasoning, parseThinkTags } from './message-reasoning-utils'
 import {
   completeAssistantTiming,
   completeReasoningTiming,
@@ -180,7 +180,7 @@ export function applyChatCompletionChoice(
   return completeAssistantTiming({
     ...finalizeMessage(
       updateCurrentVersionContent(message, choice.message?.content || ''),
-      choice.message?.reasoning_content ?? choice.message?.reasoning
+      getChatReasoning(choice.message)
     ),
     status: MESSAGE_STATUS.COMPLETE,
   })

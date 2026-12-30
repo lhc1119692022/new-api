@@ -5,15 +5,16 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service"
 	ops "github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
 // HOLO uses the same catalogue revision for different account prices. A
 // public response must never overwrite a channel's account-specific quote.
 const (
-	holoCatalog        = "https://directapi.dealonhorizon.us/api/pricing"
+	holoCatalog        = service.DirectAPIConsole + "/api/pricing"
 	holoAccountCatalog = holoCatalog + "#account"
-	holoGateway        = "https://gateway.dealonhorizon.us"
+	holoGateway        = service.DirectAPIGateway
 )
 
 // ParseHoloAccountQuote reads a single row exported from the signed-in CNY

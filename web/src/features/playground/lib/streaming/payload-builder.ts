@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { LOCAL_CONTEXT_LIMIT, MESSAGE_STATUS } from '../../constants'
 import type {
   ChatAttachment,
   ChatCompletionRequest,
@@ -33,20 +34,37 @@ import {
   isValidPlaygroundParameterValue,
   PLAYGROUND_PARAMETER_CONTROLS,
 } from '../parameters/playground-parameters'
+import { trimChatHistory } from './chat-context'
 
-/**
- * Build API request payload from messages and config
- */
+/** Previews retain the complete current turn, even when it cannot be sent. */
 export function buildChatCompletionPayload(
+  ...args: Parameters<typeof prepareChatCompletion>
+): ChatCompletionRequest {
+  return prepareChatCompletion(...args).payload
+}
+
+/** Keep local budget decisions out of every provider's wire payload. */
+export function prepareChatCompletion(
   messages: Message[],
   config: PlaygroundConfig,
   draft?: string,
   attachments?: (string | ChatAttachment)[],
   sessionAttachmentsByKey?: ReadonlyMap<string, ChatAttachment[]>
-): ChatCompletionRequest {
-  // Filter and format valid messages
+) {
+  // A locally blocked pair is editable, not previous model context. Editing
+  // or regenerating it replaces the error with a fresh pending assistant.
+  const blocked = (msg?: Message) =>
+    msg?.from === 'assistant' &&
+    msg.status === MESSAGE_STATUS.ERROR &&
+    msg.errorCode === LOCAL_CONTEXT_LIMIT
   let processedMessages: ChatCompletionMessage[] = messages
-    .filter(isValidMessage)
+    .filter((message, index) => {
+      // A persisted aggregate has no per-turn provenance after reload.
+      // An explicit history limit must never reintroduce an out-of-scope turn.
+      if (config.historyTurns && message.historySummary) return false
+      if (!isValidMessage(message) || blocked(message)) return false
+      return message.from !== 'user' || !blocked(messages[index + 1])
+    })
     .map((message) =>
       formatMessageForAPI(message, sessionAttachmentsByKey?.get(message.key))
     )
@@ -66,18 +84,6 @@ export function buildChatCompletionPayload(
     typeof current.content === 'string'
   ) {
     current.content = buildMessageContent(current.content, attachments)
-  }
-  let remaining = config.historyTurns
-  if (remaining > 0) {
-    for (let index = processedMessages.length - 1; index >= 0; index--) {
-      if (processedMessages[index].role !== 'user' || --remaining !== 0) {
-        continue
-      }
-      processedMessages = processedMessages.filter(
-        (message, position) => position >= index || message.role === 'system'
-      )
-      break
-    }
   }
 
   const fileOutputInstruction = buildFileOutputSystemInstruction(
@@ -111,16 +117,26 @@ export function buildChatCompletionPayload(
     }
   }
 
-  return {
+  const overrides = getChatParameterOverrides(config)
+  const history = trimChatHistory(
+    processedMessages,
+    config,
+    overrides.max_tokens
+  )
+  const payload: ChatCompletionRequest = {
     model: config.model,
     group: config.group,
-    messages: processedMessages,
+    messages: history.messages,
     stream: config.stream,
-    ...getChatParameterOverrides(config),
+    ...overrides,
+    ...(config.reasoningSummary !== undefined && {
+      reasoningSummary: config.reasoningSummary,
+    }),
     ...(config.web_search
       ? { web_search_options: { search_context_size: 'medium' as const } }
       : {}),
   }
+  return { payload, exceedsWindow: history.exceedsWindow }
 }
 
 export function getChatParameterOverrides(config: PlaygroundConfig) {

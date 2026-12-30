@@ -247,7 +247,7 @@ func GetConfiguredModelChannels(details ...*ConfiguredModelRoutes) (map[string][
 		}
 		fields = append(fields, "name", "type", "status", commonGroupCol, "model_mapping")
 		if inventory.read != nil {
-			fields = append(fields, "setting", "settings", "test_model", "param_override")
+			fields = append(fields, "base_url", "setting", "settings", "test_model", "param_override")
 		}
 	}
 	var channels []Channel

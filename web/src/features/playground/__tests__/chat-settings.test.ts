@@ -40,7 +40,7 @@ it('keeps documented support and reasoning effort separate from explicit numeric
     efforts: ['none', 'high'],
   }
   const automatic = resolveChatControls(config, profile)
-  expect(automatic.config.historyTurns).toBe(0)
+  expect(automatic.config.historyTurns).toBe(1)
   expect(automatic.parameterInfo.map(({ name }) => name)).toEqual([
     'temperature',
     'top_p',

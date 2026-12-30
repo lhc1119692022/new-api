@@ -22,10 +22,14 @@ import { useTranslation } from 'react-i18next'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { sendChatCompletion } from '../api'
-import { ERROR_MESSAGES, MESSAGE_STATUS } from '../constants'
+import {
+  ERROR_MESSAGES,
+  LOCAL_CONTEXT_LIMIT,
+  MESSAGE_STATUS,
+} from '../constants'
 import {
   applyStreamingChunk,
-  buildChatCompletionPayload,
+  prepareChatCompletion,
   completeAssistantTiming,
   extractProtocolNonStreamResult,
   finalizeMessage,
@@ -303,7 +307,11 @@ export function useChatHandler({
           return
         }
 
-        const extracted = extractProtocolNonStreamResult(protocol, response)
+        const extracted = extractProtocolNonStreamResult(
+          protocol,
+          response,
+          payload
+        )
         if (!extracted) {
           handleStreamError(generation, ERROR_MESSAGES.API_REQUEST_ERROR)
           return
@@ -358,13 +366,21 @@ export function useChatHandler({
     ) => {
       if (billingKeyId == null || !config.model) return
       if (attachments?.length && !attachmentsEnabled) return
-      const payload = buildChatCompletionPayload(
+      const { payload, exceedsWindow } = prepareChatCompletion(
         messages,
-        config,
+        { ...config, protocol },
         undefined,
         attachmentsEnabled ? attachments : undefined,
         attachmentsEnabled ? sessionAttachmentsByKey : undefined
       )
+      if (exceedsWindow) {
+        handleStreamError(
+          requestGenerationRef.current,
+          ERROR_MESSAGES.CONTEXT_LIMIT,
+          LOCAL_CONTEXT_LIMIT
+        )
+        return
+      }
       delete payload.group
       if (payload.stream) {
         sendStreamingChat(payload)
@@ -374,8 +390,10 @@ export function useChatHandler({
     },
     [
       config,
+      protocol,
       billingKeyId,
       attachmentsEnabled,
+      handleStreamError,
       sendStreamingChat,
       sendNonStreamingChat,
     ]

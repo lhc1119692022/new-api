@@ -25,6 +25,8 @@ type ModelCapabilities struct {
 	MaxOutputs        int      `json:"max_outputs,omitempty"`
 	// A verified creation policy, not a lower wire limit for explicit API calls.
 	IndependentImageRequests bool `json:"independent_image_requests,omitempty"`
+	// Computed per offer: at least one route rejects the field, even when false.
+	OmitDefaultWatermark bool `json:"omit_default_watermark,omitempty"`
 	// Computed only when a group has different output limits for exact
 	// pixels and named tiers. It cannot be supplied by a docs override.
 	ImageOutputLimits    map[string]int `json:"image_output_limits,omitempty"`
@@ -167,7 +169,7 @@ func validCapabilities(c *ModelCapabilities) bool {
 		return false
 	}
 	// Documentation overrides may not redefine decoder metering or tariffs.
-	if c.IndependentImageRequests || c.ImageOutputLimits != nil || c.MaxReferenceVideoSeconds != 0 || c.ReferenceVideoBillingCap != "" || c.ReferenceImagePrice != 0 || c.FreeReferenceImages != 0 || c.MinPixels < 0 || c.MaxPixels < 0 || (c.MaxPixels > 0 && c.MinPixels > c.MaxPixels) ||
+	if c.IndependentImageRequests || c.OmitDefaultWatermark || c.ImageOutputLimits != nil || c.MaxReferenceVideoSeconds != 0 || c.ReferenceVideoBillingCap != "" || c.ReferenceImagePrice != 0 || c.FreeReferenceImages != 0 || c.MinPixels < 0 || c.MaxPixels < 0 || (c.MaxPixels > 0 && c.MinPixels > c.MaxPixels) ||
 		(c.MaxLayers != nil && (*c.MaxLayers < 0 || *c.MaxLayers == 1 || *c.MaxLayers > 128)) || c.MaxReferenceBytes < 0 || (c.ReferenceInput != "" && c.ReferenceInput != "inline-image") ||
 		c.MaxPromptLength < 0 || c.MaxPromptLength > 1_000_000 || c.MaxOutputs < 0 || c.MaxOutputs > 128 || c.DefaultDuration < 0 || c.DefaultDuration > 300 ||
 		!isValidDocsSingleLine(c.ImageProfile, 80) || !slices.Contains([]string{"", "auto", "always-edits", "always-generations"}, c.ReferenceRoute) {

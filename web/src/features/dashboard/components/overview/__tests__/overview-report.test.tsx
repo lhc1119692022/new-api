@@ -358,6 +358,11 @@ it('shares the column tracks of model totals with the header and keeps exact val
     expect(within(model).getByTitle('3 requests')).toHaveTextContent('3')
     expect(within(model).getByTitle('$1')).toBeVisible()
     const legend = model.closest('.dash-pie-legend') as HTMLElement
+    // The exact request count is absolutely positioned for screen readers.
+    // Its containing block must scroll with the rows, not the page.
+    expect(within(model).getByText('3 requests')).toHaveClass('sr-only')
+    expect(getComputedStyle(legend).position).toBe('relative')
+    expect(getComputedStyle(legend).overflowY).toBe('auto')
     expect(getComputedStyle(legend).columnGap).toContain('16px')
     const tokenStyle = getComputedStyle(within(model).getByTitle('100 Tokens'))
     const standardStyle = getComputedStyle(

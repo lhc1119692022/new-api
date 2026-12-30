@@ -256,6 +256,31 @@ func TestContractIntentNativeVideoSlots(t *testing.T) {
 	}
 }
 
+func TestContractIntentHoloMuse(t *testing.T) {
+	for _, tc := range []struct {
+		fields, mode string
+		images       int
+	}{
+		{`"first_frame":"https://cdn.example/a.png"`, "image", 1},
+		{`"first_frame":"https://cdn.example/a.png","last_frame":"https://cdn.example/b.png"`, "frames", 2},
+		{`"first_frame_url":"https://cdn.example/a.png","last_frame_url":"https://cdn.example/b.png"`, "frames", 2},
+		{`"images":["https://cdn.example/a.png","https://cdn.example/b.png"]`, "reference", 2},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := `{"model":"muse-video-2.0","prompt":"boat","duration":4,"generate_audio":false,` + tc.fields + `}`
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		intent, _, err := contractIntent(c, "video-api")
+		common.CleanupBodyStorage(c)
+		require.NoError(t, err)
+		assert.Equal(t, tc.mode, intent.Mode)
+		assert.Equal(t, tc.images, intent.Images)
+		assert.True(t, intent.AudioSet)
+		assert.False(t, intent.Audio)
+		assert.Equal(t, 4, intent.Seconds)
+	}
+}
+
 func TestContractIntentNativeVideoAliases(t *testing.T) {
 	const image = "https://cdn.example/one.jpg"
 	const other = "https://cdn.example/two.jpg"
@@ -437,6 +462,35 @@ func TestContractIntentVersionAndFlags(t *testing.T) {
 			require.False(t, intent.Audio || intent.Extend || intent.CameraSet || intent.WatermarkSet)
 		}
 		common.CleanupBodyStorage(c)
+	}
+}
+
+func TestContractIntentImageWatermarkPresence(t *testing.T) {
+	for _, form := range []bool{false, true} {
+		for _, flag := range []string{"", "false", "true"} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			var body bytes.Buffer
+			contentType := "application/json"
+			if form {
+				w := multipart.NewWriter(&body)
+				if flag != "" {
+					require.NoError(t, w.WriteField("watermark", flag))
+				}
+				require.NoError(t, w.Close())
+				contentType = w.FormDataContentType()
+			} else if flag == "" {
+				body.WriteString(`{}`)
+			} else {
+				body.WriteString(`{"watermark":` + flag + `}`)
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", &body)
+			c.Request.Header.Set("Content-Type", contentType)
+			intent, _, err := contractIntent(c, "openai-images")
+			common.CleanupBodyStorage(c)
+			require.NoError(t, err)
+			assert.Equal(t, flag != "", intent.WatermarkSet, "form=%v flag=%q", form, flag)
+			assert.Equal(t, flag == "true", intent.Watermark)
+		}
 	}
 }
 

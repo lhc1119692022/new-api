@@ -85,6 +85,7 @@ import {
 } from './lib/default-billing-key'
 import { previewChatAttachments } from './lib/input/input-tool-utils'
 import { resolveChatControls } from './lib/parameters/playground-parameters'
+import { contextWindowTag } from './lib/streaming/chat-context'
 import {
   buildChatCompletionPayload,
   getChatParameterOverrides,
@@ -399,10 +400,14 @@ export function Playground(props: {
           protocol: chat.protocol,
           model: activeModel,
           group: scope?.group ?? '',
+          contextLength:
+            metadata?.context_length && metadata.context_length > 0
+              ? metadata.context_length
+              : contextWindowTag(metadata?.tags)?.tokens,
         },
         config.model === activeModel ? chat.controls : undefined
       ),
-    [config, activeModel, chat, scope?.group]
+    [config, activeModel, chat, scope?.group, metadata]
   )
   const chatReady =
     activeTab === 'chat' && canGenerate && config.model === activeModel
@@ -450,7 +455,7 @@ export function Playground(props: {
   const requestPayload = useMemo(() => {
     const body = buildChatCompletionPayload(
       messages,
-      controls.config,
+      { ...controls.config, protocol: resolvedProtocol },
       draft,
       acceptsAttachments && draftAttachments.length
         ? previewChatAttachments(draftAttachments)

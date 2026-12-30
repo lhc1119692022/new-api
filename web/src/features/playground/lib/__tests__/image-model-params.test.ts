@@ -277,6 +277,47 @@ describe('resolveSizeFromSpec', () => {
 })
 
 describe('buildImageRequestPayload', () => {
+  it('omits only an unselected watermark on a mixed v2 image route', () => {
+    const model = 'seedream-5-5'
+    const profile = resolveImageModelProfile(
+      model,
+      undefined,
+      {
+        group: 'special',
+        category: 'image',
+        protocol: 'openai-images',
+        endpoints: ['image-generation'],
+        capabilities: {
+          image_profile: 'seedream-5.5',
+          resolutions: ['2K'],
+          aspect_ratios: ['1:1'],
+          output_formats: ['png'],
+          backgrounds: ['auto'],
+          watermark: true,
+          omit_default_watermark: true,
+        },
+      },
+      2
+    )
+    const defaults = createDefaultImageParams(profile)
+    const build = (params = defaults) =>
+      buildImageRequestPayload({
+        model,
+        prompt: 'teacup',
+        references: [],
+        profile,
+        params,
+      })
+    expect(build()).not.toHaveProperty('watermark')
+    expect(build()).toMatchObject({ output_format: 'png', background: 'auto' })
+    for (const watermark of [false, true]) {
+      const edited = syncImageParamsFromJson({ watermark }, profile, defaults)
+      expect(build(edited)).toHaveProperty('watermark', watermark)
+      const cleared = syncImageParamsFromJson({}, profile, edited)
+      expect(build(cleared)).not.toHaveProperty('watermark')
+    }
+  })
+
   it('builds a Volcengine Ark Seedream 5.5 payload with resolved WxH pixels, watermark off by default, and ref semantics', () => {
     const profile = resolveImageModelProfile('seedream-5.5')
     const params = createDefaultImageParams(profile)

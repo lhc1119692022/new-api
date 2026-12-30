@@ -8173,6 +8173,7 @@
     "Request count trend": "请求次数趋势",
     "Request decision flow": "请求决策流程",
     "Request error occurred": "请求发生错误",
+    "This request exceeds the model context window. Shorten the input, reduce max tokens, or choose a larger context window.": "本次请求超出模型的上下文窗口。请缩短输入、降低最大输出 Token 数，或选择上下文更长的模型。",
     "Request failed": "请求失败",
     "Request filter": "请求过滤",
     "Request filter (Keywords / Regex)": "请求过滤（关键词 / 正则）",

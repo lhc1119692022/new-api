@@ -745,6 +745,10 @@ func TestEngineFetchContract(t *testing.T) {
 	engine, err := Compile(`
 export function run(request) { return utils.fetch(request); }
 export function fetchBytes(url) { return Array.from(new Uint8Array(utils.fetch({url: url, responseType: "bytes"}).body)); }
+export function prefix(url, n) {
+  const r = utils.fetch({url, responseType: "bytes", responsePrefixBytes: n});
+  return [r.status, r.body.byteLength, r.truncated === true];
+}
 export function fetchSizes(paths) {
   return paths.map(path => {
     try { return utils.fetch({url: "https://api.example/" + path, responseType: "bytes"}).body.byteLength; }
@@ -776,7 +780,7 @@ export function fetchFiveTimes() {
 		case "https://api.example/partial":
 			return FetchResponse{Body: payload[:fullResponse-1]}, io.ErrUnexpectedEOF
 		case "https://api.example/large":
-			return FetchResponse{Status: http.StatusOK, Body: payload}, nil
+			return FetchResponse{Status: http.StatusOK, Body: payload[:request.ResponseBodyLimit()+1]}, nil
 		case "https://api.example/down?token=secret":
 			return FetchResponse{}, &url.Error{Op: "Get", URL: request.URL, Err: errors.New("connection refused")}
 		}
@@ -809,8 +813,17 @@ export function fetchFiveTimes() {
 	require.NoError(t, err)
 	assert.Equal(t, []any{int64(0), int64(0x80), int64(0xff), int64('{')}, value)
 
+	value, err = engine.Call(ctx, "prefix", "https://api.example/large", 65536)
+	require.NoError(t, err)
+	assert.Equal(t, []any{int64(200), int64(65536), true}, value)
+	value, err = engine.Call(ctx, "prefix", "https://api.example/bytes", 4)
+	require.NoError(t, err)
+	assert.Equal(t, []any{int64(206), int64(4), false}, value)
+
 	sent := len(requests)
 	for name, request := range map[string]map[string]any{
+		"requires a binary GET":                  {"url": "https://api.example/json", "responsePrefixBytes": 2},
+		"integer from 1 to 65536":                {"url": "https://api.example/bytes", "responseType": "bytes", "responsePrefixBytes": 65537},
 		"unsupported member \"body\"":            {"url": "https://api.example/json", "body": "x"},
 		"only GET and HEAD":                      {"url": "https://api.example/json", "method": "POST"},
 		`responseType must be "json" or "bytes"`: {"url": "https://api.example/json", "responseType": "text"},

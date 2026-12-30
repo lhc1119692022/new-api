@@ -290,6 +290,8 @@ html[data-theme='dark'] .overview-report-chart .overview-report-tooltip {
   white-space: nowrap;
 }
 .overview-report-model-share .dash-pie-legend {
+  /* Keep absolute screen-reader counts inside this scroller, even for offscreen rows. */
+  position: relative;
   flex: 1;
   min-width: 0;
   max-height: 300px;

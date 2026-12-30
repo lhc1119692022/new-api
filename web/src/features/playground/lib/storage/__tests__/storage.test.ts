@@ -20,8 +20,9 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth-store'
 
-import { STORAGE_KEYS } from '../../../constants'
+import { DEFAULT_CONFIG, STORAGE_KEYS } from '../../../constants'
 import type { Message } from '../../../types'
+import { buildChatCompletionPayload } from '../../streaming/payload-builder'
 import {
   clearPlaygroundData,
   loadConfig,
@@ -76,6 +77,40 @@ test('switching accounts isolates config, messages and parameter toggles and pre
   expect(loadConfig()).toEqual({ model: 'account-b-model' })
   expect(loadMessages()).toEqual([])
   expect(loadParameterEnabled()).toEqual({ temperature: false })
+})
+
+test('reload preserves early decisions before the message and byte limits', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
+  const long: Message[] = Array.from({ length: 112 }, (_, i) => ({
+    key: `turn-${i}`,
+    from: i % 2 ? 'assistant' : 'user',
+    versions: [
+      {
+        id: String(i),
+        content: i === 0 ? '项目：雾岛。预算30元。' : `回复${i}${'海'.repeat(12000)}`,
+      },
+    ],
+  }))
+  saveMessages(long)
+  const restored = loadMessages() ?? []
+  expect(restored[0]?.versions[0].content).toMatch(
+    /前序对话上下文压缩摘要.*雾岛/s
+  )
+  expect(restored.at(-1)).toEqual(long.at(-1))
+  expect(restored.length).toBeLessThanOrEqual(100)
+  expect(loadMessages()).toEqual(restored)
+  expect(
+    JSON.stringify(buildChatCompletionPayload(restored, DEFAULT_CONFIG, '继续'))
+  ).toContain('雾岛')
+  const scoped = buildChatCompletionPayload(
+    restored,
+    { ...DEFAULT_CONFIG, historyTurns: 12 },
+    '新问题'
+  )
+  expect(JSON.stringify(scoped)).not.toContain('雾岛')
+  expect(long[0].versions[0].content).toBe('项目：雾岛。预算30元。')
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'B', role: 1 })
+  expect(loadMessages()).toBeNull()
 })
 
 test('legacy global data is removed instead of assigned to the first signed-in account', () => {

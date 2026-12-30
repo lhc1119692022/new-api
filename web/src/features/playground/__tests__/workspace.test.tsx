@@ -19,8 +19,10 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { findBuiltinCreationPreset } from '@/features/creation/builtin-presets'
 import {
   creationPresetList,
+  stripCatalogItemToPreset,
   type CreationPreset,
 } from '@/features/creation/presets'
 import { api } from '@/lib/api'
@@ -2951,6 +2953,170 @@ it('syncs the composer and topbar model selectors, displays Details after Model,
     )
   )
 })
+
+it.each([true, false])(
+  'stops an oversized current turn before key lookup without losing the input (stream=%s)',
+  async (stream) => {
+    const user = userEvent.setup()
+    saveConfig({ stream })
+    const name = 'preset-text'
+    const prompt = '文'.repeat(5000)
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const gateway = vi.fn().mockResolvedValue(Response.json({ choices: [] }))
+    vi.stubGlobal('fetch', gateway)
+    const send = vi
+      .spyOn(XMLHttpRequest.prototype, 'send')
+      .mockImplementation(() => undefined)
+    await renderPlayground(
+      name,
+      { id: 'large', title: 'Large input', mode: 'chat', model: name, prompt },
+      [name],
+      undefined,
+      {
+        extraPricing: [
+          {
+            model_name: name,
+            enable_groups: ['default'],
+            supported_endpoint_types: ['openai'],
+            output_modalities: ['text'],
+            context_length: 4096,
+          },
+        ],
+      }
+    )
+    await chooseWorkspaceOption(user, 'API Key', 'Test key')
+    expect(screen.getByRole('textbox', { name: 'Ask anything' })).toHaveValue(
+      prompt
+    )
+    await user.click(screen.getByRole('button', { name: /^Send/ }))
+    expect(post).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(gateway).not.toHaveBeenCalled()
+    expect(
+      await screen.findByText(/exceeds the model context window/i)
+    ).toBeVisible()
+    expect(screen.getByText(prompt)).toBeVisible()
+  }
+)
+
+it.each([true, false])(
+  'applies the selected model window and public summary to the actual Responses preset request and preview (stream=%s)',
+  async (stream) => {
+    const user = userEvent.setup()
+    useAuthStore.getState().auth.setUser({
+      id: 37,
+      username: 'chat-fixture',
+      role: 1,
+      group: 'default',
+    })
+    saveConfig({ stream })
+    saveMessages([
+      {
+        key: 'old',
+        from: 'user',
+        versions: [{ id: 'old', content: '文'.repeat(3500) }],
+      },
+      {
+        key: 'answer',
+        from: 'assistant',
+        versions: [{ id: 'answer', content: 'Old reply' }],
+      },
+      {
+        key: 'recent',
+        from: 'user',
+        versions: [{ id: 'recent', content: 'Recent' }],
+      },
+      {
+        key: 'reply',
+        from: 'assistant',
+        versions: [{ id: 'reply', content: 'Recent reply' }],
+      },
+    ])
+    const name = 'preset-text'
+    const item = findBuiltinCreationPreset('tool-doc-qa')
+    if (item?.mode !== 'chat') throw new Error('Missing document QA preset')
+    const preset = stripCatalogItemToPreset(item, name)
+    const contract: ModelContract = {
+      version: 'v1',
+      variants: [
+        {
+          category: 'text',
+          protocol: 'responses',
+          group: 'default',
+          endpoints: ['openai-response'],
+          capabilities: { efforts: ['medium'], default_effort: 'medium' },
+        },
+      ],
+    }
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const response = {
+      output: [
+        {
+          type: 'reasoning',
+          summary: [{ type: 'summary_text', text: 'Public summary' }],
+        },
+      ],
+      output_text: 'Latest reply',
+    }
+    const gateway = vi.fn().mockResolvedValue(Response.json(response))
+    vi.stubGlobal('fetch', gateway)
+    const send = vi
+      .spyOn(XMLHttpRequest.prototype, 'send')
+      .mockImplementation(function (this: XMLHttpRequest) {
+        Object.defineProperties(this, {
+          status: { value: 200 },
+          responseText: {
+            value: `event: response.completed\ndata: ${JSON.stringify({ response })}\n\n`,
+          },
+        })
+        this.dispatchEvent(new ProgressEvent('progress'))
+      })
+    await renderPlayground(name, preset, [name], undefined, {
+      contracts: { [name]: contract },
+      extraPricing: [
+        {
+          model_name: name,
+          enable_groups: ['default'],
+          context_length: 4096,
+          model_contract: contract,
+        },
+      ],
+    })
+    await chooseWorkspaceOption(user, 'API Key', 'Test key')
+    await user.click(screen.getByRole('button', { name: 'Request preview' }))
+    const preview = JSON.parse(
+      screen.getByText(/"preset-text"/, { selector: 'code' }).textContent ??
+        'null'
+    )
+    expect(preview.input).toEqual([
+      { role: 'user', content: expect.stringContaining('Old reply') },
+      { role: 'assistant', content: expect.any(String) },
+      { role: 'user', content: 'Recent' },
+      { role: 'assistant', content: 'Recent reply' },
+      { role: 'user', content: preset.prompt },
+    ])
+    expect(preview.reasoning).toEqual({ effort: 'medium', summary: 'auto' })
+    await user.click(screen.getByRole('button', { name: /^Send/ }))
+    expect(await screen.findByText('Latest reply')).toBeVisible()
+    expect(screen.getByText('Public summary')).toBeVisible()
+    if (stream) {
+      expect(gateway).not.toHaveBeenCalled()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledWith(JSON.stringify(preview))
+    } else {
+      expect(send).not.toHaveBeenCalled()
+      expect(gateway).toHaveBeenCalledTimes(1)
+      expect(gateway).toHaveBeenCalledWith(
+        '/v1/responses',
+        expect.objectContaining({ body: JSON.stringify(preview) })
+      )
+    }
+  }
+)
 
 it('preserves the authorized per-request Neon search and token controls in native previews and submissions', async () => {
   const user = userEvent.setup()

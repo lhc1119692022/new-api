@@ -45,6 +45,7 @@ const capabilities = z
     audio_required: z.boolean().optional(),
     camera_fixed: z.boolean().optional(),
     watermark: z.boolean().optional(),
+    omit_default_watermark: z.boolean().optional(),
     prompt_extend: z.boolean().optional(),
     smart_duration: z.boolean().optional(),
   })

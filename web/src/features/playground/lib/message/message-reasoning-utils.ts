@@ -16,6 +16,68 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+export function isVisibleOutput(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return true
+  const item = value as Record<string, unknown>
+  return (
+    item.hidden !== true &&
+    item.visibility !== 'hidden' &&
+    item.visibility !== 'private' &&
+    item.display !== 'omitted' &&
+    item.display !== 'hidden' &&
+    (item.role === undefined ||
+      item.role === 'assistant' ||
+      item.role === 'model')
+  )
+}
+
+export function getChatReasoning(fields?: {
+  reasoning_summary?: unknown
+  reasoning_content?: unknown
+  reasoning?: unknown
+}): string | undefined {
+  if (!isVisibleOutput(fields)) return undefined
+  const value =
+    fields?.reasoning_summary ?? fields?.reasoning_content ?? fields?.reasoning
+  return typeof value === 'string' ? value : undefined
+}
+
+/**
+ * Keep inline thinking out of visible and persisted text on summary-only or
+ * hidden routes. Hold only a potential tag prefix between arbitrary SSE cuts.
+ */
+export function createVisibleTextFilter() {
+  let hidden = false
+  let pending = ''
+  return (chunk: string, done = false): string => {
+    let input = pending + chunk
+    let visible = ''
+    pending = ''
+    while (input) {
+      const marker = hidden ? '</think>' : '<think>'
+      const index = input.indexOf(marker)
+      if (index >= 0) {
+        if (!hidden) visible += input.slice(0, index)
+        hidden = !hidden
+        input = input.slice(index + marker.length)
+        continue
+      }
+      if (!done) {
+        for (let i = marker.length - 1; i > 0; i--) {
+          if (input.endsWith(marker.slice(0, i))) {
+            pending = input.slice(-i)
+            input = input.slice(0, -i)
+            break
+          }
+        }
+      }
+      if (!hidden) visible += input
+      break
+    }
+    return visible
+  }
+}
+
 interface ParsedThinkTags {
   visibleContent: string
   reasoning: string

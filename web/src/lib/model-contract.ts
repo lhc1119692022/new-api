@@ -68,6 +68,7 @@ export type ModelCapabilities = {
   audio_required?: boolean
   camera_fixed?: boolean
   watermark?: boolean
+  omit_default_watermark?: boolean
   prompt_extend?: boolean
   smart_duration?: boolean
 }

@@ -24,6 +24,7 @@ const (
 	holoKey      = "holo-omni"
 	holoGenerate = "gemini-omni-1.2"
 	holoEdit     = "gemini-omni-1.2-edit"
+	holoMuse     = "muse-video-2.0"
 	holoPublic   = "task_gateway_12345"
 	holoRemote   = "task_remote_67890"
 	holoSource   = "https://cdn.example.com/source.mp4?part=1&clip=2"
@@ -55,7 +56,8 @@ func TestHoloOmniStandalone(t *testing.T) {
 	p, err := registry.Register(source, jsplugin.Options{Key: holoKey})
 	require.NoError(t, err)
 	require.NoError(t, jsplugin.PreflightRoutingConflict(jsplugin.DefaultRegistry.Generation(), p))
-	assert.Equal(t, []string{holoGenerate, holoEdit}, p.Meta.Models)
+	assert.Equal(t, []string{holoGenerate, holoEdit, holoMuse}, p.Meta.Models)
+	assert.Contains(t, p.Meta.RequiredCapabilities, jsplugin.CapabilityFetchPrefix)
 	assert.Equal(t, holoBase, p.Meta.BaseURL)
 	require.Len(t, p.Meta.Protocols, 1)
 	assert.Equal(t, "openai_video", p.Meta.Protocols[0].Name)
@@ -64,13 +66,17 @@ func TestHoloOmniStandalone(t *testing.T) {
 		require.Len(t, g.LookupEndpointCandidates("POST", "/v1/videos", name), 1)
 		assert.Empty(t, g.LookupEndpointCandidates("POST", "/v1/videos/edits", name))
 		remote := strings.TrimPrefix(name, "gemini-")
-		assert.Empty(t, g.LookupEndpointCandidates("POST", "/v1/videos", remote))
+		if name != holoMuse {
+			assert.Empty(t, g.LookupEndpointCandidates("POST", "/v1/videos", remote))
+		}
 		schema, _ := p.Meta.UsageForModels(remote, name)
 		require.Len(t, schema, 2)
 		assert.Equal(t, "second", schema["seconds"].Unit)
 		resolutions := []string{"720p", "1080p", "4k"}
 		if name == holoGenerate {
 			resolutions = append([]string{"360p"}, resolutions...)
+		} else if name == holoMuse {
+			resolutions = []string{"720p"}
 		}
 		require.Equal(t, resolutions, schema["resolution"].Enum)
 		for _, resolution := range resolutions {
@@ -98,9 +104,15 @@ func TestHoloOmniStandalone(t *testing.T) {
 			var wire map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(desc.Body.(string), &wire))
 			assert.Equal(t, remote, wire["model"])
-			assert.Equal(t, resolution, wire["video_resolution"])
 			assert.Equal(t, "9:16", wire["aspect_ratio"])
-			assert.NotContains(t, wire, "resolution")
+			if name == holoMuse {
+				seconds = 4
+				assert.Equal(t, resolution, wire["resolution"])
+				assert.NotContains(t, wire, "video_resolution")
+			} else {
+				assert.Equal(t, resolution, wire["video_resolution"])
+				assert.NotContains(t, wire, "resolution")
+			}
 			assert.NotContains(t, wire, "duration")
 			if name == holoEdit {
 				assert.Equal(t, "video_edit", desc.Action)
@@ -110,7 +122,11 @@ func TestHoloOmniStandalone(t *testing.T) {
 				assert.NotContains(t, wire, "input_video")
 				assert.NotContains(t, wire, "seconds")
 			} else {
-				assert.Equal(t, "t2v", wire["mode"])
+				if name == holoMuse {
+					assert.NotContains(t, wire, "mode")
+				} else {
+					assert.Equal(t, "t2v", wire["mode"])
+				}
 				assert.EqualValues(t, seconds, wire["seconds"])
 			}
 			facts, err := p.CallUsage(t.Context(), "extractUsage", ctx)
@@ -124,6 +140,20 @@ func TestHoloOmniStandalone(t *testing.T) {
 			assert.Empty(t, ratios)
 		}
 	}
+}
+
+func TestHoloMusePlaygroundDurationHints(t *testing.T) {
+	p, ok := jsplugin.DefaultRegistry.Get(holoKey)
+	require.True(t, ok)
+	fields := map[string]any{"model": holoMuse, "prompt": "boat", "duration": 4, "resolution": "720p", "aspect_ratio": "16:9",
+		"generate_audio": true, "reference_videos": []any{holoSource}, "reference_video_durations": []any{20}}
+	ctx := holoDecode(t, p, holoMuse, map[string]any{"kind": "json", "value": fields})
+	desc, err := p.CallRequestDescriptor(t.Context(), "buildSubmitRequest", ctx)
+	require.NoError(t, err)
+	assert.NotContains(t, desc.Body, "reference_video_durations")
+	facts, err := p.CallUsage(t.Context(), "extractUsage", ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 4, facts["seconds"])
 }
 
 func TestHoloOmniModes(t *testing.T) {
@@ -209,6 +239,19 @@ func TestHoloOmniRejectsUnmeteredRequests(t *testing.T) {
 		{holoGenerate, map[string]any{"aspect_ratio": "1:1"}},
 		{holoGenerate, map[string]any{"model": "omni-1.2"}},
 		{holoGenerate, map[string]any{"metadata": map[string]any{"seconds": 4}}},
+		{holoMuse, map[string]any{"seconds": 3}},
+		{holoMuse, map[string]any{"seconds": 31}},
+		{holoMuse, map[string]any{"resolution": "1080p"}},
+		{holoMuse, map[string]any{"generate_audio": "false"}},
+		{holoMuse, map[string]any{"last_frame": holoOther}},
+		{holoMuse, map[string]any{"first_frame": holoImage, "reference_images": []any{holoOther}}},
+		{holoMuse, map[string]any{"images": []any{holoImage}, "reference_images": []any{holoOther}}},
+		{holoMuse, map[string]any{"reference_videos": []any{holoSource}, "reference_video_durations": []any{31}}},
+		{holoMuse, map[string]any{"reference_videos": []any{holoSource}, "reference_video_durations": []any{0}}},
+		{holoMuse, map[string]any{"reference_videos": []any{holoSource}, "reference_video_durations": []any{2, 3}}},
+		{holoMuse, map[string]any{"reference_video_durations": []any{2}}},
+		{holoMuse, map[string]any{"reference_videos": []any{holoSource, holoSource, holoSource, holoSource, holoSource, holoSource}}},
+		{holoMuse, map[string]any{"audios": []any{"http://cdn.example.com/sound.mp3"}}},
 	} {
 		tc.fields["prompt"] = "boat"
 		ctx := holoDriver(tc.name, tc.fields)
@@ -228,7 +271,10 @@ func TestHoloOmniRejectsUnmeteredRequests(t *testing.T) {
 func holoQuery(t *testing.T, p *jsplugin.LoadedPlugin, name string) map[string]any {
 	t.Helper()
 	fields := map[string]any{"prompt": "boat", "resolution": "1080p"}
-	if name == holoEdit {
+	if name == holoMuse {
+		fields["resolution"] = "720p"
+		fields["seconds"] = 30
+	} else if name == holoEdit {
 		fields["input_video"] = holoSource
 	} else {
 		fields["seconds"] = 8
@@ -331,6 +377,7 @@ func TestHoloOmniDeliveryAndCompletionUsage(t *testing.T) {
 		{holoEdit, holoMovie(1, 15001, 1000, false), 16, 1},
 		{holoEdit, holoMovie(1, 16001, 1000, false), 17, 1},
 		{holoGenerate, holoMovie(0, 4001, 1000, false), 8, 1},
+		{holoMuse, holoMovie(0, 30004, 1000, false), 30, 1},
 	} {
 		query := holoQuery(t, p, tc.name)
 		calls := 0
@@ -365,7 +412,11 @@ func TestHoloOmniDeliveryAndCompletionUsage(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, facts, 2)
 		assert.EqualValues(t, tc.seconds, facts["seconds"])
-		assert.Equal(t, "1080p", facts["resolution"])
+		if tc.name == holoMuse {
+			assert.Equal(t, "720p", facts["resolution"])
+		} else {
+			assert.Equal(t, "1080p", facts["resolution"])
+		}
 		a := jspluginadaptor.New(p)
 		a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: holoBase, ApiKey: "fixture"}})
 		task := &model.Task{TaskID: holoPublic, Status: model.TaskStatusSuccess,
@@ -401,6 +452,38 @@ func TestHoloOmniDeliveryAndCompletionUsage(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(public), "private error")
 		assert.NotContains(t, string(public), "/content")
+	}
+}
+
+func TestHoloMuseProxyIgnoresRange(t *testing.T) {
+	p, ok := jsplugin.DefaultRegistry.Get(holoKey)
+	require.True(t, ok)
+	query := holoQuery(t, p, holoMuse)
+	body := map[string]any{"id": holoRemote, "status": "completed"}
+	for _, tc := range []struct {
+		size   string
+		status int
+		valid  bool
+		want   string
+	}{
+		{"5200000", 200, true, "SUCCESS"},
+		{"", 200, true, "SUCCESS"},
+		{"5200000", 200, false, "IN_PROGRESS"},
+		{"5200000", 206, true, "IN_PROGRESS"},
+		{"128", 200, true, "IN_PROGRESS"},
+	} {
+		fetch := pluginkit.WithFetcher(t.Context(), func(_ context.Context, req pluginkit.FetchRequest) (pluginkit.FetchResponse, error) {
+			assert.Equal(t, holoContent, req.URL)
+			assert.EqualValues(t, 65536, req.ResponseBodyLimit())
+			data := make([]byte, req.ResponseBodyLimit()+1)
+			if tc.valid {
+				copy(data, holoMovie(0, 30000, 1000, false))
+			}
+			return pluginkit.FetchResponse{Status: tc.status, Headers: map[string]string{"Content-Type": "video/mp4", "Content-Length": tc.size}, Body: data}, nil
+		})
+		poll, err := p.CallParseTaskResult(fetch, query, body, map[string]any{"status": 200})
+		require.NoError(t, err)
+		require.Equal(t, tc.want, poll.Status)
 	}
 }
 

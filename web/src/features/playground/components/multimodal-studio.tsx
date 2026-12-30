@@ -1413,7 +1413,7 @@ function MediaSession(
         )
           ? imageProfile.defaultPixelSize
           : prev.pixelSize,
-      watermark: imageProfile.supportsWatermark && prev.watermark,
+      watermark: imageProfile.supportsWatermark ? prev.watermark : undefined,
     }))
   }, [imageProfile, mode, props.variant])
   const speech = speechOptions(props.variant)

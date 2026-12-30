@@ -48,6 +48,29 @@ describe('console page scrolling', () => {
     expect(documentPage).not.toHaveClass('console-page-wide')
   })
 
+  it('keeps a multi-column workspace in the document without extra headings or gutters', () => {
+    render(
+      <SectionPageLayout documentWorkspace>
+        <div>
+          <h1>Overview</h1>
+          <aside>Resources</aside>
+          <PageFooterPortal>
+            <nav aria-label='Page links' />
+          </PageFooterPortal>
+        </div>
+      </SectionPageLayout>
+    )
+    const page = screen.getByRole('main')
+    expect(page).toHaveClass('console-document-page', 'overflow-visible')
+    expect(screen.getAllByRole('heading')).toHaveLength(1)
+    expect(
+      screen.getByRole('complementary').closest('.console-page-inner')
+    ).toBeNull()
+    expect(screen.getByRole('navigation').parentElement).toHaveClass(
+      'console-page-footer'
+    )
+  })
+
   it('adds the wide page modifier class when wideContent is enabled', () => {
     renderPage({ wideContent: true })
     const documentPage = screen

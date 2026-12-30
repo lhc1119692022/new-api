@@ -18,9 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import type { ChatCompletionRequest } from '../../types'
+import { DEFAULT_CONFIG } from '../../constants'
+import type { ChatCompletionRequest, ChatControls } from '../../types'
+import { resolveChatControls } from '../parameters/playground-parameters'
+import { buildChatCompletionPayload } from '../streaming/payload-builder'
 import {
   buildProtocolRequestBody,
+  createProtocolStreamDecoder,
   extractProtocolNonStreamResult,
   getProtocolEndpointPath,
   getProtocolPreviewHeaders,
@@ -156,9 +160,47 @@ describe('protocol endpoints, headers, and request payloads', () => {
       temperature: 0.4,
       top_p: 0.9,
       max_output_tokens: 512,
-      reasoning: { effort: 'high' },
+      reasoning: { effort: 'high', summary: 'auto' },
       tools: [{ type: 'web_search_preview' }],
     })
+  })
+
+  test('requests a public summary only for enabled native routes without forcing an effort or leaking options into Chat', () => {
+    const native = (controls?: ChatControls) => {
+      const { config } = resolveChatControls(
+        { ...DEFAULT_CONFIG, model: 'alias' },
+        controls
+      )
+      const payload = buildChatCompletionPayload([], config, 'Hello')
+      return {
+        responses: buildProtocolRequestBody('openai_responses', payload),
+        gemini: buildProtocolRequestBody('gemini_v1beta', payload),
+        chat: buildProtocolRequestBody('openai_chat', payload),
+      }
+    }
+    const enabled = native({ efforts: ['high'], default_effort: 'high' })
+    expect(enabled.responses).toMatchObject({ reasoning: { summary: 'auto' } })
+    expect(enabled.responses).not.toHaveProperty('reasoning.effort')
+    expect(enabled.gemini).toMatchObject({
+      generationConfig: { thinkingConfig: { includeThoughts: true } },
+    })
+    expect(enabled.chat).toEqual(native().chat)
+    const disabledProfiles: (ChatControls | undefined)[] = [
+      undefined,
+      { efforts: ['none', 'high'], default_effort: 'none' },
+    ]
+    for (const controls of disabledProfiles) {
+      const disabled = native(controls)
+      expect(disabled.responses).not.toHaveProperty('reasoning')
+      expect(disabled.gemini).not.toHaveProperty(
+        'generationConfig.thinkingConfig'
+      )
+    }
+    const disabled = buildProtocolRequestBody('openai_responses', {
+      ...basePayload,
+      reasoning_effort: 'none',
+    })
+    expect(disabled).toHaveProperty('reasoning', { effort: 'none' })
   })
 
   test('converts chat payload to Anthropic Messages format', () => {
@@ -334,6 +376,205 @@ describe('protocol SSE and non-streaming parsing', () => {
         JSON.stringify({ type: 'response.completed' })
       )
     ).toEqual({ updates: [], done: true })
+  })
+
+  test('exposes only public Responses summaries and never raw reasoning, status, usage or encrypted data', () => {
+    const response = {
+      output: [
+        {
+          type: 'reasoning',
+          status: 'completed',
+          encrypted_content: 'opaque',
+          content: [{ type: 'reasoning_text', text: 'private' }],
+          summary: [
+            { type: 'summary_text', text: 'public' },
+            { type: 'reasoning_text', text: 'private' },
+          ],
+        },
+      ],
+      output_text: 'OK',
+      usage: { output_tokens_details: { reasoning_tokens: 999 } },
+    }
+    expect(
+      extractProtocolNonStreamResult('openai_responses', response)
+    ).toEqual({ content: 'OK', reasoning: 'public' })
+    for (const type of [
+      'response.reasoning_text.delta',
+      'response.reasoning.delta',
+    ]) {
+      expect(
+        parseProtocolStreamEvent(
+          'openai_responses',
+          'message',
+          JSON.stringify({ type, delta: 'private' })
+        )
+      ).toEqual({ updates: [] })
+    }
+    expect(
+      parseProtocolStreamEvent(
+        'openai_responses',
+        'message',
+        JSON.stringify({ type: 'response.completed', response })
+      )
+    ).toEqual({
+      updates: [
+        { type: 'reasoning', chunk: 'public' },
+        { type: 'content', chunk: 'OK' },
+      ],
+      done: true,
+    })
+  })
+
+  test('honors parent visibility and emits only missing summary text across final frames', () => {
+    for (const visibility of ['public', 'private', 'hidden']) {
+      const decoder = createProtocolStreamDecoder('openai_responses', {
+        reasoning_effort: 'high',
+      })
+      const item = {
+        type: 'reasoning',
+        id: 'r1',
+        visibility,
+        summary: [{ type: 'summary_text', text: 'plan' }],
+      }
+      const response = {
+        output: [
+          item,
+          {
+            type: 'message',
+            role: 'system',
+            content: [{ type: 'output_text', text: 'secret' }],
+          },
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'OK' }],
+          },
+        ],
+      }
+      const frames = [
+        { type: 'response.output_item.added', output_index: 0, item },
+        {
+          type: 'response.reasoning_summary_text.delta',
+          item_id: 'r1',
+          delta: 'pl',
+        },
+        {
+          type: 'response.reasoning_summary_text.done',
+          output_index: 0,
+          text: 'plan',
+        },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response },
+      ]
+      const updates = frames.flatMap(
+        (frame) => decoder.parse('message', JSON.stringify(frame)).updates
+      )
+      expect(updates.map((u) => u.chunk)).toEqual(
+        visibility === 'public' ? ['pl', 'an', 'OK'] : ['OK']
+      )
+      expect(
+        extractProtocolNonStreamResult('openai_responses', response)
+      ).toEqual({
+        content: 'OK',
+        reasoning: visibility === 'public' ? 'plan' : undefined,
+      })
+    }
+    const decoder = createProtocolStreamDecoder('openai_chat', {})
+    for (const part of ['a', 'a']) {
+      expect(
+        decoder.parse(
+          'message',
+          JSON.stringify({ choices: [{ delta: { reasoning_content: part } }] })
+        ).updates
+      ).toEqual([{ type: 'reasoning', chunk: part }])
+    }
+    expect(
+      decoder.parse(
+        'message',
+        JSON.stringify({
+          choices: [
+            { delta: { content: 'ok' }, message: { reasoning: 'aab' } },
+          ],
+        })
+      ).updates
+    ).toEqual([
+      { type: 'reasoning', chunk: 'b' },
+      { type: 'content', chunk: 'ok' },
+    ])
+    expect(
+      decoder.parse(
+        'message',
+        JSON.stringify({
+          choices: [{ delta: { reasoning: 'private', hidden: true } }],
+        })
+      ).updates
+    ).toEqual([])
+    const messages = createProtocolStreamDecoder('anthropic_messages', {})
+    messages.parse(
+      'content_block_start',
+      JSON.stringify({
+        index: 1,
+        content_block: { type: 'thinking', display: 'omitted' },
+      })
+    )
+    expect(
+      messages.parse(
+        'content_block_delta',
+        JSON.stringify({
+          index: 1,
+          delta: { type: 'thinking_delta', thinking: 'private' },
+        })
+      ).updates
+    ).toEqual([])
+    expect(
+      parseProtocolStreamEvent(
+        'gemini_v1beta',
+        'message',
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ thought: true, hidden: true, text: 'private' }],
+              },
+            },
+          ],
+        })
+      ).updates
+    ).toEqual([])
+  })
+
+  test('ignores usage and status objects carried by Chat compatibility fields', () => {
+    const fields = {
+      content: 'Answer',
+      reasoning: { status: 'completed', reasoning_tokens: 302 },
+    }
+    expect(
+      parseProtocolStreamEvent(
+        'openai_chat',
+        'message',
+        JSON.stringify({ choices: [{ delta: fields }] })
+      ).updates
+    ).toEqual([{ type: 'content', chunk: 'Answer' }])
+    expect(
+      extractProtocolNonStreamResult('openai_chat', {
+        choices: [{ message: fields }],
+      })
+    ).toEqual({ content: 'Answer' })
+  })
+
+  test('ignores summaries and inline think tags for disabled reasoning without discarding the answer', () => {
+    const response = {
+      output: [{ type: 'reasoning', summary: [{ text: 'summary' }] }],
+      output_text: '<think>not public</think>Answer',
+    }
+    expect(
+      extractProtocolNonStreamResult('openai_responses', response, {
+        reasoning_effort: 'none',
+      })
+    ).toEqual({ content: 'Answer' })
+    expect(
+      extractProtocolNonStreamResult('openai_responses', response)
+    ).toEqual({ content: 'Answer', reasoning: 'summary' })
   })
 
   test('parses Anthropic Messages SSE thinking/text deltas and stop', () => {

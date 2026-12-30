@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -52,6 +53,7 @@ func BindUpstreamToken(channelID int, expected Channel, group, key string) error
 		if ch.Status != common.ChannelStatusManuallyDisabled || ch.Key != "" || ch.ChannelInfo.IsMultiKey ||
 			ch.Type != expected.Type || ch.Name != expected.Name || ch.Group != expected.Group || ch.Models != expected.Models ||
 			ch.GetBaseURL() != expected.GetBaseURL() || ch.GetModelMapping() != expected.GetModelMapping() ||
+			!reflect.DeepEqual(ch.TestModel, expected.TestModel) ||
 			ch.Setting == nil || expected.Setting == nil || *ch.Setting != *expected.Setting || ch.OtherSettings != expected.OtherSettings ||
 			(ch.ParamOverride != nil && *ch.ParamOverride != "") || (ch.HeaderOverride != nil && *ch.HeaderOverride != "") {
 			return errors.New("upstream draft changed or already bound")
@@ -144,7 +146,14 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 				return err
 			}
 			written = true
-			return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
+			result := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrChannelKeyChanged
+			}
+			return nil
 		})
 		if err != nil {
 			return nil, err

@@ -32,13 +32,19 @@ type FetchRequest struct {
 	BodySize   int64
 	// TimeoutMs optionally narrows the timeout of this fetch (100..15000 ms).
 	TimeoutMs int
+	// ResponsePrefixBytes opts a binary GET into a bounded header probe, even if the server ignores Range.
+	ResponsePrefixBytes int64
 	// priorResponseBytes counts the bytes read by earlier fetches in this hook.
 	priorResponseBytes int64
 }
 
 // ResponseBodyLimit is the number of response bytes this fetch can accept.
 func (r FetchRequest) ResponseBodyLimit() int64 {
-	return min(maxFetchResponseBytes, maxFetchResponseBytesPerCall-r.priorResponseBytes)
+	limit := min(maxFetchResponseBytes, maxFetchResponseBytesPerCall-r.priorResponseBytes)
+	if r.ResponsePrefixBytes > 0 {
+		return min(limit, r.ResponsePrefixBytes)
+	}
+	return limit
 }
 
 type FetchResponse struct {
@@ -180,6 +186,12 @@ func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, 
 	if size > remainingBytes {
 		return moejs.Undefined(), errFetchResponseBudget
 	}
+	// Charge the lookahead byte as well. The original HTTP status and headers
+	// describe the upstream object, never a fabricated partial response.
+	truncated := request.ResponsePrefixBytes > 0 && size > request.ResponsePrefixBytes
+	if truncated {
+		response.Body = response.Body[:request.ResponsePrefixBytes]
+	}
 	// The result is built from JavaScript objects, not a host map: a hook may
 	// return it, or part of it, as it is.
 	headers := r.NewObject()
@@ -208,6 +220,11 @@ func (c *runtimeCall) fetch(r *moejs.Realm, argument moejs.Value) (moejs.Value, 
 		}
 	}
 	result := r.NewObject()
+	if truncated {
+		if err = result.CreateDataPropertyOrThrow(r, r.KeyFromGoString("truncated"), moejs.Bool(true)); err != nil {
+			return moejs.Undefined(), err
+		}
+	}
 	for _, member := range []struct {
 		name  string
 		value moejs.Value
@@ -279,6 +296,12 @@ func fetchRequest(r *moejs.Realm, argument moejs.Value, allowPost bool) (request
 				return FetchRequest{}, "", false, r.TypeError(`utils.fetch responseType must be "json" or "bytes"`)
 			}
 			wantBytes = responseType == "bytes"
+		case "responsePrefixBytes":
+			n, valid := integerValue(value)
+			if !valid || n < 1 || n > 64<<10 {
+				return FetchRequest{}, "", false, r.TypeError("utils.fetch responsePrefixBytes must be an integer from 1 to 65536")
+			}
+			request.ResponsePrefixBytes = n
 		case "timeoutMs":
 			if value == nil {
 				continue
@@ -317,6 +340,9 @@ func fetchRequest(r *moejs.Realm, argument moejs.Value, allowPost bool) (request
 		return FetchRequest{}, "", false, r.TypeError("utils.fetch supports only GET, HEAD and POST")
 	default:
 		return FetchRequest{}, "", false, r.TypeError("utils.fetch supports only GET and HEAD")
+	}
+	if request.ResponsePrefixBytes > 0 && (!wantBytes || request.Method != http.MethodGet) {
+		return FetchRequest{}, "", false, r.TypeError("utils.fetch responsePrefixBytes requires a binary GET")
 	}
 	if len(request.URL) > maxFetchURLBytes {
 		return FetchRequest{}, "", false, r.TypeError("utils.fetch url exceeds %d bytes", maxFetchURLBytes)

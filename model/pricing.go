@@ -382,6 +382,7 @@ func inferEndpointsFromDeclaredCapabilities(modelName string, tags string) []str
 
 // Never invoke a self-healing settings getter while compiling or previewing a catalog.
 func readContractBinding(ch *Channel) (binding contractBinding, err error) {
+	binding.site = ch.UpstreamSiteKey()
 	if ch.Setting != nil && *ch.Setting != "" {
 		if err = common.UnmarshalJsonStr(*ch.Setting, &binding.settings); err != nil {
 			return
@@ -423,7 +424,7 @@ func readContractBinding(ch *Channel) (binding contractBinding, err error) {
 // binding metadata once per catalog refresh, never a channel key or one query per model.
 func pricingTaskGroups(abilities []AbilityWithChannel, generation *jsplugin.RoutingGeneration) (map[string]map[string][]string, map[int]contractBinding) {
 	var channels []Channel
-	if err := DB.Select("id", "type", "setting", "settings", "model_mapping", "param_override").Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+	if err := DB.Select("id", "type", "base_url", "setting", "settings", "model_mapping", "param_override").Where("status = ?", common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
 		common.SysLog(common.LogText("load pricing channel bindings error: %v", err))
 		return nil, nil
 	}

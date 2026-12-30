@@ -280,6 +280,12 @@ func TestModelContractVideoExecution(t *testing.T) {
 		return p.ScopedContract([]string{"default"}, "default", doc, true)
 	}
 	doc := console_setting.DocsModelOverride{}
+	muse := view("holo-omni", "muse-video-2.0", task, "", "", doc)
+	require.NotNil(t, muse)
+	require.NotEmpty(t, muse.Variants)
+	for _, variant := range muse.Variants {
+		require.Equal(t, common.GetPointer(true), variant.Capabilities.DefaultAudio)
+	}
 	for _, tc := range []struct {
 		plugin, name, mode, tier string
 		seconds                  int
@@ -288,6 +294,12 @@ func TestModelContractVideoExecution(t *testing.T) {
 		{"holo-omni", "gemini-omni-1.2", "text", "360p", 15, false, true},
 		{"holo-omni", "gemini-omni-1.2", "frames", "720p", 11, false, false},
 		{"holo-omni", "gemini-omni-1.2", "reference", "720p", 11, false, true},
+		{"holo-omni", "muse-video-2.0", "text", "720p", 4, true, true},
+		{"holo-omni", "muse-video-2.0", "image", "720p", 30, false, true},
+		{"holo-omni", "muse-video-2.0", "frames", "720p", 30, true, true},
+		{"holo-omni", "muse-video-2.0", "reference", "720p", 4, true, true},
+		{"holo-omni", "muse-video-2.0", "text", "1080p", 4, false, false},
+		{"holo-omni", "muse-video-2.0", "text", "720p", 31, false, false},
 		{"manxiaobai-video", "muse-video-2-720p", "reference", "720p", 30, false, true},
 		{"manxiaobai-video", "muse-video-2-720p", "frames", "720p", 5, false, false},
 		{"manxiaobai-video", "happywan-按条", "text", "720p", 21, false, false},

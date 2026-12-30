@@ -441,6 +441,35 @@ func (p *Pricing) sealContract(doc console_setting.DocsModelOverride, inventory 
 			enforceRoute = true
 		}
 	}
+	// A default must be encodable by every peer, while an explicit switch
+	// needs only one compatible route. Keep one public variant regardless of
+	// iteration order, without widening another group's offer.
+	for _, spec := range specs {
+		r := spec.rows[0]
+		if !r.rejectsWatermark || r.Capabilities.OmitDefaultWatermark {
+			continue
+		}
+		enforceRoute = true
+		var peers []int
+		hasSwitch := false
+		for i, other := range specs {
+			peer := other.rows[0]
+			if peer.Group == r.Group && peer.Protocol == r.Protocol && peer.priced == r.priced && other.signature == spec.signature {
+				peers = append(peers, i)
+				hasSwitch = hasSwitch || !peer.rejectsWatermark
+			}
+		}
+		for _, i := range peers {
+			for j := range specs[i].rows {
+				caps := &specs[i].rows[j].Capabilities
+				caps.OmitDefaultWatermark = true
+				if !hasSwitch {
+					caps.Watermark = common.GetPointer(false)
+				}
+			}
+			specs[i].signature = productSignature(specs[i].rows)
+		}
+	}
 	// Never elect a winner by map iteration, group order, or the largest quota.
 	// Unrecognized disagreements require explicit operator resolution.
 	type scope struct{ group, protocol string }

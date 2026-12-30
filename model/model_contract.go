@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -143,6 +144,7 @@ type contractRoute struct {
 	product               string
 	restrictedInput       bool
 	singleOutput          bool
+	rejectsWatermark      bool
 	delivery              *ModelContractVariant
 	standbys              []contractRoute
 	rejectCodes           []string
@@ -151,6 +153,7 @@ type contractRoute struct {
 }
 
 type contractBinding struct {
+	site         string
 	settings     dto.ChannelSettings
 	mapping      map[string]string
 	pluginConfig []byte
@@ -325,8 +328,10 @@ func videoChannelLimits(provider *jsplugin.LoadedPlugin, kind int, binding contr
 		if name == "magi-2" || name == "kling-4.5" {
 			limits.NativeAudio = common.GetPointer(false)
 		}
-	case "sora", "hailuo", "google", "jimeng", "holo-omni":
+	case "sora", "hailuo", "google", "jimeng":
 		limits.NativeAudio = common.GetPointer(false)
+	case "holo-omni":
+		limits.NativeAudio = common.GetPointer(name == "muse-video-2.0")
 	case "kling":
 		if name != "kling-v3" && name != "kling-v2-6" {
 			limits.NativeAudio = common.GetPointer(false)
@@ -442,6 +447,13 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 					}
 				}
 				row.Capabilities = profile.ModelCapabilities
+				// This compatible upstream rejects even watermark:false. Do not
+				// infer that omission guarantees a watermark-free result.
+				row.rejectsWatermark = protocol == "openai-images" && provider == nil && a.ChannelType == constant.ChannelTypeNewAPI &&
+					binding.site == "https://manxiaobai.top" && mapped == "seedream-5.5"
+				if row.rejectsWatermark {
+					row.price = contractDigest([]string{row.price, "no-watermark-field"})
+				}
 				for _, op := range binding.singleOutput {
 					if op.MayApplyToRoute(a.Model, mapped, a.Group) {
 						row.singleOutput = true
@@ -809,6 +821,27 @@ func (s CatalogSnapshot) GroupRatios(userGroup string, visible map[string]string
 	return result
 }
 
+// PreviewDisabledVideoContract compiles the same decoder and creation defaults
+// for a disabled one-model draft, without altering the published catalogue.
+func PreviewDisabledVideoContract(draft Channel, generation *jsplugin.RoutingGeneration) (*ModelContract, error) {
+	if generation == nil || draft.Id <= 0 || draft.Status != common.ChannelStatusManuallyDisabled ||
+		draft.Type != constant.ChannelTypeTaskPlugin || len(draft.GetModels()) != 1 || len(draft.GetGroups()) != 1 {
+		return nil, errors.New("invalid video draft")
+	}
+	binding, err := readContractBinding(&draft)
+	if err != nil {
+		return nil, err
+	}
+	a := Ability{Model: draft.Models, Group: draft.Group, ChannelId: draft.Id}
+	meta := Model{ModelName: a.Model, Status: 1, Tags: "@mr:catalog:v1=video"}
+	p := Pricing{ModelName: a.Model, contractRoutes: splitChannelRoutes(a, draft.Type, binding, nil, meta, generation)}
+	view := p.PublishedContract([]string{a.Group}, "default", true)
+	if view == nil || len(view.Variants) != 1 || view.Variants[0].Protocol != "video-api" {
+		return nil, errors.New("unavailable video draft contract")
+	}
+	return view, nil
+}
+
 // PublishedContract uses only the declaration compiled with this price snapshot.
 func (p Pricing) PublishedContract(groups []string, userGroup string, allowUnset bool) *ModelContract {
 	return p.ScopedContract(groups, userGroup, console_setting.DocsModelOverride{}, allowUnset)
@@ -1156,6 +1189,9 @@ func (v ModelContractVariant) accepts(intent ContractIntent) bool {
 func (v *ModelContract) MatchingChannels(intent ContractIntent) map[string]map[int]bool {
 	result := make(map[string]map[int]bool)
 	for _, r := range v.routes {
+		if r.rejectsWatermark && (intent.WatermarkSet || intent.Watermark) {
+			continue
+		}
 		// Flat video clients can explicitly request false too. This mapping
 		// cannot guarantee silence by merely omitting the unsupported field.
 		if intent.AudioSet && r.wanAudioSwitchUnsupported() {

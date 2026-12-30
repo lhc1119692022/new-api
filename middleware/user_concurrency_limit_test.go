@@ -112,6 +112,54 @@ func TestUserConcurrencyLimitEnforceAndReleaseBothModes(t *testing.T) {
 	}
 }
 
+func TestUserConcurrencyLimitSharedAccountBoundaries(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			resetUserConcurrencyTestState(t)
+			common.RedisEnabled = false
+			if backend == "redis" {
+				useRateLimitMiniRedis(t)
+			}
+			setting.SetUserConcurrencyLimitEnabled(true)
+			setting.SetUserConcurrencyLimitDefault(5)
+			setting.SetUserConcurrencyLimitWaitTimeoutSeconds(0)
+			require.NoError(t, setting.UpdateUserConcurrencyLimitGroupByJSONString(`{"ordinary":10,"senior":200,"narrow":2,"wide":6,"open":0}`))
+
+			for _, tc := range []struct {
+				group, key string
+				override   int
+				limit      int
+			}{{"other", "", 0, 5}, {"ordinary", "", 0, 10}, {"senior", "", 0, 200},
+				{"senior", "narrow", 0, 2}, {"ordinary", "narrow", 3, 3}} {
+				summary := setting.GetRequestConcurrencySummary(tc.override, tc.key, tc.group)
+				require.Equal(t, tc.limit, summary.EffectiveLimit)
+				// Nested requests exercise the exact boundary without timers or load on a real gateway.
+				depth := 0
+				var send func(string) int
+				send = func(key string) int {
+					router := buildConcurrencyTestRouter(101, tc.override, key, tc.group, func(c *gin.Context) {
+						depth++
+						if depth < tc.limit {
+							require.Equal(t, http.StatusOK, send(key))
+						} else if depth == tc.limit {
+							require.Equal(t, http.StatusTooManyRequests, send(key))
+							if tc.key == "narrow" && tc.override == 0 {
+								require.Equal(t, http.StatusOK, send("wide"))
+								require.Equal(t, http.StatusOK, send("open"))
+							}
+						}
+						depth--
+						c.Status(http.StatusOK)
+					})
+					return performRateLimitRequest(router, "/v1/chat/completions", "127.0.0.1:1001").Code
+				}
+				require.Equal(t, http.StatusOK, send(tc.key))
+				require.Zero(t, depth)
+			}
+		})
+	}
+}
+
 func TestUserConcurrencyLimitWaitQueueAndTimeoutBothModes(t *testing.T) {
 	for _, useRedis := range []bool{false, true} {
 		name := "memory"

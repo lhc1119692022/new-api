@@ -54,6 +54,7 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 			intent.Effort = strings.ToLower(fields.Get("thinking_level"))
 			intent.Watermark = fields.Get("watermark") == "true"
 			if protocol == "openai-images" {
+				intent.WatermarkSet = fields.Has("watermark")
 				intent.Mask = len(form.File["mask"]) > 0 || fields.Get("mask") != ""
 				for _, key := range []string{"images", "input_images", "image_url", "reference_images"} {
 					intent.Images += len(form.File[key]) + len(fields[key])
@@ -151,6 +152,7 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 		}
 		intent.Ratio, intent.Resolution = fields[0].String(), fields[1].String()
 		intent.Effort, intent.Watermark = strings.ToLower(fields[2].String()), fields[3].Type == ojson.True
+		intent.WatermarkSet = fields[3].Exists() && fields[3].Type != ojson.Null
 		intent.Mask = contractInputCount(fields[15]) > 0
 		intent.NonInlineReference = intent.Mask || fields[19].Exists()
 		// Provider receipts must never be resubmitted as new jobs elsewhere.
@@ -382,6 +384,11 @@ func readFlatVideoIntent(intent *model.ContractIntent, get func(string) string, 
 		audios += videoSlotCount(count, "referenceAudios", "input_audios")
 		duration = cmp.Or(duration, get("duration_sec"))
 		audio = cmp.Or(audio, get("generateAudio"), get("enable_audio"), get("audio"))
+	case "muse-video-2.0":
+		// Native Muse frame names and the standard frame URL aliases have
+		// identical semantics; ordinary images remain reference slots.
+		first += count("first_frame")
+		last += count("last_frame")
 	case "gemini-omni-1.2":
 		intent.Resolution = cmp.Or(intent.Resolution, get("video_resolution"))
 		duration = cmp.Or(get("seconds"), get("duration"))

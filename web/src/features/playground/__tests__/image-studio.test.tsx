@@ -423,6 +423,47 @@ describe('Image Playground Studio', () => {
     ).toEqual(['Product brief\nfront', 'Product brief\ndetail'])
   })
 
+  it('keeps the mixed image route available when no watermark was selected', async () => {
+    const user = await renderImagePlayground('seedream-5-5', {
+      pricingOverride: {
+        model_contract: {
+          version: 'mixed-image',
+          spec_version: 2,
+          variants: [
+            {
+              group: 'default',
+              category: 'image',
+              protocol: 'openai-images',
+              endpoints: ['image-generation'],
+              capabilities: {
+                image_profile: 'seedream-5.5',
+                default_resolution: '2K',
+                resolutions: ['2K'],
+                aspect_ratios: ['1:1'],
+                max_outputs: 1,
+                output_formats: ['png'],
+                backgrounds: ['auto'],
+                watermark: true,
+                omit_default_watermark: true,
+              },
+            },
+          ],
+        },
+      },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const send = vi.fn().mockResolvedValue(Response.json({ data: [] }))
+    vi.stubGlobal('fetch', send)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'Lamp')
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+    const request = JSON.parse(send.mock.calls[0][1].body)
+    expect(request).toMatchObject({ model: 'seedream-5-5', prompt: 'Lamp' })
+    expect(request).not.toHaveProperty('watermark')
+  })
+
   it.each([false, true])(
     'uses the selected route’s independent requests and per-call references, while raw JSON remains one order (reference: %s)',
     async (withReference) => {

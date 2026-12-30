@@ -100,6 +100,8 @@ export interface Message {
   isContentComplete?: boolean
   status?: MessageStatus
   errorCode?: string | null
+  /** A local storage summary can span more turns than a later explicit limit. */
+  historySummary?: boolean
 }
 
 // API payload types
@@ -123,6 +125,8 @@ export interface ContentPart {
 export interface ChatCompletionRequest {
   model: string
   reasoning_effort?: ChatReasoningEffort
+  /** Local visibility/request policy, never a Chat Completions wire field. */
+  reasoningSummary?: boolean
   web_search_options?: {
     search_context_size?: 'low' | 'medium' | 'high'
   }
@@ -144,12 +148,14 @@ export interface ChatCompletionChunk {
   model: string
   choices: Array<{
     index: number
-    delta: {
+    delta?: {
       role?: MessageRole
       content?: string
+      reasoning_summary?: string | null
       reasoning_content?: string | null
       reasoning?: string | null
     }
+    message?: ChatCompletionChunk['choices'][number]['delta']
     finish_reason: string | null
   }>
 }
@@ -181,9 +187,12 @@ export interface PlaygroundConfig {
   model: string
   protocol: ChatApiProtocol
   reasoning_effort: ChatReasoningEffort | ''
+  reasoningSummary?: boolean
   web_search: boolean
   fileOutput: ChatFileOutputFormat
   historyTurns: (typeof CHAT_HISTORY_TURNS)[number]
+  /** Runtime catalog limit; not a saved override or a wire parameter. */
+  contextLength?: number
   parameterEnabled: ParameterEnabled
   group: string
   temperature: number | null

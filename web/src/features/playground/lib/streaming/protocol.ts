@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ModelContract, ModelProtocol } from '@/lib/model-contract'
 
+import { DEFAULT_NUMERIC_PARAMETERS } from '../../constants'
 import {
   CHAT_REASONING_EFFORTS,
   type ChatApiProtocol,
@@ -28,6 +29,11 @@ import {
   type ResolvedChatApiProtocol,
 } from '../../types'
 import {
+  createVisibleTextFilter,
+  getChatReasoning,
+  isVisibleOutput,
+} from '../message/message-reasoning-utils'
+import {
   isStreamDoneMessage,
   parseStreamErrorDetails,
   parseStreamMessageUpdates,
@@ -35,7 +41,6 @@ import {
   type StreamMessageUpdate,
 } from './stream-utils'
 
-const DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
 const ANTHROPIC_API_VERSION = '2023-06-01'
 
 export interface ChatApiProtocolOption {
@@ -308,6 +313,22 @@ function parseDataUrl(url: string): { mimeType: string; data: string } | null {
   return { mimeType: match[1], data: match[2] }
 }
 
+type ReasoningPolicy = Pick<
+  ChatCompletionRequest,
+  'reasoning_effort' | 'reasoningSummary'
+>
+
+function hideReasoning(policy: ReasoningPolicy): boolean {
+  return policy.reasoning_effort === 'none' || policy.reasoningSummary === false
+}
+
+function requestReasoningSummary(policy: ReasoningPolicy): boolean {
+  return (
+    !hideReasoning(policy) &&
+    (policy.reasoningSummary === true || !!policy.reasoning_effort)
+  )
+}
+
 function buildOpenAIResponsesBody(
   payload: ChatCompletionRequest
 ): Record<string, unknown> {
@@ -360,8 +381,12 @@ function buildOpenAIResponsesBody(
   if (payload.max_tokens !== undefined) {
     body.max_output_tokens = payload.max_tokens
   }
-  if (payload.reasoning_effort) {
-    body.reasoning = { effort: payload.reasoning_effort }
+  const summary = requestReasoningSummary(payload)
+  if (payload.reasoning_effort || summary) {
+    body.reasoning = {
+      ...(payload.reasoning_effort && { effort: payload.reasoning_effort }),
+      ...(summary && { summary: 'auto' }),
+    }
   }
   if (payload.web_search_options) {
     body.tools = [{ type: 'web_search_preview' }]
@@ -423,7 +448,7 @@ function buildAnthropicMessagesBody(
 
   const body: Record<string, unknown> = {
     model: payload.model,
-    max_tokens: payload.max_tokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
+    max_tokens: payload.max_tokens ?? DEFAULT_NUMERIC_PARAMETERS.max_tokens,
     messages,
     stream: payload.stream,
   }
@@ -510,14 +535,16 @@ function buildGeminiV1BetaBody(
   if (payload.seed !== undefined) {
     generationConfig.seed = payload.seed
   }
-  if (payload.reasoning_effort) {
-    generationConfig.thinkingConfig =
-      payload.reasoning_effort === 'none'
-        ? { thinkingBudget: 0 }
-        : {
-            includeThoughts: true,
-            thinkingLevel: payload.reasoning_effort.toUpperCase(),
-          }
+  const summary = requestReasoningSummary(payload)
+  if (payload.reasoning_effort === 'none') {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 }
+  } else if (payload.reasoning_effort || summary) {
+    generationConfig.thinkingConfig = {
+      ...(summary && { includeThoughts: true }),
+      ...(payload.reasoning_effort && {
+        thinkingLevel: payload.reasoning_effort.toUpperCase(),
+      }),
+    }
   }
   if (Object.keys(generationConfig).length > 0) {
     body.generationConfig = generationConfig
@@ -540,8 +567,11 @@ export function buildProtocolRequestBody(
     case 'gemini_v1beta':
       return buildGeminiV1BetaBody(payload)
     case 'openai_chat':
-    default:
-      return payload
+    default: {
+      if (payload.reasoningSummary === undefined) return payload
+      const { reasoningSummary: _local, ...body } = payload
+      return body
+    }
   }
 }
 
@@ -554,10 +584,14 @@ export function getProtocolStreamEventNames(
         'message',
         'response.output_text.delta',
         'response.text.delta',
+        'response.output_item.added',
+        'response.output_item.done',
+        'response.reasoning_summary_part.added',
         'response.reasoning_summary_text.delta',
-        'response.reasoning_text.delta',
-        'response.reasoning.delta',
+        'response.reasoning_summary_text.done',
+        'response.reasoning_summary_part.done',
         'response.completed',
+        'response.done',
         'response.incomplete',
         'response.failed',
       ]
@@ -582,62 +616,51 @@ export interface ProtocolStreamEventResult {
 }
 
 function extractResponsesOutputUpdates(
-  responseObject: Record<string, unknown>
+  responseObject: Record<string, unknown>,
+  suppressed?: Set<unknown>
 ): StreamMessageUpdate[] {
   const updates: StreamMessageUpdate[] = []
+  if (!isVisibleOutput(responseObject)) return updates
   const output = responseObject.output
+  let hasMessage = false
   if (Array.isArray(output)) {
-    for (const item of output) {
+    for (const [index, item] of output.entries()) {
       if (!item || typeof item !== 'object') continue
       const entry = item as Record<string, unknown>
-      if (entry.type === 'reasoning') {
-        if (Array.isArray(entry.summary)) {
-          for (const part of entry.summary) {
-            if (
-              part &&
-              typeof part === 'object' &&
-              typeof (part as { text?: unknown }).text === 'string' &&
-              (part as { text: string }).text
-            ) {
-              updates.push({
-                type: 'reasoning',
-                chunk: (part as { text: string }).text,
-              })
-            }
-          }
+      if (entry.type === 'message') hasMessage = true
+      if (
+        !isVisibleOutput(entry) ||
+        suppressed?.has(entry.id) ||
+        suppressed?.has(`${entry.type}:${entry.output_index ?? index}`)
+      ) {
+        continue
+      }
+      // Only reasoning.summary is public. Raw reasoning content, tool state,
+      // encrypted data and token counts are not user-facing text.
+      const summary = entry.type === 'reasoning'
+      if (!summary && entry.type !== 'message') continue
+      const parts = summary ? entry.summary : entry.content
+      if (!Array.isArray(parts)) continue
+      for (const part of parts) {
+        if (!part || typeof part !== 'object' || !isVisibleOutput(part)) {
+          continue
         }
-        if (Array.isArray(entry.content)) {
-          for (const part of entry.content) {
-            if (
-              part &&
-              typeof part === 'object' &&
-              typeof (part as { text?: unknown }).text === 'string' &&
-              (part as { text: string }).text
-            ) {
-              updates.push({
-                type: 'reasoning',
-                chunk: (part as { text: string }).text,
-              })
-            }
-          }
+        const { type, text } = part as { type?: string; text?: unknown }
+        if (
+          type !== undefined &&
+          type !== (summary ? 'summary_text' : 'output_text')
+        ) {
+          continue
         }
-      } else if (Array.isArray(entry.content)) {
-        for (const part of entry.content) {
-          if (!part || typeof part !== 'object') continue
-          const contentPart = part as { type?: string; text?: unknown }
-          if (typeof contentPart.text === 'string' && contentPart.text) {
-            updates.push({
-              type:
-                contentPart.type === 'reasoning_text' ? 'reasoning' : 'content',
-              chunk: contentPart.text,
-            })
-          }
+        if (typeof text === 'string' && text) {
+          updates.push({ type: summary ? 'reasoning' : 'content', chunk: text })
         }
       }
     }
   }
   if (
-    updates.length === 0 &&
+    !hasMessage &&
+    !suppressed?.has('hidden-message') &&
     typeof responseObject.output_text === 'string' &&
     responseObject.output_text
   ) {
@@ -658,11 +681,23 @@ function parseGeminiCandidatesUpdates(
     content?: { parts?: Array<{ text?: unknown; thought?: unknown }> }
   }
   const parts = first?.content?.parts
-  if (!Array.isArray(parts)) {
+  if (
+    !Array.isArray(parts) ||
+    !isVisibleOutput(parsed) ||
+    !isVisibleOutput(first) ||
+    !isVisibleOutput(first?.content)
+  ) {
     return updates
   }
   for (const part of parts) {
-    if (!part || typeof part.text !== 'string' || !part.text) continue
+    if (
+      !part ||
+      !isVisibleOutput(part) ||
+      typeof part.text !== 'string' ||
+      !part.text
+    ) {
+      continue
+    }
     updates.push({
       type: part.thought === true ? 'reasoning' : 'content',
       chunk: part.text,
@@ -671,17 +706,47 @@ function parseGeminiCandidatesUpdates(
   return updates
 }
 
+type ResponsesText = Record<StreamMessageUpdate['type'], string>
+
+// A final snapshot is cumulative, unlike true deltas (which may legitimately repeat).
+function missingResponsesText(
+  response: unknown,
+  received: ResponsesText,
+  suppressed?: Set<unknown>
+): StreamMessageUpdate[] {
+  if (!response || typeof response !== 'object') return []
+  const snapshot = { reasoning: '', content: '' }
+  for (const update of extractResponsesOutputUpdates(
+    response as Record<string, unknown>,
+    suppressed
+  )) {
+    snapshot[update.type] += update.chunk
+  }
+  const updates: StreamMessageUpdate[] = []
+  for (const type of ['reasoning', 'content'] as const) {
+    const text = snapshot[type]
+    const prefix = received[type]
+    if (text.length > prefix.length && text.startsWith(prefix)) {
+      updates.push({ type, chunk: text.slice(prefix.length) })
+    }
+  }
+  return updates
+}
+
 export function parseProtocolStreamEvent(
   protocol: ResolvedChatApiProtocol,
   eventType: string,
-  data: string
+  data: string,
+  received: ResponsesText = { reasoning: '', content: '' },
+  suppressed = new Set<unknown>(),
+  summaryParts = new Map<string, string>()
 ): ProtocolStreamEventResult {
   if (isStreamDoneMessage(data)) {
     return { updates: [], done: true }
   }
 
   if (protocol === 'openai_chat') {
-    return { updates: parseStreamMessageUpdates(data) }
+    return { updates: parseStreamMessageUpdates(data, received) }
   }
 
   const parsed = JSON.parse(data) as Record<string, unknown>
@@ -693,6 +758,36 @@ export function parseProtocolStreamEvent(
     typeof parsed.type === 'string' && parsed.type ? parsed.type : eventType
 
   if (protocol === 'openai_responses') {
+    const item = parsed.item as Record<string, unknown> | undefined
+    const part = parsed.part as Record<string, unknown> | undefined
+    const index = parsed.output_index ?? 0
+    const id = parsed.item_id ?? item?.id
+    const kind =
+      item?.type ??
+      (resolvedEventType.startsWith('response.reasoning_')
+        ? 'reasoning'
+        : 'message')
+    const key = `${kind}:${index}`
+    // Later deltas often carry only the parent id or position. Positions may
+    // be reused by another kind in a compact terminal response.
+    if (!isVisibleOutput(item) || !isVisibleOutput(part)) {
+      if (id !== undefined) suppressed.add(id)
+      suppressed.add(key)
+      if (kind === 'message') suppressed.add('hidden-message')
+    }
+    const terminal = [
+      'response.completed',
+      'response.done',
+      'response.incomplete',
+      'response.failed',
+    ].includes(resolvedEventType)
+    if (
+      !terminal &&
+      (!isVisibleOutput(parsed) || suppressed.has(id) || suppressed.has(key))
+    ) {
+      return { updates: [] }
+    }
+    const segment = `${index}:${parsed.summary_index ?? 0}`
     switch (resolvedEventType) {
       case 'response.output_text.delta':
       case 'response.text.delta':
@@ -702,18 +797,55 @@ export function parseProtocolStreamEvent(
               ? [{ type: 'content', chunk: parsed.delta }]
               : [],
         }
-      case 'response.reasoning_summary_text.delta':
-      case 'response.reasoning_text.delta':
-      case 'response.reasoning.delta':
-        return {
-          updates:
-            typeof parsed.delta === 'string' && parsed.delta
-              ? [{ type: 'reasoning', chunk: parsed.delta }]
-              : [],
+      case 'response.reasoning_summary_text.delta': {
+        const chunk = typeof parsed.delta === 'string' ? parsed.delta : ''
+        if (chunk) {
+          summaryParts.set(segment, (summaryParts.get(segment) ?? '') + chunk)
         }
+        return { updates: chunk ? [{ type: 'reasoning', chunk }] : [] }
+      }
+      case 'response.reasoning_summary_text.done':
+      case 'response.reasoning_summary_part.done':
+      case 'response.output_item.done': {
+        const values =
+          item?.type === 'reasoning' && Array.isArray(item.summary)
+            ? item.summary
+            : [part ?? { type: 'summary_text', text: parsed.text }]
+        const updates: StreamMessageUpdate[] = []
+        for (const [i, value] of values.entries()) {
+          if (
+            !value ||
+            !isVisibleOutput(value) ||
+            value.type !== 'summary_text' ||
+            typeof value.text !== 'string'
+          ) {
+            continue
+          }
+          const slot = item ? `${index}:${i}` : segment
+          const prefix = summaryParts.get(slot) ?? ''
+          if (
+            value.text.length <= prefix.length ||
+            !value.text.startsWith(prefix)
+          ) {
+            continue
+          }
+          summaryParts.set(slot, value.text)
+          updates.push({
+            type: 'reasoning',
+            chunk: value.text.slice(prefix.length),
+          })
+        }
+        return { updates }
+      }
       case 'response.completed':
+      case 'response.done':
       case 'response.incomplete':
-        return { updates: [], done: true }
+        return {
+          updates: isVisibleOutput(parsed)
+            ? missingResponsesText(parsed.response, received, suppressed)
+            : [],
+          done: true,
+        }
       case 'response.failed': {
         const failedResponse = parsed.response as
           | { error?: { code?: string; message?: string } }
@@ -724,7 +856,7 @@ export function parseProtocolStreamEvent(
             errorCode: failedResponse?.error?.code || undefined,
             errorMessage:
               failedResponse?.error?.message ||
-              parseStreamErrorDetails(data).errorMessage,
+              parseStreamErrorDetails().errorMessage,
           },
         }
       }
@@ -737,14 +869,32 @@ export function parseProtocolStreamEvent(
     if (resolvedEventType === 'message_stop') {
       return { updates: [], done: true }
     }
+    if (!isVisibleOutput(parsed.content_block)) {
+      suppressed.add(parsed.index ?? 0)
+    }
+    if (
+      !isVisibleOutput(parsed) ||
+      !isVisibleOutput(parsed.delta) ||
+      suppressed.has(parsed.index ?? 0)
+    ) {
+      return { updates: [] }
+    }
     if (resolvedEventType === 'content_block_delta') {
       const delta = parsed.delta as
         | { type?: string; text?: string; thinking?: string }
         | undefined
-      if (delta?.type === 'text_delta' && delta.text) {
+      if (
+        delta?.type === 'text_delta' &&
+        typeof delta.text === 'string' &&
+        delta.text
+      ) {
         return { updates: [{ type: 'content', chunk: delta.text }] }
       }
-      if (delta?.type === 'thinking_delta' && delta.thinking) {
+      if (
+        delta?.type === 'thinking_delta' &&
+        typeof delta.thinking === 'string' &&
+        delta.thinking
+      ) {
         return { updates: [{ type: 'reasoning', chunk: delta.thinking }] }
       }
       return { updates: [] }
@@ -753,10 +903,18 @@ export function parseProtocolStreamEvent(
       const block = parsed.content_block as
         | { type?: string; text?: string; thinking?: string }
         | undefined
-      if (block?.type === 'text' && block.text) {
+      if (
+        block?.type === 'text' &&
+        typeof block.text === 'string' &&
+        block.text
+      ) {
         return { updates: [{ type: 'content', chunk: block.text }] }
       }
-      if (block?.type === 'thinking' && block.thinking) {
+      if (
+        block?.type === 'thinking' &&
+        typeof block.thinking === 'string' &&
+        block.thinking
+      ) {
         return { updates: [{ type: 'reasoning', chunk: block.thinking }] }
       }
       return { updates: [] }
@@ -768,6 +926,44 @@ export function parseProtocolStreamEvent(
   return { updates: parseGeminiCandidatesUpdates(parsed) }
 }
 
+/** Keep all decoder state scoped to one request, including pending UI flushes. */
+export function createProtocolStreamDecoder(
+  protocol: ResolvedChatApiProtocol,
+  policy: ReasoningPolicy
+) {
+  const received = { reasoning: '', content: '' }
+  const suppressed = new Set<unknown>()
+  const summaryParts = new Map<string, string>()
+  const hidden = hideReasoning(policy)
+  const filter =
+    hidden || protocol === 'openai_responses'
+      ? createVisibleTextFilter()
+      : undefined
+  return {
+    parse(event: string, data: string): ProtocolStreamEventResult {
+      const parsed = parseProtocolStreamEvent(
+        protocol,
+        event,
+        data,
+        received,
+        suppressed,
+        summaryParts
+      )
+      const updates: StreamMessageUpdate[] = []
+      for (const { type, chunk } of parsed.updates) {
+        if (type === 'reasoning' && hidden) continue
+        if (protocol === 'openai_responses' || protocol === 'openai_chat') {
+          received[type] += chunk
+        }
+        const visible = type === 'content' && filter ? filter(chunk) : chunk
+        if (visible) updates.push({ type, chunk: visible })
+      }
+      return { ...parsed, updates }
+    },
+    finish: () => filter?.('', true),
+  }
+}
+
 export interface ExtractedNonStreamResult {
   content: string
   reasoning?: string
@@ -775,12 +971,28 @@ export interface ExtractedNonStreamResult {
 
 export function extractProtocolNonStreamResult(
   protocol: ResolvedChatApiProtocol,
+  response: unknown,
+  policy: ReasoningPolicy = {}
+): ExtractedNonStreamResult | null {
+  const result = extractProtocolOutput(protocol, response)
+  if (!result) return null
+  const hidden = hideReasoning(policy)
+  if (hidden || protocol === 'openai_responses') {
+    const content = createVisibleTextFilter()(result.content, true)
+    return hidden ? { content } : { ...result, content }
+  }
+  return result
+}
+
+function extractProtocolOutput(
+  protocol: ResolvedChatApiProtocol,
   response: unknown
 ): ExtractedNonStreamResult | null {
   if (!response || typeof response !== 'object') {
     return null
   }
   const data = response as Record<string, unknown>
+  if (!isVisibleOutput(data)) return null
 
   if (protocol === 'openai_chat') {
     const choices = data.choices as
@@ -793,13 +1005,19 @@ export function extractProtocolNonStreamResult(
         }>
       | undefined
     const choice = choices?.[0]
-    if (!choice) return null
+    if (
+      !choice ||
+      !isVisibleOutput(choice) ||
+      !isVisibleOutput(choice.message)
+    ) {
+      return null
+    }
     return {
-      content: choice.message?.content || '',
-      reasoning:
-        choice.message?.reasoning_content ??
-        choice.message?.reasoning ??
-        undefined,
+      content:
+        typeof choice.message?.content === 'string'
+          ? choice.message.content
+          : '',
+      reasoning: getChatReasoning(choice.message),
     }
   }
 
@@ -828,15 +1046,25 @@ export function extractProtocolNonStreamResult(
     const textParts: string[] = []
     const reasoningParts: string[] = []
     for (const block of contentBlocks) {
-      if (!block || typeof block !== 'object') continue
+      if (!block || typeof block !== 'object' || !isVisibleOutput(block)) {
+        continue
+      }
       const entry = block as {
         type?: string
         text?: string
         thinking?: string
       }
-      if (entry.type === 'text' && entry.text) {
+      if (
+        entry.type === 'text' &&
+        typeof entry.text === 'string' &&
+        entry.text
+      ) {
         textParts.push(entry.text)
-      } else if (entry.type === 'thinking' && entry.thinking) {
+      } else if (
+        entry.type === 'thinking' &&
+        typeof entry.thinking === 'string' &&
+        entry.thinking
+      ) {
         reasoningParts.push(entry.thinking)
       }
     }

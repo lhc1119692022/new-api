@@ -24,12 +24,12 @@ import { resolveApiKeyValue } from '@/features/keys/api'
 import { ERROR_MESSAGES } from '../constants'
 import {
   buildProtocolRequestBody,
+  createProtocolStreamDecoder,
   getProtocolEndpointPath,
   getProtocolRequestHeaders,
   getProtocolStreamEventNames,
   getStreamReadyStateError,
   isStreamClosedReadyState,
-  parseProtocolStreamEvent,
   parseStreamErrorDetails,
 } from '../lib'
 import type { ChatCompletionRequest, ResolvedChatApiProtocol } from '../types'
@@ -116,6 +116,7 @@ export function createStreamRequestController(
     const nextSource = runtime.createSource(payload, headers, keyId, protocol)
     source = nextSource
     runtime.setStreaming(true)
+    const decoder = createProtocolStreamDecoder(protocol, payload)
     let completed = false
     let openResponseCode: number | undefined
 
@@ -132,6 +133,8 @@ export function createStreamRequestController(
     const handleComplete = () => {
       if (!isCurrent() || completed) return
       completed = true
+      const tail = decoder.finish()
+      if (tail) callbacks.onUpdate('content', tail)
       closeActiveSource(nextSource)
       callbacks.onComplete()
     }
@@ -148,7 +151,7 @@ export function createStreamRequestController(
         if (!isCurrent() || completed) return
         const data = event.data ?? ''
         try {
-          const parsed = parseProtocolStreamEvent(protocol, eventName, data)
+          const parsed = decoder.parse(eventName, data)
           if (parsed.error) {
             handleError(parsed.error.errorMessage, parsed.error.errorCode)
             return

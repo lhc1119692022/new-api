@@ -14,7 +14,6 @@ import {
 import {
   getModelCategories,
   getModelTaskCapabilities,
-  getOrdinaryModelTags,
 } from '@/lib/model-task-capabilities'
 import { getConfiguredVideoConstraints } from '@/lib/video-model-constraints'
 
@@ -28,6 +27,7 @@ import {
 } from './image-model-params'
 import { mediaVariantModel } from './media-contract'
 import { resolveChatControls } from './parameters/playground-parameters'
+import { contextWindowTag } from './streaming/chat-context'
 import { resolveContractChat } from './streaming/protocol'
 import {
   resolveVideoEndpointPath,
@@ -56,9 +56,6 @@ const CAPABILITY_LABEL_KEYS: Record<ModelCapability, string> = {
   caching: 'Prompt caching',
   embeddings: 'Embeddings',
 }
-
-const CONTEXT_BADGE_PATTERN =
-  /^(\d+(?:\.\d+)?)\s*([kKmM])(?:\s*(?:上下文|context|ctx|tokens?))?$/u
 
 const IMAGE_NOISE_ENDPOINTS = new Set([
   'openai',
@@ -196,17 +193,7 @@ export function resolveComparisonContextWindow(
   if (model.context_length && model.context_length > 0) {
     return formatNumber(model.context_length, locale)
   }
-  for (const tag of getOrdinaryModelTags(model.tags)) {
-    const match = tag.match(CONTEXT_BADGE_PATTERN)
-    if (!match) continue
-    const amount = Number.parseFloat(match[1])
-    const unit = match[2].toUpperCase()
-    if (!Number.isFinite(amount)) continue
-    if (unit === 'K' && amount < 8) continue
-    if (unit === 'M' && amount < 0.5) continue
-    return `${match[1]}${unit}`
-  }
-  return undefined
+  return contextWindowTag(model.tags)?.label
 }
 
 function isKnownImageProfile(profile: ImageModelProfile): boolean {

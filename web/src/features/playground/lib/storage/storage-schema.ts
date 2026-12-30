@@ -115,6 +115,7 @@ const messageSchema = z.object({
   isContentComplete: z.boolean().optional(),
   status: messageStatusSchema.optional(),
   errorCode: z.string().nullable().optional(),
+  historySummary: z.boolean().optional(),
 })
 
 export const messagesSchema = z.array(messageSchema)

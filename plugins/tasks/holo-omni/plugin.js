@@ -1,11 +1,14 @@
 const GENERATE = "gemini-omni-1.2";
 const EDIT = "gemini-omni-1.2-edit";
+const MUSE = "muse-video-2.0";
 const EDIT_LIMIT = 15;
 // 与宿主 MaxTaskDurationSeconds 的用量校验上限一致，源片上限不是成片结算上限。
 const HOST_SECONDS_LIMIT = 3600;
 export const PROFILES = {
   [GENERATE]: { id: "omni-1.2", resolutions: ["360p", "720p", "1080p", "4k"], min: 3, max: 15, frameMax: 10, images: 7 },
   [EDIT]: { id: "omni-1.2-edit", resolutions: ["720p", "1080p", "4k"], images: 5 },
+  [MUSE]: { id: MUSE, resolutions: ["720p"], min: 4, max: 30, images: 20, videos: 5, audios: 5,
+    ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "auto"] },
 };
 const MODELS = Object.keys(PROFILES);
 
@@ -19,14 +22,15 @@ function schema(model) {
 export const meta = {
   apiVersion: 1,
   key: "holo-omni",
-  name: { en: "Gemini Omni 1.2", zh: "Gemini Omni 1.2" },
+  name: { en: "Gemini Omni 1.2 & Muse Video 2.0", zh: "Gemini Omni 1.2 与 Muse Video 2.0" },
   description: { en: "Video generation and editing", zh: "视频生成与编辑" },
   icon: "text:GO",
-  version: "1.0.0",
+  version: "1.1.0",
   author: { name: "MagiRouter" },
   baseUrl: "https://gateway.dealonhorizon.us",
   models: MODELS,
   fetchMode: "per_task",
+  requiredCapabilities: ["fetch-prefix@1"],
   upstreams: ["vendor"],
   protocols: ["openai_video"],
   usageSchema: schema(GENERATE),
@@ -45,6 +49,8 @@ const SIZES = {
 const IMAGE_FIELDS = ["images", "reference_images", "image", "input_reference", "input_reference[image_url]"];
 const FIELDS = ["model", "prompt", "mode", "seconds", "duration", "aspect_ratio", "size", "resolution", "video_resolution",
   "input_video", "reference_videos", "first_frame_url", "last_frame_url", ...IMAGE_FIELDS];
+const MUSE_FIELDS = ["model", "prompt", "seconds", "duration", "resolution", "aspect_ratio", "ratio", "first_frame_url", "last_frame_url",
+  "first_frame", "last_frame", "reference_images", "images", "reference_videos", "reference_video_durations", "reference_audios", "audios", "generate_audio"];
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -69,21 +75,69 @@ function publicHTTPS(url) {
     match[1].split(".").every(label => label.length > 0 && label.length <= 63 && !label.startsWith("-") && !label.endsWith("-"));
 }
 
-function imageURL(item) {
+function mediaURL(item, kind) {
   if (object(item)) {
-    if (Object.keys(item).some(key => key !== "url" && key !== "image_url")) throw new Error("Unsupported image field");
-    item = single(item, ["url", "image_url"]);
+    const field = kind + "_url";
+    if (Object.keys(item).some(key => key !== "url" && key !== field)) throw new Error("Unsupported media field");
+    item = single(item, ["url", field]);
   }
-  if (!publicHTTPS(item)) throw new Error("Images must use public HTTPS URLs");
+  if (!publicHTTPS(item)) throw new Error("Media must use public HTTPS URLs");
   return item;
+}
+
+// Muse 的首尾帧不是普通参考图。保留各类素材的输入次序，不能改变提示词中的编号。
+function normalizeMuse(ctx, req, selected) {
+  const prompt = req.prompt.trim();
+  if (Array.from(prompt).length > 32000) throw new Error("Muse prompt exceeds 32000 characters");
+  const raw = single(req, ["seconds", "duration"], selected.min);
+  const seconds = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+  if (!Number.isInteger(seconds) || seconds < selected.min || seconds > selected.max) throw new Error("Muse duration must be 4-30 whole seconds");
+  if (req.resolution !== undefined && (typeof req.resolution !== "string" || req.resolution.toLowerCase() !== "720p")) throw new Error("Muse requires 720p");
+  const ratio = single(req, ["aspect_ratio", "ratio"], "16:9");
+  if (!selected.ratios.includes(ratio)) throw new Error("Unsupported Muse ratio");
+  const body = { model: ctx.model, prompt, seconds, resolution: "720p", aspect_ratio: ratio };
+  if (req.generate_audio !== undefined) {
+    if (typeof req.generate_audio !== "boolean") throw new Error("Invalid generate_audio");
+    body.generate_audio = req.generate_audio;
+  }
+  const first = single(req, ["first_frame_url", "first_frame"]);
+  const last = single(req, ["last_frame_url", "last_frame"]);
+  if (last !== undefined && first === undefined) throw new Error("A first frame is required");
+  if (first !== undefined) body.first_frame = mediaURL(first, "image");
+  if (last !== undefined) body.last_frame = mediaURL(last, "image");
+  const counts = { Image: 0, Video: 0, Audio: 0 };
+  for (const [kind, field, keys, max] of [["Image", "images", ["images", "reference_images"], selected.images],
+    ["Video", "reference_videos", ["reference_videos"], selected.videos], ["Audio", "audios", ["audios", "reference_audios"], selected.audios]]) {
+    const values = single(req, keys);
+    if (values === undefined) continue;
+    if (first !== undefined || !Array.isArray(values) || !values.length || values.length > max) throw new Error("Invalid Muse reference count or mixed frames");
+    body[field] = values.map(value => mediaURL(value, kind.toLowerCase()));
+    counts[kind] = values.length;
+  }
+  // 官网可能附带有序时长；只作参考素材校验，不转发、不纳入成片秒数。
+  const durations = req.reference_video_durations;
+  if (durations !== undefined && (!counts.Video || !Array.isArray(durations) || durations.length !== counts.Video ||
+      durations.some(n => !Number.isFinite(n) || n <= 0) || durations.reduce((sum, n) => sum + n, 0) > 30)) {
+    throw new Error("Invalid Muse reference video durations");
+  }
+  const marker = /@(Image|Video|Audio)(\d+)\b/g;
+  let match;
+  while ((match = marker.exec(prompt))) {
+    const index = Number(match[2]);
+    if (!index || index > counts[match[1]]) throw new Error("Muse reference index out of bounds");
+  }
+  const refs = counts.Image + counts.Video + counts.Audio;
+  return { kind: "submit", model: ctx.model, action: first !== undefined ? "image_to_video" : refs ? "reference_to_video" : "text_to_video", requestBody: body };
 }
 
 function normalize(ctx, req) {
   const selected = profile(ctx);
   const edit = ctx.model === EDIT;
-  if (!object(req) || Object.keys(req).some(key => !FIELDS.includes(key))) throw new Error("Unsupported video request or field");
+  const fields = selected.id === MUSE ? MUSE_FIELDS : FIELDS;
+  if (!object(req) || Object.keys(req).some(key => !fields.includes(key))) throw new Error("Unsupported video request or field");
   if (req.model !== undefined && req.model !== ctx.model) throw new Error("Conflicting video model");
   if (typeof req.prompt !== "string" || !req.prompt.trim()) throw new Error("prompt is required");
+  if (selected.id === MUSE) return normalizeMuse(ctx, req, selected);
   const size = req.size === undefined ? [] : typeof req.size === "string" && SIZES[req.size];
   if (!Array.isArray(size)) throw new Error("Unsupported video size");
   const rawResolution = single(req, ["resolution", "video_resolution"], size[0] || "720p");
@@ -100,7 +154,7 @@ function normalize(ctx, req) {
   } else if (images === undefined) images = [];
   else if (req.images === undefined && req.reference_images === undefined) images = [images];
   if (!Array.isArray(images) || images.length > selected.images) throw new Error("Invalid reference image count");
-  if (images.length) body.images = images.map(imageURL);
+  if (images.length) body.images = images.map(item => mediaURL(item, "image"));
   if (edit) {
     if (req.seconds !== undefined || req.duration !== undefined || (req.mode !== undefined && req.mode !== "edit")) throw new Error("Video edits must omit duration and use edit mode");
     const videos = req.input_video === undefined ? req.reference_videos : [req.input_video];
@@ -135,10 +189,11 @@ function decodeRequest(ctx) {
   const req = Object.create(null);
   for (const key of Object.keys(body.fields || {})) {
     const values = body.fields[key];
-    if (["images", "reference_images", "reference_videos"].includes(key)) req[key] = values;
+    if (["images", "reference_images", "reference_videos", "audios", "reference_audios"].includes(key)) req[key] = values;
     else if (values.length === 1) req[key] = values[0];
     else throw new Error("Repeated video request field");
   }
+  if (req.generate_audio === "true" || req.generate_audio === "false") req.generate_audio = req.generate_audio === "true";
   return normalize(ctx, req);
 }
 
@@ -146,7 +201,7 @@ export function extractUsage(ctx) {
   if (ctx.usagePurpose === "billing_ratios") return null;
   const body = normalize(ctx, ctx.requestBody).requestBody;
   // 编辑只预留源片上限，不能从 URL、客户端时长或任务回显推算计费秒数。
-  return { seconds: ctx.model === EDIT ? EDIT_LIMIT : body.seconds, resolution: body.video_resolution };
+  return { seconds: ctx.model === EDIT ? EDIT_LIMIT : body.seconds, resolution: body.video_resolution || body.resolution };
 }
 
 function root(ctx) {
@@ -182,8 +237,8 @@ export function parseSubmitResponse(ctx, response) {
       immediate: { taskId: ctx.publicTaskId, status: "FAILURE", progress: "100%", reason: "Video submission could not be confirmed" } };
   }
   const req = normalize(ctx, ctx.requestBody).requestBody;
-  const state = { requestId: ctx.publicTaskId, remoteId: body.id, model: ctx.model, resolution: req.video_resolution };
-  if (ctx.model === GENERATE) state.seconds = req.seconds;
+  const state = { requestId: ctx.publicTaskId, remoteId: body.id, model: ctx.model, resolution: req.video_resolution || req.resolution };
+  if (ctx.model !== EDIT) state.seconds = req.seconds;
   // 即使提交响应已完成，也只通过原任务取件、核验并结算。
   return { taskId: body.id, taskData: { status: "queued" }, state };
 }
@@ -207,7 +262,10 @@ const READ_SIZE = 65536;
 function readContent(ctx, url, start) {
   const headers = { Range: "bytes=" + start + "-" + (start + READ_SIZE - 1) };
   if (url === taskURL(ctx) + "/content") headers.Authorization = "Bearer " + ctx.apiKey;
-  const res = utils.fetch({ method: "GET", url, headers, responseType: "bytes", timeoutMs: 8000 });
+  // Muse 的取件代理可能忽略 Range，不能为了确认文件头把整段成片加载进插件。
+  const prefix = ctx.model === MUSE && start === 0;
+  const res = utils.fetch({ method: "GET", url, headers, responseType: "bytes", timeoutMs: 8000,
+    ...(prefix ? { responsePrefixBytes: READ_SIZE } : {}) });
   if ([301, 302, 303, 307, 308].includes(res.status)) {
     let target = res.headers.Location;
     if (typeof target === "string" && /^\/(?!\/)/.test(target)) target = meta.baseUrl + target;
@@ -218,6 +276,12 @@ function readContent(ctx, url, start) {
   if (type !== "video/mp4" && type !== "application/octet-stream") return null;
   const view = new DataView(res.body);
   const length = view.byteLength;
+  if (res.truncated) {
+    if (!prefix || res.status !== 200 || length !== READ_SIZE || res.headers["Content-Range"]) return null;
+    const total = Number(res.headers["Content-Length"] || length + 1);
+    if (!Number.isSafeInteger(total) || total <= length) return null;
+    return { start, total, view };
+  }
   if (!length || (res.headers["Content-Length"] && Number(res.headers["Content-Length"]) !== length)) return null;
   if (res.status === 200) return start === 0 && !res.headers["Content-Range"] ? { start, total: length, view } : null;
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers["Content-Range"] || "");
@@ -291,14 +355,14 @@ function delivery(ctx) {
     let chunk = readContent(ctx, url, 0);
     if (chunk && chunk.redirect) {
       // 生成按请求计费，可由宿主无凭据代理外部签名链接。编辑必须先在允许的源上读到真实成片时长。
-      if (!chunk.redirect.startsWith(meta.baseUrl + "/")) return ctx.model === GENERATE ? { redirected: true } : null;
+      if (!chunk.redirect.startsWith(meta.baseUrl + "/")) return ctx.model !== EDIT ? { redirected: true } : null;
       url = chunk.redirect;
       chunk = readContent(ctx, url, 0);
     }
     if (!chunk || !chunk.view || chunk.view.byteLength < 16 || chunk.view.getUint32(4) !== 0x66747970) return null; // ftyp
     const size = chunk.view.getUint32(0);
     if (size < 16 || size >= chunk.total) return null;
-    if (ctx.model === GENERATE) return {};
+    if (ctx.model !== EDIT) return {};
     const seconds = movieSeconds(ctx, url, chunk);
     return seconds ? { seconds } : null;
   } catch {
@@ -329,7 +393,8 @@ export function parseTaskResult(ctx, body, response) {
 
 function delivered(state, local, remote) {
   return owns(state, local, remote) && state.verified === true && Number.isInteger(state.seconds) &&
-    state.seconds > 0 && state.seconds <= (state.model === EDIT ? HOST_SECONDS_LIMIT : 15);
+    state.seconds >= (state.model === EDIT ? 1 : PROFILES[state.model].min) &&
+    state.seconds <= (state.model === EDIT ? HOST_SECONDS_LIMIT : PROFILES[state.model].max);
 }
 
 export function extractUsageOnComplete(ctx, result) {

@@ -18,9 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { z } from 'zod'
 
+import { historySummaryPair, summarizeHistory } from '@/lib/context-summary'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  LOCAL_CONTEXT_LIMIT,
   MAX_INDEPENDENT_IMAGES,
   MESSAGE_STATUS,
   STORAGE_KEYS,
@@ -32,7 +34,11 @@ import {
   sanitizeMessagesOnLoad,
 } from '../message/message-streaming-utils'
 import { completeAssistantTiming } from '../message/message-timing-utils'
-import { hasMessageContent } from '../message/message-utils'
+import {
+  createMessageVersion,
+  getMessageContent,
+  hasMessageContent,
+} from '../message/message-utils'
 import {
   MAX_LOADED_MESSAGE_CHARS,
   MAX_LOADED_MESSAGES_CHARS,
@@ -187,12 +193,58 @@ function writeStoredValue<T>(baseKey: string, data: T): void {
   localStorage.setItem(key, JSON.stringify(payload))
 }
 
-function trimMessages(messages: Message[]): Message[] {
-  if (messages.length <= MAX_STORED_MESSAGES) {
+// 浏览器历史的容量上限小于推理窗口。仅在保存副本中合并完整旧轮，
+// 不持久化临时附件正文、私有推理或未发出的轮次，也不替用户修改当前编辑内容。
+function compactStoredHistory(messages: Message[]): Message[] {
+  const size = messages.reduce((sum, row) => sum + getMessageSize(row), 0)
+  if (
+    messages.length <= MAX_STORED_MESSAGES &&
+    size <= MAX_LOADED_MESSAGES_CHARS &&
+    !messages.some((m) => getMessageContent(m).length > MAX_LOADED_MESSAGE_CHARS)
+  ) {
     return messages
   }
-
-  return messages.slice(-MAX_STORED_MESSAGES)
+  const system = messages.filter((m) => m.from === 'system')
+  const rows = messages.filter((m) => m.from !== 'system')
+  let remaining = MAX_LOADED_MESSAGES_CHARS - 2000
+  for (const row of system) remaining -= getMessageSize(row)
+  let start = rows.length
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]
+    remaining -= getMessageSize(row)
+    if (
+      remaining < 0 ||
+      getMessageContent(row).length > MAX_LOADED_MESSAGE_CHARS ||
+      rows.length - i + system.length + 2 > MAX_STORED_MESSAGES
+    ) {
+      break
+    }
+    if (row.from === 'user') start = i
+  }
+  if (start === rows.length) {
+    // 不把本轮自身伪装为已完成的历史。
+    start = Math.max(0, rows.map((m) => m.from).lastIndexOf('user'))
+  }
+  if (!start) return messages
+  const prior = rows.slice(0, start).filter((row, i) => {
+    if (row.from === 'user') return rows[i + 1]?.errorCode !== LOCAL_CONTEXT_LIMIT
+    return row.status !== MESSAGE_STATUS.ERROR && !isAssistantMessagePending(row)
+  })
+  const summary = summarizeHistory(
+    prior.map((m) => ({ role: m.from, content: getMessageContent(m) }))
+  )
+  const memory = summary
+    ? historySummaryPair(summary).map(({ role, content }) => {
+        const version = createMessageVersion(content)
+        return {
+          key: version.id,
+          from: role,
+          versions: [version],
+          historySummary: true,
+        }
+      })
+    : []
+  return [...system, ...memory, ...rows.slice(start)]
 }
 
 function getMessageSize(message: Message): number {
@@ -445,17 +497,21 @@ export function loadMessages(): Message[] | null {
     if (!saved) return null
 
     const parsed = messagesSchema.parse(unwrapStoredValue(saved)) as Message[]
-    const normalized = parsed.map(normalizeStoredMessageForLoad)
+    const restored = compactStoredHistory(parsed)
+    const normalized = restored.map(normalizeStoredMessageForLoad)
     const normalizedChanged = normalized.some(
       (message, index) => message !== parsed[index]
     )
-    const trimmed = trimMessages(normalized)
+    const trimmed =
+      normalized.length > MAX_STORED_MESSAGES
+        ? normalized.slice(-MAX_STORED_MESSAGES)
+        : normalized
     const sizeTrimmed = trimMessagesByContentSize(trimmed)
     const sanitized = sanitizeMessagesOnLoad(sizeTrimmed)
 
     if (
       normalizedChanged ||
-      trimmed !== normalized ||
+      restored !== parsed ||
       sizeTrimmed !== trimmed ||
       sanitized !== sizeTrimmed
     ) {
@@ -475,7 +531,7 @@ export function loadMessages(): Message[] | null {
  */
 export function saveMessages(messages: Message[]): void {
   try {
-    const trimmed = trimMessages(messages)
+    const trimmed = compactStoredHistory(messages)
     const parsed = messagesSchema.parse(trimmed) as Message[]
     writeStoredValue(STORAGE_KEYS.MESSAGES, parsed)
   } catch (error) {
