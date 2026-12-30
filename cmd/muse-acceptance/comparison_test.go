@@ -255,6 +255,43 @@ func TestComparisonOnlyWithTwoPreflightsAndOriginalSlots(t *testing.T) {
 		require.Error(t, resume(directRoute, 4))
 		require.Equal(t, before+2, posts)
 	})
+	t.Run("separate browser evidence never replays the exhausted control", func(t *testing.T) {
+		dir = makeRound()
+		require.NoError(t, call(directRoute, 0))
+		require.NoError(t, call(mxbRoute, 0))
+		require.NoError(t, call(directRoute, 1))
+		verify(1)
+		data, err := common.Marshal(roundClaim{name, 15, 48, time.Now().UnixMilli()})
+		require.NoError(t, err)
+		require.NoError(t, reserve(filepath.Join(dir, "continuation.json"), data))
+		require.NoError(t, call(mxbRoute, 2))
+		require.NoError(t, reserve(filepath.Join(slotDir(dir, 2), "verified.json"), []byte(`{"outcome":"verified","elapsedMs":1000000,"interrupted":true}`)))
+		working := client.Transport
+		client.Transport = mockRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				return nil, errors.New("query failed")
+			}
+			return working.RoundTrip(r)
+		})
+		final := func(role videoRoute, slot int, last bool) error {
+			mode := comparisonMode{role: role.role, remaining: true, finalOnly: last, slot: slot, preflight: slot == 0}
+			return mode.execute(ctx, name, dir, false, strings.NewReader(requests[role]), keys[role])
+		}
+		require.Error(t, final(mxbRoute, 3, false))
+		client.Transport = working
+		start := posts
+		require.Error(t, final(directRoute, 4, true))
+		var control receipt
+		require.True(t, readState(filepath.Join(slotDir(dir, 3), "receipt.json"), &control))
+		check := fmt.Sprintf(`{"source":"provider-console-playback","status":"success","submittedAt":%d,"chargedFen":4,"seconds":4,"width":1280,"height":720,"frames":96,"audioDecoded":true,"ended":true,"interrupted":true}`, control.Started)
+		require.NoError(t, reserve(filepath.Join(slotDir(dir, 3), "browser-check.json"), []byte(check)))
+		require.Error(t, final(mxbRoute, 3, true))
+		require.Error(t, final(mxbRoute, 0, true))
+		require.NoError(t, final(directRoute, 0, true))
+		require.NoError(t, final(directRoute, 4, true))
+		require.Error(t, final(directRoute, 4, true))
+		require.Equal(t, start+1, posts)
+	})
 	for _, failure := range []string{"uncertain", "repeated", "partial"} {
 		dir = makeRound()
 		require.NoError(t, call(directRoute, 0))

@@ -103,6 +103,7 @@ type comparisonMode struct {
 	role      string
 	preflight bool
 	remaining bool
+	finalOnly bool
 	slot      int
 }
 
@@ -111,12 +112,13 @@ func comparisonFlags() *comparisonMode {
 	flag.StringVar(&mode.role, "comparison", "", "isolated comparison role: candidate or control")
 	flag.BoolVar(&mode.preflight, "preflight", false, "verify the dedicated key and reserve its role; no submission")
 	flag.BoolVar(&mode.remaining, "continue-pair", false, "query the accepted first control; allow only the two unclaimed final slots")
+	flag.BoolVar(&mode.finalOnly, "final-only", false, "only the final candidate after a separately checked vendor delivery")
 	flag.IntVar(&mode.slot, "dispatch-slot", 0, "one previously authorized comparison slot, 1 through 4")
 	return &mode
 }
 
 func (m comparisonMode) enabled() bool {
-	return m.role != "" || m.preflight || m.remaining || m.slot != 0
+	return m.role != "" || m.preflight || m.remaining || m.finalOnly || m.slot != 0
 }
 
 type roundClaim struct {
@@ -167,13 +169,37 @@ func (m comparisonMode) checkRound(dir, name string) error {
 	for i := range slotRoutes {
 		path := slotDir(dir, i+1)
 		stat, err := os.Lstat(path)
-		if m.remaining && i == 1 && m.slot <= 2 {
+		if m.finalOnly && i == 2 {
+			// Provider playback is proof of delivery, never an uninterrupted speed sample.
+			var observed struct {
+				Source, Status                     string
+				SubmittedAt                        int64
+				ChargedFen, Seconds, Width, Height int
+				Frames                             int
+				AudioDecoded, Ended, Interrupted   bool
+			}
+			var order receipt
+			var control approval
+			id, claimErr := os.ReadFile(filepath.Join(path, "claim"))
+			if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 || claimErr != nil ||
+				!readState(filepath.Join(path, "browser-check.json"), &observed) || !readState(filepath.Join(path, "receipt.json"), &order) ||
+				!readState(filepath.Join(dir, "control.json"), &control) || order.Name != name || order.Started != observed.SubmittedAt ||
+				order.Started < start || order.CredentialRef == "" || order.CredentialRef != control.CredentialRef || string(id) != order.Public ||
+				!validID.MatchString(order.Public) || !mxbRoute.validRemote(order.Remote) || len(order.State) == 0 ||
+				observed.Source != "provider-console-playback" || observed.Status != "success" || observed.ChargedFen != 4 ||
+				observed.Seconds != 4 || observed.Width != 1280 || observed.Height != 720 || observed.Frames < 4 ||
+				!observed.AudioDecoded || !observed.Ended || !observed.Interrupted {
+				return errRound
+			}
+			continue
+		}
+		if m.remaining && !m.finalOnly && i == 1 && m.slot <= 2 {
 			if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
 				return errRound
 			}
 			continue
 		}
-		if i+1 < m.slot || (m.remaining && i == 0) {
+		if i+1 < m.slot || (m.remaining && i == 0) || (m.finalOnly && i == 1) {
 			if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
 				return errRound
 			}
@@ -210,6 +236,9 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 		route = mxbRoute
 	}
 	online := m.preflight || m.slot != 0
+	if m.finalOnly && (!m.remaining || route != directRoute || (!m.preflight && m.slot != 4)) {
+		return errRound
+	}
 	if (m.remaining && (!online || m.slot == 1)) || m.role != route.role || m.slot < 0 || m.slot > len(slotRoutes) || (m.slot > 0 && (m.preflight || slotRoutes[m.slot-1] != route)) ||
 		online != (dir != "") || (online && (check || name == "MagiRouter-Muse-preview" || !compareKey.MatchString(key))) || (!online && key != "") {
 		return errRound
