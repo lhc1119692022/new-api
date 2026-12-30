@@ -189,7 +189,7 @@ export function Playground(props: {
   } = usePlaygroundKeySelection({
     autoSelect: {
       enabled: autoSelectEnabled,
-      ready: !catalog.isLoading || Boolean(catalog.error),
+      ready: catalog.modelsReady || Boolean(catalog.error),
       userGroup: userGroup || 'default',
       activeMode: activeTab,
       requestedModel,
@@ -590,6 +590,9 @@ export function Playground(props: {
       onKeyPickerOpenChange={setKeyPickerOpen}
       onCreateKey={openCreateKeyDrawer}
       selection={billingKeyId}
+      pendingSelection={
+        isAutoSelected && !!selectedKey && !scope && isLoadingModels
+      }
       onSelect={selectBillingKey}
       keys={billingKeys}
       disabled={isGenerating || mediaRunning}
@@ -1225,6 +1228,7 @@ export function Playground(props: {
                 : undefined
             }
             billingKeyId={canGenerate ? (scope?.keyId ?? null) : null}
+            concurrency={scope?.concurrency}
             onRunningChange={setMediaRunning}
           />
         ))}

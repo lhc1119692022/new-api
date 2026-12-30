@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
@@ -202,6 +203,11 @@ func updateUpstreamImageTaskState(c *gin.Context, info *relaycommon.RelayInfo, u
 // outcome after the request has settled.
 func TrackImageRequest(c *gin.Context, info *relaycommon.RelayInfo) func(*types.NewAPIError) {
 	task := newImageRequestTask(c, info)
+	// Publish only the opaque ID before the first heartbeat. Group and charge
+	// may still change during retries and are read from the settled task.
+	if req, ok := info.Request.(*dto.ImageRequest); ok && req != nil && retainSyncImage(c, req, info) {
+		c.Header("X-MagiRouter-Image-Id", task.row.TaskID)
+	}
 	common.SetContextKey(c, constant.ContextKeyImageRequestTask, task)
 	timer := time.AfterFunc(slowImageDelay, func() { task.update(true, nil) })
 	return func(apiErr *types.NewAPIError) {

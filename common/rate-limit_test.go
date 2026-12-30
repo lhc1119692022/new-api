@@ -1,6 +1,8 @@
 package common
 
 import (
+	"math"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -9,6 +11,30 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMediaRateLimitsEnvironment(t *testing.T) {
+	read, presign, finalize := MediaReadPerSecond, MediaPresignPerSecond, MediaFinalizePerSecond
+	t.Cleanup(func() {
+		MediaReadPerSecond, MediaPresignPerSecond, MediaFinalizePerSecond = read, presign, finalize
+	})
+	for _, tc := range []struct {
+		name, read, presign, finalize string
+		want                          [3]int
+	}{
+		{"defaults", "", "", "", [3]int{60, 30, 60}},
+		{"custom", "15", "9", "17", [3]int{15, 9, 17}},
+		{"positive and able to finalize", "-1", "4", "0", [3]int{1, 4, 4}},
+		{"burst overflow", strconv.Itoa(math.MaxInt), strconv.Itoa(math.MaxInt), strconv.Itoa(math.MaxInt), [3]int{60, 30, 60}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MEDIA_READ_PER_SECOND", tc.read)
+			t.Setenv("MEDIA_PRESIGN_PER_SECOND", tc.presign)
+			t.Setenv("MEDIA_FINALIZE_PER_SECOND", tc.finalize)
+			initMediaRateLimits()
+			assert.Equal(t, tc.want, [3]int{MediaReadPerSecond, MediaPresignPerSecond, MediaFinalizePerSecond})
+		})
+	}
+}
 
 func TestInMemoryRateLimiterAllocatesTimestampsOnDemand(t *testing.T) {
 	var limiter InMemoryRateLimiter

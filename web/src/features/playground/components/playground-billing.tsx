@@ -31,6 +31,7 @@ const CREATE_KEY_VALUE = '__create__'
 export function PlaygroundBilling(props: {
   layout: 'chat' | 'media'
   selection: number | null
+  pendingSelection?: boolean
   onSelect: (id: number | null) => void
   keys: ReturnType<typeof useBillingKeys>
   disabled: boolean
@@ -90,6 +91,7 @@ export function PlaygroundBilling(props: {
     </span>
   )
 
+  const confirmedKey = !props.pendingSelection && selectedKeyOption
   const keyPlaceholder = missing
     ? t('Selected key is unavailable')
     : t('Select an API key')
@@ -100,7 +102,8 @@ export function PlaygroundBilling(props: {
     ? translateServerText(t, rawModelsError)
     : ''
   const modelsErrorDetail =
-    translatedModelsError && translatedModelsError !== t('Failed to load models')
+    translatedModelsError &&
+    translatedModelsError !== t('Failed to load models')
       ? translatedModelsError
       : ''
 
@@ -155,6 +158,7 @@ export function PlaygroundBilling(props: {
           ref={props.keyTriggerRef}
           id={keyField}
           aria-label={t('API Key')}
+          aria-busy={props.pendingSelection || undefined}
           className={
             isChat
               ? 'pg-topbar-select rounded-full border-0 bg-[var(--bg-elevated)] py-0 data-[size=default]:h-[30px] dark:bg-[#1c1917] dark:hover:bg-[#24201d]'
@@ -162,9 +166,9 @@ export function PlaygroundBilling(props: {
           }
         >
           <SelectValue>
-            {selectedKeyOption
-              ? renderKeyOption(selectedKeyOption)
-              : keyPlaceholder}
+            {props.pendingSelection && t('Loading')}
+            {confirmedKey && renderKeyOption(confirmedKey)}
+            {!props.pendingSelection && !confirmedKey && keyPlaceholder}
           </SelectValue>
         </SelectTrigger>
         <SelectContent

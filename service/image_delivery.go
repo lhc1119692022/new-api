@@ -18,9 +18,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// ImageDeliveryReceipt describes a completed generation with missing outputs.
+// It is not a request error: existing images are payable and must not be retried.
+type ImageDeliveryReceipt struct {
+	Status    string `json:"status"`
+	Requested int    `json:"requested"`
+	Delivered int    `json:"delivered"`
+}
+
+// PartialImageDelivery uses the same distinct output count as settlement.
+// Layer and sequence maxima are ceilings, not promises of independent images.
+func PartialImageDelivery(info *relaycommon.RelayInfo) *ImageDeliveryReceipt {
+	if info == nil || info.ImageLayerTask || info.DeliveredImageCount <= 0 {
+		return nil
+	}
+	// A legacy price ratio can be a multiplier, not an authorized batch.
+	// Use the validated quantity frozen before this attempt was submitted.
+	requested := info.ImageRequestCount
+	if info.DeliveredImageCount >= requested {
+		return nil
+	}
+	if req, ok := info.Request.(*dto.ImageRequest); ok && req != nil && ojson.ParseBytes(req.Extra["sequential_image_generation"]).Str == "auto" {
+		return nil
+	}
+	return &ImageDeliveryReceipt{Status: "partial", Requested: requested, Delivered: info.DeliveredImageCount}
+}
+
 // ImageDelivery reports gateway observations, not a receipt from the end user.
 // Never include provider URLs, prompts, image bytes or raw network errors.
 type ImageDelivery struct {
+	*ImageDeliveryReceipt
 	Source        string `json:"source"`
 	Response      string `json:"response"`
 	Fetch         string `json:"fetch"`
@@ -61,7 +88,20 @@ func DeliverOpenAIImage(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}
 	strict := format == "b64_json" || format == "base64"
 	zhipu := info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeZhipu_v4
-	if req == nil || info.IsStream || common.GetContextKeyString(c, constant.ContextKeyAsyncImageTaskId) != "" || task == nil && !strict && !zhipu {
+	// Async workers can lose outputs while saving artifacts. They attach the
+	// final receipt after storage and settlement, not to the temporary body.
+	async := common.GetContextKeyString(c, constant.ContextKeyAsyncImageTaskId) != ""
+	receipt := PartialImageDelivery(info)
+	if !info.IsStream && !async && receipt != nil {
+		doc := ojson.NewDoc(body)
+		if relaycommon.SetJSONMember(doc, "", "image_delivery", receipt) == nil {
+			body = doc.Bytes()
+			resp.Header.Del("ETag")
+			resp.Header.Del("Content-Encoding")
+			resp.Header.Del("Content-Range")
+		}
+	}
+	if req == nil || info.IsStream || async || task == nil && !strict && !zhipu {
 		IOCopyBytesGracefully(c, resp, body)
 		if _, disconnected := GetClientDisconnectInfo(c); disconnected {
 			SaveRecoveredImageTask(c, info, body)
@@ -72,6 +112,8 @@ func DeliverOpenAIImage(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	data := ojson.GetBytesNoCopy(body, "data")
 	items := data.Array()
 	var hasURL, hasBytes bool
+	// Keep the existing extended retention for incomplete sequences even
+	// though their output ceiling is not a user-facing shortfall.
 	partial := !info.ImageLayerTask && info.DeliveredImageCount > 0 && info.DeliveredImageCount < info.RequestedImageCount()
 	for _, item := range items {
 		if itemErr := item.Get("error"); itemErr.Exists() && itemErr.Type != ojson.Null {
@@ -81,7 +123,7 @@ func DeliverOpenAIImage(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		hasURL = hasURL || url
 		hasBytes = hasBytes || encoded != ""
 	}
-	d := &ImageDelivery{Fetch: "not_needed", Write: "not_attempted", Retention: "disabled"}
+	d := &ImageDelivery{ImageDeliveryReceipt: receipt, Fetch: "not_needed", Write: "not_attempted", Retention: "disabled"}
 	if task != nil {
 		task.delivery = d
 	}

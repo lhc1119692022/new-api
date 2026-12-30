@@ -17,6 +17,7 @@ const MaxCreationPresetsBytes = 256 * 1024
 const MaxCreationPresets = 100
 
 var presetID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+var presetAudioFormat = regexp.MustCompile(`^[a-z0-9]{1,40}$`)
 var presetImageSize = regexp.MustCompile(`^([1-9][0-9]{0,4}x[1-9][0-9]{0,4}|auto|512px|(1|1\.5|2|3|4|8)[kK])$`)
 var ErrInvalidCreationPreset = errors.New("Invalid creation preset configuration.")
 
@@ -77,7 +78,20 @@ var creationParameters = map[string]map[string]parameterRule{
 		"nativeAudio": boolParameter,
 		"cameraFixed": boolParameter,
 	},
-	"audio": {"voice": enumParameter("marin", "cedar", "alloy", "ash", "coral", "nova", "sage"), "audioFormat": enumParameter("mp3", "wav", "opus", "aac", "flac"), "speed": numberParameter(0.5, 2, false), "instructions": textParameter(2000)},
+	// A preset is not tied to a billing key. Preserve the exact voice ID here;
+	// the selected key's speech variant authorizes the combination on submission.
+	"audio": {
+		"voice": func(value any) bool {
+			voice, ok := value.(string)
+			return ok && voice != "" && strings.TrimSpace(voice) == voice && isValidDocsSingleLine(voice, 256)
+		},
+		"audioFormat": func(value any) bool {
+			format, ok := value.(string)
+			return ok && presetAudioFormat.MatchString(format)
+		},
+		"speed":        numberParameter(math.SmallestNonzeroFloat64, math.MaxFloat64, false),
+		"instructions": textParameter(2000),
+	},
 }
 
 func ParseCreationPresets(raw string) ([]map[string]any, error) {

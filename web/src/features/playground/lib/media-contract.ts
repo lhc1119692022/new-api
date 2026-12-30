@@ -162,10 +162,74 @@ export function mediaVariantModel(
   )
 }
 
+/** 旧目录没有语音参数时保留兼容选项；不能用模型名称覆盖当前变体。 */
+export function speechOptions(variant?: ModelVariant) {
+  const caps = variant?.capabilities ?? {}
+  const voices = caps.voices ?? [
+    'marin',
+    'cedar',
+    'alloy',
+    'ash',
+    'coral',
+    'nova',
+    'sage',
+  ]
+  const formats = caps.output_formats ?? ['mp3', 'wav', 'opus', 'aac', 'flac']
+  return {
+    voices,
+    formats,
+    defaultVoice: caps.default_voice ?? voices[0],
+    defaultFormat: caps.default_output_format ?? formats[0],
+    minSpeed: caps.min_speed ?? 0.5,
+    maxSpeed: caps.max_speed ?? 2,
+    defaultSpeed: caps.default_speed ?? 1,
+    allowInstructions: caps.voice_instructions !== false,
+  }
+}
+
+/** 校验显式值，省略的字段由同一个变体提供默认值。 */
+export function speechContractError(
+  variant: ModelVariant,
+  body: Record<string, unknown>
+): string | undefined {
+  const speech = speechOptions(variant)
+  const limit = variant.capabilities.max_prompt_length
+  if (typeof body.input !== 'string' || !body.input.trim()) return 'input'
+  if (limit !== undefined && [...body.input].length > limit) {
+    return `input ≤ ${limit}`
+  }
+  const voice = body.voice === undefined ? speech.defaultVoice : body.voice
+  if (typeof voice !== 'string' || !speech.voices.includes(voice)) {
+    return 'voice'
+  }
+  const format =
+    body.response_format === undefined
+      ? speech.defaultFormat
+      : body.response_format
+  if (typeof format !== 'string' || !speech.formats.includes(format)) {
+    return 'response_format'
+  }
+  const speed = body.speed === undefined ? speech.defaultSpeed : body.speed
+  if (
+    typeof speed !== 'number' ||
+    !Number.isFinite(speed) ||
+    speed < speech.minSpeed ||
+    speed > speech.maxSpeed
+  ) {
+    return 'speed'
+  }
+  if (
+    body.instructions !== undefined &&
+    (typeof body.instructions !== 'string' ||
+      (!speech.allowInstructions && body.instructions.trim()))
+  ) {
+    return 'instructions'
+  }
+}
+
 export function mediaContractError(input: {
   model?: PricingModel
   variant?: ModelVariant
-  voiceInstructions?: string
   image: ImageStudioParams
   imageProfile: ImageModelProfile
   imageReferences: number
@@ -212,15 +276,7 @@ export function mediaContractError(input: {
     return 'model'
   }
   if (variant?.category === 'audio') {
-    const instructions = edited ? edited.instructions : input.voiceInstructions
-    if (
-      variant.capabilities.voice_instructions === false &&
-      instructions !== undefined &&
-      (typeof instructions !== 'string' || instructions.trim())
-    ) {
-      return 'instructions'
-    }
-    return undefined
+    return edited && speechContractError(variant, edited)
   }
   const caps = variant?.capabilities ?? {}
   const isImage = variant?.category === 'image'
@@ -451,7 +507,11 @@ export function mediaContractError(input: {
     }
     if (
       caps.native_audio === false &&
-      (audio.includes(true) || sound === 'on')
+      (audio.includes(true) ||
+        sound === 'on' ||
+        (edited &&
+          input.model?.model_contract?.spec_version === 2 &&
+          (audio.some((value) => value !== undefined) || sound !== undefined)))
     ) {
       return 'native_audio'
     }

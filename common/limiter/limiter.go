@@ -115,6 +115,35 @@ func (rl *RedisLimiter) RequestPerSecond(ctx context.Context, key string, limit 
 	return time.Duration(micros) * time.Microsecond, nil
 }
 
+// RequestPerSecond uses the active Redis client without waiting for a slot.
+func RequestPerSecond(ctx context.Context, key string, limit int) (time.Duration, error) {
+	if common.RDB == nil {
+		return 0, fmt.Errorf("Redis client is not initialized")
+	}
+	shared := RedisLimiter{client: common.RDB}
+	return shared.RequestPerSecond(ctx, key, limit)
+}
+
+// WaitPerSecond only queues admission, never the application request itself.
+// Use the active Redis client rather than retaining a node-local slot in Redis mode.
+func WaitPerSecond(ctx context.Context, memory *common.InMemoryRateLimiter, key string, limit int) error {
+	if !common.RedisEnabled {
+		return memory.WaitRequest(ctx, key, limit, 1)
+	}
+	for ctx.Err() == nil {
+		delay, err := RequestPerSecond(ctx, key, limit)
+		if err != nil || delay == 0 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return ctx.Err()
+}
+
 // Config 配置选项模式
 type Config struct {
 	Capacity  int64

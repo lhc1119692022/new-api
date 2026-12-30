@@ -11,13 +11,20 @@ import (
 // ModelCapabilities is the public client contract. A nil field inherits its
 // default; a zero reference limit or false switch explicitly disables it.
 type ModelCapabilities struct {
-	VoiceInstructions *bool  `json:"voice_instructions,omitempty"`
-	ImageProfile      string `json:"image_profile,omitempty"`
-	ReferenceRoute    string `json:"reference_route,omitempty"`
-	ReferenceInput    string `json:"reference_input,omitempty"`
-	MaxReferenceBytes int    `json:"max_reference_bytes,omitempty"`
-	MaxPromptLength   int    `json:"max_prompt_length,omitempty"`
-	MaxOutputs        int    `json:"max_outputs,omitempty"`
+	Voices            []string `json:"voices,omitempty"`
+	DefaultVoice      string   `json:"default_voice,omitempty"`
+	MinSpeed          float64  `json:"min_speed,omitempty"`
+	MaxSpeed          float64  `json:"max_speed,omitempty"`
+	DefaultSpeed      float64  `json:"default_speed,omitempty"`
+	VoiceInstructions *bool    `json:"voice_instructions,omitempty"`
+	ImageProfile      string   `json:"image_profile,omitempty"`
+	ReferenceRoute    string   `json:"reference_route,omitempty"`
+	ReferenceInput    string   `json:"reference_input,omitempty"`
+	MaxReferenceBytes int      `json:"max_reference_bytes,omitempty"`
+	MaxPromptLength   int      `json:"max_prompt_length,omitempty"`
+	MaxOutputs        int      `json:"max_outputs,omitempty"`
+	// A verified creation policy, not a lower wire limit for explicit API calls.
+	IndependentImageRequests bool `json:"independent_image_requests,omitempty"`
 	// Computed only when a group has different output limits for exact
 	// pixels and named tiers. It cannot be supplied by a docs override.
 	ImageOutputLimits    map[string]int `json:"image_output_limits,omitempty"`
@@ -160,11 +167,27 @@ func validCapabilities(c *ModelCapabilities) bool {
 		return false
 	}
 	// Documentation overrides may not redefine decoder metering or tariffs.
-	if c.ImageOutputLimits != nil || c.MaxReferenceVideoSeconds != 0 || c.ReferenceVideoBillingCap != "" || c.ReferenceImagePrice != 0 || c.FreeReferenceImages != 0 || c.MinPixels < 0 || c.MaxPixels < 0 || (c.MaxPixels > 0 && c.MinPixels > c.MaxPixels) ||
+	if c.IndependentImageRequests || c.ImageOutputLimits != nil || c.MaxReferenceVideoSeconds != 0 || c.ReferenceVideoBillingCap != "" || c.ReferenceImagePrice != 0 || c.FreeReferenceImages != 0 || c.MinPixels < 0 || c.MaxPixels < 0 || (c.MaxPixels > 0 && c.MinPixels > c.MaxPixels) ||
 		(c.MaxLayers != nil && (*c.MaxLayers < 0 || *c.MaxLayers == 1 || *c.MaxLayers > 128)) || c.MaxReferenceBytes < 0 || (c.ReferenceInput != "" && c.ReferenceInput != "inline-image") ||
 		c.MaxPromptLength < 0 || c.MaxPromptLength > 1_000_000 || c.MaxOutputs < 0 || c.MaxOutputs > 128 || c.DefaultDuration < 0 || c.DefaultDuration > 300 ||
 		!isValidDocsSingleLine(c.ImageProfile, 80) || !slices.Contains([]string{"", "auto", "always-edits", "always-generations"}, c.ReferenceRoute) {
 		return false
+	}
+	if c.Voices != nil && (len(c.Voices) == 0 || len(c.Voices) > 100) {
+		return false
+	}
+	for i, voice := range c.Voices {
+		if voice == "" || !isValidDocsSingleLine(voice, 256) || strings.TrimSpace(voice) != voice || slices.Contains(c.Voices[:i], voice) {
+			return false
+		}
+	}
+	if c.DefaultVoice != "" && (!isValidDocsSingleLine(c.DefaultVoice, 256) || strings.TrimSpace(c.DefaultVoice) != c.DefaultVoice || (c.Voices != nil && !slices.Contains(c.Voices, c.DefaultVoice))) {
+		return false
+	}
+	for _, n := range []float64{c.MinSpeed, c.MaxSpeed, c.DefaultSpeed} {
+		if n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+			return false
+		}
 	}
 	for _, field := range []struct {
 		value   string
@@ -225,6 +248,9 @@ func validCapabilities(c *ModelCapabilities) bool {
 // MediaLimitsConsistent also checks the effective bounds after a channel or
 // combination narrows a declaration that was valid on its own.
 func (c *ModelCapabilities) MediaLimitsConsistent() bool {
+	if (c.MaxSpeed > 0 && c.MinSpeed > c.MaxSpeed) || (c.DefaultSpeed > 0 && (c.DefaultSpeed < c.MinSpeed || c.MaxSpeed > 0 && c.DefaultSpeed > c.MaxSpeed)) {
+		return false
+	}
 	if c.AudioRequired != nil && *c.AudioRequired && c.NativeAudio != nil && !*c.NativeAudio {
 		return false
 	}
@@ -324,6 +350,21 @@ func (c *ModelCapabilities) Apply(p *ModelCapabilities) {
 	if p == nil {
 		return
 	}
+	if p.Voices != nil {
+		c.Voices = p.Voices
+	}
+	if p.DefaultVoice != "" {
+		c.DefaultVoice = p.DefaultVoice
+	}
+	if p.MinSpeed > 0 {
+		c.MinSpeed = p.MinSpeed
+	}
+	if p.MaxSpeed > 0 {
+		c.MaxSpeed = p.MaxSpeed
+	}
+	if p.DefaultSpeed > 0 {
+		c.DefaultSpeed = p.DefaultSpeed
+	}
 	if p.VoiceInstructions != nil {
 		c.VoiceInstructions = p.VoiceInstructions
 	}
@@ -344,6 +385,9 @@ func (c *ModelCapabilities) Apply(p *ModelCapabilities) {
 	}
 	if p.MaxOutputs > 0 {
 		c.MaxOutputs = p.MaxOutputs
+	}
+	if p.IndependentImageRequests {
+		c.IndependentImageRequests = true
 	}
 	if p.Mask != nil {
 		c.Mask = p.Mask

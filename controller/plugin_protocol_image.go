@@ -183,7 +183,7 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 			item["b64_json"] = encoded
 		}
 	}
-	setImageGroupHeader(c, task.Group)
+	setMediaReceiptHeaders(c, task, "X-MagiRouter-Image-Id")
 	c.JSON(http.StatusOK, response)
 }
 

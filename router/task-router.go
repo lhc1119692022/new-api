@@ -13,7 +13,7 @@ import (
 // on submit routes and the task id on read routes.
 func SetTaskRouter(router *gin.Engine) {
 	taskSubmitRouter := router.Group("/v1/tasks")
-	taskSubmitRouter.Use(middleware.RouteTag("relay"), middleware.TokenAuth())
+	taskSubmitRouter.Use(middleware.RouteTag("relay"), middleware.TokenAuth(), middleware.UserConcurrencyLimit())
 	{
 		taskSubmitRouter.POST("/:key", middleware.PrepareTaskPluginSubmit(), middleware.Distribute(), controller.RelayTask)
 	}
@@ -29,6 +29,7 @@ func SetTaskRouter(router *gin.Engine) {
 	imageTaskReadRouter.Use(middleware.RouteTag("relay"))
 	{
 		imageTaskReadRouter.GET("/:task_id", middleware.ImageTaskQueryAuth(), controller.GetOpenAIImageTask)
+		imageTaskReadRouter.HEAD("/:task_id", middleware.ImageTaskQueryAuth(), controller.GetOpenAIImageTask)
 	}
 
 	taskContentRouter := router.Group("/v1/tasks")

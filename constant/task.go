@@ -3,9 +3,10 @@ package constant
 type TaskPlatform string
 
 const (
-	TaskPlatformSuno        TaskPlatform = "suno"
-	TaskPlatformMidjourney               = "mj"
-	TaskPlatformOpenAIImage TaskPlatform = "openai_image"
+	TaskPlatformSuno         TaskPlatform = "suno"
+	TaskPlatformMidjourney                = "mj"
+	TaskPlatformOpenAIImage  TaskPlatform = "openai_image"
+	TaskPlatformOpenAISpeech TaskPlatform = "openai_speech"
 )
 
 const (

@@ -1544,7 +1544,7 @@ func TestStandardVideoAttempts(t *testing.T) {
 	info := &relaycommon.RelayInfo{OriginModelName: request.Model, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
 	for _, tc := range []struct{ key, target, wire, facts string }{
 		{"alibaba", "wan3.0-video", `{"model":"wan3.0-video","input":{"prompt":"go","media":[{"type":"first_frame","url":"https://cdn.example/f"}]},"parameters":{"resolution":"720P","ratio":"9:16","duration":6,"audio":false,"prompt_extend":true}}`, `{"seconds":6,"resolution":"720P"}`},
-		{"relay-808", "wan3.0-官key", `{"model":"wan3.0-官key","prompt":"go","first_frame_url":"https://cdn.example/f","seconds":6,"resolution":"720p","aspect_ratio":"9:16","generate_audio":false}`, `{"seconds":6,"resolution":"720p","input_video_seconds":0}`},
+		{"relay-808", "wan3.0-官key", "", ""},
 		{"relay-chipan", "wan-3.0", `{"model":"wan-3.0-720p-官","prompt":"go","first_frame_url":"https://cdn.example/f","duration":6,"resolution":"720p","aspect_ratio":"9:16","generateAudio":false}`, `{"seconds":6,"resolution":"720p","input_video_seconds":0}`},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
@@ -1558,6 +1558,13 @@ func TestStandardVideoAttempts(t *testing.T) {
 			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", UpstreamModelName: tc.target}
 			a := New(plugin)
 			a.Init(info)
+			if tc.wire == "" {
+				failure := a.ValidateRequestAndSetAction(c, info)
+				require.NotNil(t, failure)
+				assert.Equal(t, http.StatusBadRequest, failure.StatusCode)
+				assert.Contains(t, failure.Message, "generate_audio")
+				return
+			}
 			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
 			assert.Equal(t, "image_to_video", info.Action)
 			assert.Equal(t, info.Action, c.GetString("task_action"))
@@ -1607,6 +1614,18 @@ func TestStandardVideoPluginContracts(t *testing.T) {
 			`{"seconds":6,"resolution":"720p","aspect_ratio":"16:9","reference_images":["https://cdn.example/i","https://cdn.example/j"],"reference_videos":["https://cdn.example/v"],"reference_audios":["https://cdn.example/a"],"generate_audio":false,"camera_fixed":false,"watermark":false}`,
 			`{"model":"doubao-seedance-2-0-260128","content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://cdn.example/i"}},{"type":"image_url","role":"reference_image","image_url":{"url":"https://cdn.example/j"}},{"type":"video_url","role":"reference_video","video_url":{"url":"https://cdn.example/v"}},{"type":"audio_url","role":"reference_audio","audio_url":{"url":"https://cdn.example/a"}},{"type":"text","text":"go"}],"resolution":"720p","ratio":"16:9","generate_audio":false,"camera_fixed":false,"watermark":false,"duration":6}`,
 			`{"tokens":129600,"resolution":"720p","video_input":"video"}`,
+		},
+		{
+			"relay-808", "wan-3.0", "wan3.0-官key", "text", "text_to_video",
+			`{"seconds":4,"resolution":"720p","aspect_ratio":"16:9"}`,
+			`{"model":"wan3.0-官key","prompt":"go","seconds":4,"resolution":"720p","aspect_ratio":"16:9"}`,
+			`{"seconds":4,"resolution":"720p","input_video_seconds":0}`,
+		},
+		{
+			"relay-chipan", "wan-3.0-受限", "wan-3.0", "text", "text_to_video",
+			`{"seconds":4,"resolution":"720p","aspect_ratio":"16:9","generate_audio":false}`,
+			`{"model":"wan-3.0-720p-官","prompt":"go","duration":4,"resolution":"720p","aspect_ratio":"16:9","generateAudio":false}`,
+			`{"seconds":4,"resolution":"720p","input_video_seconds":0}`,
 		},
 		{
 			"relay-808", "seedance-2-6-畅享", "seedance-2.6-畅享", "reference", "image_to_video",
@@ -1939,6 +1958,8 @@ func TestStandardVideoRejectionsAndLegacyInput(t *testing.T) {
 		{"alibaba", "wan2.2-s2v", `{"magi_video_mode":"reference","seconds":20,"reference_images":["https://cdn.example/i"],"reference_audios":["https://cdn.example/a"]}`},
 		{"relay-808", "wan-3.0", `{"magi_video_mode":"text","first_frame_url":"https://cdn.example/f"}`},
 		{"relay-808", "wan-3.0", `{"magi_video_mode":"text","watermark":false}`},
+		{"relay-808", "wan3.0-官key", `{"magi_video_mode":"text","seconds":4,"resolution":"720p","generate_audio":false}`},
+		{"relay-808", "wan3.0-官key", `{"magi_video_mode":"text","seconds":4,"resolution":"720p","generate_audio":true}`},
 		{"relay-808", "wan-3.0", `{"magi_video_mode":"reference","reference_videos":["https://cdn.example/v"],"reference_video_durations":[1,2]}`},
 		{"relay-chipan", "wan-3.0", `{"magi_video_mode":"reference","reference_images":["https://cdn.example/f","https://cdn.example/f"]}`},
 		{"relay-808", "seedance-2-6-轻享", `{"magi_video_mode":"text","metadata":{"resolution":"720p"}}`},

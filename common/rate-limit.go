@@ -62,7 +62,7 @@ func (q *rateLimitQueue) clear() {
 
 // rateLimitEntry is both a rate-limit bucket and a node in the key-level LRU.
 type rateLimitEntry struct {
-	// Queued keys must not admit two bursts on either side of a second boundary.
+	// Precise keys must not admit two bursts on either side of a second boundary.
 	precise    bool
 	lastActive time.Time
 	element    *list.Element
@@ -74,6 +74,10 @@ type rateLimitEntry struct {
 // Reservations are tracked apart from the LRU so an in-flight request survives
 // its key being evicted while it is still running.
 type InMemoryRateLimiter struct {
+	// PreciseRequests opts immediate requests into sub-second timestamps.
+	// Set before Init; the zero value preserves existing whole-second buckets.
+	PreciseRequests bool
+
 	store              map[string]*rateLimitEntry
 	lru                *list.List
 	reservations       map[string]int
@@ -151,49 +155,43 @@ func (l *InMemoryRateLimiter) touchEntry(key string, now time.Time) *rateLimitEn
 	return entry
 }
 
-// Request parameter duration's unit is seconds
+// Request takes a slot immediately. Duration is in seconds.
 func (l *InMemoryRateLimiter) Request(key string, maxRequestNum int, duration int64) bool {
+	return l.requestDelay(key, maxRequestNum, duration, l.PreciseRequests) == 0
+}
+
+// Decide and measure the wait under one lock. Denials never spend a future slot.
+func (l *InMemoryRateLimiter) requestDelay(key string, maxRequestNum int, duration int64, precise bool) time.Duration {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
 	now := time.Now()
 	entry := l.touchEntry(key, now)
+	entry.precise = entry.precise || precise
 	stamp := now.UnixNano()
 	if !entry.precise {
 		stamp = now.Truncate(time.Second).UnixNano()
 	}
-	entry.requests.removeExpired(stamp, int64(time.Duration(duration)*time.Second))
+	window := int64(time.Duration(duration) * time.Second)
+	entry.requests.removeExpired(stamp, window)
+	if maxRequestNum <= 0 {
+		return time.Second
+	}
 	if entry.requests.length >= maxRequestNum {
-		return false
+		return time.Duration(window - (stamp - entry.requests.head.timestamp))
 	}
 	entry.requests.append(stamp)
-	return true
+	return 0
 }
 
 // WaitRequest queues until a slot is available or ctx ends. Duration is in
 // seconds, as in Request. A cancelled waiter does not reserve a future slot.
 func (l *InMemoryRateLimiter) WaitRequest(ctx context.Context, key string, maxRequestNum int, duration int64) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	l.mutex.Lock()
-	l.touchEntry(key, time.Now()).precise = true
-	l.mutex.Unlock()
-
 	for ctx.Err() == nil {
-		if l.Request(key, maxRequestNum, duration) {
+		delay := l.requestDelay(key, maxRequestNum, duration, true)
+		if delay == 0 {
 			return nil
 		}
-		// A concurrent eviction or admission can change the head. Only Request
-		// grants a slot; the head here is just a hint for the next wake-up.
-		l.mutex.Lock()
-		entry := l.touchEntry(key, time.Now())
-		entry.precise = true
-		delay := time.Second
-		if head := entry.requests.head; head != nil {
-			delay = time.Until(time.Unix(0, head.timestamp).Add(time.Duration(duration) * time.Second))
-		}
-		l.mutex.Unlock()
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

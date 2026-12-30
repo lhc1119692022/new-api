@@ -9,8 +9,6 @@ import {
 } from './image-model-params'
 import { resolveImageRoute } from './image-routing'
 
-const MAX_IN_FLIGHT = 3
-
 export function isFixedImageGrid(profile: ImageModelProfile): boolean {
   return (
     profile.family === 'midjourney-v8.2' || profile.family === 'midjourney-v9'
@@ -67,6 +65,7 @@ export function planImageRequests(input: {
   const tier = imageBatchTier(profile.sizeSpec, batch)
   const tryNative =
     !prompts &&
+    !profile.independentImageRequests &&
     count > 1 &&
     count <= profile.maxImageCount &&
     tier !== '' &&
@@ -119,12 +118,56 @@ export function planImageRequests(input: {
   }
 }
 
-/** 一个名额包含提交和整个轮询过程；取消后不再领取尚未发出的请求。 */
+export interface ImageDeliveryShortfall {
+  requested: number
+  delivered: number
+}
+
+/** 只核对单笔请求。已完成任务优先使用网关去重后的回执，不能读轮询期间改动的表单。 */
+export function imageDeliveryShortfall(
+  response: unknown,
+  delivered: number,
+  submitted?: unknown
+): ImageDeliveryShortfall | undefined {
+  if (!Number.isSafeInteger(delivered) || delivered < 1) return
+  const receipt =
+    response && typeof response === 'object' && 'image_delivery' in response
+      ? response.image_delivery
+      : undefined
+  if (
+    receipt &&
+    typeof receipt === 'object' &&
+    'status' in receipt &&
+    receipt.status === 'partial' &&
+    'requested' in receipt &&
+    typeof receipt.requested === 'number' &&
+    Number.isSafeInteger(receipt.requested) &&
+    (submitted === undefined || submitted === receipt.requested) &&
+    'delivered' in receipt &&
+    typeof receipt.delivered === 'number' &&
+    Number.isSafeInteger(receipt.delivered) &&
+    receipt.delivered > 0 &&
+    receipt.delivered <= delivered &&
+    receipt.delivered < receipt.requested
+  ) {
+    return { requested: receipt.requested, delivered: receipt.delivered }
+  }
+  if (
+    typeof submitted === 'number' &&
+    Number.isSafeInteger(submitted) &&
+    submitted > delivered
+  ) {
+    return { requested: submitted, delivered }
+  }
+}
+
+/** 按官网确认的并发安排独立请求；没有本地固定上限，最终准入由网关决定。 */
 export async function runImageRequests<T>(
   requests: readonly T[],
   signal: AbortSignal,
   send: (request: T, index: number) => Promise<void>,
-  onError: (error: unknown, index: number) => void
+  onError: (error: unknown, index: number) => void,
+  concurrency?: number | null
 ): Promise<void> {
   const queue = requests.entries()
   const worker = async () => {
@@ -138,6 +181,9 @@ export async function runImageRequests<T>(
     }
   }
   await Promise.all(
-    Array.from({ length: Math.min(requests.length, MAX_IN_FLIGHT) }, worker)
+    Array.from(
+      { length: Math.min(requests.length, concurrency ?? requests.length) },
+      worker
+    )
   )
 }

@@ -440,6 +440,11 @@ func upstreamRequestContext(c *gin.Context, info *common.RelayInfo) context.Cont
 	if c == nil || c.Request == nil {
 		return context.Background()
 	}
+	if info != nil && info.RelayMode == constant.RelayModeAudioSpeech && !info.IsStream {
+		if ctx := service.SpeechUpstreamContext(c); ctx != nil {
+			return ctx
+		}
+	}
 	// Streaming requests already abort on client disconnect once headers arrive;
 	// binding the request context also aborts while waiting for upstream headers.
 	// Async image workers use a server-owned deadline context (not a client socket),

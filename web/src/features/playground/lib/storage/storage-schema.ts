@@ -30,6 +30,8 @@ export const MAX_LOADED_MESSAGE_CHARS = 40_000
 export const pendingImageTaskSchema = z.object({
   taskId: z.string().min(1),
   batchIndex: z.number().int().min(0).lt(MAX_INDEPENDENT_IMAGES).optional(),
+  // 只保存原单数量，旧回执或损坏的可选字段不能阻止继续查询。
+  requestedImageCount: z.number().int().positive().optional().catch(undefined),
   startedAt: z.number().int().positive().optional(),
   outputFormat: z.string(),
   requestedPixelSize: z.string().optional(),

@@ -115,6 +115,70 @@ func newAccessTokenScopeTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+func TestMediaRoutesDoNotShareTheCriticalIPWindow(t *testing.T) {
+	oldRedis, oldCT, oldNum, oldPeriod := common.RedisEnabled, common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	oldGlobal, oldMax, oldDuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+	oldRead, oldPresign, oldFinalize := common.MediaReadPerSecond, common.MediaPresignPerSecond, common.MediaFinalizePerSecond
+	t.Cleanup(func() {
+		common.RedisEnabled, common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = oldRedis, oldCT, oldNum, oldPeriod
+		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = oldGlobal, oldMax, oldDuration
+		common.MediaReadPerSecond, common.MediaPresignPerSecond, common.MediaFinalizePerSecond = oldRead, oldPresign, oldFinalize
+	})
+	common.RedisEnabled, common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = false, true, 20, 1200
+	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 2, 180
+	common.MediaReadPerSecond, common.MediaPresignPerSecond, common.MediaFinalizePerSecond = 2, 1, 3
+	e := gin.New()
+	require.NoError(t, e.SetTrustedProxies(nil))
+	SetApiRouter(e)
+	e.GET("/critical", middleware.CriticalRateLimit(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	call := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.RemoteAddr = "192.0.2.217:4321"
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, req)
+		return w
+	}
+	limited := func(method, path, scope, count, window string) {
+		t.Helper()
+		w := call(method, path)
+		require.Equal(t, http.StatusTooManyRequests, w.Code, path)
+		assert.Equal(t, scope, w.Header().Get("X-RateLimit-Scope"))
+		assert.Equal(t, count, w.Header().Get("X-RateLimit-Limit"))
+		assert.Equal(t, window, w.Header().Get("X-RateLimit-Window"))
+		assert.Equal(t, window, w.Header().Get("Retry-After"))
+	}
+
+	// A media call must not spend either the critical or the ordinary API budget.
+	require.Equal(t, http.StatusUnauthorized, call("GET", "/api/media/pricing").Code)
+	for range 20 {
+		require.Equal(t, http.StatusNoContent, call("GET", "/critical").Code)
+	}
+	limited("GET", "/critical", "CT", "20", "1200")
+	for range 2 {
+		require.Equal(t, http.StatusUnauthorized, call("GET", "/api/user/media/assets").Code)
+	}
+	limited("GET", "/api/user/media/assets", "GA", "2", "180")
+
+	// Authentication still runs until each stage exhausts its own IP budget.
+	for _, path := range []string{"media/account", "media/quota", "user/media/quota", "media/pricing", "media/account"} {
+		require.Equal(t, http.StatusUnauthorized, call("GET", "/api/"+path).Code, path)
+	}
+	limited("GET", "/api/media/quota", "GA:media-read", "6", "1")
+	for _, stage := range []struct {
+		action string
+		limit  int
+	}{{"presign", 3}, {"complete", 9}, {"abort", 9}} {
+		paths := []string{"/api/media/" + stage.action, "/api/user/media/" + stage.action}
+		for i := range stage.limit {
+			path := paths[i%len(paths)]
+			require.Equal(t, http.StatusUnauthorized, call("POST", path).Code, path)
+		}
+		limited("POST", paths[0], "GA:media-"+stage.action, strconv.Itoa(stage.limit), "1")
+	}
+	limited("GET", "/critical", "CT", "20", "1200")
+	limited("GET", "/api/user/media/assets", "GA", "2", "180")
+}
+
 func TestDouyinShareRequiresLogin(t *testing.T) {
 	engine := newAccessTokenScopeTestEngine(t)
 	for _, path := range []string{"/api/user/media/douyin", "/api/user/media/bilibili"} {

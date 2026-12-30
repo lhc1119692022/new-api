@@ -73,6 +73,16 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		return
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	if delivery := currentSpeechDelivery(ctx); delivery != nil {
+		if delivery.task != nil {
+			other.SetPublic("speech_task_id", delivery.task.TaskID)
+		}
+		other.SetPublic("speech_delivery", delivery.Status)
+		other.SetPublic("speech_upstream_status", delivery.UpstreamStatus)
+		if delivery.ExpiresAt > 0 {
+			other.SetPublic("speech_expires_at", delivery.ExpiresAt)
+		}
+	}
 	if asyncTaskID := common.GetContextKeyString(ctx, constant.ContextKeyAsyncImageTaskId); asyncTaskID != "" {
 		other.SetPublic("is_task", true)
 		other.SetPublic("task_id", asyncTaskID)

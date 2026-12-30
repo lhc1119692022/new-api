@@ -16,6 +16,56 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestModelContractSpeechCapabilities(t *testing.T) {
+	const id = "minimax-speech-2.8-hd"
+	const alias = "narrator"
+	const decoder = "relay-kazang-audio"
+	gen := contractFixtureRegistry(t, decoder).Generation()
+	rows := []AbilityWithChannel{{Ability: Ability{ChannelId: 221, Group: "default", Model: alias, Enabled: true}, ChannelType: constant.ChannelTypeTaskPlugin}}
+	bindings := map[int]contractBinding{221: {settings: kitdto.ChannelSettings{TaskPluginKey: decoder}, mapping: map[string]string{alias: id}}}
+	configs := map[int]*kitdto.AdvancedCustomConfig{221: {Routes: []kitdto.AdvancedCustomRoute{{IncomingPath: "/v1/audio/speech", UpstreamPath: "/v1/audio/speech"}}}}
+	routes := buildContractRoutes(rows, bindings, configs, map[string]*Model{alias: {Status: 1, Tags: "@mr:catalog:v1=audio"}}, gen)
+	price := Pricing{ModelName: alias, contractRoutes: routes[alias]}
+	require.True(t, price.HasSpeechLimits(), "native speech requests must not skip the contract")
+	view := price.PublishedContract([]string{"default"}, "default", true)
+	require.Len(t, view.Variants, 1)
+	caps := view.Variants[0].Capabilities
+	require.Equal(t, []string{
+		"voice-01", "voice-02", "Chinese (Mandarin)_Lyrical_Voice", "Chinese (Mandarin)_HK_Flight_Attendant",
+		"English_Graceful_Lady", "English_Insightful_Speaker", "English_radiant_girl", "English_Persuasive_Man",
+		"voice-03", "voice-04", "voice-05", "English_Lucky_Robot", "Japanese_Whisper_Belle", "voice-06", "voice-07",
+		"voice-08", "Cantonese_GentleLady", "Cantonese_podacast_host_1",
+	}, caps.Voices)
+	assert.Equal(t, "voice-01", caps.DefaultVoice)
+	assert.Equal(t, []string{"mp3", "wav"}, caps.OutputFormats)
+	assert.Equal(t, "mp3", caps.DefaultOutputFormat)
+	assert.Equal(t, 1.0, caps.MinSpeed)
+	assert.Equal(t, 1.0, caps.MaxSpeed)
+	assert.Equal(t, 1.0, caps.DefaultSpeed)
+	assert.Equal(t, 3000, caps.MaxPromptLength)
+	for _, voice := range caps.Voices {
+		intent := ContractIntent{Protocol: "audio-speech", Voice: voice, PromptLength: 3000, OutputFormat: "wav", Speed: 1}
+		require.True(t, view.MatchingChannels(intent)["default"][221], voice)
+	}
+	for _, intent := range []ContractIntent{
+		{Voice: "nova"}, {Voice: "english_radiant_girl"}, {Voice: "voice-01 "}, {Speed: 1.01},
+		{OutputFormat: "opus"}, {OutputFormat: "MP3"}, {PromptLength: 3001}, {VoiceInstructions: true},
+	} {
+		intent.Protocol = "audio-speech"
+		assert.Empty(t, view.MatchingChannels(intent), "%+v", intent)
+	}
+	narrow := price.ScopedContract([]string{"default"}, "default", console_setting.DocsModelOverride{Capabilities: &console_setting.ModelCapabilities{
+		Voices: []string{"nova", "voice-02"}, OutputFormats: []string{"opus", "wav"}, MinSpeed: 0.5, MaxSpeed: 2, MaxPromptLength: 5000,
+	}}, true)
+	require.Len(t, narrow.Variants, 1)
+	assert.NotEqual(t, view.Version, narrow.Version)
+	assert.Equal(t, []string{"voice-02"}, narrow.Variants[0].Capabilities.Voices)
+	assert.Equal(t, "voice-02", narrow.Variants[0].Capabilities.DefaultVoice)
+	assert.Equal(t, []string{"wav"}, narrow.Variants[0].Capabilities.OutputFormats)
+	assert.Equal(t, 3000, narrow.Variants[0].Capabilities.MaxPromptLength)
+	assert.Empty(t, narrow.MatchingChannels(ContractIntent{Protocol: "audio-speech", Speed: 2}))
+}
+
 func TestModelContractImageLimitsAfterOverrides(t *testing.T) {
 	price := Pricing{ModelName: "photo"}
 	for i, group := range []string{"standard", "fast"} {

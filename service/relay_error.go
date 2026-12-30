@@ -21,6 +21,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var errMidjourneyUnconfirmed = errors.New("Midjourney four-image delivery was not confirmed; do not resubmit")
+
+// IsUnconfirmedMidjourneyDelivery checks the host marker, not a code supplied by a provider.
+func IsUnconfirmedMidjourneyDelivery(err error) bool {
+	return errors.Is(err, errMidjourneyUnconfirmed)
+}
+
+// UnconfirmedMidjourneyDelivery distinguishes a lost synchronous receipt from
+// a rejected request. Keep the upstream status for monitoring and the cause
+// for diagnostics, without telling the client to retry a potentially paid job.
+func UnconfirmedMidjourneyDelivery(status int, cause error) *types.NewAPIError {
+	if errors.Is(cause, context.DeadlineExceeded) {
+		status = http.StatusGatewayTimeout
+	} else if status < 500 || status > 599 {
+		status = http.StatusBadGateway
+	}
+	err := errMidjourneyUnconfirmed
+	if cause != nil {
+		err = fmt.Errorf("%w: %w", err, cause)
+	}
+	return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponse, status, types.ErrOptionWithSkipRetry())
+}
+
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {

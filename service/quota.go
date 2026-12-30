@@ -340,6 +340,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		GroupRatio: groupRatio,
 	}
 
+	// A synchronous speech response with measured output audio takes this
+	// branch instead of text settlement. Preserve its configured per-call
+	// price; otherwise the zero-value ModelPrice refunds the complete hold.
+	if usePrice && currentSpeechDelivery(ctx) != nil {
+		quotaInfo.ModelPrice = modelPrice
+	}
 	quota, clamp := calculateAudioQuota(quotaInfo)
 	noteQuotaClamp(relayInfo, clamp)
 	if tieredOk {
@@ -378,6 +384,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	} else if d := currentSpeechDelivery(ctx); d != nil {
+		d.BillingSettled = true
 	}
 
 	logModel := billingModelName

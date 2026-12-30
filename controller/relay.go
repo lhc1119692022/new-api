@@ -39,7 +39,7 @@ import (
 
 // Return the exact GroupRatio key, never a channel label, group description
 // or user-management group. Escape non-ASCII names for HTTP headers.
-func setImageGroupHeader(c *gin.Context, group string) {
+func setBillingGroupHeader(c *gin.Context, group string) {
 	const header = "X-MagiRouter-Group"
 	group = strings.TrimSpace(group)
 	if !ratio_setting.IsBillingGroup(group) {
@@ -159,9 +159,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 					"error": service.SanitizeClientClaudeError(newAPIError, requestId, upstreamURLs...),
 				})
 			default:
-				c.JSON(newAPIError.StatusCode, gin.H{
-					"error": service.SanitizeClientOpenAIError(newAPIError, requestId, upstreamURLs...),
-				})
+				clientErr := service.SanitizeClientOpenAIError(newAPIError, requestId, upstreamURLs...)
+				body := gin.H{}
+				if service.IsUnconfirmedMidjourneyDelivery(newAPIError) {
+					// Clients may otherwise automatically replay a 5xx POST.
+					c.Header("X-Should-Retry", "false")
+					body["safe_to_retry"] = false
+					clientErr.Message = i18n.T(c, i18n.MsgRelayMidjourneyUnconfirmed)
+					if requestId != "" {
+						clientErr.Message = common.MessageWithRequestId(clientErr.Message, requestId)
+					}
+				}
+				body["error"] = clientErr
+				c.JSON(newAPIError.StatusCode, body)
 			}
 		}
 	}()
@@ -334,7 +344,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		// Re-evaluate on every attempt: automatic selection may cross groups.
 		if imageRequest {
-			setImageGroupHeader(c, relayInfo.UsingGroup)
+			setBillingGroupHeader(c, relayInfo.UsingGroup)
 		}
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.

@@ -9,7 +9,10 @@ import {
   resolveImageModelProfile,
   validateImagePixelSize,
 } from '@/features/playground/lib/image-model-params'
-import { mediaVariantModel } from '@/features/playground/lib/media-contract'
+import {
+  mediaVariantModel,
+  speechContractError,
+} from '@/features/playground/lib/media-contract'
 import {
   createDefaultVideoParams,
   resolveVideoModelProfile,
@@ -134,20 +137,18 @@ const video = z.strictObject({
   cameraFixed: z.boolean().optional(),
   qualityMode: z.enum(['std', 'pro', '4k']).optional(),
 })
-export const audioVoices = [
-  'marin',
-  'cedar',
-  'alloy',
-  'ash',
-  'coral',
-  'nova',
-  'sage',
-] as const
-export const audioFormats = ['mp3', 'wav', 'opus', 'aac', 'flac'] as const
 const audio = z.strictObject({
-  voice: z.enum(audioVoices).optional(),
-  audioFormat: z.enum(audioFormats).optional(),
-  speed: z.number().min(0.5).max(2).optional(),
+  voice: z
+    .string()
+    .min(1)
+    .max(256)
+    .refine((value) => value.trim() === value && !/[\r\n]/.test(value))
+    .optional(),
+  audioFormat: z
+    .string()
+    .regex(/^[a-z0-9]{1,40}$/)
+    .optional(),
+  speed: z.number().positive().optional(),
   instructions: z.string().max(2000).optional(),
 })
 
@@ -488,12 +489,18 @@ export function resolveStudioPresetVariant(
 ): ModelVariant | undefined {
   return model.model_contract?.variants.find((variant) => {
     if (variant.category !== item.mode) return false
-    if (
-      item.mode === 'audio' &&
-      variant.capabilities.voice_instructions === false &&
-      item.parameters?.instructions?.trim()
-    ) {
-      return false
+    if (item.mode === 'audio') {
+      const seed = item.parameters
+      return (
+        supportsSpeechTask(variant) &&
+        !speechContractError(variant, {
+          input: item.prompt,
+          voice: seed?.voice,
+          response_format: seed?.audioFormat,
+          speed: seed?.speed,
+          instructions: seed?.instructions,
+        })
+      )
     }
     const limit = variant.capabilities.max_prompt_length
     if (limit !== undefined && [...item.prompt].length > limit) return false

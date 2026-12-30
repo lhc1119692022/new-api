@@ -344,7 +344,8 @@ type procurementLog struct {
 	ReferenceImageCount *int              `json:"reference_image_count,omitempty"`
 	MatchedTier         string            `json:"matched_tier,omitempty"`
 	Admin               *struct {
-		ImageCostTier string `json:"image_cost_tier,omitempty"`
+		ImageCostTier      string `json:"image_cost_tier,omitempty"`
+		ImagePurchaseCount *int   `json:"image_purchase_count,omitempty"`
 	} `json:"admin_info,omitempty"`
 }
 
@@ -539,8 +540,8 @@ func videoPurchaseCost(rates operation_setting.VideoRates, mode, modelName, othe
 	return cost, facts.Seconds, true
 }
 
-// A missing tier or text unit is not one default-priced request. Only the
-// delivered count, or one output on a fixed single-image route, is billable.
+// A missing tier or text unit is not one default-priced request. By default
+// procurement follows delivery; only a verified server-side exception can increase it.
 func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64, other string) (float64, int64, bool) {
 	var detail procurementLog
 	if common.UnmarshalJsonStr(other, &detail) != nil {
@@ -576,6 +577,13 @@ func mediaPurchaseCost(images operation_setting.ImageRates, perThousand *float64
 		return 0, 0, false
 	}
 	units, fallback := profitLogUnits(other, true)
+	if detail.Admin != nil && detail.Admin.ImagePurchaseCount != nil {
+		purchased := *detail.Admin.ImagePurchaseCount
+		if fallback || detail.ImageCount == nil || *detail.ImageCount <= 0 || int64(purchased) < units || purchased > dto.MaxImageN {
+			return 0, 0, false
+		}
+		units = int64(purchased)
+	}
 	cost := price * float64(units)
 	if rate, afterFirst := images["reference"], images["reference_after_first"]; rate > 0 || afterFirst > 0 {
 		if fallback || detail.ReferenceImageCount == nil || *detail.ReferenceImageCount < 0 || *detail.ReferenceImageCount > 14 {

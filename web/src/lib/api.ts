@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ApiResponse } from '@/features/profile/types'
 import { api } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import type { AuthUser } from '@/stores/auth-store'
 
 export {
   applyAuthBundle,
@@ -41,8 +43,8 @@ export type { ApiRequestConfig } from '@/lib/http-client'
 // User APIs
 // ============================================================================
 
-export async function getSelf() {
-  const res = await api.get('/api/user/self', {
+export async function getSelf(): Promise<ApiResponse<AuthUser>> {
+  const res = await api.get<ApiResponse<AuthUser>>('/api/user/self', {
     skipErrorHandler: true,
   })
   return res.data

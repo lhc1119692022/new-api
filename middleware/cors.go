@@ -9,9 +9,11 @@ import (
 func CORS() gin.HandlerFunc {
 	config := cors.DefaultConfig()
 	config.AllowAllOrigins = true
-	config.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
-	config.AllowHeaders = []string{"*"}
-	config.ExposeHeaders = []string{"X-MagiRouter-Group"}
+	config.AllowMethods = []string{"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"}
+	// Authorization is not covered by the CORS wildcard, even for read-only receipts.
+	config.AllowHeaders = []string{"*", "Authorization"}
+	config.ExposeHeaders = []string{"X-MagiRouter-Group", "X-MagiRouter-Image-Id", "X-MagiRouter-Speech-Id", "X-MagiRouter-Model", "X-MagiRouter-Quota",
+		"Retry-After", "X-RateLimit-Scope", "X-RateLimit-Limit", "X-RateLimit-Window"}
 	return cors.New(config)
 }
 

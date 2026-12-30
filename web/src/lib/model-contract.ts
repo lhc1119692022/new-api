@@ -18,6 +18,7 @@ export type ModelCapabilities = {
   image_output_limits?: Record<string, number>
   mask?: boolean
   sequential_generation?: boolean
+  independent_image_requests?: boolean
   max_layers?: number
   min_pixels?: number
   max_pixels?: number
@@ -58,6 +59,11 @@ export type ModelCapabilities = {
   max_references?: number
   max_video_audio_references?: number
   native_audio?: boolean
+  voices?: string[]
+  default_voice?: string
+  min_speed?: number
+  max_speed?: number
+  default_speed?: number
   voice_instructions?: boolean
   audio_required?: boolean
   camera_fixed?: boolean

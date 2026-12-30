@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -105,6 +106,179 @@ func TestLoginRateLimitChargesOnlyFailures(t *testing.T) {
 	assert.Equal(t, http.StatusOK, attempt())
 	assert.Equal(t, http.StatusOK, attempt())
 	assert.Equal(t, http.StatusTooManyRequests, attempt())
+}
+
+func TestMediaIPRateLimitSlidingWindow(t *testing.T) {
+	oldRedis, oldRead := common.RedisEnabled, common.MediaReadPerSecond
+	oldGlobal, oldMax, oldDuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+	t.Cleanup(func() {
+		common.RedisEnabled, common.MediaReadPerSecond = oldRedis, oldRead
+		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = oldGlobal, oldMax, oldDuration
+	})
+	common.MediaReadPerSecond = 1
+	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 360, 180
+	const addr = "192.0.2.72:4321"
+	check := func(t *testing.T, global gin.HandlerFunc, advance func(time.Duration)) {
+		t.Helper()
+		e := gin.New()
+		require.NoError(t, e.SetTrustedProxies(nil))
+		e.Use(global)
+		paths := []string{"/api/media/account", "/api/media/pricing", "/api/user/media/quota"}
+		for _, path := range paths {
+			e.GET(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		}
+		advance(900 * time.Millisecond)
+		for _, path := range paths {
+			require.Equal(t, http.StatusNoContent, performRateLimitRequest(e, path, addr).Code)
+		}
+		// A new wall-clock second is not a new sliding window.
+		advance(100 * time.Millisecond)
+		limited := performRateLimitRequest(e, paths[0], addr)
+		require.Equal(t, http.StatusTooManyRequests, limited.Code)
+		assert.Equal(t, "GA:media-read", limited.Header().Get("X-RateLimit-Scope"))
+		assert.Equal(t, "3", limited.Header().Get("X-RateLimit-Limit"))
+		assert.Equal(t, "1", limited.Header().Get("Retry-After"))
+		require.Equal(t, http.StatusNoContent, performRateLimitRequest(e, paths[0], "192.0.2.73:4321").Code)
+		advance(900 * time.Millisecond)
+		for _, path := range paths {
+			require.Equal(t, http.StatusNoContent, performRateLimitRequest(e, path, addr).Code)
+		}
+	}
+	t.Run("memory", func(t *testing.T) {
+		common.RedisEnabled = false
+		global := GlobalAPIRateLimit()
+		synctest.Test(t, func(t *testing.T) { check(t, global, time.Sleep) })
+	})
+	t.Run("redis", func(t *testing.T) {
+		server, _ := useRateLimitMiniRedis(t)
+		// The legacy 180-second counter may still exist during a rolling deployment.
+		require.NoError(t, server.Set(redisIPRateLimitKey("GA:media-read", "192.0.2.72"), "360"))
+		now := time.Unix(1700000000, 0)
+		check(t, GlobalAPIRateLimit(), func(d time.Duration) {
+			now = now.Add(d)
+			server.SetTime(now)
+		})
+	})
+}
+
+func TestMediaRateLimitDefaultAdmission(t *testing.T) {
+	oldRedis := common.RedisEnabled
+	t.Cleanup(func() {
+		common.RedisEnabled = oldRedis
+		inMemoryRateLimiter = common.InMemoryRateLimiter{}
+	})
+	common.RedisEnabled = false
+	inMemoryRateLimiter = common.InMemoryRateLimiter{}
+	inMemoryRateLimiter.Init(0)
+	synctest.Test(t, func(t *testing.T) {
+		e := gin.New()
+		e.Use(func(c *gin.Context) { c.Set("id", 1) }, MediaRateLimit())
+		stages := []struct {
+			method string
+			paths  []string
+			limit  int
+		}{
+			{http.MethodGet, []string{"/api/media/account", "/api/media/pricing", "/api/user/media/quota"}, 60},
+			{http.MethodPost, []string{"/api/media/presign", "/api/user/media/presign"}, 30},
+			{http.MethodPost, []string{"/api/media/complete"}, 60},
+			{http.MethodPost, []string{"/api/media/abort"}, 60},
+		}
+		for _, stage := range stages {
+			for _, path := range stage.paths {
+				e.Handle(stage.method, path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			}
+		}
+		// Under the virtual clock, one burst runs immediately and the next waits for a slot.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second-time.Nanosecond)
+		defer cancel()
+		for _, stage := range stages {
+			for i := range stage.limit {
+				path := stage.paths[i%len(stage.paths)]
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, httptest.NewRequestWithContext(ctx, stage.method, path, nil))
+				require.Equal(t, http.StatusNoContent, w.Code, path)
+			}
+		}
+		queued := make(chan int, len(stages))
+		for _, stage := range stages {
+			go func() {
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), stage.method, stage.paths[0], nil))
+				queued <- w.Code
+			}()
+		}
+		synctest.Wait()
+		assert.Empty(t, queued, "no stage should admit an extra request in its first window")
+		for range stages {
+			assert.Equal(t, http.StatusNoContent, <-queued)
+		}
+	})
+}
+
+func TestMediaRateLimitIndependentPerUserAndStage(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(map[bool]string{true: "redis", false: "memory"}[shared], func(t *testing.T) {
+			oldRedis, oldRate := common.RedisEnabled, common.MediaPresignPerSecond
+			t.Cleanup(func() {
+				common.RedisEnabled, common.MediaPresignPerSecond = oldRedis, oldRate
+				inMemoryRateLimiter = common.InMemoryRateLimiter{}
+			})
+			common.RedisEnabled, common.MediaPresignPerSecond = false, 1
+			if shared {
+				useRateLimitMiniRedis(t)
+			}
+			inMemoryRateLimiter = common.InMemoryRateLimiter{}
+			e := gin.New()
+			e.Use(func(c *gin.Context) {
+				if c.GetHeader("User") == "other" {
+					c.Set("id", 2)
+				} else {
+					c.Set("id", 1)
+				}
+			})
+			var calls atomic.Int32
+			for _, path := range []string{"/api/media/presign", "/api/user/media/presign", "/api/media/complete", "/api/media/abort", "/api/media/quota"} {
+				e.POST(path, MediaRateLimit(), func(c *gin.Context) {
+					calls.Add(1)
+					c.Status(http.StatusNoContent)
+				})
+			}
+			call := func(ctx context.Context, path, user string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+				req.Header.Set("User", user)
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, req)
+				return w
+			}
+			ctx := t.Context()
+			require.Equal(t, 204, call(ctx, "/api/media/presign", "").Code)
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			call(cancelled, "/api/user/media/presign", "")
+			require.Equal(t, int32(1), calls.Load())
+			for _, action := range []string{"complete", "abort", "quota"} {
+				require.Equal(t, 204, call(ctx, "/api/media/"+action, "").Code)
+			}
+			require.Equal(t, 204, call(ctx, "/api/media/presign", "other").Code)
+			// Saturate only this user's presign queue, then release it without spending rate slots.
+			var slots []*common.RateLimitReservation
+			for range 3 {
+				slot := inMemoryRateLimiter.Reserve(redisUserRateLimitKey("media-presign", 1)+":pending", 3, 1)
+				require.NotNil(t, slot)
+				slots = append(slots, slot)
+			}
+			limited := call(ctx, "/api/user/media/presign", "")
+			assert.Equal(t, 429, limited.Code)
+			assert.Equal(t, "1", limited.Header().Get("Retry-After"))
+			assert.Equal(t, "media-presign:queue", limited.Header().Get("X-RateLimit-Scope"))
+			require.Equal(t, 204, call(ctx, "/api/media/complete", "").Code)
+			for _, slot := range slots {
+				slot.Complete(false)
+			}
+			require.Equal(t, 204, call(ctx, "/api/user/media/presign", "").Code)
+			assert.Equal(t, int32(7), calls.Load())
+		})
+	}
 }
 
 func TestRedisIPRateLimiterThresholdTTLAndNamespace(t *testing.T) {

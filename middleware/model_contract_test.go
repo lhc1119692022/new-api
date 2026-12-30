@@ -482,6 +482,34 @@ func TestContractIntentSpeech(t *testing.T) {
 	require.True(t, intent.VoiceInstructions)
 }
 
+func TestContractIntentSpeechOptions(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"input":"你好🙂","voice":"Chinese (Mandarin)_HK_Flight_Attendant","response_format":"wav","speed":1}`, true},
+		{`{"input":" "}`, false}, {`{"input":false}`, false}, {`{"input":"hi","instructions":[]}`, false},
+		{`{"input":"hi","voice":""}`, false}, {`{"input":"hi","voice":1}`, false},
+		{`{"input":"hi","response_format":false}`, false}, {`{"input":"hi","response_format":""}`, false},
+		{`{"input":"hi","speed":"1"}`, false}, {`{"input":"hi","speed":0}`, false}, {`{"input":"hi","speed":null}`, false},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/audio/speech", strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		intent, _, err := contractIntent(c, "audio-speech")
+		common.CleanupBodyStorage(c)
+		if !tc.ok {
+			require.Error(t, err, tc.body)
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, 3, intent.PromptLength)
+		assert.Equal(t, "Chinese (Mandarin)_HK_Flight_Attendant", intent.Voice)
+		assert.Equal(t, "wav", intent.OutputFormat)
+		assert.Equal(t, 1.0, intent.Speed)
+	}
+}
+
 func TestContractIntentBackupStream(t *testing.T) {
 	for _, body := range []string{`{"n":1}`, `{"n":1,"stream":true}`, `{"partial_images":1}`} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())

@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/common/limiter"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
@@ -39,6 +42,9 @@ return {1, count, ttl}
 `
 
 var inMemoryRateLimiter common.InMemoryRateLimiter
+
+// Keep high-volume IP windows for one second, not the general 20-minute retention.
+var mediaIPRateLimiter = common.InMemoryRateLimiter{PreciseRequests: true}
 
 var defNext = func(c *gin.Context) {
 	c.Next()
@@ -123,16 +129,24 @@ func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark st
 		return
 	}
 	if !allowed {
-		writeRateLimited(c, ttlSeconds)
+		writeRateLimitScope(c, mark, maxRequestNum, duration)
+		writeRateLimited(c, max(1, ttlSeconds))
 	}
 }
 
 func memoryRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark string) {
 	key := mark + c.ClientIP()
 	if !inMemoryRateLimiter.Request(key, maxRequestNum, duration) {
+		writeRateLimitScope(c, mark, maxRequestNum, duration)
 		writeRateLimited(c, duration)
-		return
 	}
+}
+
+// Only public bucket names are returned, never the key, IP or account ID.
+func writeRateLimitScope(c *gin.Context, scope string, limit int, seconds int64) {
+	c.Header("X-RateLimit-Scope", scope)
+	c.Header("X-RateLimit-Limit", strconv.Itoa(limit))
+	c.Header("X-RateLimit-Window", strconv.FormatInt(seconds, 10))
 }
 
 // writeRateLimited rejects the request with 429 and a Retry-After hint so
@@ -182,11 +196,107 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 	}
 }
 
-func GlobalAPIRateLimit() func(c *gin.Context) {
-	if common.GlobalApiRateLimitEnable {
-		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
+// mediaStage uses only registered route templates, never a caller label.
+func mediaStage(c *gin.Context) (string, int) {
+	path := strings.TrimPrefix(c.FullPath(), "/api/")
+	path = strings.TrimPrefix(path, "user/")
+	switch path {
+	case "media/account", "media/pricing", "media/quota":
+		return "media-read", common.MediaReadPerSecond
+	case "media/presign":
+		return "media-presign", common.MediaPresignPerSecond
+	case "media/complete":
+		return "media-complete", common.MediaFinalizePerSecond
+	case "media/abort":
+		return "media-abort", common.MediaFinalizePerSecond
 	}
-	return defNext
+	return "", 0
+}
+
+func GlobalAPIRateLimit() func(c *gin.Context) {
+	if !common.GlobalApiRateLimitEnable {
+		return defNext
+	}
+	general := rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
+	useRedis := common.RedisEnabled
+	if !useRedis {
+		mediaIPRateLimiter.Init(time.Second)
+	}
+	return func(c *gin.Context) {
+		stage, limit := mediaStage(c)
+		if stage == "" {
+			general(c)
+			return
+		}
+		// Reject abusive bursts before authentication without queuing or
+		// spending the ordinary API, completion or cleanup budgets.
+		mark := "GA:" + stage
+		key := redisIPRateLimitKey(mark, c.ClientIP())
+		burst := common.MediaRateBurstFactor * limit
+		var allowed bool
+		if useRedis {
+			delay, err := limiter.RequestPerSecond(c.Request.Context(), key, burst)
+			if err != nil {
+				logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (mark=%s): %v", mark, err))
+				c.AbortWithStatus(http.StatusInternalServerError)
+				return
+			}
+			allowed = delay == 0
+		} else {
+			allowed = mediaIPRateLimiter.Request(key, burst, 1)
+		}
+		if !allowed {
+			writeRateLimitScope(c, mark, burst, 1)
+			writeRateLimited(c, 1)
+		}
+	}
+}
+
+// MediaRateLimit queues bursts after authentication. In-flight reservations
+// bound local waiters and active handlers. Redis coordinates starts across nodes.
+func MediaRateLimit() gin.HandlerFunc {
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	return func(c *gin.Context) {
+		id := c.GetInt("id")
+		if id <= 0 {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		stage, limit := mediaStage(c)
+		if stage == "" || limit <= 0 {
+			c.AbortWithStatus(http.StatusInternalServerError)
+			return
+		}
+		key := redisUserRateLimitKey(stage, id)
+		// Bound a burst to three seconds of work per user and stage. A full
+		// presign queue cannot consume completion or cleanup slots.
+		burst := common.MediaRateBurstFactor * limit
+		slot := inMemoryRateLimiter.Reserve(key+":pending", burst, 1)
+		if slot == nil {
+			writeRateLimitScope(c, stage+":queue", burst, 1)
+			writeRateLimited(c, 1)
+			return
+		}
+		defer slot.Complete(false)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		err := limiter.WaitPerSecond(ctx, &inMemoryRateLimiter, key, limit)
+		cancel()
+		if c.Request.Context().Err() != nil {
+			c.Abort()
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeRateLimitScope(c, stage, limit, 1)
+			writeRateLimited(c, 1)
+			return
+		}
+		if err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (mark=%s): %v", stage, err))
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		c.Next()
+	}
 }
 
 func CriticalRateLimit() func(c *gin.Context) {

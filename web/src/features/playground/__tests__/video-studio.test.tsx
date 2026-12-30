@@ -238,6 +238,46 @@ describe('Video studio parameter panel, constraints, and async polling', () => {
     }
   )
 
+  it('blocks an explicit audio switch on a silent v2 route without treating omission as false', async () => {
+    const name = 'wan-3.0'
+    const user = await renderVideoPlayground(name, {
+      model_contract: {
+        version: 'no-audio-switch',
+        spec_version: 2,
+        variants: [
+          {
+            group: 'default',
+            protocol: 'video-api',
+            category: 'video',
+            endpoints: ['openai-video'],
+            capabilities: {
+              modes: ['text'],
+              native_audio: false,
+              resolutions: ['720p'],
+              durations: [4],
+              aspect_ratios: ['16:9'],
+            },
+          },
+        ],
+      },
+    })
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lake')
+    await user.click(screen.getByRole('tab', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', {
+      name: 'Request body JSON',
+    }) as HTMLTextAreaElement
+    const send = screen.getByRole('button', { name: /^Generate/ })
+    const request = JSON.parse(editor.value)
+    expect(request).not.toHaveProperty('generate_audio')
+    expect(send).toBeEnabled()
+    for (const generate_audio of [false, true]) {
+      fireEvent.input(editor, {
+        target: { value: JSON.stringify({ ...request, generate_audio }) },
+      })
+      expect(send).toBeDisabled()
+    }
+  })
+
   it('locks HappyWan discount audio on and blocks invalid JSON even after switching modes', async () => {
     const user = await renderVideoPlayground('happywan-特惠')
     const audio = screen.getByRole('checkbox', { name: '生成原生音频' })

@@ -221,6 +221,14 @@ var (
 	ImageDownloadPermission = RoleGuestUser
 )
 
+const (
+	defaultMediaReadPerSecond     = 60
+	defaultMediaPresignPerSecond  = 30
+	defaultMediaFinalizePerSecond = 60
+	// MediaRateBurstFactor bounds both pre-auth IP bursts and per-user in-flight work.
+	MediaRateBurstFactor = 3
+)
+
 // All duration's unit is seconds
 // Shouldn't larger then RateLimitKeyExpirationDuration
 var (
@@ -239,6 +247,11 @@ var (
 	CriticalRateLimitEnable   bool
 	CriticalRateLimitNum            = 20
 	CriticalRateLimitDuration int64 = 20 * 60
+
+	// Admission rates per authenticated user, independent of security operations.
+	MediaReadPerSecond     = defaultMediaReadPerSecond
+	MediaPresignPerSecond  = defaultMediaPresignPerSecond
+	MediaFinalizePerSecond = defaultMediaFinalizePerSecond
 
 	UploadRateLimitNum            = 10
 	UploadRateLimitDuration int64 = 60

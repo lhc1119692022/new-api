@@ -42,6 +42,24 @@ func TestCreationPresets(t *testing.T) {
 	}
 }
 
+func TestCreationPresetSpeechParameters(t *testing.T) {
+	const preset = `[{"id":"narrator","mode":"audio","title":"Voice","model":"speech-alias","prompt":"你好！","parameters":{"voice":"Chinese (Mandarin)_HK_Flight_Attendant","audioFormat":"wav","speed":1}}]`
+	for _, voice := range []string{"Chinese (Mandarin)_HK_Flight_Attendant", "voice-01", "Cantonese_podacast_host_1", "nova"} {
+		rows, err := PublishedCreationPresets(strings.Replace(preset, "Chinese (Mandarin)_HK_Flight_Attendant", voice, 1))
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, map[string]any{"voice": voice, "audioFormat": "wav", "speed": 1.0}, rows[0]["parameters"])
+	}
+	for _, voice := range []string{"", " voice-01", "voice-01 ", `voice\n01`, strings.Repeat("a", 257)} {
+		_, err := ParseCreationPresets(strings.Replace(preset, "Chinese (Mandarin)_HK_Flight_Attendant", voice, 1))
+		require.ErrorIs(t, err, ErrInvalidCreationPreset)
+	}
+	for _, patch := range []string{`"voice":false`, `"speed":0`, `"speed":"1"`, `"audioFormat":"../wav"`, `"voice_id":"voice-01"`} {
+		_, err := ParseCreationPresets(strings.Replace(preset, `"voice":"Chinese (Mandarin)_HK_Flight_Attendant","audioFormat":"wav","speed":1`, patch, 1))
+		require.ErrorIs(t, err, ErrInvalidCreationPreset)
+	}
+}
+
 func TestCreationPresetImageParameters(t *testing.T) {
 	const preset = `[{"id":"frame","mode":"image","title":"Scene","model":"site-image","prompt":"Sea","parameters":{"imageSize":"2816x1584","imageCount":10,"quality":"xhigh","imageFormat":"webp"}}]`
 	for _, raw := range []string{preset, strings.Replace(preset, `"2816x1584"`, `"2k","aspectRatio":"16:9"`, 1)} {

@@ -274,7 +274,7 @@ func (v standardVideo) pluginBody(key, model string) (map[string]any, error) {
 		if err := v.flatBody(body, key, model); err != nil {
 			return nil, err
 		}
-		if key != "yy-video" && key != "holo-omni" {
+		if key != "yy-video" && key != "holo-omni" && !(key == "relay-808" && model == "wan3.0-官key") {
 			fields["generate_audio"] = "generate_audio"
 		}
 		if key == "relay-kazang" || key == "openai-video" {

@@ -2,6 +2,10 @@ package controller
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,6 +54,117 @@ type legacyMediaRelayObject struct {
 }
 
 func (legacyMediaRelayObject) TableName() string { return "media_relay_objects" }
+
+func TestMediaBatchUploadCompletesAfterAccountPricingAndKeyViews(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.UserSession{}, &model.UserSubscription{}))
+	model.InvalidatePricingCache()
+	t.Cleanup(model.InvalidatePricingCache)
+	owner := model.User{Username: "batch-owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	require.NoError(t, db.Create(&owner).Error)
+	_, session := createAccessTokenTestSession(t, owner.Id, "batch-owner-session")
+	token := model.Token{UserId: owner.Id, Name: "batch", Key: "batchuploadfixture", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+	require.NoError(t, db.Create(&token).Error)
+	key := "sk-" + token.Key
+	oss, objects := startMockMediaRelayOSS(t)
+
+	oldCT, oldNum, oldPeriod := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	oldGlobal, oldMax, oldDuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = oldCT, oldNum, oldPeriod
+		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = oldGlobal, oldMax, oldDuration
+	})
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 20, 1200
+	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 360, 180
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	router.Use(middleware.GlobalAPIRateLimit())
+	router.POST("/api/token/:id/key", middleware.UserAuth(), middleware.TokenOperationAudit(), middleware.CriticalRateLimit(), middleware.DisableCache(), GetTokenKey)
+	media := router.Group("/api/media")
+	media.GET("/account", middleware.TokenAuthReadOnly(), middleware.MediaRateLimit(), GetMediaAccount)
+	media.GET("/pricing", middleware.TokenAuthReadOnly(), middleware.MediaRateLimit(), GetMediaPricing)
+	media.POST("/presign", middleware.TokenAuth(), middleware.MediaRateLimit(), PresignMediaUpload)
+	media.POST("/complete", middleware.TokenAuth(), middleware.MediaRateLimit(), CompleteMediaUpload)
+	request := func(method, path, credential string, body any) []byte {
+		t.Helper()
+		var payload []byte
+		if body != nil {
+			encoded, err := common.Marshal(body)
+			require.NoError(t, err)
+			payload = encoded
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(payload))
+		req.RemoteAddr = "192.0.2.218:4321"
+		req.Header.Set("Authorization", "Bearer "+credential)
+		req.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, req)
+		require.Equal(t, http.StatusOK, recorder.Code, "%s %s (scope: %s)", method, path, recorder.Header().Get("X-RateLimit-Scope"))
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, "%s %s: %s", method, path, response.Message)
+		return response.Data
+	}
+
+	// These 18 calls and both presigns exhausted the old 20-request IP window before either completion.
+	for range 9 {
+		request(http.MethodGet, "/api/media/account", key, nil)
+	}
+	for range 5 {
+		request(http.MethodGet, "/api/media/pricing", key, nil)
+	}
+	for range 4 {
+		request(http.MethodPost, "/api/token/"+strconv.Itoa(token.Id)+"/key", session, nil)
+	}
+	type upload struct {
+		service.PresignedMediaUpload
+		ID int `json:"object_id"`
+	}
+	var batch [2]upload
+	var total int64
+	for i := range batch {
+		var buf bytes.Buffer
+		require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, i+1, 1))))
+		size := int64(buf.Len())
+		total += size
+		data := request(http.MethodPost, "/api/media/presign", key, mediaPresignRequest{
+			FileName: fmt.Sprintf("batch-%d.png", i), ContentType: "image/png", SizeBytes: size, SHA256: fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())),
+		})
+		item := &batch[i]
+		require.NoError(t, common.Unmarshal(data, item))
+		require.Positive(t, item.ID)
+		require.Equal(t, http.MethodPut, item.UploadMethod)
+		require.True(t, strings.HasPrefix(item.UploadURL, oss.URL+"/"))
+		put, err := http.NewRequestWithContext(t.Context(), item.UploadMethod, item.UploadURL, &buf)
+		require.NoError(t, err)
+		for name, value := range item.UploadHeaders {
+			put.Header.Set(name, value)
+		}
+		resp, err := oss.Client().Do(put)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	require.NotEqual(t, batch[0].ID, batch[1].ID)
+	require.Len(t, objects(), 2)
+
+	// Retrying the first confirmation must neither create a third upload nor charge its bytes again.
+	for _, item := range []upload{batch[0], batch[1], batch[0]} {
+		data := request(http.MethodPost, "/api/media/complete", key, mediaObjectActionRequest{ObjectId: item.ID})
+		var completed upload
+		require.NoError(t, common.Unmarshal(data, &completed))
+		assert.Equal(t, item.ID, completed.ID)
+		assert.Equal(t, item.PublicURL, completed.PublicURL)
+		stored, err := model.GetUserMediaRelayObject(owner.Id, item.ID)
+		require.NoError(t, err)
+		assert.Equal(t, model.MediaRelayObjectStatusReady, stored.Status)
+	}
+	quota, err := model.GetUserMediaTrafficQuota(owner.Id, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 2, quota.UploadCount)
+	assert.Equal(t, total, quota.UsedBytes)
+	assert.Equal(t, total, quota.StorageUsedBytes)
+	assert.Zero(t, quota.DownloadBytes)
+}
 
 func TestMediaUploadLinksMeterOnlyReadyContentForOwner(t *testing.T) {
 	task := setupGenericTaskTest(t)

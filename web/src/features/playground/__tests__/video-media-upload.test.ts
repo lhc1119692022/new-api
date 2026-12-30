@@ -15,7 +15,79 @@ import {
 describe('video-media-upload', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.useRealTimers()
   })
+
+  it('retries a throttled confirmation for the same object without repeating the PUT', async () => {
+    vi.useFakeTimers()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        data: {
+          data: { object_id: 41, upload_url: 'https://storage.test/file' },
+        },
+      } as never)
+      .mockRejectedValueOnce({
+        response: {
+          status: 429,
+          headers: new Headers({ 'Retry-After': '2' }),
+          data: '',
+        },
+      })
+      .mockResolvedValueOnce({
+        data: { data: { public_url: 'https://media.test/a' } },
+      } as never)
+    const put = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }))
+    const file = new File(['sample'], 'poster.png')
+    // This case exercises the clock, not the asynchronous browser digest.
+    vi.spyOn(file, 'arrayBuffer').mockRejectedValue(
+      new Error('digest unavailable')
+    )
+    const upload = uploadVideoReferenceMedia(file)
+    const done = expect(upload).resolves.toMatchObject({
+      url: 'https://media.test/a',
+    })
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(post).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    expect(put).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls.map(([path]) => path)).toEqual([
+      '/api/user/media/presign',
+      '/api/user/media/complete',
+      '/api/user/media/complete',
+    ])
+    expect(post.mock.calls[2]?.[1]).toEqual({ object_id: 41 })
+  })
+
+  it.each(['MEDIA_STORAGE_EXCEEDED', 'MEDIA_DAILY_DOWNLOAD_EXCEEDED'])(
+    'never retries a hard 429 quota (%s)',
+    async (code) => {
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValueOnce({
+          data: {
+            data: { object_id: 42, upload_url: 'https://storage.test/file' },
+          },
+        } as never)
+        .mockRejectedValueOnce({
+          response: {
+            status: 429,
+            headers: { 'Retry-After': '1' },
+            data: { error: { code } },
+          },
+        })
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(null, { status: 200 })
+      )
+      await expect(
+        uploadVideoReferenceMedia(new File(['sample'], 'poster.png'))
+      ).rejects.toMatchObject({ code })
+      expect(post).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it.each(['reference_video', 'reference_audio'] as const)(
     'reads local %s duration without uploading and releases the temporary URL',

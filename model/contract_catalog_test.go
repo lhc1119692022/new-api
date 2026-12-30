@@ -28,6 +28,30 @@ func contractFixtureRegistry(t *testing.T, keys ...string) *jsplugin.Registry {
 	return r
 }
 
+func TestModelContractSpeechVoiceOrder(t *testing.T) {
+	route := func(channel int, voices []string, defaultVoice string) contractRoute {
+		return contractRoute{channelID: channel, priced: true, ModelContractVariant: ModelContractVariant{
+			Group: "default", Category: "audio", Protocol: "audio-speech", Endpoints: []string{"audio-speech"},
+			Capabilities: console_setting.ModelCapabilities{Voices: voices, DefaultVoice: defaultVoice},
+		}}
+	}
+	first := route(1, []string{"voice-01", "English_radiant_girl"}, "voice-01")
+	second := route(2, []string{"English_radiant_girl", "voice-01"}, "voice-01")
+	view := func(other contractRoute) *ModelContract {
+		p := Pricing{ModelName: "speech-alias", contractRoutes: []contractRoute{first, other}}
+		return p.PublishedContract([]string{"default"}, "default", false)
+	}
+	current := view(second)
+	require.Empty(t, current.Conflicts)
+	require.Equal(t, map[int]bool{1: true, 2: true}, current.MatchingChannels(ContractIntent{Protocol: "audio-speech", Voice: "English_radiant_girl"})["default"])
+	require.Equal(t, []string{"voice-01", "English_radiant_girl"}, first.Capabilities.Voices)
+	second.Capabilities.DefaultVoice = "English_radiant_girl"
+	require.NotEmpty(t, view(second).Conflicts)
+	second.Capabilities.DefaultVoice = "voice-01"
+	second.Capabilities.Voices = []string{"voice-01", "english_radiant_girl"}
+	require.NotEmpty(t, view(second).Conflicts)
+}
+
 func TestModelContractSpeechOnlyEnabledStandardPath(t *testing.T) {
 	r := contractFixtureRegistry(t, "relay-kazang-audio")
 	plugin, ok := r.Get("relay-kazang-audio")

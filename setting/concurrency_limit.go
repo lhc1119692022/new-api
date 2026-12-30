@@ -187,65 +187,41 @@ type UserConcurrencySummary struct {
 // GetUserConcurrencySummary resolves the account-level concurrency limit and
 // its source ("disabled", "user", "group", or "default").
 func GetUserConcurrencySummary(userMaxConcurrency int, userGroup string) UserConcurrencySummary {
-	if userMaxConcurrency < 0 {
-		userMaxConcurrency = 0
-	}
+	return GetRequestConcurrencySummary(userMaxConcurrency, "", userGroup)
+}
+
+// GetRequestConcurrencySummary reports the limit for a verified key, not a
+// caller-supplied group. A configured zero is an explicit unlimited policy.
+func GetRequestConcurrencySummary(userMaxConcurrency int, tokenGroup, userGroup string) UserConcurrencySummary {
 	UserConcurrencyLimitMutex.RLock()
 	defer UserConcurrencyLimitMutex.RUnlock()
 	if !UserConcurrencyLimitEnabled {
-		return UserConcurrencySummary{
-			Enabled:        false,
-			UserOverride:   userMaxConcurrency,
-			EffectiveLimit: 0,
-			Source:         "disabled",
-		}
+		return UserConcurrencySummary{UserOverride: max(0, userMaxConcurrency), Source: "disabled"}
 	}
-	if userMaxConcurrency > 0 {
-		return UserConcurrencySummary{
-			Enabled:        true,
-			UserOverride:   userMaxConcurrency,
-			EffectiveLimit: userMaxConcurrency,
-			Source:         "user",
-		}
-	}
-	if userGroup != "" {
-		if limit, ok := UserConcurrencyLimitGroup[userGroup]; ok {
-			return UserConcurrencySummary{
-				Enabled:        true,
-				UserOverride:   0,
-				EffectiveLimit: limit,
-				Source:         "group",
-			}
-		}
-	}
-	return UserConcurrencySummary{
-		Enabled:        true,
-		UserOverride:   0,
-		EffectiveLimit: UserConcurrencyLimitDefault,
-		Source:         "default",
-	}
+	limit, source := resolveConcurrencyLocked(userMaxConcurrency, tokenGroup, userGroup)
+	return UserConcurrencySummary{Enabled: true, UserOverride: max(0, userMaxConcurrency), EffectiveLimit: limit, Source: source}
 }
 
-// ResolveUserConcurrencyLimit returns the effective maximum simultaneous in-flight
-// requests for a user. Priority: per-user override (>0) > token group entry >
-// user group entry > global default. A returned value <= 0 means unlimited.
+// ResolveUserConcurrencyLimit resolves configured values independently of the
+// master switch. A returned value <= 0 means unlimited.
 func ResolveUserConcurrencyLimit(userMaxConcurrency int, tokenGroup string, userGroup string) int {
-	if userMaxConcurrency > 0 {
-		return userMaxConcurrency
-	}
 	UserConcurrencyLimitMutex.RLock()
 	defer UserConcurrencyLimitMutex.RUnlock()
-	if tokenGroup != "" {
-		if limit, ok := UserConcurrencyLimitGroup[tokenGroup]; ok {
-			return limit
+	limit, _ := resolveConcurrencyLocked(userMaxConcurrency, tokenGroup, userGroup)
+	return limit
+}
+
+// The account page, selected key and gateway must apply the same precedence.
+func resolveConcurrencyLocked(userMaxConcurrency int, tokenGroup, userGroup string) (int, string) {
+	if userMaxConcurrency > 0 {
+		return userMaxConcurrency, "user"
+	}
+	for _, group := range []string{tokenGroup, userGroup} {
+		if limit, ok := UserConcurrencyLimitGroup[group]; group != "" && ok {
+			return limit, "group"
 		}
 	}
-	if userGroup != "" {
-		if limit, ok := UserConcurrencyLimitGroup[userGroup]; ok {
-			return limit
-		}
-	}
-	return UserConcurrencyLimitDefault
+	return UserConcurrencyLimitDefault, "default"
 }
 
 func ValidateUserConcurrencyLimitValue(value int) error {

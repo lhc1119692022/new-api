@@ -1128,6 +1128,115 @@ func respondWith(status int, contentType, body string) func(w http.ResponseWrite
 	}
 }
 
+func TestOrbisFourSubmissionCannotBeReplayed(t *testing.T) {
+	const (
+		name = "midjourney-v8.2-特惠"
+		path = "/v1/images/generations"
+		body = `{"model":"` + name + `","prompt":"blue boat","size":"16:9","n":1}`
+	)
+	previousRetries, previousPrice := common.RetryTimes, ratio_setting.ModelPrice2JSONString()
+	previousErrorLog := constant.ErrorLogEnabled
+	common.RetryTimes, constant.ErrorLogEnabled = 2, true
+	t.Cleanup(func() {
+		common.RetryTimes, constant.ErrorLogEnabled = previousRetries, previousErrorLog
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice))
+	})
+	harness := newRelayHarness(t)
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+name+`":0.01}`))
+	ch := harness.pluginChannel("orbis-mj-four", "fixture")
+	ch.Models = name
+	harness.install(t, ch)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		respond func(http.ResponseWriter, int, capturedRequest)
+	}{
+		{"gateway error", 502, respondWith(502, "text/html", "gateway failure")},
+		{"timeout", 504, respondWith(504, "application/json", `{"error":{"message":"timeout"}}`)},
+		{"conflict with receipt", 502, respondWith(409, "application/json", `{"task_id":"order_1","error":{"message":"busy"}}`)},
+		{"pending", 502, respondWith(202, "application/json", `{"id":"order_1","status":"queued"}`)},
+		{"partial result", 502, respondWith(200, "application/json", `{"data":[{"url":"https://cdn.test/1"}]}`)},
+		{"partial receipt", 502, func(w http.ResponseWriter, _ int, _ capturedRequest) {
+			w.Header().Set("Content-Length", "128")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"id":"partial`)
+		}},
+		{"truncated 200", 502, func(w http.ResponseWriter, _ int, _ capturedRequest) {
+			w.Header().Set("Content-Length", "128")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[{"url":"https://cdn.test/1"}]}`)
+		}},
+		{"disconnect after POST", 502, func(http.ResponseWriter, int, capturedRequest) { panic(http.ErrAbortHandler) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harness.upstream.reset()
+			harness.upstream.respond = tc.respond
+			out := harness.post(t, path, body)
+			requests := harness.upstream.captured()
+			require.Len(t, requests, 1, out.body)
+			assert.Equal(t, http.MethodPost, requests[0].Method)
+			assert.JSONEq(t, `{"model":"midjourney-v8.2","prompt":"blue boat","n":1,"size":"16:9"}`, requests[0].Body)
+			assert.Zero(t, out.quota)
+			assert.Equal(t, tc.status, out.status)
+			assert.Equal(t, "mj_unconfirmed", gjson.Get(out.body, "error.code").String(), out.body)
+			assert.Equal(t, "false", out.header.Get("X-Should-Retry"))
+			assert.Equal(t, gjson.False, gjson.Get(out.body, "safe_to_retry").Type)
+			assert.Contains(t, out.body, "do not resubmit")
+			assert.NotContains(t, out.body, "try again")
+			var failure model.Log
+			require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeError).Order("id DESC").First(&failure).Error)
+			assert.Len(t, gjson.Get(failure.Other, "admin_info.use_channel").Array(), 1)
+			assert.Equal(t, "image_retry_blocked", gjson.Get(failure.Other, `admin_info.request_policy.#(decision.action=="stop").decision.reason`).String())
+		})
+	}
+	t.Run("complete group", func(t *testing.T) {
+		harness.upstream.reset()
+		harness.upstream.respond = respondWith(200, "application/json", `{"data":[{"url":"https://cdn.test/1"},{"url":"https://cdn.test/2"},{"url":"https://cdn.test/3"},{"url":"https://cdn.test/4"}]}`)
+		out := harness.post(t, path, body)
+		require.Equal(t, http.StatusOK, out.status, out.body)
+		assert.Len(t, harness.upstream.captured(), 1)
+		assert.Len(t, gjson.Get(out.body, "data").Array(), 4)
+		assert.Empty(t, out.header.Get("X-Should-Retry"))
+	})
+	t.Run("retry only when no connection was made", func(t *testing.T) {
+		harness.upstream.reset()
+		harness.upstream.respond = respondWith(400, "application/json", `{"error":{"message":"invalid prompt"}}`)
+		unreachable := harness.pluginChannel("orbis-mj-four", "fixture")
+		unreachable.Models = name
+		unreachable.Priority = common.GetPointer(int64(10))
+		// Port zero cannot receive the first POST. Only the fallback sees it.
+		unreachable.BaseURL = common.GetPointer("http://127.0.0.1:0")
+		require.NoError(t, unreachable.Insert())
+		model.InitChannelCache()
+		out := harness.post(t, path, body)
+		require.Len(t, harness.upstream.captured(), 1, out.body)
+		assert.Equal(t, http.StatusBadRequest, out.status)
+		assert.Contains(t, out.body, "invalid prompt")
+		assert.Empty(t, out.header.Get("X-Should-Retry"))
+		assert.False(t, gjson.Get(out.body, "safe_to_retry").Exists())
+		assert.Zero(t, out.quota)
+		var failure model.Log
+		require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeError).Order("id DESC").First(&failure).Error)
+		assert.JSONEq(t, fmt.Sprintf(`["%d","%d"]`, unreachable.Id, ch.Id), gjson.Get(failure.Other, "admin_info.use_channel").Raw)
+	})
+	t.Run("retry guard must not replace the first 502 with a 409", func(t *testing.T) {
+		harness.upstream.reset()
+		harness.upstream.respond = respondWith(502, "application/json", `{"error":{"code":"bad_gateway","message":"gateway failure"}}`)
+		guarded := harness.pluginChannel("orbis-mj-four", "fixture")
+		guarded.Models = name
+		guarded.ParamOverride = common.GetPointer(`{"operations":[{"mode":"return_error","path":"model","conditions":[{"path":"is_retry","mode":"full","value":true}],"value":{"status_code":409,"code":"mj_no_resubmit","message":"Previous submission not confirmed","skip_retry":true}}]}`)
+		harness.install(t, guarded)
+		out := harness.post(t, path, body)
+		require.Equal(t, http.StatusBadGateway, out.status, out.body)
+		assert.Equal(t, "mj_unconfirmed", gjson.Get(out.body, "error.code").String())
+		assert.Len(t, harness.upstream.captured(), 1)
+		assert.Zero(t, out.quota)
+		var failure model.Log
+		require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeError).Order("id DESC").First(&failure).Error)
+		assert.JSONEq(t, fmt.Sprintf(`["%d"]`, guarded.Id), gjson.Get(failure.Other, "admin_info.use_channel").Raw)
+	})
+}
+
 func TestPluginConverterMapsVendorErrors(t *testing.T) {
 	const rateLimited = `{"code":1302,"msg":"too many requests"}`
 	protocols := map[string]struct{ path, body, format string }{

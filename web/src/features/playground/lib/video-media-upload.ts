@@ -1,4 +1,12 @@
+import { t } from 'i18next'
+
 import { api } from '@/lib/api'
+import {
+  confirmMediaUpload,
+  getServerErrorStatus,
+  type MediaHttpStatus,
+} from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { VideoMediaRole } from './video-model-params'
 
@@ -52,7 +60,11 @@ export interface UploadedVideoReferenceMedia {
 export class VideoMediaUploadError extends Error {
   readonly code?: string
 
-  constructor(message: string, code?: string) {
+  constructor(
+    message: string,
+    code?: string,
+    readonly limit?: MediaHttpStatus
+  ) {
     super(message)
     this.name = 'VideoMediaUploadError'
     this.code = code
@@ -174,6 +186,28 @@ function toVideoMediaUploadError(
   if (error instanceof VideoMediaUploadError) {
     return error
   }
+  const info = getServerErrorStatus(error, 'media')
+  if (info.kind === 'storage') {
+    return new VideoMediaUploadError(
+      t('Media storage limit exceeded'),
+      info.code,
+      info
+    )
+  }
+  if (info.kind === 'traffic') {
+    return new VideoMediaUploadError(
+      t('Daily media download limit exceeded'),
+      info.code,
+      info
+    )
+  }
+  if (info.kind === 'rate') {
+    return new VideoMediaUploadError(
+      t('Too many attempts. Please wait a moment and try again.'),
+      'MEDIA_RATE_LIMITED',
+      info
+    )
+  }
   if (error && typeof error === 'object' && 'response' in error) {
     const resp = (error as { response?: { data?: MediaPresignResponse } })
       .response?.data
@@ -204,13 +238,52 @@ function toVideoMediaUploadError(
   return new VideoMediaUploadError(fallback)
 }
 
+const inFlight = new Map<string, Promise<UploadedVideoReferenceMedia>>()
+
 export async function uploadVideoReferenceMedia(
   file: File,
   signal?: AbortSignal
 ): Promise<UploadedVideoReferenceMedia> {
+  const owner = useAuthStore.getState().auth.user?.id
   const sha256 = await computeFileSha256Hex(file)
   const contentType = file.type?.trim() || 'application/octet-stream'
+  signal?.throwIfAborted()
+  const checkOwner = () => {
+    if (owner !== useAuthStore.getState().auth.user?.id) {
+      throw new DOMException('Upload owner changed', 'AbortError')
+    }
+  }
+  checkOwner()
+  // The normal file picker has no signal. Cancellable callers keep their own lifetime.
+  if (!owner || !sha256 || signal) {
+    return uploadFile(file, sha256, contentType, checkOwner, signal)
+  }
+  const key = JSON.stringify([
+    location.origin,
+    owner,
+    sha256,
+    file.size,
+    contentType,
+  ])
+  let task = inFlight.get(key)
+  if (!task) {
+    task = uploadFile(file, sha256, contentType, checkOwner).finally(() =>
+      inFlight.delete(key)
+    )
+    inFlight.set(key, task)
+  }
+  const result = await task
+  checkOwner()
+  return { ...result, fileName: file.name }
+}
 
+async function uploadFile(
+  file: File,
+  sha256: string,
+  contentType: string,
+  checkOwner: () => void,
+  signal?: AbortSignal
+): Promise<UploadedVideoReferenceMedia> {
   let presignBody: MediaPresignResponse
   try {
     const response = await api.post<MediaPresignResponse>(
@@ -223,6 +296,7 @@ export async function uploadVideoReferenceMedia(
       },
       { signal }
     )
+    checkOwner()
     presignBody = response.data
   } catch (error) {
     throw toVideoMediaUploadError(error, '申请云端中转上传签名失败，请重试。')
@@ -269,6 +343,7 @@ export async function uploadVideoReferenceMedia(
       )
     }
   } catch (error) {
+    checkOwner()
     void api
       .post('/api/user/media/abort', { object_id: objectId })
       .then(notifyMediaQuotaChanged)
@@ -280,11 +355,15 @@ export async function uploadVideoReferenceMedia(
   }
 
   try {
-    const completeResponse = await api.post<MediaCompleteResponse>(
-      '/api/user/media/complete',
-      { object_id: objectId },
-      { signal }
-    )
+    const completeResponse = await confirmMediaUpload(() => {
+      checkOwner()
+      return api.post<MediaCompleteResponse>(
+        '/api/user/media/complete',
+        { object_id: objectId },
+        { signal }
+      )
+    }, signal)
+    checkOwner()
     if (completeResponse.data?.success === false) {
       throw new VideoMediaUploadError(
         completeResponse.data.message || '确认云端中转素材就绪失败，请重试。'

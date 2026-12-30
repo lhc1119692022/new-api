@@ -18,10 +18,11 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, describe, expect, it, vi } from 'vitest'
 
 import type { PricingModel } from '@/features/pricing/types'
 import { api } from '@/lib/api'
+import { formatLogQuota } from '@/lib/format'
 import type { ModelCapabilities, ModelProtocol } from '@/lib/model-contract'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -36,6 +37,8 @@ async function renderImagePlayground(
     group?: string
     initialGroup?: string
     keyContract?: PricingModel['model_contract']
+    keyConcurrency?: number
+    accountConcurrency?: number
     autoGroups?: string[] | null
     tokenAutoGroups?: string[] | null
     omitFirstGroup?: boolean
@@ -74,10 +77,31 @@ async function renderImagePlayground(
           success: true,
           group,
           billing_key_id: 42,
+          concurrency_limit:
+            options?.keyConcurrency === undefined
+              ? undefined
+              : {
+                  enabled: true,
+                  effective_limit: options.keyConcurrency,
+                },
           model_contracts: keyContract
             ? { [modelName]: keyContract }
             : undefined,
           data: [modelName],
+        },
+      }
+    }
+    if (url === '/api/user/self') {
+      return {
+        data: {
+          success: true,
+          data: {
+            id: 37,
+            concurrency_limit: {
+              enabled: true,
+              effective_limit: options?.accountConcurrency,
+            },
+          },
         },
       }
     }
@@ -399,6 +423,240 @@ describe('Image Playground Studio', () => {
     ).toEqual(['Product brief\nfront', 'Product brief\ndetail'])
   })
 
+  it.each([false, true])(
+    'uses the selected route’s independent requests and per-call references, while raw JSON remains one order (reference: %s)',
+    async (withReference) => {
+      const capabilities = {
+        image_profile: 'seedream-5.5',
+        max_outputs: 16,
+        independent_image_requests: true,
+        max_layers: 30,
+        min_pixels: 921600,
+        max_pixels: 4624220,
+        reference_route: 'always-generations' as const,
+        reference_image_price: 0.04,
+        output_formats: ['png'],
+        watermark: false,
+      }
+      const user = await renderImagePlayground('studio-alias', {
+        pricingOverride: {
+          model_contract: editModel(capabilities),
+          billing_mode: 'tiered_expr',
+          billing_expr: 'tier("image", fixed(0.095)) * image_count',
+        },
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi
+        .fn()
+        .mockImplementation(async () =>
+          Response.json({ data: [{ url: 'https://example.test/one.png' }] })
+        )
+      vi.stubGlobal('fetch', send)
+      const image = 'https://example.test/input.png'
+      if (withReference) {
+        await user.click(screen.getByRole('button', { name: 'Add image URL' }))
+        await user.type(
+          screen.getByPlaceholderText('Paste image URL and press Enter'),
+          `${image}{Enter}`
+        )
+      }
+      await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lamp')
+      const price = screen.getByLabelText('Reference price')
+      expect(price).toHaveTextContent(withReference ? '¥1.89' : '¥1.33')
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+      const bodies = send.mock.calls.map(([path, init]) => {
+        expect(path).toBe('/v1/images/generations')
+        return JSON.parse(init.body)
+      })
+      expect(bodies[0]).toMatchObject({
+        model: 'studio-alias',
+        prompt: 'lamp',
+        n: 1,
+      })
+      expect(bodies[0].image).toBe(withReference ? image : undefined)
+      expect(bodies[1]).toEqual(bodies[0])
+
+      await user.click(screen.getByRole('tab', { name: 'JSON' }))
+      const manual = { ...bodies[0], n: 2 }
+      fireEvent.input(
+        screen.getByRole('textbox', { name: 'Request body JSON' }),
+        {
+          target: { value: JSON.stringify(manual) },
+        }
+      )
+      expect(screen.getByLabelText('Reference price')).toHaveTextContent(
+        withReference ? '¥1.61' : '¥1.33'
+      )
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(3))
+      expect(JSON.parse(send.mock.calls[2][1].body)).toEqual(manual)
+      const warning = await screen.findByRole('status', { name: 'Image count' })
+      expect(warning).toHaveTextContent('Returned 1 image(s)')
+      expect(warning).toHaveTextContent('Requested 2 image(s)')
+      expect(screen.getAllByTestId('pg-session-run-item')[0]).toHaveTextContent(
+        'Image count 1 / 2'
+      )
+      expect(send).toHaveBeenCalledTimes(3)
+    }
+  )
+
+  it('shows the finished image before a slow receipt and merges headers for that order only', async () => {
+    const user = await renderImagePlayground('native-batch', {
+      imageDeliveryMode: 'sync',
+      pricingOverride: { model_contract: editModel({ max_outputs: 4 }) },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { key: 'stub' } },
+    })
+    const imageUrl = 'https://example.test/immediate.png'
+    const headers = {
+      'X-MagiRouter-Image-Id': 'img_immediate',
+      'X-MagiRouter-Group': encodeURIComponent('原图分组'),
+    }
+    let settle!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      settle = resolve
+    })
+    const send = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.method === 'HEAD') return pending
+      return Response.json({ data: [{ url: imageUrl }] }, { headers })
+    })
+    vi.stubGlobal('fetch', send)
+    await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lamp')
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    try {
+      const run = await screen.findByTestId('pg-session-run-item')
+      expect(
+        screen
+          .getAllByRole('img')
+          .some((img) => img.getAttribute('src') === imageUrl)
+      ).toBe(true)
+      expect(run).not.toHaveTextContent(formatLogQuota(20500))
+    } finally {
+      settle(
+        new Response(null, {
+          headers: {
+            'X-MagiRouter-Image-Id': 'img_immediate',
+            'X-MagiRouter-Model': 'native-batch',
+            'X-MagiRouter-Quota': '20500',
+          },
+        })
+      )
+    }
+    await waitFor(() =>
+      expect(screen.getByTestId('pg-session-run-item')).toHaveTextContent(
+        formatLogQuota(20500)
+      )
+    )
+    expect(screen.getByTestId('pg-session-run-item')).toHaveTextContent(
+      '原图分组'
+    )
+    expect(send.mock.calls.map(([, init]) => init.method)).toEqual([
+      'POST',
+      'HEAD',
+    ])
+  })
+
+  it.each(['sync', 'stream', 'async', 'resume'])(
+    'keeps a short %s batch visible and records the submitted quantity without a second order',
+    async (delivery) => {
+      const async = delivery === 'async' || delivery === 'resume'
+      const options = {
+        imageDeliveryMode: async ? ('async' as const) : ('sync' as const),
+        pricingOverride: { model_contract: editModel({ max_outputs: 4 }) },
+      }
+      let user = await renderImagePlayground('native-batch', options)
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const url = 'https://example.test/one.png'
+      const taskId = 'img_lamp'
+      let interrupted = delivery === 'resume'
+      const send = vi.fn(async (path: string, init: RequestInit) => {
+        if (init.method === 'POST' && async) {
+          return Response.json({
+            task_id: taskId,
+            status: 'queued',
+            poll_interval_ms: 1,
+          })
+        }
+        if (delivery === 'stream') {
+          return new Response(
+            `data: {"type":"image_generation.completed","url":"${url}"}\n\ndata: [DONE]\n\n`,
+            {
+              headers: { 'Content-Type': 'text/event-stream' },
+            }
+          )
+        }
+        if (async) expect(path).toBe(`/v1/images/tasks/${taskId}`)
+        if (interrupted) return Response.json({}, { status: 401 })
+        const reply = Response.json({
+          ...(async && { task_id: taskId, status: 'completed' }),
+          ...(delivery !== 'resume' && {
+            image_delivery: { status: 'partial', requested: 2, delivered: 1 },
+          }),
+          data: [{ url }],
+        })
+        if (async) {
+          reply.headers.set('X-MagiRouter-Image-Id', taskId)
+          reply.headers.set('X-MagiRouter-Model', 'native-batch')
+          reply.headers.set(
+            'X-MagiRouter-Group',
+            encodeURIComponent('图片原组')
+          )
+          reply.headers.set('X-MagiRouter-Quota', '67500')
+        }
+        return reply
+      })
+      vi.stubGlobal('fetch', send)
+      await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lamp')
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      if (interrupted) {
+        await screen.findByRole('button', { name: 'Resume polling' })
+        expect(JSON.stringify(sessionStorage)).not.toContain('"prompt"')
+        cleanup()
+        interrupted = false
+        user = await renderImagePlayground('native-batch', options)
+        await user.click(
+          await screen.findByRole('button', { name: 'Resume polling' })
+        )
+      }
+      const warning = await screen.findByRole('status', { name: 'Image count' })
+      expect(warning).toHaveTextContent('Returned 1 image(s)')
+      expect(warning).toHaveTextContent('Requested 2 image(s)')
+      const image = screen
+        .getAllByRole('img')
+        .find((item) => item.getAttribute('src') === url)
+      assert.isDefined(image)
+      expect(image).toBeVisible()
+      Object.defineProperties(image, {
+        naturalWidth: { value: 1040 },
+        naturalHeight: { value: 1024 },
+      })
+      fireEvent.load(image)
+      const run = screen.getByTestId('pg-session-run-item')
+      expect(run).toHaveTextContent('Image count 1 / 2')
+      if (async) {
+        expect(run).toHaveTextContent('图片原组')
+        expect(run).toHaveTextContent(formatLogQuota(67500))
+        expect(
+          within(run).getByRole('link', { name: 'Task logs' })
+        ).toHaveAttribute('title', taskId)
+      }
+      expect(
+        screen.queryByRole('button', { name: 'Resume polling' })
+      ).toBeNull()
+      const posts = send.mock.calls.filter(([, init]) => init.method === 'POST')
+      expect(posts).toHaveLength(1)
+      expect(JSON.parse(String(posts[0][1].body)).n).toBe(2)
+    }
+  )
+
   it('dispatches independent image prompts with the same refs, per-image routing and fees', async () => {
     const user = await renderImagePlayground('edit-alias', {
       pricingOverride: {
@@ -545,8 +803,46 @@ describe('Image Playground Studio', () => {
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
   })
 
+  it.each([
+    { keyConcurrency: 1, accountConcurrency: 6, expected: 1 },
+    { keyConcurrency: 6, accountConcurrency: 2, expected: 6 },
+    { keyConcurrency: 0, accountConcurrency: 2, expected: 6 },
+    { keyConcurrency: undefined, accountConcurrency: 5, expected: 5 },
+  ])(
+    'starts $expected independent requests under the selected platform limit, not a fixed client cap',
+    async (limits) => {
+      const user = await renderImagePlayground('flux-3-image', limits)
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(init.signal?.reason)
+            )
+          })
+      )
+      vi.stubGlobal('fetch', send)
+      await user.click(screen.getByRole('combobox', { name: 'Image count' }))
+      await user.click(screen.getByRole('option', { name: '6 image(s)' }))
+      fireEvent.input(screen.getByRole('textbox', { name: /Prompt/ }), {
+        target: { value: '---\na\n---\nb\n---\nc\n---\nd\n---\ne\n---\nf' },
+      })
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(limits.expected))
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(send).toHaveBeenCalledTimes(limits.expected)
+      expect(send.mock.calls.every(([, init]) => init.signal?.aborted)).toBe(
+        true
+      )
+    }
+  )
+
   it('bounds independent image requests, retains successes in prompt order and shows partial failures', async () => {
-    const user = await renderImagePlayground('flux-3-image')
+    const user = await renderImagePlayground('flux-3-image', {
+      keyConcurrency: 3,
+    })
     vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: { key: 'stub' } },
     })
@@ -587,7 +883,9 @@ describe('Image Playground Studio', () => {
   })
 
   it('cancels independent image requests without losing completed images or starting queued work', async () => {
-    const user = await renderImagePlayground('flux-3-image')
+    const user = await renderImagePlayground('flux-3-image', {
+      keyConcurrency: 3,
+    })
     vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: { key: 'stub' } },
     })
@@ -1596,6 +1894,69 @@ describe('Image Playground Studio', () => {
       expect(
         await screen.findByRole('combobox', { name: 'Capabilities' })
       ).toHaveTextContent('first')
+    }
+  )
+
+  it.each(['auto', 'cheap'])(
+    'uses the key-scoped batch policy, not the public offer for another group (%s)',
+    async (group) => {
+      const base = editModel({ max_outputs: 4 })?.variants[0]
+      assert.isDefined(base)
+      const offer = (group: string, separate: boolean) => ({
+        ...base,
+        group,
+        variant_id: `key-${group}`,
+        capabilities: {
+          ...base.capabilities,
+          independent_image_requests: separate,
+        },
+      })
+      const first = offer('first', true)
+      const cheap = offer('cheap', false)
+      const user = await renderImagePlayground('opaque-image', {
+        group,
+        tokenAutoGroups: ['first', 'cheap'],
+        keyContract: {
+          version: 'authorized',
+          spec_version: 2,
+          variants: [group === 'auto' ? first : cheap],
+        },
+        pricingOverride: {
+          enable_groups: ['cheap', 'first'],
+          model_contract: {
+            version: 'listing',
+            spec_version: 2,
+            group_scoped: true,
+            variants: [cheap, first],
+          },
+        },
+      })
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { key: 'stub' } },
+      })
+      const send = vi.fn().mockImplementation(async () =>
+        Response.json({
+          data: [{ url: 'https://example.test/one.png' }],
+        })
+      )
+      vi.stubGlobal('fetch', send)
+      await user.click(screen.getByRole('button', { name: '2 image(s)' }))
+      await user.type(screen.getByRole('textbox', { name: /Prompt/ }), 'lamp')
+      await user.click(screen.getByRole('button', { name: /^Generate/ }))
+      await screen.findByTestId('pg-session-run-item')
+      const expected = group === 'auto' ? [1, 1] : [2]
+      if (group === 'auto') {
+        expect(screen.queryByRole('status', { name: 'Image count' })).toBeNull()
+      }
+      expect(
+        send.mock.calls.map(([, init]) => JSON.parse(init.body).n)
+      ).toEqual(expected)
+      for (const [, init] of send.mock.calls) {
+        expect(init.headers['X-Magi-Contract-Version']).toBe('authorized')
+        expect(init.headers['X-Magi-Contract-Variant']).toBe(
+          group === 'auto' ? 'key-first' : 'key-cheap'
+        )
+      }
     }
   )
 

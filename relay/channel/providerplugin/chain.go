@@ -10,8 +10,10 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	common2 "github.com/QuantumNous/new-api/common"
@@ -59,6 +61,13 @@ func (a *Adaptor) runChain(c *gin.Context, info *relaycommon.RelayInfo, first js
 		canRenew := a.canRenew()
 		rejected := canRenew && a.rejected(c, info, resp)
 		outcome, err := a.readStep(c, info, resp, step, state, followUps == 0)
+		// An incomplete response may never reach convertResponse. A proxy
+		// error may also be the only receipt of a paid four-image request.
+		if followUps == 0 && a.plugin.Meta.Key == "orbis-mj-four" &&
+			(err != nil || outcome.response == nil || outcome.response.StatusCode >= 500 || outcome.response.StatusCode == http.StatusRequestTimeout) {
+			outcome.close()
+			return nil, service.UnconfirmedMidjourneyDelivery(resp.StatusCode, err)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +180,24 @@ func (a *Adaptor) sendStep(c *gin.Context, info *relaycommon.RelayInfo, step jsp
 	if err = a.sign(c.Request.Context(), info, req.Method, req.URL, req.Header); err != nil {
 		return nil, fmt.Errorf("sign request failed: %w", err)
 	}
+	singleSubmission := first && method == http.MethodPost && a.plugin.Meta.Key == "orbis-mj-four"
+	var connected atomic.Bool
+	if singleSubmission {
+		// No idempotency key or query endpoint: once a connection is in
+		// hand even a write error cannot prove that nothing was sent. DNS,
+		// dial and handshake failures remain eligible for ordinary retry.
+		req.GetBody = nil
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		}))
+	}
 	resp, err := channel.DoRequest(c, req, info)
+	if singleSubmission && (resp != nil || connected.Load()) {
+		service.RequestPolicy(c).BlockImageRetry()
+		if err != nil {
+			return nil, service.UnconfirmedMidjourneyDelivery(0, err)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}

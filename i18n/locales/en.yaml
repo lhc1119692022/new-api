@@ -52,6 +52,7 @@ relay.access_token_unsupported: "Access tokens are not supported here"
 relay.request_rejected: "Request rejected by policy"
 relay.request_plugin_failed: "A request plugin failed"
 relay.response_rejected: "Response stopped by policy"
+relay.midjourney_unconfirmed: "Midjourney four-image delivery was not confirmed; do not resubmit"
 
 # Emails and the name of the token created at registration
 user.default_token_name: "{{.Username}}'s initial token"

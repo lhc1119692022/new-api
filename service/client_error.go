@@ -162,6 +162,12 @@ func SanitizeTaskErrorMessage(statusCode int, rawMessage string, localError bool
 }
 
 func buildSanitizedClientError(apiErr *types.NewAPIError, upstreamURLs ...string) sanitizedClientError {
+	if IsUnconfirmedMidjourneyDelivery(apiErr) {
+		return sanitizedClientError{
+			message: errMidjourneyUnconfirmed.Error(), openaiType: "upstream_error",
+			openaiCode: "mj_unconfirmed", claudeType: "api_error", generalized: true,
+		}
+	}
 	if isLocalGatewayError(apiErr) {
 		openAIErr := apiErr.ToOpenAIError(upstreamURLs...)
 		claudeErr := apiErr.ToClaudeError(upstreamURLs...)

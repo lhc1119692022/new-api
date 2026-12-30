@@ -92,6 +92,10 @@ func TestRelayVideoMappedConstraints(t *testing.T) {
 		{"happywan", "happywan-官key", map[string]any{"last_frame_url": image}, "requires first_frame_url"},
 		{"happywan", "happywan-官key", map[string]any{"video_url": video, "reference_video_durations": []any{30.1}}, "30 seconds"},
 		{"wan-3.0", "wan3.0-官key", map[string]any{"video_urls": relayMediaURLs(2), "reference_video_durations": []any{10, 6}}, "15 seconds"},
+		{"wan-3.0", "wan3.0-官key", map[string]any{"generate_audio": false, "seconds": 4, "resolution": "720p"}, "generate_audio"},
+		{"wan-3.0", "wan3.0-官key", map[string]any{"generateAudio": true}, "generate_audio"},
+		{"wan-3.0", "wan3.0-官key", map[string]any{"audio": false}, "generate_audio"},
+		{"wan-3.0", "wan3.0-官key", map[string]any{"metadata": map[string]any{"generate_audio": false}}, "generate_audio"},
 		{"wan-3.0-prime", "wan-3.0-prime-官key", map[string]any{"first_frame_url": image, "video_url": video}, "cannot be combined"},
 		{"pixverse-v7-受限", "pixverse-v7", map[string]any{"first_frame_url": image, "audios": []any{audio}}, "cannot be combined"},
 		{"pixverse-v7", "pixverse-v7", map[string]any{"audio_url": audio}, "requires a reference image"},
@@ -121,6 +125,17 @@ func TestRelayVideoDecodeAndSubmit(t *testing.T) {
 	const image = "https://cdn.example.com/a.jpg"
 	const video = "https://cdn.example.com/v.mp4"
 	const audio = "https://cdn.example.com/a.mp3"
+	t.Run("Wan reference audio is independent of the output switch", func(t *testing.T) {
+		body, _ := relayVideoRequest(t, "relay-808", "wan-3.0", "wan3.0-官key", map[string]any{
+			"prompt": "city", "reference_audios": []any{audio},
+		})
+		assert.Equal(t, []any{audio}, body["audio_urls"])
+		assert.NotContains(t, body, "generate_audio")
+		for _, tc := range []struct{ name, target string }{{"wan-3.0", "wan-3.0"}, {"wan-3.0-prime", "wan-3.0-prime-官key"}} {
+			other, _ := relayVideoRequest(t, "relay-808", tc.name, tc.target, map[string]any{"prompt": "city", "generate_audio": false})
+			assert.Equal(t, false, other["generate_audio"], tc.target)
+		}
+	})
 	t.Run("line rules do not leak into another mapping", func(t *testing.T) {
 		body, facts := relayVideoRequest(t, "relay-kazang", "seedance-2-0-face-按条-视参免费", "vendor-route", map[string]any{
 			"prompt": "city", "reference_videos": []any{video}, "seed": 0, "generate_audio": false,

@@ -98,6 +98,8 @@ func TestImageTransferActualSettlement(t *testing.T) {
 	}{
 		{"layers", `"image":"https://cdn.example/a.png","layer_decomposition":true,"layer_decomposition_options":{"max_images":6}`, 6, 1, false},
 		{"independent", `"images":["https://cdn.example/a.png","https://cdn.example/b.png"],"n":4`, 4, 2, false},
+		{"two without reference", `"n":2`, 2, 0, false},
+		{"two with reference", `"image":"https://cdn.example/a.png","n":2`, 2, 1, false},
 		{"stale n override", `"image":"https://cdn.example/a.png","n":4`, 4, 1, true},
 		{"removed n", `"image":"https://cdn.example/a.png","n":4`, 4, 1, true},
 	} {
@@ -113,10 +115,16 @@ func TestImageTransferActualSettlement(t *testing.T) {
 					assert.EqualValues(t, 6, ojson.GetBytes(data, "provider_options.layer_max_count").Int())
 				}
 				w.Header().Set("Content-Type", "application/json")
+				if tc.units == 2 {
+					assert.EqualValues(t, 2, ojson.GetBytes(data, "n").Int())
+					_, _ = io.WriteString(w, `{"data":[{"url":"https://cdn.example/result1.png"}]}`)
+					return
+				}
 				_, _ = io.WriteString(w, `{"data":[{"url":"https://cdn.example/result1.png"},{"url":"https://cdn.example/result2.png"}]}`)
 			}))
 			defer srv.Close()
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
 			defer common.CleanupBodyStorage(c)
 			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"`+name+`","prompt":"lamp","size":"2816x1584",`+tc.fields+`}`))
 			c.Request.Header.Set("Content-Type", "application/json")
@@ -155,6 +163,24 @@ func TestImageTransferActualSettlement(t *testing.T) {
 			require.Nil(t, apiErr)
 			require.EqualValues(t, 1, submissions.Load())
 			require.Equal(t, tc.units, info.RequestedImageCount())
+			receipt := ojson.GetBytes(rec.Body.Bytes(), "image_delivery")
+			if tc.units == 2 {
+				assert.JSONEq(t, `{"status":"partial","requested":2,"delivered":1}`, receipt.Raw)
+				assert.Equal(t, "https://cdn.example/result1.png", ojson.GetBytes(rec.Body.Bytes(), "data.0.url").Str)
+				assert.Equal(t, []int{common.QuotaRound((0.165 + float64(tc.refs)*0.04) * common.QuotaPerUnit)}, bill.settled)
+				log, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](c, constant.ContextKeyConsumeLog)
+				require.True(t, ok)
+				assert.Equal(t, 1, log.Other.Snapshot()["image_count"])
+				// The transfer provider charged both requested slots even when it delivered one.
+				assert.EqualValues(t, 2, ojson.GetBytes([]byte(log.Other.JSONString()), "admin_info.image_purchase_count").Int())
+				return
+			}
+			if tc.name == "layers" {
+				assert.False(t, receipt.Exists(), "a layer limit is not a promised output count")
+			} else {
+				assert.JSONEq(t, `{"status":"partial","requested":4,"delivered":2}`, receipt.Raw)
+				assert.Equal(t, "https://cdn.example/result2.png", ojson.GetBytes(rec.Body.Bytes(), "data.1.url").Str)
+			}
 			require.Equal(t, []int{common.QuotaRound((0.165*2 + float64(tc.refs)*0.04) * common.QuotaPerUnit)}, bill.settled)
 			log, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](c, constant.ContextKeyConsumeLog)
 			require.True(t, ok)

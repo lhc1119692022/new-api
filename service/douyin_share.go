@@ -124,28 +124,12 @@ func validShareOriginal(raw string) bool {
 func waitShareSlot(ctx context.Context) error {
 	const key = "media:douyin:dyjx"
 	const qps = 3
-	if !common.RedisEnabled {
-		shareLimit.Init(0)
-		return shareLimit.WaitRequest(ctx, key, qps, 1)
-	}
-	// A local reservation would consume a slot even if another gateway wins it.
-	// Only the shared window decides admission when Redis is configured.
-	for ctx.Err() == nil {
-		delay, err := limiter.New(ctx, common.RDB).RequestPerSecond(ctx, key, qps)
+	shareLimit.Init(0)
+	if err := limiter.WaitPerSecond(ctx, &shareLimit, key, qps); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err != nil {
-			return ErrShareUnavailable
-		}
-		if delay == 0 {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
-		}
+		return ErrShareUnavailable
 	}
 	return ctx.Err()
 }

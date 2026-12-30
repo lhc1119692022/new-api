@@ -188,7 +188,7 @@ func productSignature(rows []contractRoute) string {
 		v.Group, v.Summary, v.VariantID, v.VideoProfile = "", "", "", ""
 		v.Endpoints = slices.Sorted(slices.Values(v.Endpoints))
 		c := &v.Capabilities
-		for _, list := range []*[]string{&c.Efforts, &c.AspectRatios, &c.Resolutions, &c.Modes, &c.Qualities, &c.OutputFormats, &c.Backgrounds, &c.Complexities} {
+		for _, list := range []*[]string{&c.Efforts, &c.AspectRatios, &c.Resolutions, &c.Modes, &c.Qualities, &c.OutputFormats, &c.Backgrounds, &c.Complexities, &c.Voices} {
 			*list = slices.Sorted(slices.Values(*list))
 		}
 		c.Durations = slices.Sorted(slices.Values(c.Durations))

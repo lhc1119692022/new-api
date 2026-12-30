@@ -1,3 +1,5 @@
+import { webcrypto } from 'node:crypto'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -22,6 +24,7 @@ import {
   type CreationPreset,
 } from '@/features/creation/presets'
 import { api } from '@/lib/api'
+import { formatLogQuota } from '@/lib/format'
 import type { ModelContract } from '@/lib/model-contract'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -50,6 +53,7 @@ async function renderPlayground(
   chatControls?: Record<string, ChatControls>,
   keyAccess?: {
     hasKeys?: boolean
+    keyScopeReady?: Promise<void>
     group?: string
     inheritsGroup?: boolean
     alias?: string
@@ -65,6 +69,10 @@ async function renderPlayground(
   initialMode: CreationPreset['mode'] | undefined = preset?.mode ??
     (initialModel ? 'image' : undefined)
 ) {
+  // jsdom exposes getRandomValues but not Web Crypto's digest API.
+  if (initialMode === 'audio' && !globalThis.crypto?.subtle) {
+    vi.stubGlobal('crypto', webcrypto)
+  }
   if (!useAuthStore.getState().auth.user) {
     useAuthStore.getState().auth.setUser({
       id: 37,
@@ -84,6 +92,9 @@ async function renderPlayground(
       const billingKeyId = params?.billing_key_id
       if (billingKeyId != null && params?.group != null) {
         return { data: { success: false, message: 'Wrong key group' } }
+      }
+      if (billingKeyId && keyAccess?.keyScopeReady) {
+        await keyAccess.keyScopeReady
       }
       const models = billingKeyId ? (keyAccess?.models ?? allowed) : allowed
       return {
@@ -1400,6 +1411,160 @@ it.each([true, false, undefined])(
   }
 )
 
+it('uses the selected speech contract for controls, JSON and the submitted request', async () => {
+  const model = 'narrator-alias'
+  const voice = 'Chinese (Mandarin)_HK_Flight_Attendant'
+  const contract: ModelContract = {
+    spec_version: 2,
+    version: 'speech-rev',
+    variants: [
+      {
+        variant_id: 'speech-offer',
+        category: 'audio',
+        protocol: 'audio-speech',
+        group: 'default',
+        endpoints: ['audio-speech'],
+        capabilities: {
+          voices: [voice, 'voice-01'],
+          default_voice: 'voice-01',
+          output_formats: ['wav', 'mp3'],
+          default_output_format: 'mp3',
+          min_speed: 1,
+          max_speed: 1,
+          default_speed: 1,
+          max_prompt_length: 2,
+          voice_instructions: false,
+        },
+      },
+    ],
+  }
+  const gateway = vi.fn().mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', gateway)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'stub' } },
+  })
+  const user = userEvent.setup()
+  await renderPlayground(
+    model,
+    undefined,
+    [model],
+    undefined,
+    { contracts: { [model]: contract } },
+    'audio'
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+  const generate = screen.getByRole('button', { name: /^Generate/ })
+  fireEvent.input(prompt, { target: { value: '好🙂!' } })
+  expect(generate).toBeDisabled()
+  fireEvent.input(prompt, { target: { value: '好🙂' } })
+  expect(
+    await screen.findByRole('combobox', { name: 'Voice' })
+  ).toHaveTextContent('voice-01')
+  expect(screen.queryByRole('slider')).toBeNull()
+  expect(screen.queryByPlaceholderText(/平稳专业/)).toBeNull()
+  await chooseWorkspaceOption(user, 'Voice', voice)
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  const editor = screen.getByRole('textbox', { name: 'Request body JSON' })
+  const body = { model, input: '好🙂', voice, response_format: 'mp3', speed: 1 }
+  expect(JSON.parse((editor as HTMLTextAreaElement).value)).toEqual(body)
+  for (const patch of [
+    { voice: 'nova' },
+    { voice: voice.toLowerCase() },
+    { response_format: 'aac' },
+    { speed: 0 },
+    { speed: '1' },
+    { speed: 1.1 },
+    { input: '好🙂!' },
+  ]) {
+    const value = JSON.stringify({ ...body, ...patch })
+    fireEvent.input(editor, { target: { value } })
+    expect(generate).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: 'Form' }))
+    expect(editor).toHaveValue(value)
+  }
+  expect(gateway).not.toHaveBeenCalled()
+  fireEvent.input(editor, {
+    target: { value: JSON.stringify({ model, input: '好🙂', voice }) },
+  })
+  await user.click(generate)
+  await waitFor(() => expect(gateway).toHaveBeenCalledOnce())
+  expect(gateway.mock.calls[0][1].headers).toMatchObject({
+    'X-Magi-Contract-Version': 'speech-rev',
+    'X-Magi-Contract-Variant': 'speech-offer',
+  })
+  expect(JSON.parse(gateway.mock.calls[0][1].body)).toEqual(body)
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+})
+
+it('submits a saved speech preset with its exact voice and selected offer', async () => {
+  const model = 'narrator-alias'
+  const voice = 'Chinese (Mandarin)_HK_Flight_Attendant'
+  const contract: ModelContract = {
+    spec_version: 2,
+    version: 'voice-catalog',
+    variants: [
+      {
+        group: 'default',
+        protocol: 'audio-speech',
+        category: 'audio',
+        endpoints: ['audio-speech'],
+        variant_id: 'narrator-offer',
+        capabilities: {
+          voices: ['voice-01', voice],
+          default_voice: 'voice-01',
+          output_formats: ['mp3', 'wav'],
+          default_output_format: 'mp3',
+          min_speed: 1,
+          max_speed: 1,
+          default_speed: 1,
+          max_prompt_length: 3000,
+          voice_instructions: false,
+        },
+      },
+    ],
+  }
+  const gateway = vi.fn().mockImplementation(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', gateway)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'stub' } },
+  })
+  const user = userEvent.setup()
+  await renderPlayground(
+    model,
+    {
+      id: 'narrator',
+      title: 'Voice',
+      model,
+      mode: 'audio',
+      prompt: '你好！',
+      parameters: { voice, audioFormat: 'wav', speed: 1 },
+    },
+    [model],
+    undefined,
+    { contracts: { [model]: contract } }
+  )
+  await chooseWorkspaceOption(user, 'API Key', 'Test key')
+  const generate = screen.getByRole('button', { name: /^Generate/ })
+  await waitFor(() => expect(generate).toBeEnabled())
+  await user.click(generate)
+  await waitFor(() => expect(gateway).toHaveBeenCalledOnce())
+  const [url, options] = gateway.mock.calls[0]
+  expect(url).toBe('/v1/audio/speech')
+  expect(options.headers).toMatchObject({
+    'X-Magi-Contract-Version': 'voice-catalog',
+    'X-Magi-Contract-Variant': 'narrator-offer',
+  })
+  expect(JSON.parse(options.body)).toEqual({
+    model,
+    input: '你好！',
+    voice,
+    response_format: 'wav',
+    speed: 1,
+  })
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+})
+
 it('blocks an incompatible voice instruction preset without sending it as ordinary speech', async () => {
   const model = 'gpt-4o-mini-tts'
   const flags = { voice_instructions: false }
@@ -1442,6 +1607,99 @@ it('blocks an incompatible voice instruction preset without sending it as ordina
   expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
   expect(screen.queryByPlaceholderText(/平稳专业/)).toBeNull()
   expect(gateway).not.toHaveBeenCalled()
+})
+
+it('reopens a pending speech receipt and downloads the original audio without another POST', async () => {
+  const model = 'tts-1'
+  const gateway = vi.fn().mockImplementationOnce(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', gateway)
+  const user = await openGenerationWorkspace(model, 'audio')
+  await user.type(
+    screen.getByRole('textbox', { name: /Prompt/ }),
+    'Private narration'
+  )
+  await user.click(screen.getByRole('button', { name: /^Generate/ }))
+  await waitFor(() => expect(gateway).toHaveBeenCalledOnce())
+  const first = gateway.mock.calls[0][1]
+  const id = first.headers['X-MagiRouter-Speech-Id']
+  expect(id).toMatch(/^tts_[0-9a-f]{32}$/)
+  expect(JSON.stringify(sessionStorage)).toContain(id)
+  expect(JSON.stringify(sessionStorage)).not.toMatch(
+    /Private narration|workspace-test/
+  )
+  cleanup()
+  expect(first.signal.aborted).toBe(true)
+  const path = `/v1/audio/speech/tasks/${id}`
+  gateway
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          task_id: id,
+          model,
+          status: 'completed',
+          recoverable: true,
+          bytes: 5,
+          content_url: 'https://other.invalid/private',
+        },
+        {
+          headers: {
+            'X-MagiRouter-Speech-Id': id,
+            'X-MagiRouter-Model': model,
+            'X-MagiRouter-Group': encodeURIComponent('原语音分组'),
+            'X-MagiRouter-Quota': '82500',
+          },
+        }
+      )
+    )
+    .mockResolvedValueOnce(
+      new Response('audio', { headers: { 'Content-Type': 'audio/mpeg' } })
+    )
+  const original = URL.createObjectURL
+  const revoke = URL.revokeObjectURL
+  URL.createObjectURL = vi.fn(() => 'blob:recovered-audio')
+  URL.revokeObjectURL = vi.fn()
+  try {
+    await renderPlayground(
+      model,
+      undefined,
+      [model],
+      undefined,
+      undefined,
+      'audio'
+    )
+    if (!screen.queryByRole('button', { name: 'Resume polling' })) {
+      await chooseWorkspaceOption(user, 'API Key', 'Test key')
+    }
+    const resume = await screen.findByRole('button', { name: 'Resume polling' })
+    expect(gateway).toHaveBeenCalledOnce()
+    await user.click(resume)
+    expect(
+      await screen.findByRole('link', { name: /Download MP3/i })
+    ).toHaveAttribute('href', 'blob:recovered-audio')
+    const run = screen.getByTestId('pg-session-run-item')
+    expect(run).toHaveTextContent('原语音分组')
+    expect(run).toHaveTextContent(formatLogQuota(82500))
+    expect(gateway.mock.calls.map(([url, init]) => [url, init.method])).toEqual(
+      [
+        ['/v1/audio/speech', 'POST'],
+        [path, 'GET'],
+        [`${path}/content`, 'GET'],
+      ]
+    )
+    for (const [, init] of gateway.mock.calls.slice(1)) {
+      expect(init).toMatchObject({
+        credentials: 'omit',
+        redirect: 'error',
+        headers: { Authorization: first.headers.Authorization },
+      })
+      expect(init.body).toBeUndefined()
+    }
+    expect(JSON.stringify(sessionStorage)).not.toContain(id)
+  } finally {
+    cleanup()
+    URL.createObjectURL = original
+    URL.revokeObjectURL = revoke
+  }
 })
 
 it('stopping a pending audio request unlocks the other generation modes', async () => {
@@ -3135,18 +3393,65 @@ it('offers inline key creation inside the media status notice when the selected 
   ).toBeVisible()
 })
 
+it('keeps an automatically picked image key pending until its own catalog authorizes the preset', async () => {
+  const user = userEvent.setup()
+  const reveal = vi.spyOn(api, 'post')
+  const submit = vi.spyOn(globalThis, 'fetch')
+  let release!: () => void
+  const keyScopeReady = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await renderPlayground(
+    'catalog-image',
+    {
+      id: 'slow-image-edit',
+      title: 'Image edit',
+      model: 'catalog-image',
+      mode: 'image',
+      prompt: 'Studio backdrop prompt',
+      parameters: { imageTask: 'edit', imageCount: 1 },
+    },
+    ['catalog-image'],
+    undefined,
+    { keyScopeReady }
+  )
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/user/models',
+      expect.objectContaining({
+        params: expect.objectContaining({ billing_key_id: 45 }),
+      })
+    )
+  )
+  const picker = screen.getByRole('combobox', { name: 'API Key' })
+  const generate = () => screen.getByRole('button', { name: /^Generate/ })
+  try {
+    expect(picker).toHaveAttribute('aria-busy', 'true')
+    expect(picker).not.toHaveTextContent('Alternative key')
+    expect(generate()).toBeDisabled()
+    await user.click(generate())
+  } finally {
+    release()
+  }
+  await waitFor(() => expect(picker).toHaveTextContent('Alternative key'))
+  expect(generate()).toBeEnabled()
+  expect(reveal).not.toHaveBeenCalled()
+  expect(submit).not.toHaveBeenCalled()
+})
+
 it('routes an imageTask edit preset to generations without references and to edits once a reference is added', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { key: 'preset-live-key' } },
   })
-  const gateway = vi.fn().mockImplementation(async () =>
-    new Response(
-      JSON.stringify({
-        data: [{ url: 'https://cdn.example.test/out.png' }],
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
-    )
+  const gateway = vi.fn().mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ url: 'https://cdn.example.test/out.png' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
   )
   vi.stubGlobal('fetch', gateway)
   await renderPlayground('catalog-image', {
@@ -3193,7 +3498,9 @@ it('allows switching a video i2v preset to text-to-video to generate without a f
     parameters: { videoTask: 'i2v', resolution: '1080p', duration: 5 },
   })
   expect(
-    await screen.findByText('首尾帧模式请先添加首帧图片链接，或切换为「文生视频」模式直接生成。')
+    await screen.findByText(
+      '首尾帧模式请先添加首帧图片链接，或切换为「文生视频」模式直接生成。'
+    )
   ).toBeVisible()
   expect(screen.getByRole('button', { name: /^Generate/ })).toBeDisabled()
   await user.click(screen.getByRole('button', { name: '文生视频' }))
@@ -3206,8 +3513,8 @@ it('shows the server group denial reason alongside retry when Playground fails t
   vi.mocked(api.get).mockImplementation(async (url, options) => {
     if (
       url === '/api/user/models' &&
-      (options?.params as Record<string, unknown> | undefined)?.billing_key_id !=
-        null
+      (options?.params as Record<string, unknown> | undefined)
+        ?.billing_key_id != null
     ) {
       return {
         data: {

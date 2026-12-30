@@ -144,10 +144,27 @@ func InitEnv() {
 	CriticalRateLimitNum = GetEnvOrDefault("CRITICAL_RATE_LIMIT", 20)
 	CriticalRateLimitDuration = int64(GetEnvOrDefault("CRITICAL_RATE_LIMIT_DURATION", 20*60))
 
+	initMediaRateLimits()
+
 	SearchRateLimitEnable = GetEnvOrDefaultBool("SEARCH_RATE_LIMIT_ENABLE", true)
 	SearchRateLimitNum = GetEnvOrDefault("SEARCH_RATE_LIMIT", 10)
 	SearchRateLimitDuration = int64(GetEnvOrDefault("SEARCH_RATE_LIMIT_DURATION", 60))
 	initConstantEnv()
+}
+
+func initMediaRateLimits() {
+	rate := func(name string, fallback int) int {
+		value := GetEnvOrDefault(name, fallback)
+		// Keep the tripled burst representable on 32-bit hosts and as a Redis list index.
+		if value > math.MaxInt32/MediaRateBurstFactor {
+			SysError(LogText("%s is too large, using default value: %d", name, fallback))
+			return fallback
+		}
+		return max(1, value)
+	}
+	MediaReadPerSecond = rate("MEDIA_READ_PER_SECOND", defaultMediaReadPerSecond)
+	MediaPresignPerSecond = rate("MEDIA_PRESIGN_PER_SECOND", defaultMediaPresignPerSecond)
+	MediaFinalizePerSecond = max(MediaPresignPerSecond, rate("MEDIA_FINALIZE_PER_SECOND", defaultMediaFinalizePerSecond))
 }
 
 func initUserSessionSettings() {

@@ -812,6 +812,7 @@ func GetUserModels(c *gin.Context) {
 	}
 	if token != nil {
 		response["billing_key_id"] = token.Id
+		response["concurrency_limit"] = setting.GetRequestConcurrencySummary(user.MaxConcurrency, token.Group, user.Group)
 	}
 	if query.Get("include_chat_controls") == "true" {
 		visibleControls := make(map[string]model.PlaygroundChatControls)

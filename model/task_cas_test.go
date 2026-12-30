@@ -149,6 +149,71 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 			assert.False(t, HasUnfinishedSyncTasks())
 
 			const cutoff int64 = 1_800_000_000
+			t.Run("speech claim and terminal ownership", func(t *testing.T) {
+				original := common.MainDatabaseType()
+				common.SetMainDatabaseType(common.DatabaseType(dialect))
+				t.Cleanup(func() { common.SetMainDatabaseType(original) })
+				require.False(t, db.Migrator().HasTable(&User{}), "speech claim test requires an isolated, empty user table")
+				require.NoError(t, db.AutoMigrate(&User{}))
+				t.Cleanup(func() { assert.NoError(t, db.Migrator().DropTable(&User{})) })
+				owner := User{Username: "speech-claim"}
+				require.NoError(t, db.Create(&owner).Error)
+				claim := Task{TaskID: "tts_0123456789abcdef0123456789abcdef", Platform: constant.TaskPlatformOpenAISpeech,
+					UserId: owner.Id, Status: TaskStatusQueued, SubmitTime: cutoff - 1, PrivateData: TaskPrivateData{TokenId: 7}}
+				if dialect != "sqlite" {
+					sqlDB.SetMaxOpenConns(2)
+					t.Cleanup(func() { sqlDB.SetMaxOpenConns(1) })
+				}
+				claims := [2]Task{claim, claim}
+				var attempts [2]error
+				var submissions sync.WaitGroup
+				start := make(chan struct{})
+				for i := range claims {
+					submissions.Go(func() {
+						<-start
+						attempts[i] = ClaimSpeechTask(t.Context(), &claims[i])
+					})
+				}
+				close(start)
+				submissions.Wait()
+				winner := 0
+				if attempts[0] != nil {
+					winner = 1
+				}
+				require.NoError(t, attempts[winner])
+				require.ErrorIs(t, attempts[1-winner], ErrSpeechTaskConflict)
+				claim = claims[winner]
+				t.Cleanup(func() { assert.NoError(t, db.Delete(&claim).Error) })
+				assert.Empty(t, GetAllUnFinishSyncTasks(1))
+				require.Len(t, GetTimedOutUnfinishedTasksByPlatform(claim.Platform, cutoff, 1), 1)
+				claim.Status, claim.Quota = TaskStatusInProgress, 50
+				won, err := claim.UpdateWithStatus(TaskStatusQueued)
+				require.NoError(t, err)
+				require.True(t, won)
+				stale := claim
+				claim.Status = TaskStatusSuccess
+				claim.SetData(map[string]any{"bytes": 123, "expires_at": cutoff + 60})
+				won, err = claim.UpdateWithStatus(TaskStatusInProgress)
+				require.NoError(t, err)
+				require.True(t, won)
+				stale.Status = TaskStatusFailure
+				won, err = stale.UpdateWithStatus(TaskStatusInProgress)
+				require.NoError(t, err)
+				require.False(t, won)
+				row, ok, err := GetTaskForProtocolObservation(t.Context(), owner.Id, claim.Platform, claim.TaskID)
+				require.NoError(t, err)
+				require.True(t, ok)
+				assert.Equal(t, 7, row.PrivateData.TokenId)
+				assert.JSONEq(t, string(claim.Data), string(row.Data))
+				claim.Quota = 0
+				claim.SetData(map[string]any{"bytes": 123, "expires_at": cutoff + 60, "billing_settled": true})
+				require.NoError(t, claim.RecordSpeechSettlement())
+				row, ok, err = GetTaskForProtocolObservation(t.Context(), owner.Id, claim.Platform, claim.TaskID)
+				require.NoError(t, err)
+				require.True(t, ok)
+				assert.Zero(t, row.Quota, "zero settlement must replace the hold")
+				assert.JSONEq(t, string(claim.Data), string(row.Data))
+			})
 			t.Run("image does not consume polling slot", func(t *testing.T) {
 				image := &Task{TaskID: "local_image", Platform: constant.TaskPlatformOpenAIImage, Status: TaskStatusInProgress, SubmitTime: cutoff - 1}
 				insertTask(t, image)

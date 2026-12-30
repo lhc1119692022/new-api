@@ -89,13 +89,27 @@ func AudioHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 
+	var httpResp *http.Response
+	syncSpeech := info.RelayMode == relayconstant.RelayModeAudioSpeech && !info.IsStream
+	if syncSpeech {
+		if newAPIError = service.PrepareSpeechSubmission(c, info); newAPIError != nil {
+			return newAPIError
+		}
+		// Neither an ambiguous transport failure nor a failed delivery is
+		// permission to submit another potentially billable generation.
+		defer func() {
+			if newAPIError != nil {
+				service.SpeechAttemptFailed(c, newAPIError, httpResp != nil)
+				types.ErrOptionWithSkipRetry()(newAPIError)
+			}
+		}()
+	}
 	resp, err := adaptor.DoRequest(c, info, ioReader)
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 	}
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
-	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
@@ -116,6 +130,9 @@ func AudioHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		service.PostAudioConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	} else {
 		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	}
+	if syncSpeech {
+		service.CompleteSpeechBilling(c)
 	}
 
 	return nil

@@ -403,6 +403,14 @@ func AppendProcurementUsage(other *model.LogOther, info *relaycommon.RelayInfo, 
 	appendUsageBillingPathForLog(other, local, usage)
 	if info.ImageCostTier != "" {
 		other.SetAdmin("image_cost_tier", info.ImageCostTier)
+		// The verified transfer supply bills the submitted slots even on a
+		// partial response. Never change the customer's delivered quantity.
+		if partial := PartialImageDelivery(info); partial != nil && partial.Requested <= dto.MaxImageN {
+			limits, ok := model.SplitProductLimits(info.OriginModelName, info.UpstreamModelName)
+			if ok && limits.IndependentImageRequests && limits.ReferenceImagePrice > 0 && partial.Requested <= limits.MaxOutputs {
+				other.SetAdmin("image_purchase_count", partial.Requested)
+			}
+		}
 	}
 	if request := info.BillingRequestInput; request != nil && request.ReferenceImageCount != nil {
 		other.SetPublic("reference_image_count", *request.ReferenceImageCount)
@@ -481,6 +489,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	} else if d := currentSpeechDelivery(ctx); d != nil {
+		d.BillingSettled = true
 	}
 
 	logModel := summary.ModelName

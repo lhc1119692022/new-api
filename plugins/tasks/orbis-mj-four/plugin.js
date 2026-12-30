@@ -3,7 +3,7 @@ export const meta = {
   key: "orbis-mj-four",
   name: "Orbis Midjourney V8.2",
   description: { en: "Synchronous generation of four independent images", zh: "同步生成四张独立候选图，按组计费" },
-  version: "1.0.1",
+  version: "1.0.2",
   author: { name: "MagiRouter" },
   baseUrl: "https://api.orbiorbi.com",
   models: ["midjourney-v8.2", "midjourney-v8.2-特惠"],
@@ -40,10 +40,16 @@ export function convertRequest(ctx, request) {
 
 export function convertResponse(ctx, response) {
   // 该线路不返回四宫格预览，四项都必须交付。超时或结果不完整时不可再次提交。
-  const failed = { body: { status: "failed", safe_to_retry: false, error: { code: "mj_delivery_failed", message: "Four V8.2 images not confirmed; do not resubmit" } } };
-  if (response.status !== 200) return failed;
+  // 非 2xx 的 body 会被宿主原样透传；只有 error 能明确标记回执不明。
+  const failed = { error: { status: response.status >= 500 ? response.status : 502, code: "mj_unconfirmed", message: "Four V8.2 images not confirmed; do not resubmit" } };
   let result;
   try { result = JSON.parse(response.body); } catch (_) { return failed; }
+  if (response.status !== 200) {
+    // 明确拒单保留原始错误。带订单号、部分产物或禁止重试标记的错误不能视为拒单。
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && result && result.error &&
+        !result.id && !result.task_id && !result.data && result.safe_to_retry !== false) return { body: response.body };
+    return failed;
+  }
   if (!result || result.error || (result.status && result.status !== "completed") || !Array.isArray(result.data) || result.data.length !== 4) return failed;
   const urls = result.data.map(item => item && item.url);
   if (urls.some((url, i) => typeof url !== "string" || !/^https:\/\/[^\s]+$/i.test(url) || urls.indexOf(url) !== i)) return failed;

@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -84,16 +85,18 @@ func TestOrbisFour(t *testing.T) {
 		status int
 		body   string
 		passed bool
-	}{{200, ok, true}, {200, strings.Replace(ok, "/4", "/1", 1), false}, {200, `{}`, false}, {202, `{"id":"queued"}`, false}, {504, "timeout", false}} {
+	}{{200, ok, true}, {200, strings.Replace(ok, "/4", "/1", 1), false}, {200, `{}`, false}, {202, `{"id":"queued"}`, false}, {502, "gateway", false}, {504, "timeout", false}} {
 		out, failure, err := p.CallConvertResponse(ctx, jsplugin.HookContext{}, tc.status, nil, []byte(tc.body))
 		require.NoError(t, err)
-		require.Nil(t, failure)
 		require.Nil(t, out.Next)
-		require.Contains(t, string(out.Body), `"safe_to_retry":false`)
 		if tc.passed {
+			require.Nil(t, failure)
 			require.JSONEq(t, `{"status":"completed","safe_to_retry":false,`+ok[1:], string(out.Body))
 		} else {
-			require.Contains(t, string(out.Body), `"status":"failed"`)
+			require.NotNil(t, failure)
+			require.Equal(t, "mj_unconfirmed", failure.Code)
+			require.Equal(t, max(http.StatusBadGateway, tc.status), failure.Status)
+			require.Contains(t, failure.Message, "do not resubmit")
 		}
 	}
 }

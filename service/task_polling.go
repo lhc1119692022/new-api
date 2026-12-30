@@ -180,6 +180,15 @@ func sweepTimedOutTasks(ctx context.Context) {
 		seen[task.ID] = struct{}{}
 		tasks = append(tasks, task)
 	}
+	// A local speech worker cannot outlive its upstream deadline by more
+	// than the final download and write. Reclaim stale holds after a crash
+	// even when generic, externally polled task timeouts are disabled.
+	speechCutoff := time.Now().Add(-speechTimeout - 5*time.Minute).Unix()
+	for _, task := range model.GetTimedOutUnfinishedTasksByPlatform(constant.TaskPlatformOpenAISpeech, speechCutoff, 100) {
+		if _, ok := seen[task.ID]; !ok {
+			tasks = append(tasks, task)
+		}
+	}
 	if len(tasks) == 0 {
 		return
 	}

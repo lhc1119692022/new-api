@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 
 import type { LoginChallenge } from '@/features/auth/secure-verification/types'
+import type { UserConcurrencySummary } from '@/features/profile/types'
 import type { AdminCapabilities } from '@/lib/admin-permissions'
 
 export type UserPermissions = {
@@ -39,6 +40,7 @@ export interface AuthUser {
   quota?: number
   used_quota?: number
   request_count?: number
+  concurrency_limit?: UserConcurrencySummary
   has_successful_request?: boolean
   aff_code?: string
   aff_count?: number

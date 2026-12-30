@@ -384,7 +384,7 @@ func RelayAsyncImage(c *gin.Context) {
 	imageReq.PartialImages = nil
 	delete(imageReq.Extra, "async")
 
-	imageCount, _, err := helper.RequestImageBatch(imageReq).Quantity(imageReq.Model, imageReq)
+	imageCount, _, err := helper.RequestImageBatch(imageReq).Quantity(helper.ImageContractProduct(c, imageReq.Model), imageReq)
 	if err != nil {
 		newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		return
@@ -705,6 +705,7 @@ func executeAsyncOpenAIImageTask(parentCtx context.Context, task *model.Task, re
 			if consumeLog, ok := common.GetContextKeyType[*model.RecordConsumeLogParams](bgCtx, constant.ContextKeyConsumeLog); ok && consumeLog != nil {
 				task.Quota = consumeLog.Quota
 			}
+			result.Delivery = service.PartialImageDelivery(relayInfo)
 			task.SetData(result)
 			task.Status = model.TaskStatusSuccess
 			task.Progress = "100%"
@@ -840,6 +841,22 @@ func GetOpenAIImageTask(c *gin.Context) {
 	}
 	publicStatus := openAIImageTaskPublicStatus(task.Status)
 	defer auditImageTaskQuery(c, task, publicStatus)
+	// A keepalive can commit the synchronous headers before the final route
+	// is known. The receipt is authoritative only after settlement; HEAD must
+	// not materialize signed URLs, touch the file or spend download quota.
+	if task.Status == model.TaskStatusSuccess {
+		setMediaReceiptHeaders(c, task, "X-MagiRouter-Image-Id")
+	}
+	if c.Request.Method == http.MethodHead {
+		if task.Status == model.TaskStatusSuccess {
+			c.Status(http.StatusOK)
+		} else if task.Status == model.TaskStatusFailure {
+			c.Status(http.StatusConflict)
+		} else {
+			c.Status(http.StatusAccepted)
+		}
+		return
+	}
 	response := gin.H{
 		"id":         task.TaskID,
 		"task_id":    task.TaskID,
@@ -950,9 +967,11 @@ func GetOpenAIImageTask(c *gin.Context) {
 			}
 			reserved += unstoredBytes
 		}
-		setImageGroupHeader(c, task.Group)
 		response["created"] = result.Created
 		response["data"] = items
+		if result.Delivery != nil {
+			response["image_delivery"] = result.Delivery
+		}
 	}
 
 	c.JSON(http.StatusOK, response)

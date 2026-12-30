@@ -33,26 +33,41 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Slider } from '@/components/ui/slider'
 import { Textarea } from '@/components/ui/textarea'
 import {
   resolveStudioPresetVariant,
   supportsStudioTask,
   type CreationPreset,
-  audioVoices,
-  audioFormats,
 } from '@/features/creation/presets'
 import { resolveApiKeyValue } from '@/features/keys/api'
 import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import type { PricingModel } from '@/features/pricing/types'
 import { useStatus } from '@/hooks/use-status'
+import { toIntlLocale } from '@/i18n/languages'
+import { getSelf } from '@/lib/api'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { formatLogQuota, formatNumber } from '@/lib/format'
+import { generationConcurrency } from '@/lib/generation-concurrency'
+import { imageBillingReceipt, type MediaBilling } from '@/lib/media-receipt'
 import {
   distinctModelVariants,
   mediaContractHeaders,
   supportsSpeechTask,
   type ModelVariant,
 } from '@/lib/model-contract'
-import { getRetryAfterSeconds } from '@/lib/server-error-message'
+import {
+  getRetryAfterSeconds,
+  sleepAbortable,
+} from '@/lib/server-error-message'
+import {
+  clearSpeechReceipt,
+  pendingSpeech,
+  requestSpeech,
+  SpeechRecoveryError,
+  speechScope,
+  type SpeechReceipt,
+} from '@/lib/speech-recovery'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -90,17 +105,23 @@ import {
   type RequestedImageSizeInfo,
 } from '../lib/image-model-params'
 import {
+  imageDeliveryShortfall,
   isFixedImageGrid,
   planImageRequests,
   runImageRequests,
   splitImagePrompts,
+  type ImageDeliveryShortfall,
 } from '../lib/image-requests'
 import {
   extractImageReferenceCountFromPayload,
   resolveImageRoute,
   type ImageRouteResolution,
 } from '../lib/image-routing'
-import { mediaContractError, mediaVariantModel } from '../lib/media-contract'
+import {
+  mediaContractError,
+  mediaVariantModel,
+  speechOptions,
+} from '../lib/media-contract'
 import {
   imageTaskStorageKey,
   loadPendingImageTasks,
@@ -164,6 +185,7 @@ interface MultimodalStudioProps {
   statusNotice?: ReactNode
   preset?: CreationPreset
   billingKeyId: number | null
+  concurrency?: number | null
   onRunningChange: (running: boolean) => void
 }
 
@@ -194,7 +216,9 @@ interface SessionRunRecord {
   status: 'done' | 'queued' | 'error'
   summary: string
   timeLabel: string
+  billing?: MediaBilling[]
   taskId?: string
+  shortfall?: ImageDeliveryShortfall
   pixelMismatch?: SessionRunPixelMismatch
 }
 
@@ -253,21 +277,6 @@ function imageProgress(value: unknown): number | undefined {
   if (typeof value === 'string' && /^\d+(\.\d+)?%?$/.test(value.trim())) {
     return Math.round(Number.parseFloat(value))
   }
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve()
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      window.clearTimeout(timerId)
-      resolve()
-    }
-    const timerId = window.setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
 }
 
 // Retry only the idempotent query. Submitting another generation can charge
@@ -1086,7 +1095,11 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
   if (imagePrompts && !promptOptional && !isFixedImageGrid(imageProfile)) {
     promptLength = Math.max(...imagePrompts.map((value) => [...value].length))
   }
-  let promptMaxLength: number | undefined = 2000
+  let promptMaxLength: number | undefined
+  if (props.mode === 'audio') {
+    promptLength = [...props.draft.trim()].length
+    promptMaxLength = variant?.capabilities.max_prompt_length
+  }
   if (props.mode === 'image') promptMaxLength = imageProfile.maxPromptLength
   if (props.mode === 'video') promptMaxLength = videoProfile.maxPromptLength
 
@@ -1218,6 +1231,7 @@ export function MultimodalStudio(props: MultimodalStudioProps) {
               statusNotice={props.statusNotice}
               preset={props.preset}
               billingKeyId={props.billingKeyId}
+              concurrency={props.concurrency}
               onRunningChange={props.onRunningChange}
               inputView={inputView}
               onPromptOptionalModeChange={setPromptOptionalMode}
@@ -1264,7 +1278,7 @@ function MediaSession(
     videoModeSlot: HTMLDivElement | null
   }
 ) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const mode = props.mode
   const current = props.currentModel
   const prompt = props.draft
@@ -1402,13 +1416,21 @@ function MediaSession(
       watermark: imageProfile.supportsWatermark && prev.watermark,
     }))
   }, [imageProfile, mode, props.variant])
-  const [voice, setVoice] = useState(audioPreset?.voice ?? 'marin')
-  const [audioFormat, setAudioFormat] = useState<
-    'mp3' | 'wav' | 'opus' | 'aac' | 'flac'
-  >(audioPreset?.audioFormat ?? 'mp3')
-  const [speed, setSpeed] = useState(audioPreset?.speed ?? 1)
-  const allowVoiceInstructions =
-    props.variant?.capabilities.voice_instructions !== false
+  const speech = speechOptions(props.variant)
+  const [chosenVoice, setVoice] = useState(audioPreset?.voice)
+  const [chosenFormat, setAudioFormat] = useState(audioPreset?.audioFormat)
+  const [chosenSpeed, setSpeed] = useState(audioPreset?.speed)
+  const voice =
+    speech.voices.find((item) => item === chosenVoice) ?? speech.defaultVoice
+  const audioFormat =
+    speech.formats.find((item) => item === chosenFormat) ?? speech.defaultFormat
+  const speed =
+    chosenSpeed !== undefined &&
+    chosenSpeed >= speech.minSpeed &&
+    chosenSpeed <= speech.maxSpeed
+      ? chosenSpeed
+      : speech.defaultSpeed
+  const allowVoiceInstructions = speech.allowInstructions
   const [instructions, setInstructions] = useState(
     audioPreset?.instructions ?? ''
   )
@@ -1491,12 +1513,21 @@ function MediaSession(
     loadPendingImageTasks(props.imageTaskKey)
   )
   const pendingImageTask = pendingImageTasks[0]
+  const owner = useAuthStore((state) => state.auth.user?.id)
+  const speechKey =
+    mode === 'audio' && owner && props.billingKeyId
+      ? speechScope('playground', owner, props.billingKeyId, activeModel.id)
+      : null
+  const [speechTasks, setSpeechTasks] = useState(() =>
+    speechKey ? pendingSpeech(speechKey) : []
+  )
+  const [recoveringSpeech, setRecoveringSpeech] = useState('')
   const receipts = useRef(pendingImageTasks)
   const batchResults = useRef<GeneratedImageItem[][]>([])
   const [confirmNewTask, setConfirmNewTask] = useState(false)
   const [runStatus, setRunStatus] = useState<
     'idle' | 'running' | 'done' | 'error' | 'paused' | 'stopped'
-  >(pendingImageTask ? 'paused' : 'idle')
+  >(pendingImageTask || speechTasks.length ? 'paused' : 'idle')
   const [runElapsedMs, setRunElapsedMs] = useState(0)
   const imageRunStartedAt = useRef<number | undefined>(undefined)
   const [partialPreviewImage, setPartialPreviewImage] =
@@ -1536,7 +1567,13 @@ function MediaSession(
   )
   const [videoTaskInfo, setVideoTaskInfo] =
     useState<VideoAsyncTaskState | null>(null)
-  const [audioUrl, setAudioUrl] = useState<string | null>(null)
+  const [audioResult, setAudioResult] = useState<{
+    url: string
+    voice: string
+    format: string
+    speed: number
+  }>()
+  const audioUrl = audioResult?.url
   const [isAudioPlaying, setIsAudioPlaying] = useState(false)
   const [audioProgress, setAudioProgress] = useState(0)
   const [audioDurationSec, setAudioDurationSec] = useState(6)
@@ -1680,9 +1717,19 @@ function MediaSession(
   let activePayloadForSend: Record<string, unknown> | null = payloadObject
   if (props.inputView === 'json') {
     activePayloadForSend = parsedJson.ok ? parsedJson.value : null
+    if (mode === 'audio' && activePayloadForSend) {
+      activePayloadForSend = {
+        voice: speech.defaultVoice,
+        response_format: speech.defaultFormat,
+        speed: speech.defaultSpeed,
+        ...activePayloadForSend,
+      }
+    }
   }
   const activePayloadJson =
-    props.inputView === 'json' ? activeJsonText : payloadJson
+    mode === 'audio' && activePayloadForSend
+      ? JSON.stringify(activePayloadForSend, null, 2)
+      : activeJsonText
 
   props.syncFromJsonRef.current = () => {
     // 表单没有蒙版输入，也不能无损表示不受支持的尺寸；保留原稿，不改写编辑区域。
@@ -1707,7 +1754,7 @@ function MediaSession(
     if (
       jsonDirty &&
       contractError &&
-      (contractError === 'instructions' ||
+      (props.mode === 'audio' ||
         (props.mode === 'image' &&
           (imageProfile.referenceInput ||
             imageProfile.maxReferenceBytes ||
@@ -1767,15 +1814,11 @@ function MediaSession(
       )
     } else {
       if (typeof record.input === 'string') setPrompt(record.input)
-      const nextVoice = audioVoices.find((item) => item === record.voice)
-      const nextFormat = audioFormats.find(
-        (item) => item === record.response_format
+      setVoice(speech.voices.find((item) => item === record.voice))
+      setAudioFormat(
+        speech.formats.find((item) => item === record.response_format)
       )
-      if (nextVoice) setVoice(nextVoice)
-      if (nextFormat) setAudioFormat(nextFormat)
-      if (typeof record.speed === 'number') {
-        setSpeed(Math.min(2, Math.max(0.5, record.speed)))
-      }
+      setSpeed(typeof record.speed === 'number' ? record.speed : undefined)
       setInstructions(
         typeof record.instructions === 'string' ? record.instructions : ''
       )
@@ -1845,6 +1888,7 @@ function MediaSession(
   )
 
   const checkPayload =
+    mode === 'audio' ||
     (mode === 'image' &&
       (imageProfile.publicHttpsReferencesOnly ||
         imageProfile.referenceInput ||
@@ -1855,7 +1899,6 @@ function MediaSession(
     () => ({
       model: current,
       variant: props.variant,
-      voiceInstructions: instructions,
       image: imageParams,
       imageProfile,
       imageReferences: references.length,
@@ -1866,7 +1909,6 @@ function MediaSession(
     [
       current,
       props.variant,
-      instructions,
       imageParams,
       imageProfile,
       references.length,
@@ -2255,9 +2297,9 @@ function MediaSession(
         { useGeminiNative }
       )
     )
-    setVoice('marin')
-    setAudioFormat('mp3')
-    setSpeed(1)
+    setVoice(undefined)
+    setAudioFormat(undefined)
+    setSpeed(undefined)
     setInstructions('')
     setReferences([])
     setJsonDirty(false)
@@ -2296,6 +2338,8 @@ function MediaSession(
     options?: {
       id?: string
       taskId?: string
+      billing?: (MediaBilling | Promise<MediaBilling>)[]
+      shortfall?: ImageDeliveryShortfall
       pixelMismatch?: SessionRunPixelMismatch
     }
   ) => {
@@ -2313,10 +2357,37 @@ function MediaSession(
         summary,
         timeLabel,
         taskId: options?.taskId,
+        shortfall: options?.shortfall,
         pixelMismatch: options?.pixelMismatch,
       },
       ...prev.slice(0, 5),
     ])
+    // Keep delivery independent of optional metadata. A late receipt can only
+    // update its own run, not the current preview or a newer generation.
+    if (!options?.billing?.length) return
+    void Promise.all(options.billing).then((entries) => {
+      const billed = new Map<string, MediaBilling>()
+      for (const entry of entries) {
+        if (entry.group) {
+          billed.set(entry.receipt?.id ?? `group:${entry.group}`, entry)
+        }
+      }
+      if (!billed.size) return
+      const billing = [...billed.values()]
+      const single = entries.length === 1 ? billing[0]?.receipt : undefined
+      setSessionRuns((runs) =>
+        runs.map((run) =>
+          run.id === recordId
+            ? {
+                ...run,
+                model: single?.model ?? run.model,
+                taskId: run.taskId ?? single?.id,
+                billing,
+              }
+            : run
+        )
+      )
+    })
   }
 
   const handleGeneratedImageLoad = (itemId: string, img: HTMLImageElement) => {
@@ -2622,7 +2693,11 @@ function MediaSession(
     requestedSizeInfo: RequestedImageSizeInfo,
     outputFormat: string,
     durationMs: number | undefined,
-    taskId?: string
+    receipt?: {
+      taskId?: string
+      shortfall?: ImageDeliveryShortfall
+      billing?: (MediaBilling | Promise<MediaBilling>)[]
+    }
   ) => {
     setGeneratedImages(items)
     setSelectedImageIndex(0)
@@ -2632,6 +2707,8 @@ function MediaSession(
     const durationLabel =
       durationMs === undefined ? '' : formatElapsedDuration(durationMs, 'image')
     const batchIsLayerOutput = isLayerDecompositionOutput(items)
+    const shortfall = batchIsLayerOutput ? undefined : receipt?.shortfall
+    const count = shortfall?.delivered ?? items.length
     const batchEvaluation = evaluateImageBatchPixelMismatch({
       items,
       selectedIndex: 0,
@@ -2643,13 +2720,13 @@ function MediaSession(
       runId,
       requestedPixelSize: requestedSizeInfo.requestedPixelSize,
       requestedSizeLabel: requestedSizeInfo.requestedLabel,
-      count: items.length,
+      count,
       durationLabel,
       isLayerOutput: batchIsLayerOutput,
       isSvg: outputFormat.toLowerCase() === 'svg',
     })
     const runRecordFields = formatImageRunRecord({
-      count: items.length,
+      count,
       durationLabel,
       requestedSizeLabel: requestedSizeInfo.requestedLabel,
       evaluation: batchEvaluation,
@@ -2657,7 +2734,9 @@ function MediaSession(
     })
     appendRunRecord('done', runRecordFields.summary, {
       id: runId,
-      taskId,
+      taskId: receipt?.taskId,
+      billing: receipt?.billing,
+      shortfall,
       pixelMismatch: runRecordFields.pixelMismatch,
     })
   }
@@ -2668,7 +2747,10 @@ function MediaSession(
     request: AbortController,
     interval = 0,
     suppliedUrl?: unknown,
-    onComplete?: (items: GeneratedImageItem[]) => void
+    onComplete?: (
+      items: GeneratedImageItem[],
+      billing: Promise<MediaBilling>
+    ) => void
   ) => {
     const pollUrl = imageTaskPollPath(task.taskId, suppliedUrl)
     let delay = interval
@@ -2712,9 +2794,17 @@ function MediaSession(
           task.outputFormat
         )
         if (items.length === 0) throw new Error(t('No image returned.'))
+        const billing = imageBillingReceipt(
+          '',
+          pollResponse,
+          undefined,
+          request.signal,
+          task.taskId
+        )
+        if (request.signal.aborted) return
         clearImageTask(task.taskId)
         if (onComplete) {
-          onComplete(items)
+          onComplete(items, billing)
           return
         }
         finishImageRun(
@@ -2724,7 +2814,18 @@ function MediaSession(
           task,
           task.outputFormat,
           imageTaskDurationMs(task, pollRecord),
-          task.taskId
+          {
+            taskId: task.taskId,
+            billing: [billing],
+            shortfall:
+              task.batchIndex === undefined
+                ? imageDeliveryShortfall(
+                    pollRecord,
+                    items.length,
+                    task.requestedImageCount
+                  )
+                : undefined,
+          }
         )
         return
       }
@@ -2783,6 +2884,82 @@ function MediaSession(
     }
   }
 
+  const runSpeech = async (
+    input: { body: Record<string, unknown> } | { resume: SpeechReceipt }
+  ) => {
+    if (!selectedKey || !speechKey || pendingRun.current) return
+    const request = new AbortController()
+    pendingRun.current = request
+    setRunStatus('running')
+    setErrorMessage(null)
+    setRecoveringSpeech('')
+    try {
+      const key = await resolveApiKeyValue(selectedKey)
+      if (request.signal.aborted) return
+      const { blob, receipt, billing } = await requestSpeech(
+        {
+          endpoint: endpointPath,
+          headers: {
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            ...mediaContractHeaders(props.contractVersion, props.variant),
+          },
+          model: activeModel.id,
+          scope: speechKey,
+          mainSite: true,
+          signal: request.signal,
+          current: () => useAuthStore.getState().auth.user?.id === owner,
+          wait: sleepAbortable,
+          onReceipt: () => setSpeechTasks(pendingSpeech(speechKey)),
+          onRecover: setRecoveringSpeech,
+        },
+        input
+      )
+      if (request.signal.aborted) return
+      const body = 'body' in input ? input.body : undefined
+      const result = {
+        url: URL.createObjectURL(blob),
+        voice: receipt?.voice ?? String(body?.voice),
+        format: receipt?.format ?? String(body?.response_format),
+        speed: receipt?.speed ?? Number(body?.speed),
+      }
+      setAudioResult(result)
+      setAudioProgress(0)
+      setIsAudioPlaying(false)
+      setRunStatus('done')
+      appendRunRecord(
+        'done',
+        `合成成功 · ${result.voice} · ${result.format.toUpperCase()}`,
+        { taskId: receipt?.taskId, billing: billing && [billing] }
+      )
+      if (receipt) clearSpeechReceipt(speechKey, receipt)
+    } catch (error) {
+      if (request.signal.aborted) return
+      const pending =
+        error instanceof SpeechRecoveryError && error.reason === 'pending'
+      let message = t('Request failed')
+      if (error instanceof SpeechRecoveryError) {
+        if (error.reason === 'expired') message = t('Expired')
+        if (error.reason === 'failed') message = t('Task failed')
+        if (pending) {
+          message = t(
+            'The previous task may still be running. A new generation may incur another charge.'
+          )
+        }
+        if (error.status) message += ` (HTTP ${error.status})`
+      } else if (error instanceof Error) message = error.message
+      setRunStatus(pending ? 'paused' : 'error')
+      setErrorMessage(message)
+      if (!pending) appendRunRecord('error', message)
+    } finally {
+      if (pendingRun.current === request) {
+        pendingRun.current = null
+        setSpeechTasks(pendingSpeech(speechKey))
+        setRecoveringSpeech('')
+      }
+    }
+  }
+
   const handleSubmit = async () => {
     if (
       pendingRun.current ||
@@ -2797,6 +2974,11 @@ function MediaSession(
       !hasModels ||
       !promptReady
     ) {
+      return
+    }
+
+    if (props.mode === 'audio') {
+      await runSpeech({ body: activePayloadForSend })
       return
     }
 
@@ -2835,12 +3017,17 @@ function MediaSession(
               Authorization: authHeader,
               'Content-Type': 'application/json',
             }
+        const batchBilling: Promise<MediaBilling>[] = []
         let replacingPending = receipts.current.length > 0
         const sendImage = async (
           job: { endpoint: string; payload: Record<string, unknown> },
           index: number
         ) => {
-          const publish = (items: GeneratedImageItem[]) => {
+          const publish = (
+            items: GeneratedImageItem[],
+            billing: Promise<MediaBilling>
+          ) => {
+            batchBilling[index] = billing
             setGeneratedImages(collectImages(items, index))
             setPartialPreviewImage(items[0])
           }
@@ -2853,6 +3040,18 @@ function MediaSession(
             body: JSON.stringify(job.payload),
           })
           const contentType = response.headers.get('content-type') ?? ''
+          // 原始 JSON 的 n 只属于这一笔；组图上限、图层数、四宫格均非承诺张数。
+          const requestedImageCount =
+            !independent &&
+            !isFixedImageGrid(imageProfile) &&
+            job.payload.layer_decomposition !== true &&
+            job.payload.sequential_image_generation !== 'auto' &&
+            typeof job.payload.n === 'number' &&
+            Number.isSafeInteger(job.payload.n) &&
+            job.payload.n > 1
+              ? job.payload.n
+              : 1
+          let imageResponse: unknown
           let items: GeneratedImageItem[] = []
           let sseErrorMessage: string | null = null
           if (response.ok && contentType.includes('text/event-stream')) {
@@ -2940,11 +3139,14 @@ function MediaSession(
               typeof record?.status === 'string'
                 ? record.status.trim().toLowerCase()
                 : ''
-            const hasImmediateImages =
-              Array.isArray(record?.data) && record.data.length > 0
+            imageResponse = record
+            items = extractGeneratedImagesFromPayload(
+              json,
+              imageParams.outputFormat
+            )
             const isAsyncTaskAccepted =
               Boolean(rawTaskId) &&
-              !hasImmediateImages &&
+              !items.length &&
               (job.payload.async === true ||
                 rawStatus === 'queued' ||
                 rawStatus === 'in_progress' ||
@@ -2954,6 +3156,7 @@ function MediaSession(
               const task: PendingImageTask = {
                 batchIndex: independent ? index : undefined,
                 taskId: rawTaskId,
+                requestedImageCount,
                 startedAt: runStartedAt,
                 outputFormat:
                   typeof job.payload.output_format === 'string'
@@ -2990,10 +3193,6 @@ function MediaSession(
               })
               return
             }
-            items = extractGeneratedImagesFromPayload(
-              json,
-              imageParams.outputFormat
-            )
           }
           if (!items.length) {
             throw new Error(sseErrorMessage || t('No image returned.'))
@@ -3002,8 +3201,15 @@ function MediaSession(
             saveReceipts([])
             replacingPending = false
           }
+          const billing = imageBillingReceipt(
+            '',
+            response,
+            authHeader,
+            request.signal
+          )
+          if (request.signal.aborted) return
           if (independent) {
-            publish(items)
+            publish(items, billing)
             return
           }
           finishImageRun(
@@ -3017,7 +3223,15 @@ function MediaSession(
             typeof job.payload.output_format === 'string'
               ? job.payload.output_format
               : imageParams.outputFormat,
-            Date.now() - runStartedAt
+            Date.now() - runStartedAt,
+            {
+              billing: [billing],
+              shortfall: imageDeliveryShortfall(
+                imageResponse,
+                items.length,
+                requestedImageCount
+              ),
+            }
           )
         }
         if (!independent) {
@@ -3025,6 +3239,27 @@ function MediaSession(
             { endpoint: endpointPath, payload: activePayloadForSend },
             0
           )
+          return
+        }
+        // A key group can override the account limit, including with zero.
+        // Only older gateways need an account lookup; neither value grants access.
+        let concurrency = props.concurrency
+        if (concurrency === undefined) {
+          const user = useAuthStore.getState().auth.user
+          concurrency = generationConcurrency(user?.concurrency_limit)
+          if (concurrency === undefined && user?.id === owner) {
+            const account = await getSelf()
+            if (account.success && account.data?.id === owner) {
+              concurrency = generationConcurrency(
+                account.data?.concurrency_limit
+              )
+            }
+          }
+        }
+        if (
+          request.signal.aborted ||
+          useAuthStore.getState().auth.user?.id !== owner
+        ) {
           return
         }
         const failures: string[] = []
@@ -3036,7 +3271,8 @@ function MediaSession(
             const message =
               error instanceof Error ? error.message : t('Request failed')
             failures[index] = `#${index + 1} · ${message}`
-          }
+          },
+          concurrency
         )
         if (request.signal.aborted) return
         const items = batchResults.current.flat()
@@ -3050,7 +3286,8 @@ function MediaSession(
               autoLabel: t('Auto'),
             }),
             imageParams.outputFormat,
-            Date.now() - runStartedAt
+            Date.now() - runStartedAt,
+            { billing: batchBilling.filter(Boolean) }
           )
         }
         if (failures.length) {
@@ -3062,39 +3299,6 @@ function MediaSession(
             appendRunRecord('error', message)
           }
         }
-        return
-      }
-
-      if (props.mode === 'audio') {
-        const response = await fetch(endpointPath, {
-          signal: request.signal,
-          redirect: 'error',
-          credentials: 'omit',
-          method: 'POST',
-          headers: {
-            Authorization: authHeader,
-            'Content-Type': 'application/json',
-            ...contractHeader,
-          },
-          body: JSON.stringify(activePayloadForSend),
-        })
-        if (!response.ok) {
-          const errJson = await response.json().catch(() => null)
-          throw new Error(
-            extractErrorMessage(errJson, `请求失败（HTTP ${response.status}）`)
-          )
-        }
-        const blob = await response.blob()
-        if (request.signal.aborted) return
-        const nextObjectUrl = URL.createObjectURL(blob)
-        setAudioUrl(nextObjectUrl)
-        setAudioProgress(0)
-        setIsAudioPlaying(false)
-        setRunStatus('done')
-        appendRunRecord(
-          'done',
-          `合成成功 · ${voice} · ${audioFormat.toUpperCase()}`
-        )
         return
       }
 
@@ -3207,6 +3411,13 @@ function MediaSession(
     setPartialPreviewImage(null)
     setPartialPreviewCount(0)
     setImageAsyncStatus(null)
+    if (speechKey) {
+      const items = pendingSpeech(speechKey)
+      setSpeechTasks(items)
+      setRecoveringSpeech('')
+      setRunStatus(items.length ? 'paused' : 'stopped')
+      return
+    }
     setRunStatus(pendingImageTask || videoTaskInfo ? 'paused' : 'stopped')
   }
 
@@ -3392,7 +3603,7 @@ function MediaSession(
 
   const estSpeechSeconds = Math.max(
     3,
-    Math.round(effectivePrompt.length / 4.2 / speed)
+    Math.round([...effectivePrompt].length / 4.2 / speed)
   )
   const displayDurationSec = audioUrl ? audioDurationSec : estSpeechSeconds
   const activeWaveBars = Math.round(audioProgress * AUDIO_WAVE_HEIGHTS.length)
@@ -3419,6 +3630,15 @@ function MediaSession(
       selectedImageIndex,
     ]
   )
+  const imageShortfall =
+    mode === 'image' && runStatus === 'done'
+      ? sessionRuns.find((run) => run.id === generatedImageBatch?.runId)
+          ?.shortfall
+      : undefined
+  const imageCountLabel = (shortfall: ImageDeliveryShortfall) => {
+    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    return `${t('Image count')} ${formatNumber(shortfall.delivered, locale)} / ${formatNumber(shortfall.requested, locale)}`
+  }
   const showImagePixelMismatch =
     mode === 'image' &&
     runStatus !== 'running' &&
@@ -3655,11 +3875,14 @@ function MediaSession(
         model,
         prompt: typeof audio.input === 'string' ? audio.input : prompt,
         parameters: {
-          voice: audioVoices.find((item) => item === audio.voice) ?? voice,
+          voice:
+            typeof audio.voice === 'string' ? audio.voice : speech.defaultVoice,
           audioFormat:
-            audioFormats.find((item) => item === audio.response_format) ??
-            audioFormat,
-          speed: typeof audio.speed === 'number' ? audio.speed : speed,
+            typeof audio.response_format === 'string'
+              ? audio.response_format
+              : speech.defaultFormat,
+          speed:
+            typeof audio.speed === 'number' ? audio.speed : speech.defaultSpeed,
           ...(typeof audio.instructions === 'string'
             ? { instructions: audio.instructions }
             : {}),
@@ -3770,69 +3993,70 @@ function MediaSession(
             {props.mode === 'audio' && (
               <>
                 <div className='pg-field'>
-                  <span className='pg-field-label'>音色 (Voice)</span>
+                  <span className='pg-field-label'>{t('Voice')}</span>
+                  <Select
+                    value={voice}
+                    onValueChange={(value) => setVoice(value ?? undefined)}
+                  >
+                    <SelectTrigger
+                      aria-label={t('Voice')}
+                      className='w-full'
+                      title={voice}
+                    >
+                      <SelectValue>{voice}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {speech.voices.map((name) => (
+                        <SelectItem
+                          key={name}
+                          value={name}
+                          className='[overflow-wrap:anywhere]'
+                        >
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className='pg-field'>
+                  <span className='pg-field-label'>{t('Output format')}</span>
                   <div className='pg-seg-row'>
-                    {(
-                      [
-                        'marin',
-                        'cedar',
-                        'alloy',
-                        'ash',
-                        'coral',
-                        'nova',
-                        'sage',
-                      ] as const
-                    ).map((voiceName) => (
-                      <button
-                        key={voiceName}
+                    {speech.formats.map((fmt) => (
+                      <Button
+                        key={fmt}
                         type='button'
-                        onClick={() => setVoice(voiceName)}
+                        variant='ghost'
+                        aria-pressed={audioFormat === fmt}
+                        onClick={() => setAudioFormat(fmt)}
                         className={cn(
                           'pg-seg-btn',
-                          voice === voiceName && 'is-active'
+                          audioFormat === fmt && 'is-active'
                         )}
                       >
-                        {voiceName}
-                      </button>
+                        {fmt.toUpperCase()}
+                      </Button>
                     ))}
                   </div>
                 </div>
 
                 <div className='pg-field'>
-                  <span className='pg-field-label'>音频格式</span>
-                  <div className='pg-seg-row'>
-                    {(['mp3', 'wav', 'opus', 'aac', 'flac'] as const).map(
-                      (fmt) => (
-                        <button
-                          key={fmt}
-                          type='button'
-                          onClick={() => setAudioFormat(fmt)}
-                          className={cn(
-                            'pg-seg-btn',
-                            audioFormat === fmt && 'is-active'
-                          )}
-                        >
-                          {fmt.toUpperCase()}
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
-
-                <div className='pg-field'>
                   <div className='pg-field-head'>
-                    <span className='pg-field-label'>语速</span>
+                    <span className='pg-field-label'>{t('Speed')}</span>
                     <span className='pg-slider-val'>{speed.toFixed(2)}x</span>
                   </div>
-                  <input
-                    type='range'
-                    min={0.5}
-                    max={2}
-                    step={0.05}
-                    value={speed}
-                    onChange={(event) => setSpeed(Number(event.target.value))}
-                    className='w-full accent-black dark:accent-white'
-                  />
+                  {speech.minSpeed < speech.maxSpeed && (
+                    <Slider
+                      aria-label={t('Speed')}
+                      min={speech.minSpeed}
+                      max={speech.maxSpeed}
+                      step={0.05}
+                      value={[speed]}
+                      onValueChange={(value) =>
+                        setSpeed(Array.isArray(value) ? value[0] : value)
+                      }
+                    />
+                  )}
                 </div>
 
                 {allowVoiceInstructions && (
@@ -3918,7 +4142,9 @@ function MediaSession(
               <span
                 className={cn(
                   'channel-status-pill',
-                  showImagePixelMismatch && runStatus === 'done' && 'is-warn'
+                  (imageShortfall || showImagePixelMismatch) &&
+                    runStatus === 'done' &&
+                    'is-warn'
                 )}
               >
                 <span
@@ -3932,6 +4158,7 @@ function MediaSession(
                     if (runStatus === 'running') {
                       return `${stageStatusLabel} · ${elapsedDisplay}`
                     }
+                    if (imageShortfall) return imageCountLabel(imageShortfall)
                     if (showImagePixelMismatch && runStatus === 'done') {
                       return t('Completed · Size mismatch')
                     }
@@ -4012,6 +4239,45 @@ function MediaSession(
                 </Button>
               </ImageTaskReceipt>
             ))}
+          {speechKey &&
+            runStatus !== 'running' &&
+            speechTasks.map((task) => (
+              <ImageTaskReceipt
+                key={task.taskId}
+                taskId={task.taskId}
+                onRemove={() => {
+                  clearSpeechReceipt(speechKey, task)
+                  const items = pendingSpeech(speechKey)
+                  setSpeechTasks(items)
+                  if (!items.length && runStatus === 'paused') {
+                    setErrorMessage(null)
+                    setRunStatus(audioUrl ? 'done' : 'idle')
+                  }
+                }}
+              >
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!selectedKey}
+                  onClick={() => void runSpeech({ resume: task })}
+                >
+                  <RefreshCw aria-hidden='true' />
+                  {t('Resume polling')}
+                </Button>
+              </ImageTaskReceipt>
+            ))}
+          {speechKey && runStatus === 'running' && recoveringSpeech && (
+            <p
+              role='status'
+              className='text-muted-foreground text-sm break-all'
+            >
+              {t('Task {{taskId}} · {{status}}', {
+                taskId: recoveringSpeech,
+                status: t('Querying...'),
+              })}
+            </p>
+          )}
           {runStatus === 'stopped' && (
             <p role='status' className='text-muted-foreground text-sm'>
               {t(
@@ -4077,7 +4343,9 @@ function MediaSession(
                         <AudioLines size={18} />
                       </span>
                       <div>
-                        <div className='pg-audio-title'>音色 · {voice}</div>
+                        <div className='pg-audio-title [overflow-wrap:anywhere]'>
+                          {t('Voice')} · {audioResult?.voice ?? voice}
+                        </div>
                         <div className='pg-audio-sub'>
                           {activeModel.id} · 拟真语音合成工作台
                         </div>
@@ -4096,10 +4364,10 @@ function MediaSession(
                         </Button>
                       )}
                       <span className='el-pill tabular-nums'>
-                        {audioFormat.toUpperCase()}
+                        {(audioResult?.format ?? audioFormat).toUpperCase()}
                       </span>
                       <span className='el-pill tabular-nums'>
-                        {speed.toFixed(2)}x
+                        {(audioResult?.speed ?? speed).toFixed(2)}x
                       </span>
                       <span className='el-pill tabular-nums'>
                         ~{formatClock(displayDurationSec)}
@@ -4175,14 +4443,16 @@ function MediaSession(
                           ? '语音已通过当前密钥实时合成，可直接试听或下载。'
                           : '点击左侧「提交生成 →」将实时调用 /v1/audio/speech 合成可播放音频。'}
                       </span>
-                      {audioUrl && (
+                      {audioResult && (
                         <a
-                          href={audioUrl}
-                          download={`magirouter-${voice}.${audioFormat}`}
+                          href={audioResult.url}
+                          download={`magirouter-${audioResult.voice}.${audioResult.format}`}
                           className='el-btn el-btn-xs el-btn-white'
                         >
                           <Download size={12} />
-                          <span>下载 {audioFormat.toUpperCase()}</span>
+                          <span>
+                            {t('Download')} {audioResult.format.toUpperCase()}
+                          </span>
                         </a>
                       )}
                     </div>
@@ -4191,7 +4461,7 @@ function MediaSession(
                   <div className='pg-audio-card'>
                     <div className='pg-audio-card-head'>
                       <span>
-                        待合成朗读脚本 · {effectivePrompt.length} 字符
+                        待合成朗读脚本 · {[...effectivePrompt].length} 字符
                       </span>
                       <button
                         type='button'
@@ -4531,6 +4801,32 @@ function MediaSession(
             )
           })()}
 
+          {imageShortfall && (
+            <div
+              className='pg-stage-size-mismatch'
+              role='status'
+              aria-label={t('Image count')}
+            >
+              <span className='pg-stage-size-mismatch-title'>
+                <AlertTriangle
+                  size={15}
+                  className='pg-stage-size-mismatch-icon'
+                  aria-hidden='true'
+                />
+                {t('Requested {{size}}', {
+                  size: t('{{count}} image(s)', {
+                    count: imageShortfall.requested,
+                  }),
+                })}
+                {' · '}
+                {t('Returned {{size}}', {
+                  size: t('{{count}} image(s)', {
+                    count: imageShortfall.delivered,
+                  }),
+                })}
+              </span>
+            </div>
+          )}
           {showImagePixelMismatch &&
             activeImagePixelEval.requestedPixelSize &&
             mismatchReturnedDisplay && (
@@ -4625,7 +4921,7 @@ function MediaSession(
                     key={run.id}
                     className={cn(
                       'pg-session-run-item',
-                      run.pixelMismatch && 'is-mismatch'
+                      (run.pixelMismatch || run.shortfall) && 'is-mismatch'
                     )}
                     data-testid='pg-session-run-item'
                   >
@@ -4634,9 +4930,23 @@ function MediaSession(
                         <span className='truncate'>
                           <strong style={{ fontFamily: 'var(--font-mono)' }}>
                             {run.model}
-                          </strong>{' '}
-                          · {run.summary}
+                          </strong>
+                          {run.billing?.map(({ group, receipt }) => (
+                            <span key={receipt?.id ?? `group:${group}`}>
+                              {' · '}
+                              {group}
+                              {receipt &&
+                                ` · ${t('Billed')} ${formatLogQuota(receipt.quota)}`}
+                            </span>
+                          ))}
+                          {' · '}
+                          {run.summary}
                         </span>
+                        {run.shortfall && (
+                          <span className='pg-session-run-mismatch-badge'>
+                            {imageCountLabel(run.shortfall)}
+                          </span>
+                        )}
                         {run.pixelMismatch && (
                           <span className='pg-session-run-mismatch-badge'>
                             {t('Pixel mismatch')}

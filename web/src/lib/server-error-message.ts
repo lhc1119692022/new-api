@@ -86,6 +86,7 @@ const serverErrorMessageKeys = {
   TELEGRAM_BIND_INTERNAL_ERROR: 'Telegram binding failed. Please try again.',
 } as const
 
+// BEGIN shared media HTTP policy (sync-canvas-contract.mjs). Keep browser-only dependencies out.
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object'
 }
@@ -108,6 +109,163 @@ export function getServerErrorSources(
   return sources
 }
 
+export interface MediaHttpStatus {
+  status?: number
+  kind?: 'storage' | 'traffic' | 'rate'
+  code?: string
+  scope?: string
+  limit?: number
+  windowSeconds?: number
+  retryAfterSeconds?: number
+}
+
+function responseHeader(headers: unknown, name: string) {
+  if (!isRecord(headers)) return
+  const value =
+    typeof headers.get === 'function'
+      ? headers.get(name)
+      : (headers[name.toLowerCase()] ?? headers[name])
+  if (typeof value === 'string' || typeof value === 'number') {
+    return String(value).trim()
+  }
+}
+
+function positiveSeconds(raw?: string) {
+  if (!raw || !/^\d+$/.test(raw)) return
+  const n = Number(raw)
+  if (Number.isSafeInteger(n) && n > 0) return n
+}
+
+export function getServerErrorStatus(value: unknown): number | undefined
+export function getServerErrorStatus(
+  value: unknown,
+  detail: 'media'
+): MediaHttpStatus
+export function getServerErrorStatus(
+  value: unknown,
+  detail?: 'media'
+): number | undefined | MediaHttpStatus {
+  const sources = getServerErrorSources(value)
+  const info: MediaHttpStatus = {}
+  for (const source of sources) {
+    const response = isRecord(source.response) ? source.response : source
+    const status = response.status ?? source.status
+    if (typeof status !== 'number') continue
+    if (!detail) return status
+    info.status = status
+    if (status !== 429) return info
+    const scope = responseHeader(response.headers, 'X-RateLimit-Scope')
+    if (scope && /^[\w:-]{1,64}$/.test(scope)) info.scope = scope
+    info.limit = positiveSeconds(
+      responseHeader(response.headers, 'X-RateLimit-Limit')
+    )
+    info.windowSeconds = positiveSeconds(
+      responseHeader(response.headers, 'X-RateLimit-Window')
+    )
+    info.kind = 'rate'
+    break
+  }
+  if (!detail) return
+  if (info.status !== 429) return info
+  for (const source of sources) {
+    for (const raw of [source.code, source.type]) {
+      if (typeof raw !== 'string') continue
+      const code = raw.toUpperCase()
+      if (
+        code === 'MEDIA_STORAGE_EXCEEDED' ||
+        code === 'ASSET_STORAGE_EXCEEDED'
+      ) {
+        return { ...info, code: raw, kind: 'storage' }
+      }
+      if (
+        code === 'MEDIA_DAILY_DOWNLOAD_EXCEEDED' ||
+        code === 'MEDIA_DAILY_TRAFFIC_EXCEEDED'
+      ) {
+        return { ...info, code: raw, kind: 'traffic' }
+      }
+    }
+  }
+  info.retryAfterSeconds = getRetryAfterSeconds(value)
+  return info
+}
+
+/** With an attempt index, return a bounded confirmation delay or stop. Never shorten Retry-After. */
+export function getRetryAfterSeconds(
+  value: unknown,
+  attempt?: number
+): number | undefined {
+  if (attempt !== undefined) {
+    if (!Number.isInteger(attempt) || attempt < 0 || attempt >= 2) return
+    const detail = getServerErrorStatus(value, 'media')
+    if (detail.kind !== 'rate' || (detail.retryAfterSeconds ?? 0) > 60) return
+    return Math.max(2 ** attempt, detail.retryAfterSeconds ?? 0)
+  }
+  for (const source of getServerErrorSources(value)) {
+    const response = isRecord(source.response) ? source.response : source
+    if (response.status !== 429) continue
+    const raw = responseHeader(response.headers, 'Retry-After')
+    if (!raw) continue
+    const seconds = /^\d+$/.test(raw)
+      ? positiveSeconds(raw)
+      : Math.ceil((Date.parse(raw) - Date.now()) / 1000)
+    if (seconds && Number.isSafeInteger(seconds) && seconds > 0) return seconds
+  }
+  return undefined
+}
+
+export function sleepAbortable(
+  ms: number,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Inspect a copy so the caller can still handle a terminal quota response. */
+export async function mediaRetryDelay(response: Response, attempt: number) {
+  const data: unknown = await response
+    .clone()
+    .json()
+    .catch(() => undefined)
+  return getRetryAfterSeconds(
+    { response: { status: response.status, headers: response.headers, data } },
+    attempt
+  )
+}
+
+/** Only the idempotent confirmation of an already uploaded object belongs here. */
+export async function confirmMediaUpload<T>(
+  confirm: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
+    let delay: number | undefined
+    try {
+      const result = await confirm()
+      if (!(result instanceof Response) || result.status !== 429) return result
+      delay = await mediaRetryDelay(result, attempt)
+      if (delay === undefined) return result
+      await result.body?.cancel()
+    } catch (error) {
+      delay = getRetryAfterSeconds(error, attempt)
+      if (delay === undefined) throw error
+    }
+    await sleepAbortable(delay * 1000, signal)
+  }
+}
+// END shared media HTTP policy
+
 export function getServerErrorMessageKey(value: unknown): string | null {
   for (const source of getServerErrorSources(value)) {
     if (typeof source.code === 'string') {
@@ -120,32 +278,6 @@ export function getServerErrorMessageKey(value: unknown): string | null {
     if (source[safeServerErrorMessage]) break
   }
   return null
-}
-
-export function getServerErrorStatus(value: unknown): number | undefined {
-  for (const source of getServerErrorSources(value)) {
-    const status = isRecord(source.response)
-      ? source.response.status
-      : source.status
-    if (typeof status === 'number') return status
-  }
-  return undefined
-}
-
-export function getRetryAfterSeconds(value: unknown): number | undefined {
-  for (const source of getServerErrorSources(value)) {
-    const response = isRecord(source.response) ? source.response : source
-    if (response.status !== 429 || !isRecord(response.headers)) continue
-    const header =
-      response.headers['retry-after'] ?? response.headers['Retry-After']
-    if (typeof header !== 'number' && typeof header !== 'string') continue
-    const raw = String(header).trim()
-    const seconds = /^\d+$/.test(raw)
-      ? Number(raw)
-      : Math.ceil((Date.parse(raw) - Date.now()) / 1000)
-    if (Number.isSafeInteger(seconds) && seconds > 0) return seconds
-  }
-  return undefined
 }
 
 export function isServerErrorCancelled(value: unknown): boolean {

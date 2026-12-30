@@ -152,6 +152,8 @@ export interface ImageModelProfile {
   isSeedream: boolean
   /** 同一编码器的独立多张及按交付图层计费线路，不按公开型号名推断。 */
   seedreamTransfer?: boolean
+  /** 只约束创作表单；协议 n 的合法范围仍由 maxImageCount 决定。 */
+  independentImageRequests?: boolean
   isGptImage: boolean
   isGeminiImage: boolean
   isXaiImage: boolean
@@ -2770,6 +2772,9 @@ export function resolveImageModelProfile(
     ...profile,
     publicModel: modelName,
     seedreamTransfer,
+    independentImageRequests:
+      'independent_image_requests' in caps &&
+      caps.independent_image_requests === true,
     // v2 不让本地编码器替网关选择审核或提示词优化策略。
     moderationOptions: specVersion === 2 ? [] : profile.moderationOptions,
     optimizePromptModes: specVersion === 2 ? [] : profile.optimizePromptModes,

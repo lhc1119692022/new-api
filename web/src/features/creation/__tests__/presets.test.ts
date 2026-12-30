@@ -200,6 +200,54 @@ it.each([
   }
 )
 
+it('uses one speech offer for exact preset voice, speed, format and Unicode length', () => {
+  const voice = 'Chinese (Mandarin)_HK_Flight_Attendant'
+  const model: PricingModel = {
+    id: 1,
+    model_name: base.model,
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 1,
+    enable_groups: ['default'],
+    model_contract: {
+      version: 'rev',
+      spec_version: 2,
+      variants: [
+        {
+          group: 'default',
+          category: 'audio',
+          protocol: 'audio-speech',
+          endpoints: ['audio-speech'],
+          capabilities: {
+            voices: ['voice-01', voice],
+            default_voice: 'voice-01',
+            output_formats: ['mp3', 'wav'],
+            default_output_format: 'mp3',
+            min_speed: 1,
+            max_speed: 1,
+            default_speed: 1,
+            max_prompt_length: 2,
+            voice_instructions: false,
+          },
+        },
+      ],
+    },
+  }
+  const resolve = (parameters: object, prompt = '好🙂') => {
+    const [item] = creationPresetList.parse([
+      { ...base, mode: 'audio', parameters, prompt },
+    ])
+    return resolveStudioPresetVariant(model, item)
+  }
+  expect(resolve({ voice, audioFormat: 'wav', speed: 1 })).toBeDefined()
+  expect(resolve({})).toBeDefined()
+  expect(resolve({ voice: 'nova' })).toBeUndefined()
+  expect(resolve({ voice: voice.toLowerCase() })).toBeUndefined()
+  expect(resolve({ audioFormat: 'opus' })).toBeUndefined()
+  expect(resolve({ speed: 1.1 })).toBeUndefined()
+  expect(resolve({ voice }, '好🙂!')).toBeUndefined()
+})
+
 it('requires a speech offer that accepts the explicit voice instructions before advertising a preset', () => {
   const [preset] = creationPresetList.parse([
     { ...base, mode: 'audio', parameters: { instructions: 'Softly' } },

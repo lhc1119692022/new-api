@@ -41,6 +41,10 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.name, os.Getenv(dialect.env))
+			saveAndRestoreConcurrencySettings(t)
+			setting.SetUserConcurrencyLimitEnabled(true)
+			setting.SetUserConcurrencyLimitDefault(5)
+			require.NoError(t, setting.UpdateUserConcurrencyLimitGroupByJSONString(`{"default":10,"aliases":12,"auto":0}`))
 			require.NoError(t, db.AutoMigrate(&model.Token{}))
 			owner := model.User{Username: "scope-owner", AffCode: "scope1", Group: "default", Status: common.UserStatusEnabled}
 			other := model.User{Username: "scope-other", AffCode: "scope2", Group: "vip", Status: common.UserStatusEnabled}
@@ -101,6 +105,7 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 				MessageParams map[string]any                          `json:"message_params"`
 				Group         string                                  `json:"group"`
 				KeyID         *int                                    `json:"billing_key_id"`
+				Concurrency   *setting.UserConcurrencySummary         `json:"concurrency_limit"`
 				Data          []string                                `json:"data"`
 				Aliases       map[string][]string                     `json:"model_limit_names"`
 				Controls      map[string]model.PlaygroundChatControls `json:"chat_controls"`
@@ -143,6 +148,9 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 				require.NotNil(t, response.KeyID)
 				require.Equal(t, allowed.id, *response.KeyID)
 				require.Equal(t, allowed.group, response.Group)
+				require.NotNil(t, response.Concurrency)
+				require.True(t, response.Concurrency.Enabled)
+				require.Equal(t, setting.ResolveUserConcurrencyLimit(0, allowed.group, owner.Group), response.Concurrency.EffectiveLimit)
 				require.NotNil(t, response.Data)
 				require.ElementsMatch(t, allowed.models, response.Data)
 				require.NotNil(t, response.Controls)
@@ -160,6 +168,7 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 			account := read("group=auto", "")
 			require.True(t, account.Success)
 			require.Nil(t, account.KeyID)
+			require.Nil(t, account.Concurrency)
 			require.ElementsMatch(t, []string{"scope-chat", "scope-other-chat", "scope-vip"}, account.Data)
 			denied := []struct{ query, target string }{
 				{keyQuery(limited) + "&group=vip", ""}, {keyQuery(limited), strconv.Itoa(other.Id)}, {keyQuery(foreign), strconv.Itoa(other.Id)}, {keyQuery(limited), "invalid"},
@@ -173,6 +182,7 @@ func TestGetUserModelsBillingKeyScope(t *testing.T) {
 				response := read(request.query, request.target)
 				require.False(t, response.Success, request)
 				require.Nil(t, response.KeyID)
+				require.Nil(t, response.Concurrency)
 				require.Empty(t, response.Group)
 				require.Nil(t, response.Data)
 				require.Nil(t, response.Aliases)

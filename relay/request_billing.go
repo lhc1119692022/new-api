@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -41,7 +42,18 @@ func buildRequestTokenCountMeta(info *relaycommon.RelayInfo) *types.TokenCountMe
 // PrepareRequestBilling estimates and reserves one request's charge. Transports
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
-func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) (apiErr *types.NewAPIError) {
+	if info.RelayMode == relayconstant.RelayModeAudioSpeech {
+		if apiErr = service.BeginSpeechDelivery(c, info); apiErr != nil {
+			return apiErr
+		}
+		// The controller installs its refund defer only after preparation.
+		defer func() {
+			if apiErr != nil {
+				service.FailSpeechDelivery(c)
+			}
+		}()
+	}
 	meta := buildRequestTokenCountMeta(info)
 
 	tokens, err := service.EstimateRequestToken(c, meta, info)
@@ -113,6 +125,7 @@ func PrepareBillingForSelectedGroup(c *gin.Context, info *relaycommon.RelayInfo)
 	info.FinalPreConsumedQuota = info.Billing.GetPreConsumedQuota()
 	return nil
 }
+
 // RefundFailedRequestBilling applies the common final-failure policy after all
 // eligible attempts have ended. A settled BillingSession never refunds again.
 func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) *types.NewAPIError {
@@ -120,6 +133,10 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 		return nil
 	}
 	apiErr = service.NormalizeViolationFeeError(apiErr)
+	if info.RelayMode == relayconstant.RelayModeAudioSpeech && !service.FailSpeechDelivery(c) {
+		// A timeout sweep already owns this reservation.
+		return apiErr
+	}
 	if info.Billing != nil {
 		info.Billing.Refund(c)
 	}

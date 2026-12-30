@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,25 @@ func TestSellingPriceRounding(t *testing.T) {
 		assert.True(t, math.IsNaN(common.RoundUpSellingPrice(input, 3)))
 	}
 	assert.True(t, math.IsNaN(common.RoundUpSellingPrice(1, -1)))
+}
+
+func TestPartialTransferPurchaseDoesNotChangeDeliveredQuantity(t *testing.T) {
+	rates := operation_setting.ImageRates{"1k": 0.0845, "reference": 0.0325}
+	for _, tt := range []struct {
+		usage string
+		want  float64
+		ok    bool
+	}{
+		{`{"matched_tier":"1k","image_count":1,"reference_image_count":1,"admin_info":{"image_purchase_count":2}}`, 0.2015, true},
+		{`{"matched_tier":"1k","image_count":1,"reference_image_count":0,"admin_info":{"image_purchase_count":2}}`, 0.169, true},
+		{`{"matched_tier":"1k","image_count":1,"reference_image_count":1,"image_purchase_count":2}`, 0.117, true},
+		{`{"matched_tier":"1k","image_count":1,"reference_image_count":1,"admin_info":{"image_purchase_count":0}}`, 0, false},
+		{`{"matched_tier":"1k","image_count":1,"reference_image_count":1,"admin_info":{"image_purchase_count":999}}`, 0, false},
+	} {
+		amount, _, ok := mediaPurchaseCost(rates, nil, tt.usage)
+		assert.Equal(t, tt.ok, ok)
+		assert.InDelta(t, tt.want, amount, 1e-9)
+	}
 }
 
 func TestSupplyImageReferenceCost(t *testing.T) {

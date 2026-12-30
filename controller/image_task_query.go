@@ -2,6 +2,8 @@ package controller
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -9,6 +11,16 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
+
+// A charge belongs to the original task, not to each of its returned files.
+func setMediaReceiptHeaders(c *gin.Context, task *model.Task, idHeader string) {
+	setBillingGroupHeader(c, task.Group)
+	c.Header(idHeader, task.TaskID)
+	c.Header("X-MagiRouter-Model", url.PathEscape(task.Properties.OriginModelName))
+	if task.Quota >= 0 {
+		c.Header("X-MagiRouter-Quota", strconv.Itoa(task.Quota))
+	}
+}
 
 // auditImageTaskQuery runs only after the task, user, key and model agree.
 // A failed generation returned as HTTP 200 is a successful query. Record a

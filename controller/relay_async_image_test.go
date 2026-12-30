@@ -423,6 +423,7 @@ func TestRelayAsyncImageSubmitReturnsPollURLAndStripsUpstreamFlags(t *testing.T)
 				result, err := service.ParseOpenAIImageTaskResult(&stored)
 				require.NoError(t, err)
 				require.Len(t, result.Images, 2)
+				assert.JSONEq(t, `{"status":"partial","requested":4,"delivered":2}`, ojson.GetBytes(stored.Data, "image_delivery").Raw)
 			}
 			balance, err := model.GetUserQuota(6, true)
 			require.NoError(t, err)
@@ -460,13 +461,13 @@ func TestImageGroupHeaderReflectsFinalAttempt(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(rec)
 	const header = "X-MagiRouter-Group"
-	setImageGroupHeader(ctx, "image-line")
+	setBillingGroupHeader(ctx, "image-line")
 	assert.Equal(t, "image-line", rec.Header().Get(header))
-	setImageGroupHeader(ctx, "「生图」专线")
+	setBillingGroupHeader(ctx, "「生图」专线")
 	assert.Equal(t, "%E3%80%8C%E7%94%9F%E5%9B%BE%E3%80%8D%E4%B8%93%E7%BA%BF", rec.Header().Get(header))
 	for _, group := range []string{"auto", "", "members", "default", "custom channel"} {
-		setImageGroupHeader(ctx, "image-line")
-		setImageGroupHeader(ctx, group)
+		setBillingGroupHeader(ctx, "image-line")
+		setBillingGroupHeader(ctx, group)
 		assert.Empty(t, rec.Header().Get(header), group)
 	}
 }
@@ -527,6 +528,25 @@ func TestImageTaskQueryDatabaseMatrix(t *testing.T) {
 			result := query(owner.Key)
 			require.Equal(t, http.StatusOK, result.Code)
 			assert.Contains(t, result.Body.String(), "/v1/tasks/img_paid/artifacts/image-1/content?access=")
+			// A slow synchronous response may already have committed the keepalive headers.
+			// The authenticated receipt query returns no artifact or download charge.
+			engine.HEAD("/v1/images/tasks/:task_id", middleware.RequestId(), middleware.ImageTaskQueryAuth(), GetOpenAIImageTask)
+			for _, key := range []string{peer.Key, owner.Key} {
+				req := httptest.NewRequest(http.MethodHead, "/v1/images/tasks/"+task.TaskID, nil)
+				req.Header.Set("Authorization", "Bearer sk-"+key)
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				if key == peer.Key {
+					assert.Equal(t, 404, rec.Code)
+					assert.Empty(t, rec.Header().Get("X-MagiRouter-Quota"))
+					continue
+				}
+				assert.Equal(t, http.StatusOK, rec.Code)
+				assert.Empty(t, rec.Body.String())
+				assert.Equal(t, task.TaskID, rec.Header().Get("X-MagiRouter-Image-Id"))
+				assert.Equal(t, "50", rec.Header().Get("X-MagiRouter-Quota"))
+				assert.Equal(t, "gpt-image-2", rec.Header().Get("X-MagiRouter-Model"))
+			}
 			var logs []model.Log
 			require.NoError(t, db.Order("id").Find(&logs).Error)
 			require.Len(t, logs, 3)
@@ -763,9 +783,11 @@ func TestSyncImageRetention(t *testing.T) {
 		fromURL, noStore      bool
 		multipart, disconnect bool
 		shortBatch, itemError bool
+		sequence              bool
 	}{
 		{id: "inline", retention: "local"},
 		{id: "short-batch", shortBatch: true, retention: "local"},
+		{id: "sequence-ceiling", sequence: true, retention: "local"},
 		{id: "item-error", itemError: true, retention: "local"},
 		{id: "download", fromURL: true, retention: "local"},
 		{id: "keep-url", format: "url", fromURL: true, retention: "local"},
@@ -790,8 +812,12 @@ func TestSyncImageRetention(t *testing.T) {
 				c.Request = c.Request.WithContext(ctx)
 			}
 			info := &relaycommon.RelayInfo{Request: req, TokenId: tokenID, UserId: userID, OriginModelName: modelName, RelayMode: relayconstant.RelayModeImagesEdits, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 231}}
-			if tc.shortBatch {
+			if tc.shortBatch || tc.sequence {
 				info.ImageRequestCount = 2
+			}
+			if tc.sequence {
+				require.NoError(t, common.UnmarshalJsonStr(`{"model":"seedream-5.0-pro","sequential_image_generation":"auto"}`, req))
+				info.OriginModelName = req.Model
 			}
 			finish := service.TrackImageRequest(c, info)
 			item := `"b64_json":"` + encoded + `"`
@@ -845,7 +871,7 @@ func TestSyncImageRetention(t *testing.T) {
 			assert.NotContains(t, string(row.Data), "private-")
 			assert.Empty(t, row.PrivateData.StoredArtifacts)
 			wantTTL := 30 * time.Minute
-			if tc.shortBatch || tc.itemError {
+			if tc.shortBatch || tc.itemError || tc.sequence {
 				wantTTL = 6 * time.Hour
 			}
 			assert.InDelta(t, time.Now().Add(wantTTL).Unix(), row.PrivateData.ImageResultExpiresAt, 3)
@@ -870,6 +896,15 @@ func TestSyncImageRetention(t *testing.T) {
 			got := get(userID, tokenID)
 			require.Equal(t, http.StatusOK, got.Code)
 			assert.Equal(t, encoded, ojson.Get(got.Body.String(), "data.0.b64_json").Str)
+			assert.Equal(t, "completed", ojson.Get(got.Body.String(), "status").Str)
+			for _, payload := range [][]byte{rec.Body.Bytes(), row.Data, got.Body.Bytes()} {
+				receipt := ojson.GetBytes(payload, "image_delivery")
+				if tc.shortBatch {
+					assert.JSONEq(t, `{"status":"partial","requested":2,"delivered":1}`, receipt.Raw)
+				} else {
+					assert.False(t, receipt.Exists())
+				}
+			}
 			if tc.fromURL {
 				assert.Equal(t, int32(1), reads.Load()-before, "retrieval reuses the verified download")
 			} else {

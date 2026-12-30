@@ -331,10 +331,11 @@ func taskModelName(task *model.Task) string {
 // 当异步任务失败时，退还资金与令牌额度，并回减用户和渠道用量。
 // 返回资金来源是否已成功退还；失败时保留 quota，供显式重试或人工对账。
 func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool {
+	reservationOnly := task.Platform == constant.TaskPlatformOpenAIImage || task.Platform == constant.TaskPlatformOpenAISpeech
 	quota := task.Quota
 	if quota == 0 {
 		// A zero-priced sale may still have reserved supplier funds.
-		if task.Platform != constant.TaskPlatformOpenAIImage && task.TaskID != "" {
+		if !reservationOnly && task.TaskID != "" {
 			model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{
 				TaskID: task.TaskID, ChannelID: task.ChannelId, ModelName: taskModelName(task), IsRefund: true,
 			})
@@ -352,8 +353,8 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	taskAdjustTokenQuota(ctx, task, -quota)
 
 	// 3. 回减预扣时累计的用户和渠道用量，请求次数保持不变。
-	// OpenAI 异步生图走 BillingSession 预扣，仅在成功结算时累计用量，退款时不应回减。
-	if task.Platform != constant.TaskPlatformOpenAIImage {
+	// 本地生图和语音只走 BillingSession 预扣，成功结算前尚未累计用量。
+	if !reservationOnly {
 		model.UpdateUserUsedQuota(task.UserId, -quota)
 		model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 	}
@@ -372,7 +373,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		TokenId:         task.PrivateData.TokenId,
 		Group:           task.Group,
 		Other:           other,
-		ReservationOnly: task.Platform == constant.TaskPlatformOpenAIImage,
+		ReservationOnly: reservationOnly,
 	})
 
 	// 5. 资金退款完成后再清除持久化标记。

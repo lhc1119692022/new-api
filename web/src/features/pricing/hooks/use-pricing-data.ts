@@ -144,18 +144,19 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
     [models, data?.usable_group, data?.auto_groups]
   )
 
+  // A legacy catalog can list models without a usable_group dictionary.
+  // The key's own permission query is still required before submission.
+  const modelsReady = Array.isArray(data?.data) && Array.isArray(data.vendors)
   return {
     models,
+    modelsReady,
     modelsByGroup,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? EMPTY_AUTO_GROUPS,
-    catalogReady:
-      Array.isArray(data?.data) &&
-      Array.isArray(data.vendors) &&
-      data.usable_group != null,
+    catalogReady: modelsReady && data.usable_group != null,
     modelOrder: data?.model_order,
     isLoading,
     error,

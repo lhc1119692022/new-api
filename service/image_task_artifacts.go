@@ -41,8 +41,9 @@ type OpenAIImageArtifact struct {
 }
 
 type OpenAIImageTaskResult struct {
-	Created int64                 `json:"created"`
-	Images  []OpenAIImageArtifact `json:"images"`
+	Created  int64                 `json:"created"`
+	Images   []OpenAIImageArtifact `json:"images"`
+	Delivery *ImageDeliveryReceipt `json:"image_delivery,omitempty"`
 }
 
 // ResolveImageArtifactDir picks the persistent directory for decoded base64
@@ -490,6 +491,7 @@ func (task *imageRequestTask) retainDeliveredImage(created int64, entries []ojso
 		}
 		return 0, "storage_failed"
 	}
+	result.Delivery = task.delivery.ImageDeliveryReceipt
 	if !task.update(true, func(row *model.Task) {
 		row.SetData(result)
 		row.PrivateData.ImageResultExpiresAt = expires
@@ -549,6 +551,7 @@ func SaveRecoveredImageTask(c *gin.Context, info *relaycommon.RelayInfo, respons
 		return ""
 	}
 
+	result.Delivery = PartialImageDelivery(info)
 	if !task.update(true, func(row *model.Task) {
 		row.SetData(result)
 		if !tracked {

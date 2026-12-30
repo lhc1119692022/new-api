@@ -14,15 +14,56 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGenerationRoutesSharePlatformConcurrency(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	enabled, wait := setting.IsUserConcurrencyLimitEnabled(), setting.GetUserConcurrencyLimitWaitTimeoutSeconds()
+	t.Cleanup(func() {
+		setting.SetUserConcurrencyLimitEnabled(enabled)
+		setting.SetUserConcurrencyLimitWaitTimeoutSeconds(wait)
+	})
+	setting.SetUserConcurrencyLimitEnabled(true)
+	setting.SetUserConcurrencyLimitWaitTimeoutSeconds(0)
+	owner := model.User{Username: "generation-limit", Group: "default", MaxConcurrency: 1, Status: common.UserStatusEnabled, Quota: 10000}
+	require.NoError(t, model.DB.Create(&owner).Error)
+	key := model.Token{UserId: owner.Id, Key: "queuefixture", UnlimitedQuota: true, Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	require.NoError(t, key.Insert())
+	engine := gin.New()
+	SetTaskPluginProtocolRouter(engine)
+	SetTaskRouter(engine)
+	SetVideoRouter(engine)
+	SetRelayRouter(engine)
+	// A real authorized request holds the only slot while each other creation
+	// path is exercised. None should reach a supplier or need a model binding.
+	engine.POST("/held", middleware.TokenAuth(), middleware.UserConcurrencyLimit(), func(c *gin.Context) {
+		for _, path := range []string{"/v1/images/generations", "/v1/chat/completions", "/v1/audio/speech", "/v1/videos", "/v1/video/generations", "/v1/videos/fixture/remix", "/v1/tasks/fixture", "/mj/submit/imagine"} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"unbound-fixture"}`))
+			req.Header.Set("Authorization", c.GetHeader("Authorization"))
+			req.Header.Set("Content-Type", "application/json")
+			engine.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusTooManyRequests, w.Code, path)
+		}
+		c.Status(http.StatusNoContent)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/held", nil)
+	req.Header.Set("Authorization", "Bearer sk-"+key.Key)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	require.Equal(t, http.StatusNoContent, w.Code)
+}
 
 func TestAdaDedicatedChatRoute(t *testing.T) {
 	setupRelayRouterTestDB(t)

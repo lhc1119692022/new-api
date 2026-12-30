@@ -180,7 +180,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.POST("/media/bilibili", middleware.UserCriticalRateLimit("douyin-share"), controller.ResolveBilibiliShare)
 
 				// Session-authenticated direct media relay upload (used by video studio)
-				selfRoute.GET("/media/quota", controller.GetMediaQuota)
+				selfRoute.GET("/media/quota", middleware.MediaRateLimit(), controller.GetMediaQuota)
 				selfRoute.GET("/media/assets", controller.ListMediaAssets)
 				selfRoute.POST("/media/assets", middleware.UserCriticalRateLimit("media-assets"), controller.SaveMediaAsset)
 				selfRoute.POST("/media/assets/move", middleware.UserCriticalRateLimit("media-assets"), controller.MoveMediaAssets)
@@ -188,9 +188,9 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/media/favorites", middleware.DisableCache(), controller.ListMediaFavorites)
 				selfRoute.PUT("/media/favorites/:target_type/:target_key", middleware.DisableCache(), controller.PutMediaFavorite)
 				selfRoute.DELETE("/media/favorites/:target_type/:target_key", middleware.DisableCache(), controller.DeleteMediaFavorite)
-				selfRoute.POST("/media/presign", middleware.CriticalRateLimit(), controller.PresignMediaUpload)
-				selfRoute.POST("/media/complete", controller.CompleteMediaUpload)
-				selfRoute.POST("/media/abort", controller.AbortMediaUpload)
+				selfRoute.POST("/media/presign", middleware.MediaRateLimit(), controller.PresignMediaUpload)
+				selfRoute.POST("/media/complete", middleware.MediaRateLimit(), controller.CompleteMediaUpload)
+				selfRoute.POST("/media/abort", middleware.MediaRateLimit(), controller.AbortMediaUpload)
 			}
 
 			adminRoute := userRoute.Group("/")
@@ -389,14 +389,15 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		mediaRoute := apiRouter.Group("/media")
-		mediaRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
+		// Read, reserve and finalize have separate budgets, shared by a user's session and keys.
+		mediaRoute.Use(middleware.CORS())
 		{
-			mediaRoute.GET("/account", middleware.TokenAuthReadOnly(), controller.GetMediaAccount)
-			mediaRoute.GET("/pricing", middleware.TokenAuthReadOnly(), controller.GetMediaPricing)
-			mediaRoute.GET("/quota", middleware.TokenAuthReadOnly(), controller.GetMediaQuota)
-			mediaRoute.POST("/presign", middleware.TokenAuth(), controller.PresignMediaUpload)
-			mediaRoute.POST("/complete", middleware.TokenAuth(), controller.CompleteMediaUpload)
-			mediaRoute.POST("/abort", middleware.TokenAuth(), controller.AbortMediaUpload)
+			mediaRoute.GET("/account", middleware.TokenAuthReadOnly(), middleware.MediaRateLimit(), controller.GetMediaAccount)
+			mediaRoute.GET("/pricing", middleware.TokenAuthReadOnly(), middleware.MediaRateLimit(), controller.GetMediaPricing)
+			mediaRoute.GET("/quota", middleware.TokenAuthReadOnly(), middleware.MediaRateLimit(), controller.GetMediaQuota)
+			mediaRoute.POST("/presign", middleware.TokenAuth(), middleware.MediaRateLimit(), controller.PresignMediaUpload)
+			mediaRoute.POST("/complete", middleware.TokenAuth(), middleware.MediaRateLimit(), controller.CompleteMediaUpload)
+			mediaRoute.POST("/abort", middleware.TokenAuth(), middleware.MediaRateLimit(), controller.AbortMediaUpload)
 		}
 
 		redemptionRoute := apiRouter.Group("/redemption")

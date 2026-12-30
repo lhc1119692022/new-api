@@ -34,6 +34,9 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 	c.Request.Header.Del("X-Magi-Contract-Version")
 	c.Request.Header.Del("X-Magi-Contract-Variant")
 	if strings.HasPrefix(c.ContentType(), "multipart/") {
+		if protocol == "audio-speech" {
+			return intent, version, common.NewMessage("Invalid model request parameters")
+		}
 		form := c.Request.MultipartForm
 		if form == nil && (protocol == "openai-images" || protocol == "video-api") {
 			// The distributor reads a replayable form, not Request.MultipartForm.
@@ -113,12 +116,28 @@ func contractIntent(c *gin.Context, protocol string) (model.ContractIntent, stri
 		return intent, version, err
 	}
 	if protocol == "audio-speech" {
-		fields, err := common.ReadBodyJSONFields(storage, "input", "instructions")
+		fields, err := common.ReadBodyJSONFields(storage, "input", "instructions", "voice", "response_format", "speed")
 		if err != nil {
 			return intent, version, err
 		}
+		if fields[0].Type != ojson.String || strings.TrimSpace(fields[0].String()) == "" ||
+			fields[1].Exists() && fields[1].Type != ojson.String {
+			return intent, version, common.NewMessage("Invalid model request parameters")
+		}
+		for _, field := range fields[2:4] {
+			if field.Exists() && (field.Type != ojson.String || strings.TrimSpace(field.String()) == "") {
+				return intent, version, common.NewMessage("Invalid model request parameters")
+			}
+		}
+		if speed := fields[4]; speed.Exists() {
+			intent.Speed, err = strconv.ParseFloat(speed.Raw, 64)
+			if speed.Type != ojson.Number || err != nil || !(intent.Speed > 0) {
+				return intent, version, common.NewMessage("Invalid model request parameters")
+			}
+		}
 		intent.PromptLength = utf8.RuneCountInString(fields[0].String())
 		intent.VoiceInstructions = strings.TrimSpace(fields[1].String()) != ""
+		intent.Voice, intent.OutputFormat = fields[2].String(), fields[3].String()
 		return intent, version, nil
 	}
 	if protocol == "openai-images" {
@@ -615,7 +634,7 @@ func applyModelContract(c *gin.Context, name, group string) bool {
 			pricing, found = catalog.Pricing(canonical)
 		}
 	}
-	required := pricing.RequiresContract(protocol)
+	required := pricing.RequiresContract(protocol) || (protocol == "audio-speech" && pricing.HasSpeechLimits())
 	if !found {
 		// An explicit declaration must not become a legacy fallback when its last route disappears.
 		declaration := model.ContractDeclarations()[name]

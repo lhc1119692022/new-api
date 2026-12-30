@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { resolveApiKeyValue } from '@/features/keys/api'
 import { api } from '@/lib/api'
+import { generationConcurrency } from '@/lib/generation-concurrency'
 import { type ModelContract, scopeModelContract } from '@/lib/model-contract'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -159,8 +160,13 @@ export async function getPlaygroundKeyScope(
   }
   const models = modelOptionsForGroup(data, data.group)
   return {
-    keyId, group: data.group as string, models,
-    ...(typeof data.catalog_version === 'string' && { catalog_version: data.catalog_version }),
+    keyId,
+    group: data.group as string,
+    models,
+    concurrency: generationConcurrency(data.concurrency_limit),
+    ...(typeof data.catalog_version === 'string' && {
+      catalog_version: data.catalog_version,
+    }),
   }
 }
 

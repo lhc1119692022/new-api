@@ -58,6 +58,33 @@ var creationDefaults = func() map[string]creationDefault {
 	return rows
 }()
 
+// Speech identifiers are case-sensitive vendor values. Bind a documented profile
+// only to its decoder and resolved upstream ID, never a public alias or tag.
+func speechContractDefault(decoder, upstream string) console_setting.ModelCapabilities {
+	if decoder == "relay-kazang-audio" && upstream == "minimax-speech-2.8-hd" {
+		return console_setting.ModelCapabilities{
+			Voices: []string{
+				"voice-01", "voice-02", "Chinese (Mandarin)_Lyrical_Voice", "Chinese (Mandarin)_HK_Flight_Attendant",
+				"English_Graceful_Lady", "English_Insightful_Speaker", "English_radiant_girl", "English_Persuasive_Man",
+				"voice-03", "voice-04", "voice-05", "English_Lucky_Robot", "Japanese_Whisper_Belle", "voice-06", "voice-07",
+				"voice-08", "Cantonese_GentleLady", "Cantonese_podacast_host_1",
+			},
+			DefaultVoice: "voice-01", OutputFormats: []string{"mp3", "wav"}, DefaultOutputFormat: "mp3",
+			MinSpeed: 1, MaxSpeed: 1, DefaultSpeed: 1, MaxPromptLength: 3000, VoiceInstructions: common.GetPointer(false),
+		}
+	}
+	id := documentedModelName(strings.ToLower(upstream))
+	return console_setting.ModelCapabilities{VoiceInstructions: common.GetPointer(id == "gpt-4o-mini-tts" || id == "gpt-audio")}
+}
+
+// Native synchronous submissions have no catalog headers but must obey the
+// same decoder constraints before channel selection and quota reservation.
+func (p Pricing) HasSpeechLimits() bool {
+	return slices.ContainsFunc(p.contractRoutes, func(r contractRoute) bool {
+		return r.Protocol == "audio-speech" && (len(r.Capabilities.Voices) > 0 || len(r.Capabilities.OutputFormats) > 0 || r.Capabilities.MaxPromptLength > 0 || r.Capabilities.MaxSpeed > 0 || r.Capabilities.MinSpeed > 0)
+	})
+}
+
 func imageContractDefault(name, _ string) creationDefault {
 	for _, id := range []string{name, strings.TrimPrefix(strings.ToLower(name), "gemini-")} {
 		if profile, ok := creationDefaults["image:"+id]; ok {
@@ -269,6 +296,13 @@ func boundContractPlugin(g *jsplugin.RoutingGeneration, a AbilityWithChannel, bi
 	return nil
 }
 
+// The 808 official Wan endpoint accepts reference audio, but neither
+// position of an output audio switch. Other mappings of Wan keep their own
+// capabilities, including when a channel uses the same public model name.
+func (r contractRoute) wanAudioSwitchUnsupported() bool {
+	return r.decoder == "relay-808" && r.upstream == "wan3.0-官key"
+}
+
 // Mirror the driver's channel context. Only public effects of the switches
 // are retained, never a plugin config, route name or upstream credential.
 func videoChannelLimits(provider *jsplugin.LoadedPlugin, kind int, binding contractBinding, name string) (limits console_setting.ModelCapabilities) {
@@ -391,9 +425,7 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 				continue
 			}
 			if category == "audio" {
-				// Use the resolved decoder name, never the spelling of a storefront alias.
-				id := documentedModelName(strings.ToLower(mapped))
-				row.Capabilities.VoiceInstructions = common.GetPointer(id == "gpt-4o-mini-tts" || id == "gpt-audio")
+				row.Capabilities = speechContractDefault(row.decoder, mapped)
 			} else if category == "text" {
 				row.Capabilities.Efforts, row.Capabilities.DefaultEffort = documentedModelEfforts(strings.ToLower(mapped))
 				if protocol == "responses" && strings.EqualFold(mapped, "gpt-6.3-astra") {
@@ -450,6 +482,9 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 				row.RatioLocked = profile.RatioLocked
 				row.combinations = profile.Combinations
 				row.videoLimits = videoChannelLimits(provider, a.ChannelType, binding, profileName)
+				if row.wanAudioSwitchUnsupported() {
+					row.videoLimits.NativeAudio = common.GetPointer(false)
+				}
 				// Required output audio and paired input slots are decoder constraints,
 				// not defaults that tags or channel declarations can relax.
 				row.videoLimits.AudioRequired = profile.AudioRequired
@@ -577,6 +612,7 @@ func (r contractRoute) expand(doc console_setting.DocsModelOverride) []contractR
 	if product := splitProducts[splitProductTarget(r.product, r)]; product.ReferenceCost > 0 {
 		r.Capabilities.Apply(&product.Limits)
 	}
+	decoderLimits := r.Capabilities
 	r.Capabilities.Apply(doc.Capabilities)
 	declaredLimit := doc.Capabilities != nil && doc.Capabilities.MaxImages != nil
 	for _, v := range doc.Variants {
@@ -594,6 +630,30 @@ func (r contractRoute) expand(doc console_setting.DocsModelOverride) []contractR
 		}
 		if v.Summary != "" {
 			r.Summary = v.Summary
+		}
+	}
+	if r.Protocol == "audio-speech" {
+		c := &r.Capabilities
+		c.Voices = contractIntersection(c.Voices, decoderLimits.Voices)
+		c.OutputFormats = contractIntersection(c.OutputFormats, decoderLimits.OutputFormats)
+		if (c.Voices != nil && len(c.Voices) == 0) || (c.OutputFormats != nil && len(c.OutputFormats) == 0) {
+			return nil
+		}
+		if len(c.Voices) > 0 && !slices.Contains(c.Voices, c.DefaultVoice) {
+			c.DefaultVoice = c.Voices[0]
+		}
+		if decoderLimits.MaxPromptLength > 0 {
+			c.MaxPromptLength = min(c.MaxPromptLength, decoderLimits.MaxPromptLength)
+		}
+		c.MinSpeed = max(c.MinSpeed, decoderLimits.MinSpeed)
+		if decoderLimits.MaxSpeed > 0 {
+			c.MaxSpeed = min(c.MaxSpeed, decoderLimits.MaxSpeed)
+		}
+		if c.DefaultSpeed == 0 && (c.MinSpeed > 0 || c.MaxSpeed > 0) {
+			c.DefaultSpeed = max(1, c.MinSpeed)
+			if c.MaxSpeed > 0 {
+				c.DefaultSpeed = min(c.DefaultSpeed, c.MaxSpeed)
+			}
 		}
 	}
 	if len(r.tiers) > 0 {
@@ -960,6 +1020,8 @@ type ContractIntent struct {
 	SourceWidth, SourceHeight                       int
 	NonInlineReference, Mask, Sequence, Layers      bool
 	VoiceInstructions                               bool
+	Voice                                           string
+	Speed                                           float64
 	Quality, OutputFormat, Complexity, Background   string
 	VariantID                                       string
 	Protocol, Path, Effort, Ratio, Resolution, Mode string
@@ -984,6 +1046,13 @@ func (v ModelContractVariant) accepts(intent ContractIntent) bool {
 	c := v.Capabilities
 	accepts := func(values []string, value string) bool {
 		return value == "" || values == nil || slices.ContainsFunc(values, func(s string) bool { return strings.EqualFold(value, s) })
+	}
+	if v.Protocol == "audio-speech" {
+		if (intent.Voice != "" && c.Voices != nil && !slices.Contains(c.Voices, intent.Voice)) ||
+			(intent.OutputFormat != "" && c.OutputFormats != nil && !slices.Contains(c.OutputFormats, intent.OutputFormat)) ||
+			(intent.Speed != 0 && (intent.Speed < c.MinSpeed || c.MaxSpeed > 0 && intent.Speed > c.MaxSpeed)) {
+			return false
+		}
 	}
 	if intent.VoiceInstructions && c.VoiceInstructions != nil && !*c.VoiceInstructions {
 		return false
@@ -1087,6 +1156,11 @@ func (v ModelContractVariant) accepts(intent ContractIntent) bool {
 func (v *ModelContract) MatchingChannels(intent ContractIntent) map[string]map[int]bool {
 	result := make(map[string]map[int]bool)
 	for _, r := range v.routes {
+		// Flat video clients can explicitly request false too. This mapping
+		// cannot guarantee silence by merely omitting the unsupported field.
+		if intent.AudioSet && r.wanAudioSwitchUnsupported() {
+			continue
+		}
 		if !r.accepts(intent) || (intent.StandardVideo && (r.plugin == "" || r.NativeOnly)) {
 			continue
 		}

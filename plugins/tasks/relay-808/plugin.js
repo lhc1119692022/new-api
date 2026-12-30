@@ -375,7 +375,7 @@ export const meta = {
     en: "Unified video adapter for 808relay endpoints with flat request normalization and short-clip routing",
     zh: "808 中转视频统一适配插件，规范扁平参数并自动路由 happywan 短视频端点",
   },
-  version: "1.11.0",
+  version: "1.11.1",
   channelConfig: { type: "object", properties: {
     seedanceTextOnly: { type: "boolean", title: { en: "Limit Seedance to text input", zh: "Seedance 仅开放文生视频" }, default: true },
   } },
@@ -948,6 +948,20 @@ function normalizeClientRequest(req, modelName, upstreamModel) {
 
   const totalReferences = refImages.length + refVideos.length + refAudios.length;
   const route = profile.route;
+  // The mapped Wan endpoint lists reference audio URLs, not an output
+  // switch. Omitting an explicit false would not guarantee a silent video.
+  if (profile === MODEL_PROFILES["wan-3.0"]) {
+    const audio = [req.generate_audio, req.generateAudio, req.audio].filter(value => value !== undefined);
+    if (audio.length && upstreamModel === route.id) {
+      throw new Error("generate_audio is not supported on this video route");
+    }
+    // Decode can run before model mapping. Never discard an invalid or
+    // conflicting switch before the driver sees the selected endpoint.
+    if (audio.length > 1 || (audio.length && typeof audio[0] !== "boolean") || req.enable_audio !== undefined ||
+        (plainObject(req.metadata) && ["generate_audio", "generateAudio", "audio", "sound"].some(key => hasOwn(req.metadata, key)))) {
+      throw new Error("Use a single boolean generate_audio at the top level");
+    }
+  }
   if (profile.resolutions === KLING_PROMO_RESOLUTIONS) {
     if (modelName !== route.id || (upstreamModel && upstreamModel !== route.id) || (req.model && req.model !== modelName)) {
       throw new Error("Conflicting Kling model mapping");
