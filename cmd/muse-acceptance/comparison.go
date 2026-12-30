@@ -97,6 +97,8 @@ func (route videoRoute) matchesWire(publicID, destination string, body map[strin
 	return len(wire) == 5
 }
 
+var errComparisonScope = errors.New("dedicated model scope not confirmed")
+
 type comparisonMode struct {
 	role      string
 	preflight bool
@@ -260,7 +262,7 @@ func (m comparisonMode) execute(ctx context.Context, name, dir string, check boo
 		client.Timeout = 30 * time.Second
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		if !verifyScope(ctx, &client, key, route) {
-			return errors.New("dedicated model scope not confirmed")
+			return errComparisonScope
 		}
 		data, err := common.Marshal(proof)
 		if err != nil || reserve(filepath.Join(dir, route.role+".json"), data) != nil {

@@ -436,7 +436,19 @@ func main() {
 	defer cancel()
 	if comparison.enabled() {
 		if err := comparison.run(ctx, *name, *state, *check, os.Stdin); err != nil {
-			fmt.Fprintln(os.Stderr, "comparison stopped; inspect the original reservation, never resubmit")
+			// Only fixed preflight stages may reach an operator. Vendor errors and IDs stay private.
+			summary := "comparison stopped; inspect the original reservation, never resubmit"
+			if comparison.preflight {
+				switch {
+				case errors.Is(err, errRound):
+					summary = "invalid reservation"
+				case errors.Is(err, errComparisonScope):
+					summary = "catalogue check failed"
+				default:
+					summary = "adapter check failed"
+				}
+			}
+			fmt.Fprintln(os.Stderr, summary)
 			os.Exit(1)
 		}
 		return
