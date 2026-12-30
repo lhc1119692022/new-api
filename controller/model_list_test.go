@@ -446,6 +446,22 @@ func TestGetUserModelsExpandsAutoGroupsInConfiguredOrder(t *testing.T) {
 	assert.Equal(t, "zz-default-model", models[2])
 }
 
+// The pricing catalog joins abilities to enabled channels. Keep each group's
+// actual model list on its channel so a test cannot grant another group access.
+func seedModelListChannel(t *testing.T, db *gorm.DB, group string, names ...string) {
+	t.Helper()
+	channel := model.Channel{
+		Type:   constant.ChannelTypeOpenAI,
+		Status: common.ChannelStatusEnabled,
+		Group:  group,
+		Models: strings.Join(names, ","),
+	}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(db))
+	model.InvalidatePricingCache()
+	t.Cleanup(model.InvalidatePricingCache)
+}
+
 func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 	withSelfUseModeDisabled(t)
 	withTieredBillingConfig(t, map[string]string{
@@ -465,12 +481,8 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 		Group:    "default",
 		Status:   common.UserStatusEnabled,
 	}).Error)
-	require.NoError(t, db.Create(&[]model.Ability{
-		{Group: "default", Model: "zz-tiered-visible-model", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-tiered-empty-expr-model", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-tiered-missing-expr-model", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-unpriced-model", ChannelId: 1, Enabled: true},
-	}).Error)
+	seedModelListChannel(t, db, "default", "zz-tiered-visible-model", "zz-tiered-empty-expr-model",
+		"zz-tiered-missing-expr-model", "zz-unpriced-model")
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
@@ -584,12 +596,8 @@ func TestListModelsTokenLimitIncludesTieredBillingModel(t *testing.T) {
 		"zz-token-tiered-empty-expr-model": "",
 	})
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.Create(&[]model.Ability{
-		{Group: "default", Model: "zz-token-tiered-visible-model", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-token-tiered-empty-expr-model", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-token-tiered-missing-expr-model", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-token-unpriced-model", ChannelId: 1, Enabled: true},
-	}).Error)
+	seedModelListChannel(t, db, "default", "zz-token-tiered-visible-model", "zz-token-tiered-empty-expr-model",
+		"zz-token-tiered-missing-expr-model", "zz-token-unpriced-model")
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
@@ -612,6 +620,35 @@ func TestListModelsTokenLimitIncludesTieredBillingModel(t *testing.T) {
 	require.NotContains(t, ids, "zz-token-unpriced-model")
 }
 
+func TestListModelsConcurrencyUsesAuthenticatedGroups(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	setupModelListControllerTestDB(t)
+	saveAndRestoreConcurrencySettings(t)
+	setting.SetUserConcurrencyLimitEnabled(true)
+	require.NoError(t, setting.UpdateUserConcurrencyLimitGroupByJSONString(`{"default":2,"wide":6,"free":0}`))
+	for _, tc := range []struct {
+		group          string
+		override, want int
+	}{{"wide", 0, 6}, {"free", 0, 0}, {"other", 0, 2}, {"wide", 1, 1}} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models?group=wide", nil)
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(ctx, constant.ContextKeyTokenGroup, tc.group)
+		common.SetContextKey(ctx, constant.ContextKeyUserMaxConcurrency, tc.override)
+		ListModels(ctx, constant.ChannelTypeOpenAI)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		var data struct {
+			Concurrency *setting.UserConcurrencySummary `json:"concurrency_limit"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &data))
+		require.NotNil(t, data.Concurrency)
+		require.True(t, data.Concurrency.Enabled)
+		require.Equal(t, tc.want, data.Concurrency.EffectiveLimit)
+	}
+}
+
 func TestListModelsTokenLimitUsesResolvedCustomAutoGroups(t *testing.T) {
 	withSelfUseModeEnabled(t)
 	originalMax := setting.GetMaxTokenAutoGroups()
@@ -627,10 +664,11 @@ func TestListModelsTokenLimitUsesResolvedCustomAutoGroups(t *testing.T) {
 	})
 
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.Create(&[]model.Ability{
-		{Group: "vip", Model: "zz-vip-allowed", ChannelId: 1, Enabled: true},
-		{Group: "vip", Model: "zz-vip-denied", ChannelId: 1, Enabled: true},
-		{Group: "default", Model: "zz-default-outside-snapshot", ChannelId: 1, Enabled: true},
+	seedModelListChannel(t, db, "vip", "zz-vip-allowed", "zz-vip-denied")
+	seedModelListChannel(t, db, "default", "zz-default-outside-snapshot")
+	// An orphaned ability must stay hidden even when the key permits its model.
+	require.NoError(t, db.Create(&model.Ability{
+		Group: "vip", Model: "zz-vip-orphan", ChannelId: 999, Enabled: true,
 	}).Error)
 
 	recorder := httptest.NewRecorder()
@@ -642,6 +680,7 @@ func TestListModelsTokenLimitUsesResolvedCustomAutoGroups(t *testing.T) {
 	common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, true)
 	common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, map[string]bool{
 		"zz-vip-allowed":              true,
+		"zz-vip-orphan":               true,
 		"zz-default-outside-snapshot": true,
 		"zz-not-enabled":              true,
 	})

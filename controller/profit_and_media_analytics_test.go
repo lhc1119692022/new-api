@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -54,6 +55,58 @@ type legacyMediaRelayObject struct {
 }
 
 func (legacyMediaRelayObject) TableName() string { return "media_relay_objects" }
+
+func TestMediaConcurrencyFollowsVerifiedKey(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.UserSubscription{}))
+	saveAndRestoreConcurrencySettings(t)
+	setting.SetUserConcurrencyLimitEnabled(true)
+	setting.SetUserConcurrencyLimitDefault(5)
+	require.NoError(t, setting.UpdateUserConcurrencyLimitGroupByJSONString(`{"default":2,"wide":6,"narrow":1,"auto":0}`))
+	owner := model.User{Username: "media-limits", Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	for _, tc := range []struct {
+		group string
+		want  int
+	}{{"wide", 6}, {"auto", 0}, {"narrow", 1}, {"inherited", 2}} {
+		token := model.Token{UserId: owner.Id, Name: tc.group, Key: "media-limit-" + tc.group, Group: tc.group, UnlimitedQuota: true}
+		require.NoError(t, db.Create(&token).Error)
+		for _, endpoint := range []struct {
+			path string
+			read gin.HandlerFunc
+		}{{"account", GetMediaAccount}, {"pricing", GetMediaPricing}} {
+			ctx, rec := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/media/"+endpoint.path+"?group=wide", nil, owner.Id)
+			ctx.Set("token_id", token.Id)
+			endpoint.read(ctx)
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+			require.NotContains(t, rec.Body.String(), token.Key)
+			envelope := decodeAPIResponse(t, rec)
+			require.True(t, envelope.Success)
+			var data struct {
+				Concurrency *setting.UserConcurrencySummary `json:"concurrency_limit"`
+			}
+			require.NoError(t, common.Unmarshal(envelope.Data, &data))
+			require.NotNil(t, data.Concurrency, endpoint.path)
+			require.True(t, data.Concurrency.Enabled)
+			require.Equal(t, tc.want, data.Concurrency.EffectiveLimit, "%s %s", tc.group, endpoint.path)
+		}
+	}
+	for _, tokenID := range []int{0, 99999} {
+		ctx, rec := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/media/account", nil, owner.Id)
+		ctx.Set("token_id", tokenID)
+		GetMediaAccount(ctx)
+		envelope := decodeAPIResponse(t, rec)
+		require.True(t, envelope.Success)
+		var data map[string]any
+		require.NoError(t, common.Unmarshal(envelope.Data, &data))
+		require.Contains(t, data, "concurrency_limit")
+		if tokenID == 0 {
+			require.Equal(t, float64(2), data["concurrency_limit"].(map[string]any)["effective_limit"])
+		} else {
+			require.Nil(t, data["concurrency_limit"])
+		}
+	}
+}
 
 func TestMediaBatchUploadCompletesAfterAccountPricingAndKeyViews(t *testing.T) {
 	db := modelManagementDB(t, "sqlite", "")

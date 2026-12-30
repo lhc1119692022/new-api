@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -232,6 +233,9 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 }
 
 func ListModels(c *gin.Context, modelType int) {
+	// The catalog and concurrency summary are scoped to the authenticated key.
+	// Prevent an intermediary from serving one key's view to another key.
+	c.Header("Cache-Control", "no-store")
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -359,11 +363,15 @@ func ListModels(c *gin.Context, modelType int) {
 			"nextPageToken": nil,
 		})
 	default:
+		// Attach the policy to the authenticated catalog, not to an individual model.
+		// Importers can sync many keys without another round of account requests.
+		limit := setting.GetRequestConcurrencySummary(common.GetContextKeyInt(c, constant.ContextKeyUserMaxConcurrency), groups.tokenGroup, groups.userGroup)
 		c.JSON(200, gin.H{
-			"success":         true,
-			"data":            userOpenAiModels,
-			"object":          "list",
-			"catalog_version": catalog.Revision,
+			"success":           true,
+			"data":              userOpenAiModels,
+			"object":            "list",
+			"catalog_version":   catalog.Revision,
+			"concurrency_limit": limit,
 		})
 	}
 }

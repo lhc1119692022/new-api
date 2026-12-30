@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -232,6 +233,7 @@ func GetMediaQuota(c *gin.Context) {
 
 // GetMediaAccount 返回当前 API Key 所属用户的余额、有效订阅套餐与今日云端中转流量摘要
 func GetMediaAccount(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	userId := c.GetInt("id")
 	if userId <= 0 {
 		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized"))
@@ -248,6 +250,8 @@ func GetMediaAccount(c *gin.Context) {
 	}
 
 	var tokenInfo gin.H
+	// A failed credential lookup must not advertise the zero value as unlimited.
+	var concurrencyLimit *setting.UserConcurrencySummary
 	if tokenId := c.GetInt("token_id"); tokenId > 0 {
 		if token, tErr := model.GetTokenByIds(tokenId, userId); tErr == nil && token != nil {
 			tokenInfo = gin.H{
@@ -258,7 +262,10 @@ func GetMediaAccount(c *gin.Context) {
 				"used_quota":      token.UsedQuota,
 				"unlimited_quota": token.UnlimitedQuota,
 			}
+			concurrencyLimit = common.GetPointer(setting.GetRequestConcurrencySummary(user.MaxConcurrency, token.Group, user.Group))
 		}
+	} else {
+		concurrencyLimit = common.GetPointer(setting.GetUserConcurrencySummary(user.MaxConcurrency, user.Group))
 	}
 
 	activeSubs, _ := model.GetAllActiveUserSubscriptions(userId)
@@ -298,15 +305,17 @@ func GetMediaAccount(c *gin.Context) {
 			"used_quota":    user.UsedQuota,
 			"request_count": user.RequestCount,
 		},
-		"token":         tokenInfo,
-		"billing":       buildMediaBillingDisplay(),
-		"subscriptions": subItems,
-		"media_quota":   mediaQuota,
+		"token":             tokenInfo,
+		"billing":           buildMediaBillingDisplay(),
+		"concurrency_limit": concurrencyLimit,
+		"subscriptions":     subItems,
+		"media_quota":       mediaQuota,
 	})
 }
 
 // GetMediaPricing 返回当前 API Key 所属用户可用分组与模型计费倍率，供画布实时展示模型消费说明
 func GetMediaPricing(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	userId := c.GetInt("id")
 	if userId <= 0 {
 		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized"))
@@ -391,8 +400,10 @@ func GetMediaPricing(c *gin.Context) {
 	pricing = allowed
 
 	groupRatio := catalog.GroupRatios(userGroup, usableGroup)
+	concurrencyLimit := setting.GetRequestConcurrencySummary(user.MaxConcurrency, tokenGroup, user.Group)
 
 	common.ApiSuccess(c, gin.H{
+		"concurrency_limit": concurrencyLimit,
 		"models":            pricing,
 		"catalog_version":   catalog.Revision,
 		"group_ratio":       groupRatio,
