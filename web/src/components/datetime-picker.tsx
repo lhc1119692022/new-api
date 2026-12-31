@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDownIcon } from 'lucide-react'
 import * as React from 'react'
+import { TZDate } from 'react-day-picker'
 import { enUS, zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
 
@@ -30,6 +31,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import dayjs from '@/lib/dayjs'
+import { type BUSINESS_TIME_ZONE, formatBusinessTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
 const calendarLocales = {
@@ -38,6 +40,8 @@ const calendarLocales = {
 } as const
 
 interface DateTimePickerProps {
+  /** Only log operations use the business clock; other forms edit local dates. */
+  timeZone?: typeof BUSINESS_TIME_ZONE
   value?: Date
   onChange?: (date: Date | undefined) => void
   placeholder?: string
@@ -45,6 +49,7 @@ interface DateTimePickerProps {
 }
 
 export function DateTimePicker({
+  timeZone,
   value,
   onChange,
   placeholder,
@@ -54,7 +59,9 @@ export function DateTimePicker({
   const placeholderText = placeholder ?? t('Select date')
   const calendarLocale =
     calendarLocales[i18n.language as keyof typeof calendarLocales] ?? enUS
-  const currentYear = new Date().getFullYear()
+  const currentYear = timeZone
+    ? new TZDate(Date.now(), timeZone).getFullYear()
+    : new Date().getFullYear()
   const [open, setOpen] = React.useState(false)
   const [date, setDate] = React.useState<Date | undefined>(value)
   const [month, setMonth] = React.useState<Date | undefined>(value)
@@ -64,15 +71,31 @@ export function DateTimePicker({
     setDate(value)
     setMonth(value)
     if (value) {
-      setTime(dayjs(value).format('HH:mm:ss'))
+      setTime(
+        timeZone
+          ? formatBusinessTime(value, 'HH:mm:ss')
+          : dayjs(value).format('HH:mm:ss')
+      )
     }
-  }, [value])
+  }, [value, timeZone])
+
+  const withTime = (day: Date, clock: string) => {
+    const [hours, minutes, seconds = 0] = clock.split(':').map(Number)
+    const zoned = timeZone ? new TZDate(day, timeZone) : new Date(day)
+    // Do not construct a business wall time via the browser's DST calendar.
+    return new Date(zoned.setHours(hours, minutes, seconds, 0))
+  }
+
+  let dateLabel = placeholderText
+  if (date) {
+    dateLabel = timeZone
+      ? formatBusinessTime(date, 'YYYY-MM-DD')
+      : dayjs(date).format('YYYY-MM-DD')
+  }
 
   const handleDateSelect = (selectedDate: Date | undefined) => {
     if (selectedDate) {
-      const [hours, minutes, seconds = 0] = time.split(':').map(Number)
-      const newDate = new Date(selectedDate)
-      newDate.setHours(hours, minutes, seconds, 0)
+      const newDate = withTime(selectedDate, time)
       setDate(newDate)
       setMonth(newDate)
       onChange?.(newDate)
@@ -92,10 +115,7 @@ export function DateTimePicker({
     setTime(newTime)
 
     if (date) {
-      // A browser may omit :00 seconds from the value.
-      const [hours, minutes, seconds = 0] = newTime.split(':').map(Number)
-      const newDate = new Date(date)
-      newDate.setHours(hours, minutes, seconds, 0)
+      const newDate = withTime(date, newTime)
       setDate(newDate)
       onChange?.(newDate)
     }
@@ -122,12 +142,13 @@ export function DateTimePicker({
             />
           }
         >
-          {date ? dayjs(date).format('YYYY-MM-DD') : placeholderText}
+          {dateLabel}
           <ChevronDownIcon className='h-4 w-4 opacity-50' />
         </PopoverTrigger>
         <PopoverContent className='w-auto overflow-hidden p-0' align='start'>
           <Calendar
             mode='single'
+            timeZone={timeZone}
             selected={date}
             month={month}
             onMonthChange={setMonth}

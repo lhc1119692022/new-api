@@ -26,6 +26,6 @@ func FetchSpeechAudio(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Us
 			return body, nil
 		}
 	}
-	recordUndeliveredSpeechCost(c, info, usage)
+	RecordUndeliveredCost(c, info, usage)
 	return nil, types.NewErrorWithStatusCode(errors.New("speech result retrieval failed"), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 }

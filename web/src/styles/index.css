@@ -593,13 +593,8 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* Micro-interactions — Vercel-style subtle hover/active feedback */
+/* Table hover and row entrance */
 @media (prefers-reduced-motion: no-preference) {
-  button:not(:disabled):not([data-no-press]):active,
-  [role='button']:not(:disabled):not([data-no-press]):active {
-    transform: scale(0.98);
-  }
-
   [data-slot='table'] tr {
     transition: background-color 120ms ease;
   }

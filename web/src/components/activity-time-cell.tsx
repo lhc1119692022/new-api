@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils'
 
 interface TimestampCellProps {
   timestamp: number
+  formatAbsolute?: (timestamp: number) => string
   now?: number
   format?: 'relative' | 'absolute'
   locale?: string
@@ -42,7 +43,9 @@ export function TimestampCell(props: TimestampCellProps) {
   }
 
   const timestampMs = props.timestamp * 1000
-  const absoluteTime = formatTimestampToDate(props.timestamp)
+  const absoluteTime = (props.formatAbsolute ?? formatTimestampToDate)(
+    props.timestamp
+  )
   if (props.format === 'absolute') {
     return (
       <time

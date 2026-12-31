@@ -472,7 +472,9 @@ func TestDoubaoSeedanceUsageFacts(t *testing.T) {
 			want       map[string]any
 		}{
 			{mini20, "1080p", map[string]any{"tokens": float64(90000)}},
-			{v25, "4k", map[string]any{"tokens": float64(90000)}},
+			{fast20, "4k", map[string]any{"tokens": float64(90000)}},
+			{v25, "8k", map[string]any{"tokens": float64(90000)}},
+			{v25, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 			{v20, "4k", map[string]any{"tokens": float64(90000), "resolution": "4k"}},
 		} {
 			queryContext := map[string]any{"model": tc.model, "upstreamModel": tc.model, "action": "text_to_video"}

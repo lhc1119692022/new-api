@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	modelName = service.DirectAPIMuse
+	modelName = service.DirectAPIMuseFast
 	// Native console units: 500,000 per CNY. A 4-second job costs CNY 0.20
 	// on the authenticated quote. Even the public quote fits CNY 0.40.
 	quota    = 200000
@@ -356,8 +356,9 @@ func run(ctx context.Context, name, dir string, resume bool, input io.Reader, ma
 
 func (route videoRoute) relay(bound *model.Channel, public string) (*adapter.TaskAdaptor, *relaycommon.RelayInfo, error) {
 	plugin, ok := jsplugin.DefaultRegistry.Get(route.plugin)
+	expected := route.draft(bound.Name)
 	if !ok || plugin.Meta.BaseURL != route.origin || bound.GetBaseURL() != route.origin || bound.Models != route.public ||
-		bound.Status != common.ChannelStatusManuallyDisabled || bound.Key == "" {
+		bound.GetModelMapping() != expected.GetModelMapping() || bound.Status != common.ChannelStatusManuallyDisabled || bound.Key == "" {
 		return nil, nil, errors.New("unexpected disabled draft")
 	}
 	info := &relaycommon.RelayInfo{OriginModelName: route.public, IsChannelTest: true,
@@ -389,8 +390,19 @@ func deliver(ctx context.Context, route videoRoute, bound *model.Channel, dir st
 			return errors.New("cannot expose local receipt; check original order")
 		}
 	}
+	if resume && route == directRoute {
+		// A pre-rename receipt still owns its original public model. Never
+		// rewrite the saved identity or expose that name for new orders.
+		var state struct {
+			Model string `json:"model"`
+		}
+		if common.Unmarshal(order.State, &state) != nil || (state.Model != route.public && state.Model != route.upstream) {
+			return errors.New("unexpected original Muse model")
+		}
+		info.OriginModelName = state.Model
+	}
 	task := &model.Task{TaskID: order.Public, ChannelId: bound.Id, Action: "text_to_video", Status: model.TaskStatusSubmitted,
-		Properties:  model.Properties{OriginModelName: route.public, UpstreamModelName: route.upstream},
+		Properties:  model.Properties{OriginModelName: info.OriginModelName, UpstreamModelName: route.upstream},
 		PrivateData: model.TaskPrivateData{UpstreamTaskID: order.Remote, PluginState: order.State}}
 	probe := &service.UpstreamTaskProbe{VideoTask: task, VideoAdaptor: a}
 	// A vendor may spend longer in its queue than one ten-minute probe window.

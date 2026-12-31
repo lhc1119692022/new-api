@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -119,6 +122,98 @@ func startMockMediaRelayOSS(t *testing.T) (*httptest.Server, func() map[string][
 		return out
 	}
 	return server, snapshot
+}
+
+// Dashboard previews always consume a task/key capability, including after
+// persistence has replaced the original result URL with a managed download.
+func TestDashboardTaskArtifactsStoredProjection(t *testing.T) {
+	for _, kind := range []string{"plugin", "legacy", "image"} {
+		t.Run(kind, func(t *testing.T) {
+			task := setupGenericTaskTest(t)
+			_, objects := startMockMediaRelayOSS(t)
+			secret, address := common.CryptoSecret, system_setting.TaskPublicAddress
+			t.Cleanup(func() { common.CryptoSecret, system_setting.TaskPublicAddress = secret, address })
+			common.CryptoSecret, system_setting.TaskPublicAddress = "fixture-only", "https://gateway.example"
+			task.Action = constant.TaskActionImageToVideo
+			artifact := types.TaskArtifact{Key: "video", Type: "video", MimeType: "video/mp4"}
+			switch kind {
+			case "plugin":
+				task.Platform = "google"
+				task.PrivateData.Execution = &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "google", APIVersion: 1}}
+				task.SetData(map[string]any{"response": map[string]any{"generateVideoResponse": map[string]any{
+					"generatedSamples": []any{map[string]any{"video": map[string]any{"uri": "https://source.invalid/movie"}}},
+				}}})
+			case "image":
+				task.Platform, task.Action = constant.TaskPlatformOpenAIImage, constant.TaskActionImageGeneration
+				artifact = types.TaskArtifact{Key: "image-1", Type: "image", MimeType: "image/png"}
+				task.SetData(service.OpenAIImageTaskResult{Images: []service.OpenAIImageArtifact{{Key: artifact.Key, MimeType: artifact.MimeType, URL: "https://source.invalid/image"}}})
+			}
+			const payload = "stored-artifact-content"
+			stored, err := service.GetTaskArtifactStore().Persist(t.Context(), task, artifact, strings.NewReader(payload))
+			require.NoError(t, err)
+			require.Len(t, objects(), 1)
+			task.PrivateData.StoredArtifacts = map[string]*model.StoredTaskArtifact{artifact.Key: storedRefToModel(stored)}
+			task.PrivateData.ResultURL = stored.PublicURL
+			require.NoError(t, model.DB.Save(task).Error)
+
+			list := func() string {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Set("id", task.UserId)
+				c.Set("role", common.RoleCommonUser)
+				c.Params = gin.Params{{Key: "task_id", Value: task.TaskID}}
+				c.Request = httptest.NewRequest(http.MethodGet, "/api/task/"+task.TaskID+"/artifacts", nil)
+				GetDashboardTaskArtifacts(c)
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+				var response struct {
+					Success bool `json:"success"`
+					Data    struct {
+						Artifacts []taskArtifactResponse `json:"artifacts"`
+						Legacy    string                 `json:"legacy_content_url"`
+					} `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+				require.True(t, response.Success)
+				if !task.ResultRetrievable() {
+					require.Empty(t, response.Data.Artifacts)
+					require.Empty(t, response.Data.Legacy)
+					return ""
+				}
+				raw := response.Data.Legacy
+				if kind != "legacy" {
+					require.Len(t, response.Data.Artifacts, 1)
+					item := response.Data.Artifacts[0]
+					require.Equal(t, artifact.Key, item.Key)
+					require.Equal(t, artifact.Type, item.Type)
+					raw = item.ContentURL
+				}
+				u, err := url.Parse(raw)
+				require.NoError(t, err)
+				require.Equal(t, "/v1/tasks/"+task.TaskID+"/artifacts/"+artifact.Key+"/content", u.Path)
+				require.Equal(t, "gateway.example", u.Host)
+				require.True(t, service.VerifyTaskArtifactAccess(u.Query().Get("access"), task.TaskID, artifact.Key))
+				require.NotContains(t, rec.Body.String(), "source.invalid")
+				require.NotContains(t, rec.Body.String(), stored.ObjectKey)
+				return u.RequestURI()
+			}
+			path := list()
+			engine := gin.New()
+			engine.GET("/v1/tasks/:key/artifacts/:artifact_key/content", middleware.TokenOrTaskArtifactAccessAuth("key", "artifact_key"), TaskArtifactContent)
+			get := func() *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				return rec
+			}
+			download := get()
+			require.Equal(t, http.StatusOK, download.Code)
+			require.Equal(t, payload, download.Body.String())
+			task.PrivateData.ResultDiscarded = true
+			require.NoError(t, model.DB.Save(task).Error)
+			require.Empty(t, list())
+			require.Equal(t, http.StatusNotFound, get().Code)
+		})
+	}
 }
 
 func TestPersistLegacyVideoTaskArtifactToOSSAndServeAfterUpstreamExpires(t *testing.T) {

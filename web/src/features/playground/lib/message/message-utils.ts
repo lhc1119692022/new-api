@@ -221,8 +221,11 @@ export function formatMessageForAPI(
 export function isValidMessage(message: Message): boolean {
   if (!message || !message.from || !message.versions.length) return false
 
-  // Exclude empty assistant messages (loading/streaming placeholders)
-  if (message.from === MESSAGE_ROLES.ASSISTANT && !hasMessageContent(message)) {
+  // A failed delivery contains a local error description, not a model answer.
+  if (
+    message.from === MESSAGE_ROLES.ASSISTANT &&
+    (message.status === MESSAGE_STATUS.ERROR || !hasMessageContent(message))
+  ) {
     return false
   }
 

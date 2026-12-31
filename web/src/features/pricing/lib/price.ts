@@ -72,7 +72,9 @@ export function calculateTokenPrice(
   type: PriceType,
   ratio: number
 ): number {
+  // A per-request configuration can retain a dormant token ratio for switching modes.
   if (
+    model.quota_type === QUOTA_TYPE_VALUES.REQUEST ||
     model.price_unconfigured ||
     !hasRatio(model.model_ratio) ||
     !hasRatio(ratio)
@@ -185,7 +187,8 @@ export function formatPrice(
   usdExchangeRate = 1,
   selectedGroup?: string,
   showCurrencySymbol = true,
-  priceMode?: PriceMode
+  priceMode?: PriceMode,
+  groupRatioMultiplier?: number
 ): string {
   if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
     return '-'
@@ -206,7 +209,8 @@ export function formatPrice(
     )
   }
 
-  const displayGroupRatio = getDisplayGroupRatio(model, selectedGroup)
+  const displayGroupRatio =
+    groupRatioMultiplier ?? getDisplayGroupRatio(model, selectedGroup)
 
   let priceInUSD = calculateTokenPrice(model, type, displayGroupRatio)
   priceInUSD = applyRechargeRate(
@@ -336,7 +340,8 @@ export function formatRequestPrice(
   usdExchangeRate = 1,
   selectedGroup?: string,
   showCurrencySymbol = true,
-  priceMode?: PriceMode
+  priceMode?: PriceMode,
+  groupRatioMultiplier?: number
 ): string {
   if (
     model.quota_type !== QUOTA_TYPE_VALUES.REQUEST ||
@@ -359,7 +364,8 @@ export function formatRequestPrice(
     )
   }
 
-  const displayGroupRatio = getDisplayGroupRatio(model, selectedGroup)
+  const displayGroupRatio =
+    groupRatioMultiplier ?? getDisplayGroupRatio(model, selectedGroup)
 
   let priceInUSD = model.model_price * displayGroupRatio
 

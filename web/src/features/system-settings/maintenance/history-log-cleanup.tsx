@@ -36,6 +36,7 @@ import { Progress } from '@/components/ui/progress'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
+import { BUSINESS_TIME_ZONE } from '@/lib/time'
 
 import {
   getCurrentLogCleanupTask,
@@ -46,11 +47,8 @@ import type { LogCleanupTask } from '../types'
 
 const HOURS_IN_DAY = 24
 
-const getDateHoursAgo = (hours: number) => {
-  const date = new Date()
-  date.setHours(date.getHours() - hours)
-  return date
-}
+const getDateHoursAgo = (hours: number) =>
+  new Date(Date.now() - hours * 3_600_000)
 
 const getDateDaysAgo = (days: number) => getDateHoursAgo(days * HOURS_IN_DAY)
 
@@ -211,10 +209,15 @@ export function HistoryLogCleanup() {
           {t('Clean history logs')}
         </h4>
         <p className='text-muted-foreground mt-1 text-xs'>
-          {t('Remove all log entries created before the selected timestamp.')}
+          {t('Remove all log entries created before the selected timestamp.')} (
+          {BUSINESS_TIME_ZONE})
         </p>
       </div>
-      <DateTimePicker value={purgeDate} onChange={setPurgeDate} />
+      <DateTimePicker
+        timeZone={BUSINESS_TIME_ZONE}
+        value={purgeDate}
+        onChange={setPurgeDate}
+      />
       <div className='flex flex-wrap gap-3'>
         {quickSelectOptions.map((option) => (
           <Button
@@ -266,10 +269,10 @@ export function HistoryLogCleanup() {
             <AlertDialogTitle>{t('Confirm log cleanup')}</AlertDialogTitle>
             <AlertDialogDescription>
               {formattedPurgeDate
-                ? t(
+                ? `${t(
                     'This will permanently remove all log entries created before {{date}}.',
                     { date: formattedPurgeDate }
-                  )
+                  )} (${BUSINESS_TIME_ZONE})`
                 : t(
                     'This will permanently remove log entries before the selected timestamp.'
                   )}{' '}

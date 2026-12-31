@@ -543,6 +543,47 @@ describe('protocol SSE and non-streaming parsing', () => {
     ).toEqual([])
   })
 
+  test('rejects private refusals and does not duplicate a public snapshot', () => {
+    const decoder = createProtocolStreamDecoder('openai_responses', {})
+    const frames = [
+      { type: 'response.refusal.delta', delta: 'private', hidden: true },
+      { type: 'response.refusal.delta', delta: 'No' },
+      { type: 'response.refusal.done', refusal: 'No.' },
+      {
+        type: 'response.completed',
+        response: {
+          output: [
+            {
+              type: 'message',
+              content: [
+                { type: 'refusal', refusal: 'No.' },
+                { type: 'refusal', refusal: 'private', hidden: true },
+              ],
+            },
+          ],
+        },
+      },
+    ]
+    const updates = frames.flatMap(
+      (frame) => decoder.parse('message', JSON.stringify(frame)).updates
+    )
+    expect(updates).toEqual([
+      { type: 'content', chunk: 'No' },
+      { type: 'content', chunk: '.' },
+    ])
+    expect(
+      extractProtocolNonStreamResult(
+        'openai_responses',
+        frames.at(-1)?.response
+      )
+    ).toEqual({ content: 'No.' })
+    expect(
+      extractProtocolNonStreamResult('openai_chat', {
+        choices: [{ message: { content: null, refusal: 'No.' } }],
+      })
+    ).toEqual({ content: 'No.' })
+  })
+
   test('ignores usage and status objects carried by Chat compatibility fields', () => {
     const fields = {
       content: 'Answer',

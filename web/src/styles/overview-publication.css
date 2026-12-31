@@ -821,6 +821,10 @@ html[data-theme='dark'] .channel-status-pill[data-tone='error'] {
   gap: 2px;
 }
 
+.gm-probe-track[role='img'] {
+  cursor: help;
+}
+
 .gm-probe-bar {
   flex: 0 1 3px;
   min-width: 0;

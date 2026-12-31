@@ -187,6 +187,7 @@ func GetPricing(c *gin.Context) {
 	for index := range pricing {
 		item := &pricing[index]
 		item.ModelContract = item.ScopedContract(item.EnableGroup, userGroup, console_setting.DocsModelOverride{}, true, true)
+		item.VideoSecondRatesCNY = catalog.VideoSecondRatesCNY(item.ModelContract, userGroup)
 		if preferences.AcceptUnsetRatioModel {
 			pricing[index].PriceUnconfigured = false
 		}

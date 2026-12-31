@@ -384,7 +384,7 @@ func readFlatVideoIntent(intent *model.ContractIntent, get func(string) string, 
 		audios += videoSlotCount(count, "referenceAudios", "input_audios")
 		duration = cmp.Or(duration, get("duration_sec"))
 		audio = cmp.Or(audio, get("generateAudio"), get("enable_audio"), get("audio"))
-	case "muse-video-2.0":
+	case "muse-video-2.0", "muse-video-2.0-快速":
 		// Native Muse frame names and the standard frame URL aliases have
 		// identical semantics; ordinary images remain reference slots.
 		first += count("first_frame")

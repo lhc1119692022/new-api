@@ -111,6 +111,12 @@ func ResolveAIProtocol(protocol, endpoint string) string {
 	}
 	rawURL := strings.TrimSpace(strings.ToLower(endpoint))
 	withoutQuery := strings.TrimRight(strings.Split(strings.Split(rawURL, "?")[0], "#")[0], "/")
+	if parsed, err := url.Parse(withoutQuery); err == nil && strings.EqualFold(parsed.Hostname(), "api.deepseek.com") {
+		path := strings.TrimRight(parsed.Path, "/")
+		if path == "/anthropic" || strings.HasPrefix(path, "/anthropic/") {
+			return "anthropic"
+		}
+	}
 	if strings.HasSuffix(withoutQuery, "/responses") {
 		return "openai_responses"
 	}
@@ -123,8 +129,9 @@ func ResolveAIProtocol(protocol, endpoint string) string {
 	return "openai_chat"
 }
 
-// ResolveSecurityAIEndpoint completes bare base URLs (empty path or "/v1")
-// with the canonical endpoint path for the resolved LLM protocol.
+// ResolveSecurityAIEndpoint completes bare base URLs with the canonical
+// endpoint path for the resolved LLM protocol. DeepSeek's official API omits
+// the legacy /v1 prefix and places Anthropic Messages under /anthropic.
 func ResolveSecurityAIEndpoint(protocol, endpoint string) string {
 	trimmed := strings.TrimSpace(endpoint)
 	if trimmed == "" {
@@ -140,6 +147,26 @@ func ResolveSecurityAIEndpoint(protocol, endpoint string) string {
 	}
 	trimmedPath := strings.TrimRight(parsed.Path, "/")
 	lowerPath := strings.ToLower(trimmedPath)
+	isDeepSeek := strings.EqualFold(parsed.Hostname(), "api.deepseek.com")
+	if isDeepSeek {
+		switch resolved {
+		case "anthropic":
+			if lowerPath == "" || lowerPath == "/v1" || lowerPath == "/v1/messages" || lowerPath == "/anthropic" || lowerPath == "/anthropic/v1" || lowerPath == "/anthropic/messages" || lowerPath == "/anthropic/v1/messages" {
+				parsed.Path = "/anthropic/v1/messages"
+				return parsed.String()
+			}
+		case "openai_responses":
+			if lowerPath == "" || lowerPath == "/v1" || lowerPath == "/responses" || lowerPath == "/v1/responses" {
+				parsed.Path = "/responses"
+				return parsed.String()
+			}
+		default:
+			if lowerPath == "" || lowerPath == "/v1" || lowerPath == "/chat/completions" || lowerPath == "/v1/chat/completions" {
+				parsed.Path = "/chat/completions"
+				return parsed.String()
+			}
+		}
+	}
 	if lowerPath != "" && lowerPath != "/v1" {
 		return trimmed
 	}

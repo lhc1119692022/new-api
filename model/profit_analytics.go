@@ -537,10 +537,7 @@ func profitPctChange(current float64, previous float64) *float64 {
 }
 
 func loadProfitLocation() *time.Location {
-	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil && loc != nil {
-		return loc
-	}
-	return time.FixedZone("CST", 8*3600)
+	return operation_setting.BusinessLocation()
 }
 
 func profitCurrencyMeta() ProfitCurrencyMeta {

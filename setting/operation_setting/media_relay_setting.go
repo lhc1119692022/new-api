@@ -60,11 +60,17 @@ func SyncImageRetention(abnormal bool) time.Duration {
 	return time.Duration(imageRetentionUnits("SYNC_IMAGE_RETENTION_MINUTES", 30, time.Minute)) * time.Minute
 }
 
-func loadMediaRelayLocation() *time.Location {
+// BusinessLocation supplies Beijing time for quotas, administrative timestamps
+// and pricing expressions that explicitly select Asia/Shanghai.
+func BusinessLocation() *time.Location {
 	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil && loc != nil {
 		return loc
 	}
 	return time.FixedZone("CST", 8*3600)
+}
+
+func loadMediaRelayLocation() *time.Location {
+	return BusinessLocation()
 }
 
 // MediaRelaySetting 画布云端媒体中转（默认阿里云中国站·中国香港 OSS）与每日流量配额配置

@@ -108,6 +108,8 @@ export type PricingModel = {
   image_delivery_mode?: ImageDeliveryMode
   /** Per-group billing expression overrides visible to the current viewer */
   group_billing_exprs?: Record<string, string>
+  /** Final CNY per second by group and resolution, only for unambiguous constant rates. */
+  video_second_rates_cny?: Record<string, Record<string, number>>
   /** Task-plugin usage facts and their billing units. */
   billing_usage_schema?: BillingUsageSchema
   /** Display-only labeled usage vectors for pricing examples. */
@@ -155,7 +157,7 @@ export type PricingData = {
   success: boolean
   message?: string
   data: PricingModel[]
-  vendors: PricingVendor[]
+  vendors?: PricingVendor[] | null
   group_ratio: Record<string, number>
   usable_group: Record<string, { desc: string; ratio: number }>
   supported_endpoint: Record<string, string>

@@ -274,7 +274,7 @@ func (v standardVideo) pluginBody(key, model string) (map[string]any, error) {
 		if err := v.flatBody(body, key, model); err != nil {
 			return nil, err
 		}
-		if key != "yy-video" && (key != "holo-omni" || model == "muse-video-2.0") && !(key == "relay-808" && model == "wan3.0-官key") {
+		if key != "yy-video" && (key != "holo-omni" || model == "muse-video-2.0" || model == "muse-video-2.0-快速") && !(key == "relay-808" && model == "wan3.0-官key") {
 			fields["generate_audio"] = "generate_audio"
 		}
 		if key == "relay-kazang" || key == "openai-video" {
@@ -474,7 +474,7 @@ func (v standardVideo) flatBody(body map[string]any, key, model string) error {
 	// This output-only offer accepts ordered video URLs but rejects input
 	// metering fields. Keep the validated hints on the original for retries.
 	outputOnly := key == "relay-808" && (model == "seedance-2-6-畅享" || model == "seedance-2.6-畅享")
-	if key == "holo-omni" && model == "muse-video-2.0" {
+	if key == "holo-omni" && (model == "muse-video-2.0" || model == "muse-video-2.0-快速") {
 		// Only output seconds are billable. The upstream validates the actual input videos.
 		if err := v.checkReferenceDuration(30); err != nil {
 			return err

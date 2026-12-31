@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { supportsSpeechTask, withGroupContract } from '@/lib/model-contract'
+import { withGroupContract } from '@/lib/model-contract'
 import {
   getConfiguredTaskCapabilities,
   getConfiguredModelCategories,
@@ -368,12 +368,7 @@ export function resolveCatalogGroup(
   }
   let best = initial
   let lowest = Number.POSITIVE_INFINITY
-  const enabled = pricingModelGroups(base)
-  const groups = enabled.includes(FILTER_ALL)
-    ? Object.keys(base.group_ratio ?? {})
-    : enabled
-  for (const group of groups) {
-    if (EXCLUDED_GROUPS.includes(group) || group === FILTER_ALL) continue
+  for (const group of pricingModelGroups(base, 'quote')) {
     const candidate = resolveDisplayGroup(base, group)
     const price = getEffectiveCardPrice(
       withGroupPricing(base, group),
@@ -1012,6 +1007,8 @@ export function getCatalogFacets(
   const groups = new Set<string>()
   const quotaTypes = new Set<QuotaTypeOption>()
   for (const model of models) {
+    // 任务决定分组候选。反向按已选分组裁掉任务，会让用户无法切换到其他类别。
+    for (const category of getModelCategories(model)) categories.add(category)
     const available = pricingModelGroups(model)
     for (const group of available) groups.add(group)
     if (
@@ -1023,7 +1020,6 @@ export function getCatalogFacets(
       continue
     }
     const scoped = withGroupContract(model, options?.selectedGroup)
-    for (const category of getModelCategories(scoped)) categories.add(category)
     for (const quota of getModelQuotaTypes(
       scoped,
       options?.selectedGroup ?? FILTER_ALL
@@ -1065,30 +1061,31 @@ export function getModelPlaygroundModes(
   const hasCategoryDeclaration = hasConfiguredModelCategoryDeclaration(
     model.tags
   )
+  // 旧目录的任务标签能限制用途，不能凭空提供语音端点。
+  const inferred = getModelTaskCapabilities({ ...model, tags: undefined })
+  const declared = getConfiguredTaskCapabilities(model.tags)
+  const legacySpeech =
+    inferred.includes('text-to-speech') &&
+    (!declared || declared.includes('text-to-speech'))
   if (hasCategoryDeclaration || model.model_contract) {
     const configuredCategories = getConfiguredModelCategories(
       model.tags,
-      model.model_contract
+      model.model_contract,
+      'playground'
     )
     if (configuredCategories !== undefined) {
       const modes = new Set<ModelPlaygroundMode>()
       for (const category of configuredCategories) {
         if (category === 'text') modes.add('chat')
         if (category === 'image' || category === 'video') modes.add(category)
-        if (category === 'audio') {
-          const speech = model.model_contract
-            ? model.model_contract.variants.some(supportsSpeechTask)
-            : getModelTaskCapabilities(model).includes('text-to-speech')
-          if (speech) modes.add('audio')
+        if (category === 'audio' && (model.model_contract || legacySpeech)) {
+          modes.add('audio')
         }
       }
       return [...modes]
     }
   }
-  const declared = getConfiguredTaskCapabilities(model.tags)
-  const tasks = hasCategoryDeclaration
-    ? getModelTaskCapabilities({ ...model, tags: undefined })
-    : (declared ?? getModelTaskCapabilities(model))
+  const tasks = hasCategoryDeclaration ? inferred : (declared ?? inferred)
   const modes = new Set<ModelPlaygroundMode>()
   for (const task of tasks) {
     if (task === 'text-generation') modes.add('chat')
@@ -1098,7 +1095,7 @@ export function getModelPlaygroundModes(
     if (task === 'text-to-video' || task === 'image-to-video') {
       modes.add('video')
     }
-    if (task === 'text-to-speech') modes.add('audio')
+    if (task === 'text-to-speech' && legacySpeech) modes.add('audio')
   }
   if (
     (hasCategoryDeclaration || declared === undefined) &&

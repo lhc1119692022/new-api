@@ -203,6 +203,7 @@ export function ModelPricingPanel(props: {
               </h3>
               <div className='max-w-xs'>
                 <ModelPriceCell
+                  basePrice
                   model={effectivePricing}
                   options={{ tokenUnit: 'M' }}
                   showExpression={false}
@@ -249,6 +250,7 @@ export function ModelPricingPanel(props: {
                             <GroupBadge group={group} size='sm' />
                             <div className='min-w-0'>
                               <ModelPriceCell
+                                basePrice
                                 model={withGroupPricing(
                                   effectivePricing,
                                   group

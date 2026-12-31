@@ -50,6 +50,8 @@ export type ModelPriceCellOptions = {
 export function ModelPriceCell(props: {
   model: PricingModel
   options?: ModelPriceCellOptions
+  /** Admin configuration previews are not quotes for a viewer group. */
+  basePrice?: boolean
   showExpression?: boolean
 }) {
   const { t, i18n } = useTranslation()
@@ -80,6 +82,7 @@ export function ModelPriceCell(props: {
   }
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
+  const baseRatio = props.basePrice ? 1 : undefined
   const dynamic = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -91,7 +94,9 @@ export function ModelPriceCell(props: {
         tokenUnit,
         showCurrencySymbol: false,
         groupRatioMultiplier:
-          options.priceMode === 'official' ? 1 : displayGroup.ratio,
+          options.priceMode === 'official'
+            ? 1
+            : (baseRatio ?? displayGroup.ratio),
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -102,6 +107,7 @@ export function ModelPriceCell(props: {
       options.usdExchangeRate,
       options.showRechargePrice,
       options.priceMode,
+      baseRatio,
       displayGroup.ratio,
       billingTime,
       currency,
@@ -234,7 +240,8 @@ export function ModelPriceCell(props: {
             options.usdExchangeRate,
             displayGroup.group ?? options.selectedGroup,
             false,
-            options.priceMode
+            options.priceMode,
+            baseRatio
           ),
         },
         {
@@ -248,7 +255,8 @@ export function ModelPriceCell(props: {
             options.usdExchangeRate,
             displayGroup.group ?? options.selectedGroup,
             false,
-            options.priceMode
+            options.priceMode,
+            baseRatio
           ),
         },
       ]
@@ -263,7 +271,8 @@ export function ModelPriceCell(props: {
             options.usdExchangeRate,
             displayGroup.group ?? options.selectedGroup,
             false,
-            options.priceMode
+            options.priceMode,
+            baseRatio
           ),
         },
       ]

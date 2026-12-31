@@ -1,13 +1,14 @@
 const GENERATE = "gemini-omni-1.2";
 const EDIT = "gemini-omni-1.2-edit";
-const MUSE = "muse-video-2.0";
+const MUSE = "muse-video-2.0-快速";
+const MUSE_UPSTREAM = "muse-video-2.0";
 const EDIT_LIMIT = 15;
 // 与宿主 MaxTaskDurationSeconds 的用量校验上限一致，源片上限不是成片结算上限。
 const HOST_SECONDS_LIMIT = 3600;
 export const PROFILES = {
   [GENERATE]: { id: "omni-1.2", resolutions: ["360p", "720p", "1080p", "4k"], min: 3, max: 15, frameMax: 10, images: 7 },
   [EDIT]: { id: "omni-1.2-edit", resolutions: ["720p", "1080p", "4k"], images: 5 },
-  [MUSE]: { id: MUSE, resolutions: ["720p"], min: 4, max: 30, images: 20, videos: 5, audios: 5,
+  [MUSE]: { id: MUSE_UPSTREAM, resolutions: ["720p"], min: 4, max: 30, images: 20, videos: 5, audios: 5,
     ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "auto"] },
 };
 const MODELS = Object.keys(PROFILES);
@@ -64,6 +65,7 @@ function single(req, keys, fallback) {
 
 function profile(ctx) {
   if (!MODELS.includes(ctx.model)) throw new Error("Unsupported video model");
+  if (ctx.model === MUSE && ctx.upstreamModel && ctx.upstreamModel !== MUSE_UPSTREAM) throw new Error("Conflicting Muse upstream model");
   const selected = PROFILES[ctx.model];
   if (ctx.upstreamModel && ctx.upstreamModel !== ctx.model && ctx.upstreamModel !== selected.id) throw new Error("Conflicting model mapping");
   return selected;
@@ -95,6 +97,7 @@ function normalizeMuse(ctx, req, selected) {
   if (req.resolution !== undefined && (typeof req.resolution !== "string" || req.resolution.toLowerCase() !== "720p")) throw new Error("Muse requires 720p");
   const ratio = single(req, ["aspect_ratio", "ratio"], "16:9");
   if (!selected.ratios.includes(ratio)) throw new Error("Unsupported Muse ratio");
+  // 宿主会用解码后的请求再次校验与计费；只有 buildSubmitRequest 可以替换成供应商型号。
   const body = { model: ctx.model, prompt, seconds, resolution: "720p", aspect_ratio: ratio };
   if (req.generate_audio !== undefined) {
     if (typeof req.generate_audio !== "boolean") throw new Error("Invalid generate_audio");
@@ -133,11 +136,11 @@ function normalizeMuse(ctx, req, selected) {
 function normalize(ctx, req) {
   const selected = profile(ctx);
   const edit = ctx.model === EDIT;
-  const fields = selected.id === MUSE ? MUSE_FIELDS : FIELDS;
+  const fields = ctx.model === MUSE ? MUSE_FIELDS : FIELDS;
   if (!object(req) || Object.keys(req).some(key => !fields.includes(key))) throw new Error("Unsupported video request or field");
   if (req.model !== undefined && req.model !== ctx.model) throw new Error("Conflicting video model");
   if (typeof req.prompt !== "string" || !req.prompt.trim()) throw new Error("prompt is required");
-  if (selected.id === MUSE) return normalizeMuse(ctx, req, selected);
+  if (ctx.model === MUSE) return normalizeMuse(ctx, req, selected);
   const size = req.size === undefined ? [] : typeof req.size === "string" && SIZES[req.size];
   if (!Array.isArray(size)) throw new Error("Unsupported video size");
   const rawResolution = single(req, ["resolution", "video_resolution"], size[0] || "720p");
@@ -243,13 +246,24 @@ export function parseSubmitResponse(ctx, response) {
   return { taskId: body.id, taskData: { status: "queued" }, state };
 }
 
+// 旧单的公开名就是供应商型号。只在原单校验后复用其规格，不注册旧名或允许新提交。
+function taskModel(name) {
+  return name === MUSE_UPSTREAM ? MUSE : name;
+}
+
 function owns(state, local, remote) {
-  return object(state) && state.requestId === local && validId(local) && state.remoteId === remote && validId(remote) &&
-    MODELS.includes(state.model) && PROFILES[state.model].resolutions.includes(state.resolution);
+  if (!object(state) || state.requestId !== local || !validId(local) || state.remoteId !== remote || !validId(remote)) return false;
+  const model = taskModel(state.model);
+  return MODELS.includes(model) && PROFILES[model].resolutions.includes(state.resolution);
+}
+
+function queryProfile(ctx) {
+  if (!owns(ctx.state, ctx.publicTaskId, ctx.taskId) || ctx.state.model !== ctx.model) return null;
+  return profile({ model: taskModel(ctx.model), upstreamModel: ctx.upstreamModel });
 }
 
 function taskURL(ctx) {
-  if (!owns(ctx.state, ctx.publicTaskId, ctx.taskId) || ctx.state.model !== ctx.model) throw new Error("Invalid video task identity");
+  if (!queryProfile(ctx)) throw new Error("Invalid video task identity");
   return root(ctx) + "/" + ctx.taskId;
 }
 
@@ -263,7 +277,7 @@ function readContent(ctx, url, start) {
   const headers = { Range: "bytes=" + start + "-" + (start + READ_SIZE - 1) };
   if (url === taskURL(ctx) + "/content") headers.Authorization = "Bearer " + ctx.apiKey;
   // Muse 的取件代理可能忽略 Range，不能为了确认文件头把整段成片加载进插件。
-  const prefix = ctx.model === MUSE && start === 0;
+  const prefix = taskModel(ctx.model) === MUSE && start === 0;
   const res = utils.fetch({ method: "GET", url, headers, responseType: "bytes", timeoutMs: 8000,
     ...(prefix ? { responsePrefixBytes: READ_SIZE } : {}) });
   if ([301, 302, 303, 307, 308].includes(res.status)) {
@@ -371,8 +385,8 @@ function delivery(ctx) {
 }
 
 export function parseTaskResult(ctx, body, response) {
-  if (!response || response.status !== 200 || !matches(body, profile(ctx).id) || body.id !== ctx.taskId ||
-      !owns(ctx.state, ctx.publicTaskId, ctx.taskId) || ctx.state.model !== ctx.model) return { status: "UNKNOWN" };
+  const selected = queryProfile(ctx);
+  if (!response || response.status !== 200 || !selected || !matches(body, selected.id) || body.id !== ctx.taskId) return { status: "UNKNOWN" };
   switch (body.status) {
     case "queued": return { status: "QUEUED" };
     case "processing":
@@ -393,8 +407,8 @@ export function parseTaskResult(ctx, body, response) {
 
 function delivered(state, local, remote) {
   return owns(state, local, remote) && state.verified === true && Number.isInteger(state.seconds) &&
-    state.seconds >= (state.model === EDIT ? 1 : PROFILES[state.model].min) &&
-    state.seconds <= (state.model === EDIT ? HOST_SECONDS_LIMIT : PROFILES[state.model].max);
+    state.seconds >= (state.model === EDIT ? 1 : PROFILES[taskModel(state.model)].min) &&
+    state.seconds <= (state.model === EDIT ? HOST_SECONDS_LIMIT : PROFILES[taskModel(state.model)].max);
 }
 
 export function extractUsageOnComplete(ctx, result) {

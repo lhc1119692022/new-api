@@ -209,7 +209,10 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   ])
   const success = vi.spyOn(toast, 'success')
   const user = userEvent.setup()
-  const range = recentRange()
+  const range = {
+    startTime: Date.parse('2025-10-08T16:00:00Z'),
+    endTime: Date.parse('2025-10-09T16:00:00Z'),
+  }
   renderExport({ role: ROLE.USER, search: { ...range, model: 'gpt-4o' } })
 
   await user.click(await screen.findByRole('button', { name: 'Export' }))
@@ -225,12 +228,17 @@ it('downloads the streamed logs of the current filters as CSV', async () => {
   expect(params.get('start_timestamp')).toBe(
     String(Math.floor(range.startTime / 1000))
   )
+  expect(params.get('end_timestamp')).toBe(String(range.endTime / 1000))
   expect(params.has('p')).toBe(false)
+  expect(
+    vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0]
+  ).toHaveProperty('download', 'usage-logs-20251009-20251010.csv')
   const file = createObjectURL.mock.calls[0][0]
   const bytes = new Uint8Array(await file.arrayBuffer())
   expect(bytes.subarray(0, 3)).toEqual(new Uint8Array([0xef, 0xbb, 0xbf]))
   const rows = (await file.text()).trimEnd().split('\r\n')
   expect(rows).toHaveLength(3)
+  expect(rows[1]).toContain('"2025-10-09 16:53:20"')
   expect(rows[1]).toContain('"req-2"')
   expect(rows[2]).toContain('"req-1"')
   expect(success).toHaveBeenCalledWith('Exported 2 logs')

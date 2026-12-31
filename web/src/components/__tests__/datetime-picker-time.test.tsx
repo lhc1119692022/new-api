@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
 import { DateTimePicker } from '../datetime-picker'
@@ -57,6 +58,26 @@ test('reads a time without seconds as zero seconds', () => {
     target: { value: '09:15' },
   })
   expect(onChange).toHaveBeenLastCalledWith(new Date(2026, 9, 11, 9, 15, 0))
+})
+
+test('selects a Beijing date and time even during the browser DST gap', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <DateTimePicker
+      timeZone='Asia/Shanghai'
+      value={new Date('2026-03-06T18:30:15Z')}
+      onChange={onChange}
+    />
+  )
+  expect(screen.getByLabelText('Time')).toHaveValue('02:30:15')
+  await user.click(screen.getByRole('button', { name: '2026-03-07' }))
+  await user.click(await screen.findByRole('button', { name: /March 8th/ }))
+  expect(onChange).toHaveBeenLastCalledWith(new Date('2026-03-07T18:30:15Z'))
+  fireEvent.change(screen.getByLabelText('Time'), {
+    target: { value: '02:45' },
+  })
+  expect(onChange).toHaveBeenLastCalledWith(new Date('2026-03-07T18:45:00Z'))
 })
 
 test('keeps the current time when the time field is emptied', () => {

@@ -17,6 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  getCoreRowModel,
+  useReactTable,
+  flexRender,
+} from '@tanstack/react-table'
+import {
   fireEvent,
   render,
   screen,
@@ -32,6 +37,7 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { Toaster, toast } = await import('sonner')
 const { api } = await import('@/lib/api')
 const { useSystemConfigStore } = await import('@/stores/system-config-store')
+const { useRedemptionsColumns } = await import('../redemptions-columns')
 const { RedemptionsProvider } = await import('../redemptions-provider')
 const { RedemptionsMutateDrawer } = await import('../redemptions-mutate-drawer')
 
@@ -189,7 +195,36 @@ afterEach(() => {
   renderedDrawer = null
 })
 
+function ExpirationCell({ entry }: { entry: Redemption }) {
+  const table = useReactTable({
+    data: [entry],
+    columns: useRedemptionsColumns(),
+    getCoreRowModel: getCoreRowModel(),
+  })
+  const cell = table
+    .getRowModel()
+    .rows[0].getAllCells()
+    .find((item) => item.column.id === 'expired_time')
+  return cell ? flexRender(cell.column.columnDef.cell, cell.getContext()) : null
+}
+
 describe('redemption drawer', () => {
+  test('lists the same local expiry as the redemption editor', async () => {
+    const entry = {
+      ...redemption(1),
+      expired_time: new Date(2030, 0, 2, 22, 30, 15).getTime() / 1000,
+    }
+    apiClient.get = async () => ({ data: { success: true, data: entry } })
+    render(<ExpirationCell entry={entry} />)
+    expect(screen.getByText('2030-01-02 22:30:15')).toBeVisible()
+    await renderDrawer(entry)
+    await waitForLoadedForm()
+    expect(
+      await screen.findByRole('button', { name: '2030-01-02' })
+    ).toBeVisible()
+    expect(screen.getByLabelText('Time')).toHaveValue('22:30:15')
+  })
+
   test('shows the reported CNY quota without floating-point noise', async () => {
     const original = redemption(1, 13888889)
     apiClient.get = async () => ({ data: { success: true, data: original } })

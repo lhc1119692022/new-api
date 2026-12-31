@@ -150,7 +150,8 @@ export interface ChatCompletionChunk {
     index: number
     delta?: {
       role?: MessageRole
-      content?: string
+      content?: string | null
+      refusal?: string | null
       reasoning_summary?: string | null
       reasoning_content?: string | null
       reasoning?: string | null

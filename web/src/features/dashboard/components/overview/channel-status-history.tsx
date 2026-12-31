@@ -68,6 +68,7 @@ export const TimelineTrack = memo(function TimelineTrack({
       className='gm-probe-track'
       data-dense={capacity > 0 || undefined}
       role='img'
+      onClick={(event) => event.stopPropagation()}
       aria-label={t('Recent request buckets for {{group}}', {
         group: groupName,
       })}

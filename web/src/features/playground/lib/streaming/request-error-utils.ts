@@ -23,7 +23,7 @@ type RequestErrorLike = {
   response?: {
     data?: {
       error?: {
-        code?: string
+        code?: unknown
       }
       message?: string
     }
@@ -35,11 +35,18 @@ export type RequestErrorDetails = {
   errorMessage: string
 }
 
+/** Gateways may send a numeric code; stored messages require a string. */
+export function normalizeErrorCode(code: unknown): string | undefined {
+  if (typeof code === 'string') return code || undefined
+  if (typeof code === 'number' && Number.isFinite(code)) return String(code)
+  return undefined
+}
+
 export function parseRequestErrorDetails(error: unknown): RequestErrorDetails {
   const requestError = error as RequestErrorLike
 
   return {
-    errorCode: requestError?.response?.data?.error?.code || undefined,
+    errorCode: normalizeErrorCode(requestError?.response?.data?.error?.code),
     errorMessage:
       requestError?.response?.data?.message ||
       requestError?.message ||

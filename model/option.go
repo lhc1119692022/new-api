@@ -512,7 +512,7 @@ func updateOptionMap(key string, value string) (err error) {
 	common.OptionMap[key] = value
 	if !hadPrev || prevValue != value {
 		switch key {
-		case "console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "ModelRatio", "ModelPrice",
+		case "console_setting.docs_config", "AutoGroups", "MaxTokenAutoGroups", setting.SmartRoutingConfigOptionKey, "ModelRatio", "ModelPrice", "USDExchangeRate",
 			"CompletionRatio", "CacheRatio", "CreateCacheRatio", "ImageRatio", "AudioRatio", "AudioCompletionRatio",
 			"GroupRatio", "GroupGroupRatio", "UserUsableGroups", "TaskPluginEnabled", setting.TaskPluginDisabledFactoryKeysKey:
 			refreshContract = true

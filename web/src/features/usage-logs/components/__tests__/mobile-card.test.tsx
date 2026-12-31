@@ -99,6 +99,18 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
   )
 }
 
+it('uses the same Beijing time on the compact label and in details', async () => {
+  const user = userEvent.setup()
+  renderLogs({
+    logs: [{ ...log, created_at: Date.parse('2026-03-07T18:30:15Z') / 1000 }],
+  })
+  const time = screen.getByRole('button', { name: 'Time: 2026-03-08 02:30:15' })
+  expect(time).toHaveTextContent('03-08 02:30:15')
+  await user.click(time)
+  const dialog = await screen.findByRole('dialog', { name: 'Time' })
+  expect(within(dialog).getByText('2026-03-08 02:30:15')).toBeVisible()
+})
+
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
   const user = userEvent.setup()
   renderLogs({

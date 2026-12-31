@@ -635,7 +635,16 @@ func buildSecurityAIRequest(ctx context.Context, cfg pipelineLLMGuardConfig, pro
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	apiKey := strings.TrimSpace(cfg.APIKey)
+	setSecurityAIHeaders(req, protocol, cfg.APIKey)
+	return req, nil
+}
+
+func setSecurityAIHeaders(req *http.Request, protocol, apiKey string) {
+	// DeepSeek exposes one Bearer-authenticated model directory for all review protocols.
+	if req.Method == http.MethodGet && strings.EqualFold(req.URL.Hostname(), "api.deepseek.com") && req.URL.Path == "/models" {
+		protocol = "openai_chat"
+	}
+	apiKey = strings.TrimSpace(apiKey)
 	switch protocol {
 	case "anthropic":
 		req.Header.Set("anthropic-version", "2023-06-01")
@@ -651,7 +660,6 @@ func buildSecurityAIRequest(ctx context.Context, cfg pipelineLLMGuardConfig, pro
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 		}
 	}
-	return req, nil
 }
 
 func extractSecurityAIUsage(body []byte) securityAIUsage {
@@ -862,6 +870,16 @@ func deriveSecurityModelsURL(resolvedProtocol, endpoint string) (string, error) 
 	parsed.Fragment = ""
 	path := strings.TrimRight(parsed.Path, "/")
 	lowerPath := strings.ToLower(path)
+	isDeepSeek := strings.EqualFold(parsed.Hostname(), "api.deepseek.com")
+
+	if isDeepSeek {
+		switch lowerPath {
+		case "", "/v1", "/models", "/v1/models", "/chat/completions", "/v1/chat/completions", "/responses", "/v1/responses",
+			"/v1/messages", "/anthropic", "/anthropic/v1", "/anthropic/messages", "/anthropic/v1/messages":
+			parsed.Path = "/models"
+			return parsed.String(), nil
+		}
+	}
 
 	switch resolvedProtocol {
 	case "gemini":
@@ -993,22 +1011,7 @@ func FetchSecurityGuardModels(ctx context.Context, target, protocol, endpoint, a
 	if err != nil {
 		return nil, err
 	}
-	trimmedKey := strings.TrimSpace(apiKey)
-	switch resolvedProtocol {
-	case "anthropic":
-		req.Header.Set("anthropic-version", "2023-06-01")
-		if trimmedKey != "" {
-			req.Header.Set("x-api-key", trimmedKey)
-		}
-	case "gemini":
-		if trimmedKey != "" {
-			req.Header.Set("x-goog-api-key", trimmedKey)
-		}
-	default:
-		if trimmedKey != "" {
-			req.Header.Set("Authorization", "Bearer "+trimmedKey)
-		}
-	}
+	setSecurityAIHeaders(req, resolvedProtocol, apiKey)
 
 	client := &http.Client{
 		Timeout: 10 * time.Second,

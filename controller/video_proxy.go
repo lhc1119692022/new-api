@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
@@ -69,15 +70,20 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	task, exists, err := getTaskForArtifactRequest(c, taskID)
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Failed to query task %s: %s", taskID, err.Error()))
-		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
-		return
-	}
-	if !exists || task == nil {
-		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
-		return
+	task := middleware.AuthorizedVideoTask(c)
+	if task == nil {
+		var exists bool
+		var err error
+		task, exists, err = getTaskForArtifactRequest(c, taskID)
+		if err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Failed to query task %s: %s", taskID, err.Error()))
+			videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
+			return
+		}
+		if !exists || task == nil {
+			videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
+			return
+		}
 	}
 	if task.Status != model.TaskStatusSuccess {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",

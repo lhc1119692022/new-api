@@ -28,7 +28,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { formatQuota, formatTimestampToDate } from '@/lib/format'
+import {
+  formatLocalExpiry,
+  formatQuota,
+  formatTimestampToDate,
+} from '@/lib/format'
 
 import { REDEMPTION_FILTER_EXPIRED, REDEMPTION_STATUSES } from '../constants'
 import { isRedemptionExpired, isTimestampExpired } from '../lib'
@@ -204,7 +208,7 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
           <div
             className={`min-w-[160px] font-mono text-sm ${isExpired ? 'text-destructive' : ''}`}
           >
-            {formatTimestampToDate(expiredTime)}
+            {formatLocalExpiry(expiredTime)}
           </div>
         )
       },

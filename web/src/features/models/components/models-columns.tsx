@@ -207,6 +207,7 @@ export function useModelsColumns(
               }}
             >
               <ModelPriceCell
+                basePrice
                 model={modelPricingDisplay(
                   entry ?? {
                     model_name: row.original.model_name,

@@ -363,27 +363,28 @@ func (trace *ChannelSelectionTrace) getChannel(group, model string, retry int, f
 			useUntriedHighestTier = true
 		}
 	}
-	candidates := make([]channelrouting.TieredCandidate, len(pool))
+	routingChannels := make([]channelrouting.Channel, len(pool))
 	for i, ability := range pool {
 		priority := int64(0)
 		if ability.Priority != nil {
 			priority = *ability.Priority
 		}
-		candidates[i] = channelrouting.TieredCandidate{
-			ChannelID: ability.ChannelId,
-			Priority:  priority,
-			Weight:    int(ability.Weight) + 10,
+		routingChannels[i] = channelrouting.Channel{
+			ID: ability.ChannelId, Priority: priority, Weight: int(ability.Weight),
+			Healthy: !channelrouting.IsDegraded(ability.ChannelId, model), Available: true,
 		}
 	}
 	startTierIdx := 0
 	if !useUntriedHighestTier {
 		startTierIdx = retry
 	}
-	selectedIdx := channelrouting.SelectTieredCandidate(candidates, startTierIdx, model)
-	if selectedIdx < 0 || selectedIdx >= len(pool) {
+	selected := channelrouting.SelectChannelByPriority(routingChannels, channelrouting.ModelRequest{
+		Model: model, Group: group, Retry: startTierIdx,
+	})
+	if selected.ID == 0 {
 		return nil, nil
 	}
-	channel := Channel{Id: pool[selectedIdx].ChannelId}
+	channel := Channel{Id: selected.ID}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,6 +235,95 @@ export function parseTaskResult(){return {};}
 	refreshed := pricingByModel(GetPricing())
 	assert.Equal(t, map[string]jsplugin.UsageFieldSchema{"images": {Type: "number", Unit: "count"}}, refreshed["image-alias"].BillingUsageSchema)
 	assert.Equal(t, "second", refreshed["profile-video"].BillingUsageSchema["seconds"].Unit)
+}
+
+func TestPricingMuseVideoSecondRates(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	const name = "muse-video-2.0-快速"
+	const plugin = "holo-omni"
+	const group = "「视频」特惠"
+	saved := config.GlobalConfig.ExportAllConfigs()
+	oldRate, oldGroups := operation_setting.USDExchangeRate, ratio_setting.GroupRatio2JSONString()
+	oldOption, hadRate := common.OptionMap["USDExchangeRate"]
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate = oldRate
+		if hadRate {
+			common.OptionMap["USDExchangeRate"] = oldOption
+		} else {
+			delete(common.OptionMap, "USDExchangeRate")
+		}
+		InvalidatePricingCache()
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+	})
+	if _, exists := jsplugin.DefaultRegistry.Get(plugin); !exists {
+		source, err := os.ReadFile("../plugins/tasks/holo-omni/plugin.js")
+		require.NoError(t, err)
+		_, err = jsplugin.DefaultRegistry.Register(string(source), jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin) })
+	}
+	require.NoError(t, updateOptionMap("USDExchangeRate", "1"))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"「视频」特惠":1,"other":2}`))
+	ch := Channel{Id: 972, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeTaskPlugin, Name: "test video", Group: group + ",other", Models: name,
+		ModelMapping: common.GetPointer(`{"muse-video-2.0-快速":"muse-video-2.0"}`)}
+	ch.SetSetting(dto.ChannelSettings{TaskPluginKey: plugin})
+	draft := ch
+	draft.Group, draft.Status = group, common.ChannelStatusManuallyDisabled
+	_, err := PreviewDisabledVideoContract(draft, jsplugin.DefaultRegistry.Generation())
+	require.NoError(t, err)
+	for _, mapping := range []string{"", `{"muse-video-2.0-快速":"muse-video-2.0-v"}`} {
+		draft.ModelMapping = common.GetPointer(mapping)
+		_, err = PreviewDisabledVideoContract(draft, jsplugin.DefaultRegistry.Generation())
+		require.Error(t, err)
+	}
+	require.NoError(t, DB.Create(&ch).Error)
+	require.NoError(t, DB.Create(&Model{ModelName: name, Status: 1, Tags: "@mr:catalog:v1=video"}).Error)
+	for _, g := range []string{group, "other"} {
+		require.NoError(t, DB.Create(&Ability{ChannelId: ch.Id, Group: g, Model: name, Enabled: true}).Error)
+	}
+	InitChannelCache()
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":          `{"muse-video-2.0-快速":"tiered_expr"}`,
+		"billing_setting.billing_expr":          `{"muse-video-2.0-快速":"tier(\"720p\", u(\"seconds\") * 0.055)"}`,
+		billing_setting.GroupBillingExprOption:  `{"other::muse-video-2.0-快速":"tier(\"720p\", u(\"seconds\") * 0.06)"}`,
+		billing_setting.PluginBillingExprOption: `{}`,
+	}))
+	InvalidatePricingCache()
+	var initial CatalogSnapshot
+	rows := GetPricing(&initial)
+	p, found := initial.Pricing(name)
+	require.True(t, found)
+	require.Equal(t, p.BillingExpr, pricingByModel(rows)[name].BillingExpr)
+	require.Equal(t, "second", p.BillingUsageSchema["seconds"].Unit)
+	require.Equal(t, []string{"720p"}, p.BillingUsageSchema["resolution"].Enum)
+	_, upstreamListed := initial.Pricing("muse-video-2.0")
+	require.False(t, upstreamListed)
+	view := p.PublishedContract([]string{group}, "default", false)
+	require.NotNil(t, view)
+	require.Len(t, view.Variants, 1)
+	want := map[string]map[string]float64{group: {"720p": 0.055}}
+	require.Equal(t, want, initial.VideoSecondRatesCNY(view, "default"))
+	require.Equal(t, 0.12, initial.VideoSecondRatesCNY(p.PublishedContract([]string{"other"}, "default", false), "default")["other"]["720p"])
+	unknown := *view
+	unknown.routes = append(slices.Clone(view.routes), view.routes[0])
+	unknown.routes[1].secondRate = common.GetPointer(0.075)
+	require.Empty(t, initial.VideoSecondRatesCNY(&unknown, "default"))
+	unknown.routes[1].secondRate = nil
+	require.Empty(t, initial.VideoSecondRatesCNY(&unknown, "default"))
+	require.NoError(t, updateOptionMap("USDExchangeRate", "2"))
+	repriced := GetCatalogSnapshot()
+	require.Equal(t, 0.11, repriced.VideoSecondRatesCNY(view, "default")[group]["720p"], "an exchange-rate-only update must invalidate the price book")
+	require.Equal(t, want, initial.VideoSecondRatesCNY(view, "default"))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		billing_setting.PluginBillingExprOption: `{"holo-omni::muse-video-2.0-快速":"tier(\"720p\", u(\"seconds\") * 0.07)"}`,
+	}))
+	RefreshPricing()
+	latest := GetCatalogSnapshot()
+	changed, ok := latest.Pricing(name)
+	require.True(t, ok)
+	require.Equal(t, 0.28, latest.VideoSecondRatesCNY(changed.PublishedContract([]string{"other"}, "default", false), "default")["other"]["720p"])
+	require.Equal(t, want, initial.VideoSecondRatesCNY(view, "default"), "an old snapshot must not acquire the new price or exchange rate")
 }
 
 func TestPricingSharedPluginVariantsUseEachSchemaAndExpression(t *testing.T) {

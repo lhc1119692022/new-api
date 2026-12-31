@@ -53,7 +53,6 @@ export function PasswordInput({
       <button
         type='button'
         disabled={disabled}
-        data-no-press
         className={cn(
           'absolute end-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md border-0 bg-transparent p-0 transition-colors hover:bg-transparent disabled:opacity-50',
           showPassword

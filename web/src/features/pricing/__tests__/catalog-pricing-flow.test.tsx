@@ -16,7 +16,11 @@ import { ModelDetailsContent } from '../components/model-details'
 import { ModelPriceCell } from '../components/model-price-cell'
 import { ZmModelCardGrid } from '../components/zm-model-card-grid'
 import { ZmModelTable } from '../components/zm-model-table'
-import { formatFixedPrice, formatRequestPrice } from '../lib/price'
+import {
+  calculateTokenPrice,
+  formatFixedPrice,
+  formatRequestPrice,
+} from '../lib/price'
 import type { PricingModel } from '../types'
 
 const navigate = vi.hoisted(() => vi.fn())
@@ -74,6 +78,14 @@ function pricingView(entry: PricingModel) {
     </QueryClientProvider>
   )
 }
+
+test('only active token rates contribute to a base quote, including explicit zero', () => {
+  expect(calculateTokenPrice({ ...model, model_ratio: 0 }, 'input', 1)).toBe(0)
+  expect(calculateTokenPrice({ ...model, quota_type: 1 }, 'input', 1)).toBeNaN()
+  expect(
+    calculateTokenPrice({ ...model, price_unconfigured: true }, 'input', 1)
+  ).toBeNaN()
+})
 
 test('an unset request price remains unavailable while an explicitly configured zero is free in both formatters', () => {
   const missing = { ...model, quota_type: 1 }
@@ -201,6 +213,40 @@ test.each([{ enabled: [] }, { enabled: ['all'] }, { enabled: ['auto'] }])(
     expect(screen.getByRole('table')).not.toHaveTextContent('¥')
   }
 )
+
+test('admin previews show configured base rates without inventing a public group quote', () => {
+  const entry = {
+    ...model,
+    model_ratio: 0.625,
+    completion_ratio: 8,
+    enable_groups: [],
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <div data-testid='base'>
+        <ModelPriceCell model={entry} basePrice />
+      </div>
+      <div data-testid='public'>
+        <ModelPriceCell model={entry} />
+      </div>
+      <div data-testid='free'>
+        <ModelPriceCell
+          model={{ ...entry, quota_type: 1, model_price: 0 }}
+          basePrice
+        />
+      </div>
+      <div data-testid='unset'>
+        <ModelPriceCell model={{ ...entry, quota_type: 1 }} basePrice />
+      </div>
+    </QueryClientProvider>
+  )
+  const base = within(screen.getByTestId('base'))
+  expect(base.getByText('1.25')).toBeVisible()
+  expect(base.getByText('10')).toBeVisible()
+  expect(screen.getByTestId('public')).not.toHaveTextContent(/1\.25|10/)
+  expect(within(screen.getByTestId('free')).getByText('0')).toBeVisible()
+  expect(screen.getByTestId('unset')).toHaveTextContent('Unset price')
+})
 
 test('an unavailable direct group does not borrow a fixed rate from a different group', () => {
   const entry = {
@@ -426,7 +472,14 @@ test.each([
 ] as const)(
   'the create action passes the original model and its declared %s modality',
   async (output, mode) => {
-    render(pricingView({ ...model, output_modalities: [output] }))
+    render(
+      pricingView({
+        ...model,
+        output_modalities: [output],
+        supported_endpoint_types:
+          output === 'audio' ? ['audio-speech'] : undefined,
+      })
+    )
     await userEvent.setup().click(
       within(screen.getByRole('article')).getByRole('button', {
         name: /创建|Create/,
@@ -436,6 +489,20 @@ test.each([
       to: '/playground',
       search: { mode, model: model.model_name },
     })
+  }
+)
+
+test.each([
+  undefined,
+  '@mr:tasks:v1=tts',
+  '@mr:tasks:v1=tts,@mr:catalog:v1=audio',
+])(
+  'an audio output with tags %s but no speech endpoint cannot open speech synthesis',
+  (tags) => {
+    render(pricingView({ ...model, tags, output_modalities: ['audio'] }))
+    const card = within(screen.getByRole('article'))
+    expect(card.queryByRole('button', { name: /创建|Create/ })).toBeNull()
+    expect(card.getByRole('button', { name: '详情' })).toBeVisible()
   }
 )
 

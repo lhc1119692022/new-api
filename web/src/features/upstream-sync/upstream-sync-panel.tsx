@@ -121,7 +121,6 @@ export function UpstreamSyncPanel() {
           size='sm'
           onClick={sync.refresh}
           disabled={sync.refreshing}
-          data-no-press
         >
           <RefreshCw
             className={cn('size-3.5', sync.refreshing && 'animate-spin')}

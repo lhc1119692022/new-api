@@ -132,8 +132,12 @@ export function createStreamRequestController(
 
     const handleComplete = () => {
       if (!isCurrent() || completed) return
-      completed = true
       const tail = decoder.finish()
+      if (!decoder.hasAnswer) {
+        handleError(ERROR_MESSAGES.INTERRUPTED)
+        return
+      }
+      completed = true
       if (tail) callbacks.onUpdate('content', tail)
       closeActiveSource(nextSource)
       callbacks.onComplete()

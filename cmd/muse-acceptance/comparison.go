@@ -29,7 +29,7 @@ type videoRoute struct {
 // The vendor origins, group and single-model mapping are pinned to the reviewed
 // drafts (deploy/manxiaobai_rollout.py and service.DirectAPIMuseDraft).
 var (
-	directRoute = videoRoute{"candidate", modelName, modelName, "holo-omni", service.DirectAPIGateway, "HOLO"}
+	directRoute = videoRoute{"candidate", modelName, service.DirectAPIMuse, "holo-omni", service.DirectAPIGateway, "HOLO"}
 	mxbRoute    = videoRoute{"control", "muse-video-2-720p", "muse-video-2.0-v", "manxiaobai-video", "https://manxiaobai.top", "muse图片视频专属分组"}
 	slotRoutes  = [...]videoRoute{directRoute, mxbRoute, mxbRoute, directRoute}
 	mxbID       = regexp.MustCompile(`^task_[a-zA-Z0-9_-]{5,160}$`)

@@ -61,7 +61,7 @@ func TestMuseCommandIssueBindAndResume(t *testing.T) {
 		case "POST /api/token/":
 			issuance++
 			require.NoError(t, common.DecodeJson(r.Body, &issued))
-			require.Equal(t, modelName, issued["model_limits"])
+			require.Equal(t, "muse-video-2.0", issued["model_limits"])
 			require.Equal(t, true, issued["model_limits_enabled"])
 			require.Equal(t, false, issued["unlimited_quota"])
 			issued["id"], issued["status"] = 19, 1
@@ -83,7 +83,7 @@ func TestMuseCommandIssueBindAndResume(t *testing.T) {
 			var body map[string]any
 			require.NoError(t, common.DecodeJson(r.Body, &body))
 			require.NotContains(t, body, "magi_contract_version")
-			require.Equal(t, modelName, body["model"])
+			require.Equal(t, "muse-video-2.0", body["model"])
 			require.NotEmpty(t, r.Header.Get("Idempotency-Key"))
 			return json(`{"id":"` + remote + `","status":"queued"}`), nil
 		case "GET " + path:
@@ -104,8 +104,9 @@ func TestMuseCommandIssueBindAndResume(t *testing.T) {
 		}
 		return nil, errors.New("unexpected inference route")
 	})
-	body := `{"model":"muse-video-2.0","prompt":"boat","magi_contract_version":"` + contract.Version + `","magi_video_mode":"text","seconds":4,"aspect_ratio":"16:9","resolution":"720p","generate_audio":true}`
+	body := `{"model":"muse-video-2.0-快速","prompt":"boat","magi_contract_version":"` + contract.Version + `","magi_video_mode":"text","seconds":4,"aspect_ratio":"16:9","resolution":"720p","generate_audio":true}`
 	require.Error(t, run(ctx, name, state, false, strings.NewReader(strings.Replace(body, `"seconds":4`, `"seconds":30`, 1)), management, ""))
+	require.Error(t, run(ctx, name, state, false, strings.NewReader(strings.Replace(body, modelName, service.DirectAPIMuse, 1)), management, ""))
 	require.NoError(t, run(ctx, name, "", false, strings.NewReader(body), management, ""))
 	require.Error(t, run(ctx, name, "", false, strings.NewReader(body+strings.Repeat(" ", 8192)), management, ""))
 	require.Error(t, run(ctx, name, "", false, strings.NewReader(body+body), management, ""))
@@ -132,4 +133,25 @@ func TestMuseCommandIssueBindAndResume(t *testing.T) {
 	require.ErrorContains(t, run(ctx, name, state, true, nil, nil, "sk-replacement"), "original scoped credential")
 	require.NoError(t, run(ctx, name, state, true, nil, nil, secret))
 	require.Equal(t, []int{1, 1, 2, 1, 1}, []int{issuance, submissions, polls, probes, downloads})
+
+	var saved map[string]any
+	require.NoError(t, common.Unmarshal(order.State, &saved))
+	require.Equal(t, modelName, saved["model"])
+	for _, original := range []string{"muse-video-2.0-v", service.DirectAPIMuse} {
+		oldDir := t.TempDir()
+		saved["model"] = original
+		order.State, err = common.Marshal(saved)
+		require.NoError(t, err)
+		data, err := common.Marshal(order)
+		require.NoError(t, err)
+		require.NoError(t, reserve(filepath.Join(oldDir, "receipt.json"), data))
+		err = run(ctx, name, oldDir, true, nil, nil, secret)
+		if original != service.DirectAPIMuse {
+			require.ErrorContains(t, err, "unexpected original Muse model")
+			require.Equal(t, 2, polls)
+			continue
+		}
+		require.NoError(t, err)
+	}
+	require.Equal(t, []int{1, 1, 3, 2, 2}, []int{issuance, submissions, polls, probes, downloads})
 }

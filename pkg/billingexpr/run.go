@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	operation_setting "github.com/QuantumNous/new-api/setting/operation_setting"
+
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/MoeForge/moego/ojson"
@@ -77,6 +79,22 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		trace.VideoSeconds = &videoSeconds
 	}
 
+	// All time probes in a single expression must refer to the same instant,
+	// including when the calculation straddles an hour or date boundary.
+	now := time.Now()
+	timeInZone := func(tz string) time.Time {
+		tz = strings.TrimSpace(tz)
+		if tz == "Asia/Shanghai" {
+			return now.In(operation_setting.BusinessLocation())
+		}
+		// v1 pricing contracts, including frozen snapshots, specify their own
+		// zone. Empty or invalid names historically fall back to UTC.
+		loc, err := time.LoadLocation(tz)
+		if err != nil {
+			return now.UTC()
+		}
+		return now.In(loc)
+	}
 	env := map[string]any{
 		"image_count":   float64(imageCount),
 		"video_seconds": videoSeconds,
@@ -173,18 +191,6 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		f += request.ImageInputCharge * 1_000_000
 	}
 	return f, trace, nil
-}
-
-func timeInZone(tz string) time.Time {
-	tz = strings.TrimSpace(tz)
-	if tz == "" {
-		return time.Now().UTC()
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return time.Now().UTC()
-	}
-	return time.Now().In(loc)
 }
 
 func normalizeHeaders(headers map[string]string) map[string]string {

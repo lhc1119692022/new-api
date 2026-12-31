@@ -303,6 +303,66 @@ describe('channel status real-request metrics', () => {
     )
   })
 
+  it('toggles models from the arrow, label, row background and keyboard', async () => {
+    const user = userEvent.setup()
+    await renderAt('/channel-status')
+    const name = 'Model status for default'
+    const row = await screen.findByRole('button', { name })
+    const arrow = row.querySelector('.gm-chevron')
+    expect.assert(arrow)
+    await user.click(arrow)
+    expect(row).toHaveAttribute('aria-expanded', 'true')
+    expect(row).toHaveAttribute(
+      'aria-controls',
+      screen.getByRole('group', { name }).id
+    )
+    await user.click(within(row).getByText('default'))
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    await user.click(row)
+    expect(screen.getByRole('group', { name })).toBeVisible()
+    await user.keyboard(' ')
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('group', { name })).not.toBeInTheDocument()
+  })
+
+  it('does not toggle models when inspecting a trend bucket or opening the details drawer', async () => {
+    const user = userEvent.setup()
+    await renderAt('/channel-status')
+    const row = await screen.findByRole('button', {
+      name: 'Model status for default',
+    })
+    const trend = within(row).getByRole('img', {
+      name: 'Recent request buckets for default',
+    })
+    await user.click(within(trend).getAllByTitle(/No traffic in bucket/)[0])
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    const details = screen.getByRole('button', {
+      name: 'View model details for default',
+    })
+    expect(details).toHaveAttribute('aria-haspopup', 'dialog')
+    await user.click(details)
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'claude-sonnet-4-5'
+    )
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('lets users inspect a card trend before opening details', async () => {
+    const user = userEvent.setup()
+    await renderAt('/channel-status')
+    await user.click(await screen.findByRole('button', { name: 'Card view' }))
+    const card = screen.getByRole('button', {
+      name: 'View model details for default',
+    })
+    const trend = within(card).getByRole('img')
+    await user.click(within(trend).getAllByTitle(/No traffic in bucket/)[0])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(within(card).getByText('default'))
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'claude-sonnet-4-5'
+    )
+  })
+
   it('shows probes only on group rows and keeps expanded histories independent', async () => {
     const user = userEvent.setup()
     const first = realMetricsFixture.groups[0]

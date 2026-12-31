@@ -151,6 +151,11 @@ func TestLogFilterFromQueryHidesUpstreamRequestIdForNonAdmin(t *testing.T) {
 
 func setupRelayLoopErrorLogTestEnv(t *testing.T, upstreamURL string) (*gorm.DB, *model.Channel) {
 	t.Helper()
+	return setupRelayLoopDatabase(t, upstreamURL, nil)
+}
+
+func setupRelayLoopDatabase(t *testing.T, upstreamURL string, database *gorm.DB) (*gorm.DB, *model.Channel) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	require.NoError(t, i18n.Init())
 	service.InitHttpClient()
@@ -170,9 +175,18 @@ func setupRelayLoopErrorLogTestEnv(t *testing.T, upstreamURL string) (*gorm.DB, 
 	general := operation_setting.GetGeneralSetting()
 	previousPingEnabled, previousPingSeconds := general.PingIntervalEnabled, general.PingIntervalSeconds
 
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
-	database, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	if database == nil {
+		dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+		var err error
+		database, err = gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+		require.NoError(t, err)
+		common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+		t.Cleanup(func() {
+			connection, err := database.DB()
+			require.NoError(t, err)
+			require.NoError(t, connection.Close())
+		})
+	}
 	sqlDB, err := database.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
@@ -181,7 +195,6 @@ func setupRelayLoopErrorLogTestEnv(t *testing.T, upstreamURL string) (*gorm.DB, 
 	model.DB, model.LOG_DB = database, database
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = true
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	constant.ErrorLogEnabled = true
 	common.AutomaticDisableChannelEnabled = false
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"测试":"测试","default":"Default"}`))
@@ -203,7 +216,6 @@ func setupRelayLoopErrorLogTestEnv(t *testing.T, upstreamURL string) (*gorm.DB, 
 			previousDB.Migrator().HasTable(&model.Channel{}) && previousDB.Migrator().HasTable(&model.Ability{}) {
 			model.InitChannelCache()
 		}
-		require.NoError(t, sqlDB.Close())
 	})
 
 	require.NoError(t, database.Create(&model.User{Id: 1, Username: "root", Group: "default", Quota: 1_000_000_000, Status: common.UserStatusEnabled}).Error)
@@ -233,9 +245,14 @@ func setupRelayLoopErrorLogTestEnv(t *testing.T, upstreamURL string) (*gorm.DB, 
 func newRelayImageEditContext(t *testing.T, reqCtx context.Context, channel *model.Channel) (*gin.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	body := `{"model":"gpt-image-2.5-sunburst","prompt":"make car brighter","stream":true}`
+	return newRelayLoopContext(t, reqCtx, channel, "/v1/images/generations", "gpt-image-2.5-sunburst", body)
+}
+
+func newRelayLoopContext(t *testing.T, reqCtx context.Context, channel *model.Channel, path, modelName, body string) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(body)).WithContext(reqCtx)
+	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(reqCtx)
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("id", 1)
 	c.Set("username", "root")
@@ -244,13 +261,186 @@ func newRelayImageEditContext(t *testing.T, reqCtx context.Context, channel *mod
 	c.Set("token_unlimited_quota", true)
 	c.Set("group", "测试")
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, "测试")
-	c.Set("original_model", "gpt-image-2.5-sunburst")
+	c.Set("original_model", modelName)
 	c.Set(common.RequestIdKey, "req-relay-loop-test")
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 	common.SetContextKey(c, constant.ContextKeyUserQuota, 1_000_000_000)
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-	require.Nil(t, middleware.SetupContextForSelectedChannel(c, channel, "gpt-image-2.5-sunburst"))
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, channel, modelName))
 	return c, recorder
+}
+
+func TestChatStreamEmptyDeliverySettlement(t *testing.T) {
+	previousTimeout, previousCount := constant.StreamingTimeout, constant.CountToken
+	previousBatch, previousLogs := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	previousTrust := operation_setting.GetQuotaSetting().TrustQuotaUSD
+	t.Cleanup(func() {
+		constant.StreamingTimeout, constant.CountToken = previousTimeout, previousCount
+		common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLogs
+		operation_setting.GetQuotaSetting().TrustQuotaUSD = previousTrust
+	})
+	constant.StreamingTimeout, constant.CountToken = 30, true
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = false, true
+	operation_setting.GetQuotaSetting().TrustQuotaUSD = 0
+	dialect := os.Getenv("TEST_CHAT_STREAM_DIALECT")
+	if dialect == "" {
+		dialect = "sqlite"
+	}
+	require.Contains(t, []string{"sqlite", "mysql", "postgres"}, dialect)
+
+	const role = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+	const measured = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":0,\"total_tokens\":17}}\n\n"
+	for _, tc := range []struct {
+		name, stream string
+		failed       bool
+	}{
+		{"empty EOF", "", true},
+		{"role only EOF after headers", role + role, true},
+		{"done without a result", "data: [DONE]\n\n", true},
+		{"empty stop", `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n", true},
+		{"empty upstream usage", `data: {"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}` + "\n\n", true},
+		{"full message snapshot", `data: {"choices":[{"message":{"role":"assistant","content":"Answer"}}]}` + "\n\n", false},
+		{"legacy function call", `data: {"choices":[{"delta":{"function_call":{"name":"lookup"}}}]}` + "\n\n", false},
+		{"audio output", `data: {"choices":[{"delta":{"audio":{"data":"YWJj"}}}]}` + "\n\n", false},
+		{"content filter is not a transport failure", `data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}` + "\n\n", true},
+		{"measured prompt only", measured, true},
+		{"penultimate measured prompt", measured + role, true},
+		{"measured prompt with answer", `data: {"choices":[{"delta":{"content":"Answer"}}]}` + "\n\n" + measured, false},
+		{"error finish without output", `data: {"choices":[{"delta":{},"finish_reason":"error"}]}` + "\n\n", true},
+		{"reasoning without answer", `data: {"choices":[{"delta":{"reasoning_content":"Summary"}}]}` + "\n\n", true},
+		{"reasoning then answer", `data: {"choices":[{"delta":{"reasoning_content":"Summary"}}]}` + "\n\n" + `data: {"choices":[{"delta":{"content":"Answer"}}]}` + "\n\n", false},
+		{"split thinking only", "data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"nk>Summary</think>\"}}]}\n\n", true},
+		{"inline thinking then answer", `data: {"choices":[{"delta":{"content":"<think>Summary</think>Answer"}}]}` + "\n\n", false},
+		{"partial text", "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n", false},
+		{"tool call", "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call1\"}]}}]}\n\n", false},
+		{"normal completion", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var held model.Token
+				if assert.NoError(t, model.DB.First(&held, 11).Error) {
+					assert.Positive(t, held.UsedQuota, "test must exercise an actual reservation")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.stream)
+			}))
+			defer upstream.Close()
+			database := modelManagementDB(t, dialect, os.Getenv("TEST_"+strings.ToUpper(dialect)+"_DSN"))
+			db, channel := setupRelayLoopDatabase(t, upstream.URL, database)
+			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"stream-test":1}`))
+			common.RetryTimes = 2
+			operation_setting.GetGeneralSetting().PingIntervalEnabled = false
+			channel.Models = "stream-test"
+			const balance = 100_000
+			require.NoError(t, db.Model(&model.Token{}).Where("id = ?", 11).Updates(map[string]any{"unlimited_quota": false, "remain_quota": balance}).Error)
+			c, recorder := newRelayLoopContext(t, t.Context(), channel, "/v1/chat/completions", channel.Models,
+				`{"model":"stream-test","messages":[{"role":"user","content":"summarize the project"}],"stream":true,"max_tokens":128}`)
+			common.SetContextKey(c, constant.ContextKeyTokenKey, "sk-test")
+			common.SetContextKey(c, constant.ContextKeyTokenUnlimited, false)
+			c.Set("token_quota", balance)
+			Relay(c, types.RelayFormatOpenAI)
+			require.NoError(t, service.WaitPendingBillingRefunds(t.Context()))
+			assert.Equal(t, int32(1), calls.Load())
+			var logs []model.Log
+			require.NoError(t, db.Find(&logs).Error)
+			require.Len(t, logs, 1)
+			var token model.Token
+			var user model.User
+			require.NoError(t, db.First(&token, 11).Error)
+			require.NoError(t, db.First(&user, 1).Error)
+			if tc.failed {
+				body := recorder.Body.String()
+				assert.Contains(t, body, `"error"`)
+				if strings.HasPrefix(tc.stream, measured) {
+					assert.Contains(t, logs[0].Other, `"upstream_prompt_tokens":17`)
+					assert.Contains(t, logs[0].Other, `"usage_billing_path":"upstream"`)
+				} else {
+					assert.NotContains(t, body, `"prompt_tokens"`)
+				}
+				if strings.Count(tc.stream, "data: ") > 1 && !strings.Contains(tc.stream, "[DONE]") {
+					assert.Equal(t, http.StatusOK, recorder.Code)
+					assert.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+					assert.Less(t, strings.Index(body, `"error"`), strings.Index(body, "data: [DONE]"))
+				} else if strings.Contains(tc.stream, `"content_filter"`) {
+					assert.Equal(t, http.StatusBadRequest, recorder.Code)
+				} else {
+					assert.Equal(t, http.StatusBadGateway, recorder.Code)
+				}
+				assert.Equal(t, model.LogTypeError, logs[0].Type)
+				assert.Zero(t, logs[0].Quota)
+				assert.Zero(t, token.UsedQuota)
+				assert.Equal(t, balance, token.RemainQuota)
+				assert.Equal(t, 1_000_000_000, user.Quota)
+				return
+			}
+			assert.Equal(t, model.LogTypeConsume, logs[0].Type)
+			assert.Positive(t, logs[0].Quota)
+			assert.Equal(t, logs[0].Quota, token.UsedQuota)
+			assert.Equal(t, 1_000_000_000-logs[0].Quota, user.Quota)
+			if strings.HasSuffix(tc.stream, measured) {
+				assert.Equal(t, 17, logs[0].PromptTokens)
+			}
+		})
+	}
+}
+
+func TestChatStreamUsageAndOutputSameFrame(t *testing.T) {
+	previousRatio := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatio)) })
+	previousTimeout := constant.StreamingTimeout
+	previousBatch, previousLogs := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	t.Cleanup(func() {
+		constant.StreamingTimeout = previousTimeout
+		common.BatchUpdateEnabled, common.LogConsumeEnabled = previousBatch, previousLogs
+	})
+	constant.StreamingTimeout = 30
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = false, true
+	const tool = `{"delta":{"tool_calls":[{"index":0,"id":"call1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}`
+	for _, tc := range []struct {
+		name, choice, want string
+		include            bool
+		settings           dto.ChannelSettings
+	}{
+		{"tool", tool, "lookup", false, dto.ChannelSettings{}},
+		{"tool included usage", tool, "lookup", true, dto.ChannelSettings{}},
+		{"forced tool", tool, "lookup", false, dto.ChannelSettings{ForceFormat: true}},
+		{"message", `{"message":{"role":"assistant","content":"Answer"}}`, "Answer", false, dto.ChannelSettings{}},
+		{"forced message", `{"message":{"role":"assistant","content":"Answer"}}`, "Answer", false, dto.ChannelSettings{ForceFormat: true}},
+		{"audio", `{"delta":{"audio":{"data":"YWJj"}}}`, "YWJj", false, dto.ChannelSettings{}},
+		{"forced audio", `{"delta":{"audio":{"data":"YWJj"}}}`, "YWJj", false, dto.ChannelSettings{ForceFormat: true}},
+		{"refusal", `{"delta":{"refusal":"Declined"}}`, "Declined", false, dto.ChannelSettings{}},
+		{"text", `{"delta":{"content":"Answer"}}`, "Answer", false, dto.ChannelSettings{}},
+		{"reasoning and text", `{"delta":{"reasoning_content":"Summary","content":"Answer"}}`, "Answer", false, dto.ChannelSettings{ThinkingToContent: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"choices\":[%s],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":5,\"total_tokens\":22}}\n\ndata: [DONE]\n\n", tc.choice)
+			}))
+			defer upstream.Close()
+			db, channel := setupRelayLoopErrorLogTestEnv(t, upstream.URL)
+			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"stream-test":1}`))
+			channel.Models = "stream-test"
+			channel.SetSetting(tc.settings)
+			body := fmt.Sprintf(`{"model":"stream-test","messages":[{"role":"user","content":"ask"}],"stream":true,"stream_options":{"include_usage":%t}}`, tc.include)
+			c, recorder := newRelayLoopContext(t, t.Context(), channel, "/v1/chat/completions", channel.Models, body)
+			Relay(c, types.RelayFormatOpenAI)
+			result := recorder.Body.String()
+			assert.Equal(t, 1, strings.Count(result, tc.want), result)
+			assert.Equal(t, 1, strings.Count(result, "data: [DONE]"))
+			assert.Equal(t, tc.include, strings.Contains(result, `"usage"`))
+			assert.Equal(t, tc.include, strings.Contains(result, `"prompt_tokens"`))
+			var logs []model.Log
+			require.NoError(t, db.Find(&logs).Error)
+			require.Len(t, logs, 1)
+			assert.Equal(t, model.LogTypeConsume, logs[0].Type)
+			assert.Equal(t, 17, logs[0].PromptTokens)
+			assert.Equal(t, 5, logs[0].CompletionTokens)
+			assert.Positive(t, logs[0].Quota)
+		})
+	}
 }
 
 func TestRelayStopsCascadingSlow502RetriesAndRecordsErrorLog(t *testing.T) {

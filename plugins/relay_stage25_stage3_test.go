@@ -18,7 +18,7 @@ func loadBuiltinPluginForStageTest(t *testing.T, key string) *jsplugin.LoadedPlu
 func TestRelay808KivoVideoTools(t *testing.T) {
 	plugin := loadBuiltinPluginForStageTest(t, "relay-808")
 	meta := plugin.Meta
-	assert.Equal(t, "1.11.0", meta.Version)
+	assert.Equal(t, "1.11.1", meta.Version)
 	assert.Empty(t, meta.AllowedHosts)
 	assert.Contains(t, meta.Models, "erase-subtitles")
 	assert.Contains(t, meta.Models, "video-upscale")

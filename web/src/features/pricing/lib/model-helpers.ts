@@ -23,20 +23,30 @@ import type { PricingModel } from '../types'
 // Model Helper Utilities
 // ----------------------------------------------------------------------------
 
-/** 目录声明的分组和当前任务可用的变体必须同时命中。 */
-export function pricingModelGroups(model: PricingModel): string[] {
+/** 目录保留通配分组；报价只使用可匹配当前任务的具体分组。 */
+export function pricingModelGroups(
+  model: PricingModel,
+  scope: 'catalog' | 'quote' = 'catalog'
+): string[] {
   const enabled = model.enable_groups ?? []
+  let groups = enabled
   // 空契约只关闭通用创作，不删除转写等专用接口的可售分组。
-  if (!model.model_contract?.variants.length) return enabled
-  return [
-    ...new Set(
-      model.model_contract.variants
-        .map((item) => item.group)
-        .filter(
-          (group) => enabled.includes(FILTER_ALL) || enabled.includes(group)
-        )
-    ),
-  ]
+  if (model.model_contract?.variants.length) {
+    groups = [
+      ...new Set(
+        model.model_contract.variants
+          .map((item) => item.group)
+          .filter(
+            (group) => enabled.includes(FILTER_ALL) || enabled.includes(group)
+          )
+      ),
+    ]
+  }
+  if (scope === 'catalog') return groups
+  if (groups.includes(FILTER_ALL)) groups = Object.keys(model.group_ratio ?? {})
+  return groups.filter(
+    (group) => group !== FILTER_ALL && !EXCLUDED_GROUPS.includes(group)
+  )
 }
 
 /**
@@ -91,11 +101,8 @@ export function resolveDisplayGroup(
   model: PricingModel,
   selectedGroup?: string
 ): DisplayGroupResolution {
-  const enabled = pricingModelGroups(model)
+  const modelEnableGroups = pricingModelGroups(model, 'quote')
   const groupRatio = model.group_ratio ?? {}
-  const modelEnableGroups = (
-    enabled.includes(FILTER_ALL) ? Object.keys(groupRatio) : enabled
-  ).filter((group) => group !== FILTER_ALL && !EXCLUDED_GROUPS.includes(group))
 
   if (selectedGroup && selectedGroup !== FILTER_ALL) {
     if (!modelEnableGroups.includes(selectedGroup)) {

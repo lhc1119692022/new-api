@@ -27,7 +27,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import dayjs from '@/lib/dayjs'
+import { formatDateStr, formatDateTimeStr, formatTimeStr } from '@/lib/format'
+import {
+  formatBusinessTime,
+  getBusinessPeriodRange,
+  getNormalizedDateRange,
+  parseBusinessDateTime,
+} from '@/lib/time'
 import { cn } from '@/lib/utils'
 
 interface CompactDateTimeRangePickerProps {
@@ -38,13 +44,14 @@ interface CompactDateTimeRangePickerProps {
 }
 
 function toInputValue(date?: Date): string {
-  return date ? dayjs(date).format('YYYY-MM-DDTHH:mm:ss') : ''
+  return date ? formatBusinessTime(date, 'YYYY-MM-DDTHH:mm:ss') : ''
 }
 
-function fromInputValue(value: string): Date | undefined {
-  if (!value) return undefined
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? undefined : date
+function fromInputValue(value: string, original?: Date): Date | undefined {
+  // Keep subsecond boundaries (e.g. 23:59:59.999) when a field was not edited.
+  return value === toInputValue(original)
+    ? original
+    : parseBusinessDateTime(value)
 }
 
 export function CompactDateTimeRangePicker({
@@ -55,20 +62,20 @@ export function CompactDateTimeRangePicker({
 }: CompactDateTimeRangePickerProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const [draftStart, setDraftStart] = useState(toInputValue(start))
-  const [draftEnd, setDraftEnd] = useState(toInputValue(end))
+  const [draftStart, setDraftStart] = useState('')
+  const [draftEnd, setDraftEnd] = useState('')
 
   const label = useMemo(() => {
     if (!start && !end) return t('Date Range')
-    const startText = start ? dayjs(start).format('YYYY-MM-DD HH:mm:ss') : '-'
-    const endText = end ? dayjs(end).format('YYYY-MM-DD HH:mm:ss') : '-'
+    const startText = start ? formatDateTimeStr(start) : '-'
+    const endText = end ? formatDateTimeStr(end) : '-'
     return `${startText} ~ ${endText}`
   }, [end, start, t])
 
   const mobileLabel = useMemo(() => {
     if (!start || !end) return label
-    if (dayjs(start).isSame(end, 'day')) {
-      return `${dayjs(start).format('MM/DD HH:mm:ss')}–${dayjs(end).format('HH:mm:ss')}`
+    if (formatDateStr(start) === formatDateStr(end)) {
+      return `${formatBusinessTime(start, 'MM/DD HH:mm:ss')}–${formatTimeStr(end)}`
     }
     return label
   }, [start, end, label])
@@ -83,37 +90,17 @@ export function CompactDateTimeRangePicker({
 
   const applyDraft = () => {
     onChange({
-      start: fromInputValue(draftStart),
-      end: fromInputValue(draftEnd),
+      start: fromInputValue(draftStart, start),
+      end: fromInputValue(draftEnd, end),
     })
     setOpen(false)
   }
 
   const applyPreset = (kind: 'today' | '7d' | 'week' | '30d' | 'month') => {
-    const now = dayjs()
-    const presets = {
-      today: {
-        start: now.startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
-      },
-      '7d': {
-        start: now.subtract(6, 'day').startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
-      },
-      week: {
-        start: now.startOf('week').toDate(),
-        end: now.endOf('week').toDate(),
-      },
-      '30d': {
-        start: now.subtract(29, 'day').startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
-      },
-      month: {
-        start: now.startOf('month').toDate(),
-        end: now.endOf('month').toDate(),
-      },
-    }
-    const range = presets[kind]
+    const range =
+      kind === 'week' || kind === 'month'
+        ? getBusinessPeriodRange(kind)
+        : getNormalizedDateRange({ today: 0, '7d': 6, '30d': 29 }[kind])
     setDraftStart(toInputValue(range.start))
     setDraftEnd(toInputValue(range.end))
     onChange(range)

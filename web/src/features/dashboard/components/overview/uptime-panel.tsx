@@ -609,6 +609,7 @@ function GroupMonitorRow({
           size='icon-sm'
           variant='ghost'
           className='gm-details'
+          aria-haspopup='dialog'
           aria-label={details}
           title={t('View details')}
           onClick={() => onSelect(item.group)}
@@ -761,6 +762,7 @@ const GroupMonitorCard = memo(function GroupMonitorCard({
     <article
       className='group-monitor-card'
       role='button'
+      aria-haspopup='dialog'
       tabIndex={0}
       aria-label={t('View model details for {{group}}', { group: item.group })}
       onClick={() => onSelect(item.group)}

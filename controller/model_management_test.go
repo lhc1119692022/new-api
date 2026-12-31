@@ -434,9 +434,16 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 					require.NoError(t, err)
 					assert.InDelta(t, tc.cost, cost, 1e-9)
 				}
-				for _, channelType := range []int{20, 58} {
+				for _, channelType := range []int{constant.ChannelTypeOpenRouter, constant.ChannelTypeAdvancedCustom} {
 					name := fmt.Sprintf("gemini-3.5-flash-media-%d", channelType)
-					require.NoError(t, (&model.Channel{Name: name, Models: name, Type: channelType}).Insert())
+					channel := &model.Channel{Name: name, Models: name, Type: channelType, Status: common.ChannelStatusEnabled}
+					if channelType == constant.ChannelTypeAdvancedCustom {
+						require.EqualError(t, channel.Insert(), "advanced_custom is required")
+						channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+							Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/chat/completions", UpstreamPath: "/v1/custom"}},
+						}})
+					}
+					require.NoError(t, channel.Insert())
 					require.NoError(t, db.Create(&model.Model{ModelName: name, Endpoints: `{"custom-text":"/v1/custom"}`}).Error)
 					converted, err := model.PreviewModelPricingConversion(name, model.PricingValues{"ModelRatio": 0.75, "CompletionRatio": 6.0, "CacheRatio": 0.1})
 					require.NoError(t, err)

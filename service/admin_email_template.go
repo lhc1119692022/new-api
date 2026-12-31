@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
 type AdminEmailTone string
@@ -115,11 +116,7 @@ func formatBeijingTime(ts time.Time) string {
 	if ts.IsZero() {
 		ts = time.Now()
 	}
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil || loc == nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	return ts.In(loc).Format("2006-01-02 15:04") + " (北京时间)"
+	return ts.In(operation_setting.BusinessLocation()).Format("2006-01-02 15:04") + " (北京时间)"
 }
 
 func formatDurationHuman(d time.Duration, zh bool) string {

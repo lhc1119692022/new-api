@@ -22,6 +22,7 @@ import {
   getChatReasoning,
   isVisibleOutput,
 } from '../message/message-reasoning-utils'
+import { normalizeErrorCode } from './request-error-utils'
 
 const STREAM_DONE_MESSAGE = '[DONE]'
 const STREAM_CLOSED_READY_STATE = 2
@@ -35,7 +36,7 @@ export type StreamMessageUpdate = {
 
 type StreamErrorPayload = {
   error?: {
-    code?: string
+    code?: unknown
     message?: string
   }
 }
@@ -86,7 +87,7 @@ export function parseStreamErrorDetails(data?: string): StreamErrorDetails {
     }
 
     return {
-      errorCode: parsed.error.code || undefined,
+      errorCode: normalizeErrorCode(parsed.error.code),
       errorMessage: parsed.error.message || fallbackMessage,
     }
   } catch {
@@ -96,11 +97,23 @@ export function parseStreamErrorDetails(data?: string): StreamErrorDetails {
   }
 }
 
+/** Refusals are visible assistant text, even when content is null or empty. */
+export function getChatText(fields?: {
+  content?: unknown
+  refusal?: unknown
+}): string {
+  const content = typeof fields?.content === 'string' ? fields.content : ''
+  if (content || typeof fields?.refusal !== 'string') return content
+  return fields.refusal
+}
+
 export function parseStreamMessageUpdates(
-  data: string,
+  data: string | Record<string, unknown>,
   received: Record<StreamUpdateType, string> = { reasoning: '', content: '' }
 ): StreamMessageUpdate[] {
-  const chunk = JSON.parse(data) as ChatCompletionChunk
+  const chunk = (
+    typeof data === 'string' ? JSON.parse(data) : data
+  ) as ChatCompletionChunk
   const choice = chunk.choices?.[0]
   if (!choice || !isVisibleOutput(chunk) || !isVisibleOutput(choice)) return []
   const delta = isVisibleOutput(choice.delta) ? choice.delta : undefined
@@ -117,7 +130,7 @@ export function parseStreamMessageUpdates(
     if (text) updates.push({ type, chunk: text })
   }
   append('reasoning', getChatReasoning(delta), getChatReasoning(full))
-  append('content', delta?.content, full?.content)
+  append('content', getChatText(delta), getChatText(full))
   return updates
 }
 

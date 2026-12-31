@@ -28,9 +28,10 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPricing } from '../api'
 import { withVideoCatalogLimits } from '../lib/video-guide'
-import type { PricingModel } from '../types'
+import type { PricingModel, PricingVendor } from '../types'
 
 const EMPTY_AUTO_GROUPS: string[] = []
+const EMPTY_VENDORS: PricingVendor[] = []
 
 /** 按中转站的可售分组组织公开选项，不代表任一密钥的执行权限。 */
 export function groupPricingModels(
@@ -114,10 +115,13 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
     [status?.usd_exchange_rate, priceRate]
   )
 
+  // Vendor metadata enriches the catalog; it does not grant access to a model.
+  const vendors = Array.isArray(data?.vendors) ? data.vendors : EMPTY_VENDORS
+  const modelsReady = Array.isArray(data?.data)
   const models = useMemo(() => {
-    if (!data?.data || !data?.vendors) return []
+    if (!modelsReady) return []
 
-    const vendorMap = new Map(data.vendors.map((v) => [v.id, v]))
+    const vendorMap = new Map(vendors.map((v) => [v.id, v]))
 
     return data.data.map((model) => {
       const vendor = model.vendor_id
@@ -126,13 +130,13 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
       return withGroupContract({
         ...withVideoCatalogLimits(model, t),
         key: model.model_name,
-        vendor_name: vendor?.name,
-        vendor_icon: vendor?.icon,
-        vendor_description: vendor?.description,
+        vendor_name: vendor?.name ?? model.vendor_name,
+        vendor_icon: vendor?.icon ?? model.vendor_icon,
+        vendor_description: vendor?.description ?? model.vendor_description,
         group_ratio: data.group_ratio,
       })
     })
-  }, [data, t])
+  }, [data, modelsReady, vendors, t])
 
   const modelsByGroup = useMemo(
     () =>
@@ -146,12 +150,11 @@ export function usePricingData(enabled = true, forUsageLogs = false) {
 
   // A legacy catalog can list models without a usable_group dictionary.
   // The key's own permission query is still required before submission.
-  const modelsReady = Array.isArray(data?.data) && Array.isArray(data.vendors)
   return {
     models,
     modelsReady,
     modelsByGroup,
-    vendors: data?.vendors ?? [],
+    vendors,
     groupRatio: data?.group_ratio ?? {},
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},

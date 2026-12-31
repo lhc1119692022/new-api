@@ -24,7 +24,8 @@ const (
 	holoKey      = "holo-omni"
 	holoGenerate = "gemini-omni-1.2"
 	holoEdit     = "gemini-omni-1.2-edit"
-	holoMuse     = "muse-video-2.0"
+	holoMuse     = "muse-video-2.0-快速"
+	holoMuseID   = "muse-video-2.0"
 	holoPublic   = "task_gateway_12345"
 	holoRemote   = "task_remote_67890"
 	holoSource   = "https://cdn.example.com/source.mp4?part=1&clip=2"
@@ -34,8 +35,15 @@ const (
 	holoContent  = holoBase + "/v1/videos/" + holoRemote + "/content"
 )
 
+func holoUpstream(name string) string {
+	if name == holoMuse {
+		return holoMuseID
+	}
+	return strings.TrimPrefix(name, "gemini-")
+}
+
 func holoDriver(name string, body any) map[string]any {
-	return map[string]any{"model": name, "publicTaskId": holoPublic, "baseUrl": holoBase, "apiKey": "fixture", "requestBody": body}
+	return map[string]any{"model": name, "upstreamModel": holoUpstream(name), "publicTaskId": holoPublic, "baseUrl": holoBase, "apiKey": "fixture", "requestBody": body}
 }
 
 func holoDecode(t *testing.T, p *jsplugin.LoadedPlugin, name string, body map[string]any) map[string]any {
@@ -65,10 +73,8 @@ func TestHoloOmniStandalone(t *testing.T) {
 	for _, name := range p.Meta.Models {
 		require.Len(t, g.LookupEndpointCandidates("POST", "/v1/videos", name), 1)
 		assert.Empty(t, g.LookupEndpointCandidates("POST", "/v1/videos/edits", name))
-		remote := strings.TrimPrefix(name, "gemini-")
-		if name != holoMuse {
-			assert.Empty(t, g.LookupEndpointCandidates("POST", "/v1/videos", remote))
-		}
+		remote := holoUpstream(name)
+		assert.Empty(t, g.LookupEndpointCandidates("POST", "/v1/videos", remote))
 		schema, _ := p.Meta.UsageForModels(remote, name)
 		require.Len(t, schema, 2)
 		assert.Equal(t, "second", schema["seconds"].Unit)
@@ -90,7 +96,7 @@ func TestHoloOmniStandalone(t *testing.T) {
 				seconds = 15
 			}
 			ctx := holoDecode(t, p, name, map[string]any{"kind": "json", "value": fields})
-			ctx["upstreamModel"] = remote
+			require.Equal(t, name, ctx["requestBody"].(map[string]any)["model"])
 			desc, err := p.CallRequestDescriptor(t.Context(), "buildSubmitRequest", ctx)
 			require.NoError(t, err)
 			assert.Equal(t, http.MethodPost, desc.Method)
@@ -139,6 +145,42 @@ func TestHoloOmniStandalone(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, ratios)
 		}
+	}
+}
+
+func TestHoloMuseMappingAndLegacyQuery(t *testing.T) {
+	p, ok := jsplugin.DefaultRegistry.Get(holoKey)
+	require.True(t, ok)
+	for _, tc := range []struct{ public, upstream, body string }{
+		{holoMuseID, holoMuseID, holoMuseID},
+		{holoMuse, holoMuse, holoMuse},
+		{holoMuse, "muse-video-2.0-v", holoMuse},
+		{holoMuse, holoMuseID, holoMuseID},
+	} {
+		ctx := holoDriver(tc.public, map[string]any{"model": tc.body, "prompt": "boat"})
+		ctx["upstreamModel"] = tc.upstream
+		_, err := p.CallRequestDescriptor(t.Context(), "buildSubmitRequest", ctx)
+		require.Error(t, err, "%+v", tc)
+		_, err = p.CallUsage(t.Context(), "extractUsage", ctx)
+		require.Error(t, err, "%+v", tc)
+	}
+	query := holoDriver(holoMuseID, nil)
+	query["taskId"] = holoRemote
+	query["state"] = map[string]any{"model": holoMuseID, "requestId": holoPublic, "remoteId": holoRemote, "resolution": "720p", "seconds": 4}
+	desc, err := p.CallRequestDescriptor(t.Context(), "buildQueryRequest", query)
+	require.NoError(t, err)
+	require.Equal(t, http.MethodGet, desc.Method)
+	require.Equal(t, holoBase+"/v1/videos/"+holoRemote, desc.URL)
+	body := map[string]any{"id": holoRemote, "model": holoMuseID, "status": "queued"}
+	poll, err := p.CallParseTaskResult(t.Context(), query, body, map[string]any{"status": 200})
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", poll.Status)
+	for field, value := range map[string]string{"taskId": "task_other", "publicTaskId": "task_other", "model": holoMuse, "upstreamModel": "muse-video-2.0-v"} {
+		original := query[field]
+		query[field] = value
+		_, err := p.CallRequestDescriptor(t.Context(), "buildQueryRequest", query)
+		require.Error(t, err, field)
+		query[field] = original
 	}
 }
 
@@ -281,7 +323,7 @@ func holoQuery(t *testing.T, p *jsplugin.LoadedPlugin, name string) map[string]a
 	}
 	ctx := holoDriver(name, fields)
 	submitted, err := p.CallParseSubmitResponse(t.Context(), ctx, pluginkit.SubmitResponse{StatusCode: 202, Body: map[string]any{
-		"object": "video", "id": holoRemote, "model": strings.TrimPrefix(name, "gemini-"), "status": "completed", "url": "https://temporary.example.com/private.mp4",
+		"object": "video", "id": holoRemote, "model": holoUpstream(name), "status": "completed", "url": "https://temporary.example.com/private.mp4",
 	}})
 	require.NoError(t, err)
 	require.Nil(t, submitted.Immediate)
@@ -290,6 +332,7 @@ func holoQuery(t *testing.T, p *jsplugin.LoadedPlugin, name string) map[string]a
 	assert.NotContains(t, string(submitted.State), holoSource)
 	var state map[string]any
 	require.NoError(t, common.Unmarshal(submitted.State, &state))
+	require.Equal(t, name, state["model"])
 	query := holoDriver(name, nil)
 	query["taskId"], query["state"] = submitted.TaskID, state
 	return query
@@ -420,7 +463,7 @@ func TestHoloOmniDeliveryAndCompletionUsage(t *testing.T) {
 		a := jspluginadaptor.New(p)
 		a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: holoBase, ApiKey: "fixture"}})
 		task := &model.Task{TaskID: holoPublic, Status: model.TaskStatusSuccess,
-			Properties:  model.Properties{OriginModelName: tc.name, UpstreamModelName: strings.TrimPrefix(tc.name, "gemini-")},
+			Properties:  model.Properties{OriginModelName: tc.name, UpstreamModelName: holoUpstream(tc.name)},
 			PrivateData: model.TaskPrivateData{UpstreamTaskID: holoRemote, PluginState: poll.State},
 		}
 		task.Data, err = common.Marshal(body)

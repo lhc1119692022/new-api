@@ -33,7 +33,9 @@ import {
   getChatReasoning,
   isVisibleOutput,
 } from '../message/message-reasoning-utils'
+import { normalizeErrorCode } from './request-error-utils'
 import {
+  getChatText,
   isStreamDoneMessage,
   parseStreamErrorDetails,
   parseStreamMessageUpdates,
@@ -584,6 +586,9 @@ export function getProtocolStreamEventNames(
         'message',
         'response.output_text.delta',
         'response.text.delta',
+        'response.refusal.delta',
+        'response.refusal.done',
+        'response.content_part.added',
         'response.output_item.added',
         'response.output_item.done',
         'response.reasoning_summary_part.added',
@@ -643,6 +648,12 @@ function extractResponsesOutputUpdates(
       if (!Array.isArray(parts)) continue
       for (const part of parts) {
         if (!part || typeof part !== 'object' || !isVisibleOutput(part)) {
+          continue
+        }
+        if (!summary && part.type === 'refusal') {
+          if (typeof part.refusal === 'string' && part.refusal) {
+            updates.push({ type: 'content', chunk: part.refusal })
+          }
           continue
         }
         const { type, text } = part as { type?: string; text?: unknown }
@@ -739,19 +750,19 @@ export function parseProtocolStreamEvent(
   data: string,
   received: ResponsesText = { reasoning: '', content: '' },
   suppressed = new Set<unknown>(),
-  summaryParts = new Map<string, string>()
+  receivedParts = new Map<string, string>()
 ): ProtocolStreamEventResult {
   if (isStreamDoneMessage(data)) {
     return { updates: [], done: true }
   }
 
-  if (protocol === 'openai_chat') {
-    return { updates: parseStreamMessageUpdates(data, received) }
-  }
-
   const parsed = JSON.parse(data) as Record<string, unknown>
   if (parsed?.error) {
     return { updates: [], error: parseStreamErrorDetails(data) }
+  }
+
+  if (protocol === 'openai_chat') {
+    return { updates: parseStreamMessageUpdates(parsed, received) }
   }
 
   const resolvedEventType =
@@ -797,10 +808,25 @@ export function parseProtocolStreamEvent(
               ? [{ type: 'content', chunk: parsed.delta }]
               : [],
         }
+      case 'response.refusal.delta':
+      case 'response.refusal.done': {
+        // The done event is cumulative per content part, not per response.
+        const slot = `refusal:${index}:${parsed.content_index ?? 0}`
+        const prefix = receivedParts.get(slot) ?? ''
+        const done = resolvedEventType === 'response.refusal.done'
+        const text = done ? parsed.refusal : parsed.delta
+        if (typeof text !== 'string' || (done && !text.startsWith(prefix))) {
+          return { updates: [] }
+        }
+        const chunk = done ? text.slice(prefix.length) : text
+        if (!chunk) return { updates: [] }
+        receivedParts.set(slot, prefix + chunk)
+        return { updates: [{ type: 'content', chunk }] }
+      }
       case 'response.reasoning_summary_text.delta': {
         const chunk = typeof parsed.delta === 'string' ? parsed.delta : ''
         if (chunk) {
-          summaryParts.set(segment, (summaryParts.get(segment) ?? '') + chunk)
+          receivedParts.set(segment, (receivedParts.get(segment) ?? '') + chunk)
         }
         return { updates: chunk ? [{ type: 'reasoning', chunk }] : [] }
       }
@@ -822,14 +848,14 @@ export function parseProtocolStreamEvent(
             continue
           }
           const slot = item ? `${index}:${i}` : segment
-          const prefix = summaryParts.get(slot) ?? ''
+          const prefix = receivedParts.get(slot) ?? ''
           if (
             value.text.length <= prefix.length ||
             !value.text.startsWith(prefix)
           ) {
             continue
           }
-          summaryParts.set(slot, value.text)
+          receivedParts.set(slot, value.text)
           updates.push({
             type: 'reasoning',
             chunk: value.text.slice(prefix.length),
@@ -848,12 +874,12 @@ export function parseProtocolStreamEvent(
         }
       case 'response.failed': {
         const failedResponse = parsed.response as
-          | { error?: { code?: string; message?: string } }
+          | { error?: { code?: unknown; message?: string } }
           | undefined
         return {
           updates: [],
           error: {
-            errorCode: failedResponse?.error?.code || undefined,
+            errorCode: normalizeErrorCode(failedResponse?.error?.code),
             errorMessage:
               failedResponse?.error?.message ||
               parseStreamErrorDetails().errorMessage,
@@ -933,12 +959,11 @@ export function createProtocolStreamDecoder(
 ) {
   const received = { reasoning: '', content: '' }
   const suppressed = new Set<unknown>()
-  const summaryParts = new Map<string, string>()
+  const receivedParts = new Map<string, string>()
   const hidden = hideReasoning(policy)
-  const filter =
-    hidden || protocol === 'openai_responses'
-      ? createVisibleTextFilter()
-      : undefined
+  const stripThinking = hidden || protocol === 'openai_responses'
+  const filter = createVisibleTextFilter()
+  let hasAnswer = false
   return {
     parse(event: string, data: string): ProtocolStreamEventResult {
       const parsed = parseProtocolStreamEvent(
@@ -947,7 +972,7 @@ export function createProtocolStreamDecoder(
         data,
         received,
         suppressed,
-        summaryParts
+        receivedParts
       )
       const updates: StreamMessageUpdate[] = []
       for (const { type, chunk } of parsed.updates) {
@@ -955,12 +980,26 @@ export function createProtocolStreamDecoder(
         if (protocol === 'openai_responses' || protocol === 'openai_chat') {
           received[type] += chunk
         }
-        const visible = type === 'content' && filter ? filter(chunk) : chunk
-        if (visible) updates.push({ type, chunk: visible })
+        // Inline thinking can span frames. Count only public text, even when
+        // the UI also receives the original tags for its reasoning panel.
+        let output = chunk
+        if (type === 'content' && (stripThinking || !hasAnswer)) {
+          const visible = filter(chunk)
+          if (visible.trim()) hasAnswer = true
+          if (stripThinking) output = visible
+        }
+        if (output) updates.push({ type, chunk: output })
       }
       return { ...parsed, updates }
     },
-    finish: () => filter?.('', true),
+    finish() {
+      const tail = filter('', true)
+      if (tail.trim()) hasAnswer = true
+      return stripThinking ? tail : undefined
+    },
+    get hasAnswer() {
+      return hasAnswer
+    },
   }
 }
 
@@ -998,7 +1037,8 @@ function extractProtocolOutput(
     const choices = data.choices as
       | Array<{
           message?: {
-            content?: string
+            content?: string | null
+            refusal?: string | null
             reasoning_content?: string | null
             reasoning?: string | null
           }
@@ -1013,10 +1053,7 @@ function extractProtocolOutput(
       return null
     }
     return {
-      content:
-        typeof choice.message?.content === 'string'
-          ? choice.message.content
-          : '',
+      content: getChatText(choice.message),
       reasoning: getChatReasoning(choice.message),
     }
   }

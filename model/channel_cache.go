@@ -219,17 +219,16 @@ func (trace *ChannelSelectionTrace) GetRandomSatisfiedChannel(group, model strin
 	}
 
 	poolChannels := make([]*Channel, len(pool))
-	candidates := make([]channelrouting.TieredCandidate, len(pool))
+	routingChannels := make([]channelrouting.Channel, len(pool))
 	for i, channelId := range pool {
 		channel, ok := channelsIDM[channelId]
 		if !ok {
 			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
 		}
 		poolChannels[i] = channel
-		candidates[i] = channelrouting.TieredCandidate{
-			ChannelID: channel.Id,
-			Priority:  channel.GetPriority(),
-			Weight:    channel.GetWeight(),
+		routingChannels[i] = channelrouting.Channel{
+			ID: channel.Id, Priority: channel.GetPriority(), Weight: channel.GetWeight(),
+			Healthy: !channelrouting.IsDegraded(channel.Id, model), Available: true,
 		}
 	}
 	lockHeld = false
@@ -239,9 +238,13 @@ func (trace *ChannelSelectionTrace) GetRandomSatisfiedChannel(group, model strin
 	if !useUntriedHighestTier {
 		startTierIdx = retry
 	}
-	selectedIdx := channelrouting.SelectTieredCandidate(candidates, startTierIdx, model)
-	if selectedIdx >= 0 && selectedIdx < len(poolChannels) {
-		return poolChannels[selectedIdx], nil
+	selected := channelrouting.SelectChannelByPriority(routingChannels, channelrouting.ModelRequest{
+		Model: model, Group: group, Retry: startTierIdx,
+	})
+	for i, channel := range routingChannels {
+		if channel.ID == selected.ID {
+			return poolChannels[i], nil
+		}
 	}
 	return nil, errors.New("channel not found")
 }

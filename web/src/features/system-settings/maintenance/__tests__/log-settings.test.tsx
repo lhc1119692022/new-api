@@ -158,6 +158,39 @@ test('confirming a history cleanup starts the task and shows its progress in tha
   ).toBeDisabled()
 })
 
+test('the cleanup cutoff, confirmation and request use the same Beijing instant', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(new Date('2026-03-08T18:30:15Z'))
+    const user = userEvent.setup()
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { task_id: 'mock', status: 'succeeded' } },
+    })
+    await renderSettings()
+    const cleanup = within(
+      screen.getByRole('group', { name: 'Clean history logs' })
+    )
+    await user.click(cleanup.getByRole('button', { name: '24 hours ago' }))
+    expect(cleanup.getByRole('button', { name: '2026-03-08' })).toBeVisible()
+    const time = cleanup.getByLabelText('Time')
+    expect(time).toHaveValue('02:30:15')
+    fireEvent.change(time, { target: { value: '00:00:00' } })
+    await user.click(cleanup.getByRole('button', { name: 'Clean logs' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('2026-03-08 00:00:00. (Asia/Shanghai)')
+    expect(post).not.toHaveBeenCalled()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Delete logs' })
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith('/api/system-task/log-cleanup', null, {
+      params: { target_timestamp: Date.parse('2026-03-07T16:00:00Z') / 1000 },
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('saving sends only the log export settings that changed', async () => {
   const user = userEvent.setup()
   const days = await renderSettings()

@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
 
 import type { TaskLog } from '../../types'
 import { TaskArtifactsCell } from '../task-artifacts'
@@ -58,6 +61,45 @@ function renderCell(log: TaskLog) {
 }
 
 describe('task artifacts cell', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  test('a stored video is previewed and downloaded via the task link, never the media store', async () => {
+    const user = userEvent.setup()
+    const content = `https://gateway.example/v1/tasks/task-public/artifacts/video/content?access=${'A'.repeat(43)}`
+    const response = (content_url: string) => ({
+      data: {
+        success: true,
+        data: {
+          artifacts: [
+            {
+              key: 'video',
+              type: 'video',
+              mime_type: 'video/mp4',
+              content_url,
+            },
+          ],
+        },
+      },
+    })
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce(
+        response('https://gateway.example/api/media/content/stored/movie.mp4')
+      )
+      .mockResolvedValueOnce(response(content))
+    renderCell(taskLog({ action: 'image_to_video' }))
+    await user.click(screen.getByRole('button', { name: /Artifacts/ }))
+    expect(await screen.findByText('Failed to load artifacts')).toBeVisible()
+    expect(document.querySelector('video')).toBeNull()
+    await user.click(screen.getByRole('button', { name: /Retry/ }))
+    const download = await screen.findByText('Download')
+    expect(download.closest('a[download]')).toHaveAttribute('href', content)
+    expect(document.querySelector('video')).toHaveAttribute('src', content)
+    expect(get.mock.calls.map(([url]) => url)).toEqual(
+      Array(2).fill('/api/task/task-public/artifacts')
+    )
+  })
+
   test('given a synchronous result the gateway did not retain, a hint replaces the artifacts button', () => {
     renderCell(taskLog({ result_discarded: true }))
 

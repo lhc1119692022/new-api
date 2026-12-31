@@ -95,6 +95,40 @@ func requestRuleNumber(node ast.Node) (float64, bool) {
 	}
 }
 
+// VideoSecondRate recognizes only a literal per-second tier. Evaluating a
+// duration-dependent schedule at one second would misquote longer videos.
+func VideoSecondRate(expression, resolution string) (float64, bool) {
+	program, err := CompileFromCache(expression)
+	if err != nil || resolution == "" {
+		return 0, false
+	}
+	tier, ok := program.Node().(*ast.CallNode)
+	if !ok || len(tier.Arguments) != 2 {
+		return 0, false
+	}
+	fn, _ := tier.Callee.(*ast.IdentifierNode)
+	label, _ := tier.Arguments[0].(*ast.StringNode)
+	product, _ := tier.Arguments[1].(*ast.BinaryNode)
+	if fn == nil || fn.Value != "tier" || label == nil || !strings.EqualFold(label.Value, resolution) || product == nil || product.Operator != "*" {
+		return 0, false
+	}
+	quantity, amount := product.Left, product.Right
+	if _, ok := quantity.(*ast.CallNode); !ok {
+		quantity, amount = amount, quantity
+	}
+	usage, ok := quantity.(*ast.CallNode)
+	if !ok || len(usage.Arguments) != 1 {
+		return 0, false
+	}
+	getter, _ := usage.Callee.(*ast.IdentifierNode)
+	key, _ := usage.Arguments[0].(*ast.StringNode)
+	rate, literal := requestRuleNumber(amount)
+	if getter == nil || getter.Value != "u" || key == nil || key.Value != "seconds" || !literal || rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0, false
+	}
+	return rate, true
+}
+
 func usesRequestProbe(node ast.Node) bool {
 	return ast.Find(node, func(node ast.Node) bool {
 		identifier, ok := node.(*ast.IdentifierNode)

@@ -119,23 +119,14 @@ func TestTokenAddUpdateAndListModelsWithSmartRoutePolicy(t *testing.T) {
 	require.NoError(t, setting.UpdateSmartRoutingConfigByJSONString(`{"enabled":true,"short_window_hours":1,"long_window_hours":24}`))
 
 	db := setupTokenControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Ability{}, &model.AuditLog{}))
-	origLogDB := model.LOG_DB
-	model.LOG_DB = db
-	t.Cleanup(func() {
-		model.LOG_DB = origLogDB
-	})
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Ability{}, &model.AuditLog{},
+		&model.Model{}, &model.Vendor{}, &model.PerfMetric{}))
 
 	user := &model.User{Id: 902, Username: "smart-user", Password: "password", Group: "default", AffCode: "aff902", Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(user).Error)
 
-	enabledCh := &model.Channel{Id: 31, Name: "enabled-ch", Status: common.ChannelStatusEnabled}
-	require.NoError(t, db.Create(enabledCh).Error)
-	require.NoError(t, db.Create(&[]model.Ability{
-		{Group: "standard", Model: "gpt-5.2", ChannelId: enabledCh.Id, Enabled: true},
-		{Group: "standard", Model: "gpt-image-1", ChannelId: enabledCh.Id, Enabled: true},
-		{Group: "fast", Model: "claude-sonnet-4-5", ChannelId: enabledCh.Id, Enabled: true},
-	}).Error)
+	seedModelListChannel(t, db, "standard", "gpt-5.2", "gpt-image-1")
+	seedModelListChannel(t, db, "fast", "claude-sonnet-4-5")
 	service.InvalidateSmartRoutingCache()
 
 	// Create token with built-in route_policy even when "auto" is not in UserUsableGroups.

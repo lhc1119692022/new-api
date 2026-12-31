@@ -601,7 +601,7 @@ it.each([
     text: 'Input0Output0',
   },
 ])(
-  'shows $name effective pricing like the catalog without requiring a listed model',
+  'shows the $name admin base price without a listing and quotes it publicly only for an enabled 1x group',
   async ({ name, effective, catalog, text }) => {
     const model = { ...channel, model_name: name }
     await renderList([model], {
@@ -613,22 +613,25 @@ it.each([
     expect(button.textContent?.replaceAll(/\s/g, '')).toContain(text)
     expect(button).not.toHaveTextContent('Unset price')
     expect(button).not.toHaveTextContent('Cache')
-    render(
-      <CatalogPrice
-        model={{
-          id: 1,
-          model_name: name,
-          quota_type: 0,
-          model_ratio: 0,
-          completion_ratio: 0,
-          enable_groups: [],
-          ...catalog,
-        }}
-      />
+    const offer: PricingModel = {
+      id: 1,
+      model_name: name,
+      quota_type: 0,
+      model_ratio: 0,
+      completion_ratio: 0,
+      enable_groups: [],
+      group_ratio: { default: 1 },
+      ...catalog,
+    }
+    const view = render(<CatalogPrice model={offer} />)
+    const quote = screen.getByRole('group', { name: 'Catalog price' })
+    expect(quote).toHaveTextContent(
+      offer.quota_type === 1 ? /Per-request\s*-/ : /Input\s*-\s*Output\s*-/
     )
-    expect(button.textContent).toBe(
-      screen.getByRole('group', { name: 'Catalog price' }).textContent
+    view.rerender(
+      <CatalogPrice model={{ ...offer, enable_groups: ['default'] }} />
     )
+    expect(quote.textContent).toBe(button.textContent)
   }
 )
 
@@ -691,10 +694,8 @@ it('opens the effective expression breakdown from the price without creating met
     screen.getByRole('button', { name: 'View pricing for channel-only' })
   )
   const preview = await screen.findByRole('region', { name: 'Current Billing' })
-  expect(preview).toHaveTextContent('standard')
-  expect(preview).toHaveTextContent('long')
-  expect(preview).toHaveTextContent('0.3')
-  expect(preview).toHaveTextContent('0.6')
+  expect(preview).toHaveTextContent(/≤ 200K.*\$3.*\$15.*\$0\.3/)
+  expect(preview).toHaveTextContent(/> 200K.*\$6.*\$22\.5.*\$0\.6/)
   expect(preview).toHaveTextContent('x-priority')
   expect(write).not.toHaveBeenCalled()
 })

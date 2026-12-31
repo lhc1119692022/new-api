@@ -21,7 +21,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TruncatedCell } from '@/components/data-table'
-import dayjs from '@/lib/dayjs'
+import { formatTimestampToDate } from '@/lib/format'
 
 import { LogsStatusPill } from '../../components/logs-editorial-primitives'
 import type { AuditLog } from '../api'
@@ -55,7 +55,7 @@ export function useAuditLogColumns(
         size: 180,
         cell: ({ row }) => (
           <span className='logs-mono tabular-nums'>
-            {dayjs.unix(row.original.created_at).format('YYYY-MM-DD HH:mm:ss')}
+            {formatTimestampToDate(row.original.created_at)}
           </span>
         ),
         meta: { label: t('Time'), mobileTitle: true },

@@ -139,8 +139,8 @@ it('applies the selected mobile date range directly and resets pagination while 
       page: 1,
       group: 'default',
       type: ['2'],
-      startTime: new Date('2026-09-07T09:30').getTime(),
-      endTime: new Date('2026-09-08T17:45').getTime(),
+      startTime: Date.parse('2026-09-07T09:30:00+08:00'),
+      endTime: Date.parse('2026-09-08T17:45:00+08:00'),
     })
   )
 })
@@ -286,15 +286,15 @@ it.each([{ language: 'zh', resources: zh.translation }])(
   'labels the calendar-month preset as 本月 in $language and selects the complete month',
   async ({ language, resources }) => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 8, 8, 12))
+    vi.setSystemTime(new Date('2026-08-31T16:15:00Z'))
     i18next.addResourceBundle(language, 'translation', resources, true, true)
     await i18next.changeLanguage(language)
     const user = userEvent.setup()
     const onChange = vi.fn()
     render(
       <CompactDateTimeRangePicker
-        start={new Date(2026, 7, 10)}
-        end={new Date(2026, 8, 8)}
+        start={new Date('2026-08-10T00:00:00+08:00')}
+        end={new Date('2026-09-08T00:00:00+08:00')}
         onChange={onChange}
       />
     )
@@ -303,35 +303,71 @@ it.each([{ language: 'zh', resources: zh.translation }])(
     expect(preset).toBeVisible()
     await user.click(preset)
     expect(onChange).toHaveBeenCalledWith({
-      start: new Date(2026, 8, 1),
-      end: new Date(2026, 8, 30, 23, 59, 59, 999),
+      start: new Date('2026-09-01T00:00:00+08:00'),
+      end: new Date('2026-09-30T23:59:59.999+08:00'),
     })
   }
 )
+
+it.each([
+  ['Today', '2026-03-08', '2026-03-08'],
+  ['7 Days', '2026-03-02', '2026-03-08'],
+  ['This week', '2026-03-08', '2026-03-14'],
+  ['30 Days', '2026-02-07', '2026-03-08'],
+])('uses complete Beijing dates for %s', async (name, start, end) => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-03-07T18:30:00Z'))
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(<CompactDateTimeRangePicker onChange={onChange} />)
+  await user.click(screen.getByRole('button', { name: 'Date Range' }))
+  await user.click(screen.getByRole('button', { name }))
+  expect(onChange).toHaveBeenCalledWith({
+    start: new Date(`${start}T00:00:00+08:00`),
+    end: new Date(`${end}T23:59:59.999+08:00`),
+  })
+})
+
+it('shows one Beijing day across UTC midnight and preserves instants when confirmed', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  const start = new Date('2026-03-07T18:30:15Z')
+  const end = new Date('2026-03-08T15:59:59.999Z')
+  render(
+    <CompactDateTimeRangePicker start={start} end={end} onChange={onChange} />
+  )
+  expect(screen.getByText('03/08 02:30:15–23:59:59')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /^2026/ }))
+  expect(screen.getByLabelText('Start Time')).toHaveValue(
+    '2026-03-08T02:30:15.000'
+  )
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  expect(onChange).toHaveBeenCalledWith({ start, end })
+})
 
 it('keeps the seconds of the current range when it is confirmed again', async () => {
   const user = userEvent.setup()
   const onChange = vi.fn()
   render(
     <CompactDateTimeRangePicker
-      start={new Date(2026, 8, 7, 9, 30, 15)}
-      end={new Date(2026, 8, 8, 17, 45, 59)}
+      start={new Date('2026-09-07T09:30:15+08:00')}
+      end={new Date('2026-09-08T17:45:59+08:00')}
       onChange={onChange}
     />
   )
   await user.click(screen.getByRole('button', { name: /^2026/ }))
   await user.click(screen.getByRole('button', { name: 'Confirm' }))
   expect(onChange).toHaveBeenCalledWith({
-    start: new Date(2026, 8, 7, 9, 30, 15),
-    end: new Date(2026, 8, 8, 17, 45, 59),
+    start: new Date('2026-09-07T09:30:15+08:00'),
+    end: new Date('2026-09-08T17:45:59+08:00'),
   })
 })
 
 it('shows the seconds of the selected range on the trigger', () => {
   render(
     <CompactDateTimeRangePicker
-      start={new Date(2026, 8, 7, 9, 30, 15)}
-      end={new Date(2026, 8, 8, 17, 45, 59)}
+      start={new Date('2026-09-07T09:30:15+08:00')}
+      end={new Date('2026-09-08T17:45:59+08:00')}
       onChange={() => undefined}
     />
   )

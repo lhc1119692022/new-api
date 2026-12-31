@@ -132,13 +132,13 @@ export const meta = {
         format: "url",
         title: { en: "Reviewer API URL", zh: "审核模型接口地址" },
         description: {
-          en: "Full endpoint URL supporting Chat Completions, OpenAI Responses (/v1/responses), Anthropic (/v1/messages), or Gemini (:generateContent)",
-          zh: "支持任意兼容 Chat Completions、OpenAI Responses（/v1/responses）、Claude（/v1/messages）或 Gemini（:generateContent）的完整地址",
+          en: "Base URL or full endpoint. DeepSeek uses /chat/completions, /responses, or /anthropic/v1/messages; other providers may use their compatible paths",
+          zh: "支持基础地址或完整端点；DeepSeek 使用 /chat/completions、/responses 或 /anthropic/v1/messages，其他厂商可使用其兼容路径",
         },
-        default: "https://api.deepseek.com/v1/chat/completions",
+        default: "https://api.deepseek.com",
         minLength: 1,
         maxLength: 2048,
-        examples: ["https://api.deepseek.com/v1/chat/completions"],
+        examples: ["https://api.deepseek.com", "https://api.deepseek.com/anthropic", "https://api.deepseek.com/responses", "https://api.deepseek.com/chat/completions"],
       },
       protocol: {
         type: "string",
@@ -629,6 +629,7 @@ function resolveProtocol(config) {
   if (configured !== "auto") return configured;
   const rawUrl = typeof config.url === "string" ? config.url.trim().toLowerCase() : "";
   const withoutQuery = rawUrl.split("?")[0].split("#")[0].replace(/\/+$/, "");
+  if (/^https?:\/\/api\.deepseek\.com(?::\d+)?\/anthropic(?:[/?#]|$)/.test(withoutQuery)) return "anthropic";
   if (withoutQuery.endsWith("/responses")) return "openai_responses";
   if (withoutQuery.endsWith("/messages")) return "anthropic";
   if (withoutQuery.includes(":generatecontent")) return "gemini";
@@ -645,6 +646,18 @@ function resolveRequestUrl(config, protocol) {
   const query = match[3] || "";
   const hash = match[4] || "";
   const lowerPath = path.toLowerCase();
+  const isDeepSeek = /^https?:\/\/api\.deepseek\.com(?::\d+)?$/i.test(origin);
+  if (isDeepSeek) {
+    if (protocol === "anthropic" && ["", "/v1", "/v1/messages", "/anthropic", "/anthropic/v1", "/anthropic/messages", "/anthropic/v1/messages"].includes(lowerPath)) {
+      return origin + "/anthropic/v1/messages" + query + hash;
+    }
+    if (protocol === "openai_responses" && ["", "/v1", "/responses", "/v1/responses"].includes(lowerPath)) {
+      return origin + "/responses" + query + hash;
+    }
+    if (protocol === "openai_chat" && ["", "/v1", "/chat/completions", "/v1/chat/completions"].includes(lowerPath)) {
+      return origin + "/chat/completions" + query + hash;
+    }
+  }
   if (lowerPath !== "" && lowerPath !== "/v1") return rawUrl;
   let suffix = "/v1/chat/completions";
   if (protocol === "anthropic") suffix = "/v1/messages";

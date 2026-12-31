@@ -115,10 +115,54 @@ func TestSecurityGuardResolveAIEndpoint(t *testing.T) {
 	assert.Equal(t, "https://api.kunrouai.com/v1/messages", security_guard_setting.ResolveSecurityAIEndpoint("anthropic", "https://api.kunrouai.com"))
 	assert.Equal(t, "https://api.kunrouai.com/v1/messages", security_guard_setting.ResolveSecurityAIEndpoint("anthropic", "https://api.kunrouai.com/v1"))
 	assert.Equal(t, "https://api.openai.com/v1/responses", security_guard_setting.ResolveSecurityAIEndpoint("openai_responses", "https://api.openai.com"))
-	assert.Equal(t, "https://api.deepseek.com/v1/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("openai_chat", "https://api.deepseek.com/v1/"))
-	assert.Equal(t, "https://api.deepseek.com/v1/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("auto", "https://api.deepseek.com"))
+	assert.Equal(t, "https://api.deepseek.com/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("openai_chat", "https://api.deepseek.com"))
+	assert.Equal(t, "https://api.deepseek.com/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("auto", "https://api.deepseek.com/v1/"))
+	assert.Equal(t, "https://api.deepseek.com/responses", security_guard_setting.ResolveSecurityAIEndpoint("openai_responses", "https://api.deepseek.com"))
+	assert.Equal(t, "https://api.deepseek.com/anthropic/v1/messages", security_guard_setting.ResolveSecurityAIEndpoint("anthropic", "https://api.deepseek.com"))
+	assert.Equal(t, "https://api.deepseek.com/anthropic/v1/messages", security_guard_setting.ResolveSecurityAIEndpoint("anthropic", "https://api.deepseek.com/anthropic"))
+	assert.Equal(t, "https://api.deepseek.com/anthropic/v1/messages", security_guard_setting.ResolveSecurityAIEndpoint("anthropic", "https://api.deepseek.com/anthropic/v1/messages"))
+	assert.Equal(t, "https://api.deepseek.com/responses", security_guard_setting.ResolveSecurityAIEndpoint("auto", "https://api.deepseek.com/responses"))
+	assert.Equal(t, "https://api.deepseek.com/responses?test=1", security_guard_setting.ResolveSecurityAIEndpoint("auto", "https://api.deepseek.com/v1/responses/?test=1"))
+	assert.Equal(t, "https://api.deepseek.com/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("openai_chat", "https://api.deepseek.com/v1/chat/completions"))
+	assert.Equal(t, "https://gateway.example/v1/responses", security_guard_setting.ResolveSecurityAIEndpoint("auto", "https://gateway.example/v1/responses"))
+	assert.Equal(t, "https://api.deepseek.com/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("auto", "https://api.deepseek.com/chat/completions"))
+	assert.Equal(t, "https://httpbin.example/tenant/chat/completions", security_guard_setting.ResolveSecurityAIEndpoint("openai_chat", "https://httpbin.example/tenant/chat/completions"))
 	assert.Equal(t, "http://127.0.0.1:8080/v1/messages", security_guard_setting.ResolveSecurityAIEndpoint("anthropic", "http://127.0.0.1:8080/v1/messages"))
 	assert.Equal(t, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", security_guard_setting.ResolveSecurityAIEndpoint("gemini", "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"))
+}
+
+func TestSecurityGuardDeepSeekRequestContracts(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol, expectedPath, authHeader, authValue string
+	}{
+		{name: "chat", protocol: "openai_chat", expectedPath: "/chat/completions", authHeader: "Authorization", authValue: "Bearer test-chat"},
+		{name: "responses", protocol: "openai_responses", expectedPath: "/responses", authHeader: "Authorization", authValue: "Bearer test-responses"},
+		{name: "anthropic", protocol: "anthropic", expectedPath: "/anthropic/v1/messages", authHeader: "x-api-key", authValue: "test-anthropic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := buildSecurityAIRequest(context.Background(), pipelineLLMGuardConfig{
+				URL:    "https://api.deepseek.com",
+				APIKey: strings.TrimPrefix(tc.authValue, "Bearer "),
+				Model:  "deepseek-flash",
+			}, tc.protocol, "system prompt", "user prompt")
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedPath, request.URL.Path)
+			assert.Equal(t, tc.authValue, request.Header.Get(tc.authHeader))
+			assert.Equal(t, "application/json", request.Header.Get("Content-Type"))
+			var payload map[string]any
+			require.NoError(t, json.NewDecoder(request.Body).Decode(&payload))
+			assert.Equal(t, "deepseek-flash", payload["model"])
+			if tc.protocol == "anthropic" {
+				assert.Equal(t, "system prompt", payload["system"])
+				assert.NotNil(t, payload["messages"])
+			} else if tc.protocol == "openai_responses" {
+				assert.Equal(t, "system prompt", payload["instructions"])
+				assert.Equal(t, "user prompt", payload["input"])
+			} else {
+				assert.NotNil(t, payload["messages"])
+			}
+		})
+	}
 }
 
 func TestSecurityGuardResolveRequestTaskType(t *testing.T) {
@@ -415,10 +459,27 @@ func TestSecurityGuardFetchModels(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/models":
+			if r.Header.Get("x-api-key") == "ant-key" {
+				assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
+				_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"}]}`))
+				return
+			}
+			assert.Equal(t, "Bearer ds-key", r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}`))
 		case "/v1/models":
 			if r.Header.Get("x-api-key") == "ant-key" {
 				assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
 				_, _ = w.Write([]byte(`{"data":[{"id":"claude-haiku-4-5"},{"id":"claude-sonnet-4-5"}]}`))
+				return
+			}
+			if r.Header.Get("x-api-key") == "ant-deepseek-key" {
+				assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
+				_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"}]}`))
+				return
+			}
+			if r.Header.Get("Authorization") == "Bearer ds-key" {
+				_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}`))
 				return
 			}
 			assert.Equal(t, "Bearer sk-fetch", r.Header.Get("Authorization"))
@@ -449,4 +510,38 @@ func TestSecurityGuardFetchModels(t *testing.T) {
 	gemModels, err := FetchSecurityGuardModels(context.Background(), "ai_review", "gemini", server.URL+"/v1beta/models/gemini-2.5-flash:generateContent", "gem-key")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"gemini-2.5-flash", "gemini-2.5-pro"}, gemModels.Models)
+
+	deepSeekModelsURL, err := deriveSecurityModelsURL("openai_chat", "https://api.deepseek.com")
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.deepseek.com/models", deepSeekModelsURL)
+	for _, endpoint := range []string{"/v1/responses", "/v1/chat/completions", "/anthropic/v1/messages"} {
+		raw := "https://api.deepseek.com" + endpoint
+		modelsURL, err := deriveSecurityModelsURL(security_guard_setting.ResolveAIProtocol("auto", raw), raw)
+		require.NoError(t, err)
+		assert.Equal(t, "https://api.deepseek.com/models", modelsURL)
+		request, err := http.NewRequest(http.MethodGet, modelsURL, nil)
+		require.NoError(t, err)
+		setSecurityAIHeaders(request, security_guard_setting.ResolveAIProtocol("auto", raw), "fixture")
+		assert.Equal(t, "Bearer fixture", request.Header.Get("Authorization"))
+		assert.Empty(t, request.Header.Get("x-api-key"))
+		assert.Empty(t, request.Header.Get("anthropic-version"))
+	}
+	deepSeekAnthropicModelsURL, err := deriveSecurityModelsURL("anthropic", "https://api.deepseek.com/anthropic")
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.deepseek.com/models", deepSeekAnthropicModelsURL)
+	deepSeekAnthropicFullModelsURL, err := deriveSecurityModelsURL("anthropic", "https://api.deepseek.com/anthropic/v1/messages")
+	require.NoError(t, err)
+	assert.Equal(t, "https://api.deepseek.com/models", deepSeekAnthropicFullModelsURL)
+
+	// The mock proves the /models response parser and auth headers without calling production.
+	deepSeekChatModels, err := FetchSecurityGuardModels(context.Background(), "ai_review", "auto", server.URL+"/v1", "ds-key")
+	require.NoError(t, err)
+	assert.Equal(t, "openai_chat", deepSeekChatModels.Protocol)
+	assert.Equal(t, server.URL+"/v1/models", deepSeekChatModels.ModelsURL)
+	assert.Equal(t, []string{"deepseek-flash", "deepseek-v4-pro"}, deepSeekChatModels.Models)
+
+	deepSeekAnthropicModels, err := FetchSecurityGuardModels(context.Background(), "ai_review", "anthropic", server.URL+"/v1", "ant-deepseek-key")
+	require.NoError(t, err)
+	assert.Equal(t, server.URL+"/v1/models", deepSeekAnthropicModels.ModelsURL)
+	assert.Equal(t, []string{"deepseek-flash"}, deepSeekAnthropicModels.Models)
 }

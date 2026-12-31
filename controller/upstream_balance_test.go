@@ -14,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -189,6 +191,34 @@ func TestManualCreditIsNotCashCost(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, overview.Sites[0].ManualUsage.PendingCount)
 	assert.Equal(t, usage.SpentCNY, overview.Sites[0].ManualUsage.SpentCNY)
+
+	// An undelivered stream incurs no user charge, but measured cache reads
+	// and writes must consume the same official credit as a delivered stream.
+	info := &relaycommon.RelayInfo{OriginModelName: "gpt-6-sol", UsingGroup: "default",
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: ch.Id, ChannelType: ch.Type}}
+	for _, tc := range []struct {
+		name  string
+		usage dto.Usage
+		cny   float64
+	}{
+		{"uncached", dto.Usage{PromptTokens: 1000, TotalTokens: 1000}, 0.004},
+		{"cached", dto.Usage{PromptTokens: 1000, TotalTokens: 1000, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 900}}, 0.00076},
+		{"cache TTL split", dto.Usage{PromptTokens: 1000, TotalTokens: 1000, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 500, CacheWriteTokens: 100,
+			CacheWriteTokensDetails: &dto.CacheWriteTokenDetails{TTL30mTokens: 50, TTL12hTokens: 50}}}, 0.00255},
+		{"native usage wins", dto.Usage{PromptTokens: 2000, BillingUsage: dto.NewOpenAIChatBillingUsage(&dto.Usage{
+			PromptTokens: 1000, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 900},
+		})}, 0.00076},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service.RecordUndeliveredCost(ctx, info, &tc.usage)
+			after, err := service.BuildUpstreamBalanceOverview()
+			require.NoError(t, err)
+			require.NotEmpty(t, after.Sites[0].ManualUsage.Recent)
+			latest := after.Sites[0].ManualUsage.Recent[0]
+			require.Equal(t, "reference", latest.Source)
+			assert.InDelta(t, tc.cny, latest.DeltaCNY, 1e-7)
+		})
+	}
 }
 
 func TestManualBalanceHistoryAndStaleCalibration(t *testing.T) {

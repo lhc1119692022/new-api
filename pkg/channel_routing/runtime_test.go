@@ -273,6 +273,37 @@ func TestSelectTieredCandidateFailsOverAcrossPrioritiesAndRecovers(t *testing.T)
 	assert.Equal(t, 0, selectTieredCandidateWithRNG(candidates, 0, "", func(n int) int { return 0 }, func() float64 { return 0.5 }))
 }
 
+func TestPrioritySelectionHonorsRecoveryOrder(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	current := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return current }
+	channels := []Channel{
+		{ID: 12, Priority: 100, Weight: 2, Available: true},
+		{ID: 10, Priority: 100, Weight: 2, Available: true},
+		{ID: 9, Priority: 100, Weight: 1, Available: true},
+		{ID: 20, Priority: 50, Weight: 3, Available: true},
+	}
+	choose := func(model string, retry int) int {
+		for i := range channels {
+			channels[i].Healthy = !IsDegraded(channels[i].ID, model)
+		}
+		return SelectChannelByPriority(channels, ModelRequest{Model: model, Retry: retry}).ID
+	}
+	require.Equal(t, 10, choose("photo", 0))
+	assert.Equal(t, 20, choose("photo", 1))
+	for _, id := range []int{20, 12, 9, 10} {
+		RecordAttempt(id, AttemptSample{Model: "photo", LatencyMs: 60000, IsTimeout: true})
+		current = current.Add(time.Second)
+	}
+	assert.Equal(t, 20, choose("photo", 0), "probe the earliest recovering route")
+	MarkPendingDisable(20, 30*time.Second)
+	assert.Equal(t, 12, choose("photo", 0), "do not probe a pending disable ahead of a recoverable peer")
+	assert.Equal(t, 10, choose("text", 0), "a healthy model keeps the deterministic order")
+	current = current.Add(firstDemoteCooldown)
+	assert.Equal(t, 10, choose("photo", 0))
+}
+
 func TestSoftDemotionIsKeptPerModel(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)

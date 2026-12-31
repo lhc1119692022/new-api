@@ -553,6 +553,56 @@ func ImageTaskQueryAuth() gin.HandlerFunc {
 	}
 }
 
+const VideoQueryTaskKey = "authorized_video_task"
+
+// AuthorizedVideoTask returns the exact row checked before a video handoff.
+func AuthorizedVideoTask(c *gin.Context) *model.Task {
+	value, _ := c.Get(VideoQueryTaskKey)
+	task, _ := value.(*model.Task)
+	return task
+}
+
+// VideoTaskKeyAllows checks the currently authenticated key, not a model
+// supplied by the client. Unbound legacy tasks require ordinary relay credit.
+func VideoTaskKeyAllows(c *gin.Context, task *model.Task) bool {
+	if task.PrivateData.TokenId == 0 {
+		if !c.GetBool("video_query_legacy_access") {
+			return false
+		}
+	} else if task.PrivateData.TokenId != c.GetInt("token_id") {
+		return false
+	}
+	if !common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+		return true
+	}
+	limits, ok := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+	name := task.Properties.OriginModelName
+	return ok && name != "" && TokenModelLimitAllows(limits, name)
+}
+
+// VideoTaskQueryAuth is only for the host video GET/HEAD routes. The task
+// guard must run before any native presenter, status response or download.
+func VideoTaskQueryAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		common.SetContextKey(c, constant.ContextKeyErrorLogRecorded, true)
+		// Gin already bound the ID. Ordinary auth failures log URL.Path, so
+		// retain only the template until handing off an authorized native ID.
+		if AuthorizedVideoTask(c) == nil {
+			c.Request.URL.Path, c.Request.URL.RawPath = c.FullPath(), ""
+		}
+		c.Request.URL.RawQuery = ""
+		c.Request.RequestURI = c.Request.URL.RequestURI()
+		tokenAuth(func(key string) (*model.Token, error) {
+			token, err := model.ValidateImageTaskQueryToken(key)
+			if err == nil {
+				c.Set("video_query_legacy_access", token.Status == common.TokenStatusEnabled && (token.UnlimitedQuota || token.RemainQuota > 0))
+			}
+			return token, err
+		})(c)
+	}
+}
+
 func tokenAuth(validate func(string) (*model.Token, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 先检测是否为ws

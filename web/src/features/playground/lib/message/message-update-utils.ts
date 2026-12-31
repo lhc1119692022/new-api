@@ -18,8 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ERROR_MESSAGES, MESSAGE_ROLES, MESSAGE_STATUS } from '../../constants'
 import type { Message } from '../../types'
+import { finalizeMessage } from './message-streaming-utils'
 import { completeAssistantTiming } from './message-timing-utils'
-import { updateCurrentVersionContent } from './message-utils'
+import { getMessageContent, updateCurrentVersionContent } from './message-utils'
 
 /**
  * Update the last assistant message with an error.
@@ -31,9 +32,12 @@ export function updateAssistantMessageWithError(
   title: string = ERROR_MESSAGES.API_REQUEST_ERROR
 ): Message[] {
   return updateLastAssistantMessage(messages, (message) => {
+    const finalized = finalizeMessage(message)
+    const partial = getMessageContent(finalized).trim()
+    const detail = `${title}: ${errorMessage}`
     const updatedMessage = updateCurrentVersionContent(
-      message,
-      `${title}: ${errorMessage}`
+      finalized,
+      partial ? `${detail}\n\n${partial}` : detail
     )
 
     return completeAssistantTiming({

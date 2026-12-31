@@ -206,6 +206,9 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
 
   const rows = screen.getAllByRole('row').slice(1)
   expect(rows).toHaveLength(3)
+  expect(within(rows[0]).getByTitle('2026-09-08 12:00:00')).toHaveTextContent(
+    '09-08 12:00:00'
+  )
   expect(within(rows[0]).getByText('Messages')).toBeVisible()
   expect(within(rows[0]).getByText('medium')).toBeVisible()
   expect(within(rows[0]).getByText('GPT Fast')).toBeVisible()

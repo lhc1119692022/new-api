@@ -954,6 +954,14 @@ func TestTimeFunctions_AllFunctionsCompile(t *testing.T) {
 	}
 }
 
+func TestTimeFunctionsPreserveExplicitBillingZone(t *testing.T) {
+	// An explicit UTC contract must not silently inherit the dashboard clock.
+	const expr = `tier("base", p) * ((hour("UTC") + 8) % 24 == hour("Asia/Shanghai") ? 1 : 2)`
+	cost, _, err := billingexpr.RunExpr(expr, billingexpr.TokenParams{P: 100})
+	require.NoError(t, err)
+	assert.Equal(t, 100.0, cost)
+}
+
 func TestTimeFunctions_InvalidTimezone(t *testing.T) {
 	exprStr := `tier("default", p) * (hour("Invalid/Zone") >= 0 ? 1 : 2)`
 	cost, _, err := billingexpr.RunExpr(exprStr, billingexpr.TokenParams{P: 100})

@@ -292,7 +292,7 @@ func DeliverSpeech(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage
 	}
 	if !d.retain(c, info, raw, mime) {
 		d.Status = "failed"
-		recordUndeliveredSpeechCost(c, info, usage)
+		RecordUndeliveredCost(c, info, usage)
 		return types.NewErrorWithStatusCode(errors.New("completed speech could not be delivered or saved"), types.ErrorCodeUpdateDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 	}
 	if requested {
@@ -304,17 +304,6 @@ func DeliverSpeech(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage
 		common.SetContextKey(c, constant.ContextKeyRecoveredTaskId, d.task.TaskID)
 	}
 	return nil
-}
-
-// A confirmed supplier result without a deliverable does not generate a user
-// consume log. Account for the purchase separately, without a second order.
-func recordUndeliveredSpeechCost(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
-	other := model.NewLogOther()
-	AppendProcurementUsage(other, info, usage, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
-	model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{
-		ChannelID: info.ChannelId, ModelName: info.GetBillingModelName(), UseGroup: info.UsingGroup,
-		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, OtherJSON: other.JSONString(),
-	})
 }
 
 func writeSpeech(c *gin.Context, raw []byte, mime string) {

@@ -117,7 +117,6 @@ export function AnnouncementBanner(props: AnnouncementBannerProps) {
       <button
         type='button'
         className='el-banner-close'
-        data-no-press
         onClick={props.onDismiss}
         aria-label={t('Close')}
       >

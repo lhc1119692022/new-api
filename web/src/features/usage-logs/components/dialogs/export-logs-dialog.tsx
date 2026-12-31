@@ -25,8 +25,8 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
-import dayjs from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatBusinessTime } from '@/lib/time'
 
 import { exportLogs } from '../../api'
 import {
@@ -130,7 +130,7 @@ export function ExportLogsDialog(props: ExportLogsDialogProps = {}) {
         }
       )
       downloadCsv(
-        `usage-logs-${dayjs(range.start).format('YYYYMMDD')}-${dayjs(range.end).format('YYYYMMDD')}.csv`,
+        `usage-logs-${formatBusinessTime(range.start, 'YYYYMMDD')}-${formatBusinessTime(range.end, 'YYYYMMDD')}.csv`,
         lines
       )
       toast.success(t('Exported {{count}} logs', { count }))

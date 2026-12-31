@@ -110,10 +110,12 @@ it('scopes the group picker, displayed price and endpoint options to the selecte
       ],
     },
   } as PricingModel
-  expect(
-    getCatalogFacets([model], model.group_ratio ?? {}, { selectedGroup: 'a' })
-      .quotaTypes
-  ).toEqual(['request'])
+  const imageGroup = getCatalogFacets([model], model.group_ratio ?? {}, {
+    selectedGroup: 'a',
+  })
+  // Task choices can change the active group, but quotes must stay scoped.
+  expect(imageGroup.categories).toEqual(['image', 'video'])
+  expect(imageGroup.quotaTypes).toEqual(['request'])
   expect(
     getCatalogFacets([model], model.group_ratio ?? {}, { selectedGroup: 'b' })
       .quotaTypes

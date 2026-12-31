@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -62,7 +63,9 @@ type PricingPluginVariant struct {
 }
 
 type Pricing struct {
-	ModelContract          *ModelContract `json:"model_contract,omitempty"`
+	ModelContract *ModelContract `json:"model_contract,omitempty"`
+	// Viewer-scoped quotes by billing group and resolution, already in CNY.
+	VideoSecondRatesCNY    map[string]map[string]float64 `json:"video_second_rates_cny,omitempty"`
 	contractRoutes         []contractRoute
 	contractConflicts      []ModelContractConflict
 	sealed                 bool
@@ -141,13 +144,64 @@ func GetPricing(snapshot ...*CatalogSnapshot) []Pricing {
 	if len(snapshot) == 0 {
 		return slices.Clone(pricingMap)
 	}
+	// Rates and route prices must come from the same catalog generation.
+	current := CatalogSnapshot{
+		Revision: contractChanges.revision, Prices: pricingMap, Vendors: vendorsList,
+		Endpoints: supportedEndpointMap, index: contractIndex, ratios: pricingRatios,
+	}
 	for _, view := range snapshot {
-		*view = CatalogSnapshot{
-			Revision: contractChanges.revision, Prices: pricingMap, Vendors: vendorsList,
-			Endpoints: supportedEndpointMap, index: contractIndex, ratios: pricingRatios,
-		}
+		*view = current
 	}
 	return pricingMap
+}
+
+// VideoSecondRatesCNY projects only routes in this viewer's scoped contract.
+// An unknown or conflicting provider price must not become a zero or first-match quote.
+func (s CatalogSnapshot) VideoSecondRatesCNY(view *ModelContract, userGroup string) map[string]map[string]float64 {
+	if view == nil || s.ratios == nil || !(s.ratios.USDExchangeRate > 0) || math.IsInf(s.ratios.USDExchangeRate, 0) {
+		return nil
+	}
+	type tier struct{ group, resolution string }
+	var rates map[string]map[string]float64
+	unknown := make(map[tier]bool)
+	for _, route := range view.routes {
+		if route.Protocol != "video-api" || route.NativeOnly {
+			continue
+		}
+		group := route.Group
+		if _, ok := s.ratios.Base[group]; !ok {
+			continue
+		}
+		for _, resolution := range route.Capabilities.Resolutions {
+			key := tier{group, resolution}
+			if unknown[key] {
+				continue
+			}
+			if route.secondRate == nil || !route.priced {
+				unknown[key] = true
+				continue
+			}
+			value := *route.secondRate * s.ratios.effective(userGroup, group) * s.ratios.USDExchangeRate
+			if prior, ok := rates[group][resolution]; (ok && prior != value) || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+				unknown[key] = true
+				continue
+			}
+			if rates == nil {
+				rates = make(map[string]map[string]float64)
+			}
+			if rates[group] == nil {
+				rates[group] = make(map[string]float64)
+			}
+			rates[group][resolution] = value
+		}
+	}
+	for key := range unknown {
+		delete(rates[key.group], key.resolution)
+		if len(rates[key.group]) == 0 {
+			delete(rates, key.group)
+		}
+	}
+	return rates
 }
 
 // GetCatalogSnapshot pins the data for one response or routing decision.

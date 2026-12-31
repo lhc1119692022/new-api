@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { ERROR_MESSAGES } from '../constants'
 import { parseStreamErrorDetails } from '../lib/streaming/stream-utils'
 import type { ChatCompletionRequest } from '../types'
 import { createStreamRequestController } from './use-stream-request'
@@ -225,6 +226,142 @@ describe('parseStreamErrorDetails', () => {
 })
 
 describe('multi-protocol SSE stream handling', () => {
+  test.each([
+    { name: 'HTTP 200 closes without data', frames: [] },
+    { name: 'only a terminator arrives', frames: ['[DONE]'] },
+    {
+      name: 'only reasoning is returned',
+      frames: [
+        JSON.stringify({ choices: [{ delta: { reasoning: 'Summary' } }] }),
+        '[DONE]',
+      ],
+    },
+    {
+      name: 'inline reasoning spans several frames with no public answer',
+      frames: [
+        ...['<thi', 'nk>Summary</think>'].map((content) =>
+          JSON.stringify({ choices: [{ delta: { content } }] })
+        ),
+        '[DONE]',
+      ],
+    },
+    {
+      name: 'role, whitespace and usage arrive without an answer',
+      frames: [
+        JSON.stringify({ choices: [{ delta: { role: 'assistant' } }] }),
+        JSON.stringify({ choices: [{ delta: { content: '  \n' } }] }),
+        JSON.stringify({ choices: [], usage: { prompt_tokens: 6692 } }),
+        '[DONE]',
+      ],
+    },
+  ])(
+    'reports one interruption instead of success when $name',
+    async ({ frames }) => {
+      const source = new FakeStreamSource()
+      const results: string[] = []
+      const controller = createStreamRequestController({
+        getHeaders: async () => ({}),
+        createSource: () => source,
+        setStreaming: () => undefined,
+      })
+      await controller.send(payload, {
+        ...noopCallbacks,
+        onError: (error) => results.push(error),
+        onComplete: () => results.push('complete'),
+      })
+      for (const frame of frames) source.emit('message', frame)
+      source.readyState = 2
+      source.emit('readystatechange')
+      expect(results).toEqual([ERROR_MESSAGES.INTERRUPTED])
+      expect(source.closed).toBe(true)
+    }
+  )
+
+  test.each([
+    {
+      protocol: 'openai_chat',
+      frames: [
+        ['message', { choices: [{ delta: { refusal: 'Not ' } }] }],
+        ['message', { choices: [{ message: { refusal: 'Not available' } }] }],
+      ],
+    },
+    {
+      protocol: 'openai_responses',
+      frames: [
+        ['response.refusal.delta', { delta: 'Not ' }],
+        ['response.refusal.done', { refusal: 'Not available' }],
+      ],
+    },
+    {
+      protocol: 'openai_responses',
+      frames: [
+        [
+          'response.completed',
+          {
+            response: {
+              output: [
+                {
+                  type: 'message',
+                  content: [{ type: 'refusal', refusal: 'Not available' }],
+                },
+              ],
+            },
+          },
+        ],
+      ],
+    },
+  ] as const)(
+    'shows a visible $protocol refusal once without reporting interruption',
+    async ({ protocol, frames }) => {
+      const source = new FakeStreamSource()
+      const events: string[] = []
+      const controller = createStreamRequestController({
+        getHeaders: async () => ({}),
+        createSource: () => source,
+        setStreaming: () => undefined,
+      })
+      await controller.send(
+        payload,
+        {
+          onUpdate: (_type, chunk) => events.push(chunk),
+          onError: (error) => events.push(error),
+          onComplete: () => events.push('[complete]'),
+        },
+        1,
+        protocol
+      )
+      for (const [name, frame] of frames) {
+        source.emit(name, JSON.stringify(frame))
+      }
+      source.emit('message', '[DONE]')
+      expect(events.join('')).toBe('Not available[complete]')
+    }
+  )
+
+  test('keeps the gateway SSE error when followed by a Chat Completions terminator', async () => {
+    const source = new FakeStreamSource()
+    const results: string[] = []
+    const controller = createStreamRequestController({
+      getHeaders: async () => ({}),
+      createSource: () => source,
+      setStreaming: () => undefined,
+    })
+    await controller.send(payload, {
+      ...noopCallbacks,
+      onError: (error, code) => results.push(`${code}: ${error}`),
+      onComplete: () => results.push('complete'),
+    })
+    source.emit(
+      'message',
+      JSON.stringify({
+        error: { code: 'upstream_error', message: 'Interrupted' },
+      })
+    )
+    source.emit('message', '[DONE]')
+    expect(results).toEqual(['upstream_error: Interrupted'])
+    expect(source.closed).toBe(true)
+  })
+
   test.each([
     { deltas: [], expected: ['哈哈好'] },
     { deltas: ['哈', '哈'], expected: ['哈', '哈', '好'] },

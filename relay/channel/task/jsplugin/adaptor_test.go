@@ -1827,7 +1827,7 @@ func TestStandardVideoOmni(t *testing.T) {
 }
 
 func TestStandardVideoHoloMuse(t *testing.T) {
-	const name = "muse-video-2.0"
+	const name, upstream = "muse-video-2.0-快速", "muse-video-2.0"
 	const first, last = "https://cdn.example/a.png", "https://cdn.example/b.png"
 	const video, audio = "https://cdn.example/v.mp4", "https://cdn.example/a.mp3"
 	generation := pluginruntime.DefaultRegistry.Generation()
@@ -1836,7 +1836,7 @@ func TestStandardVideoHoloMuse(t *testing.T) {
 	for _, mode := range []string{"text", "image", "frames", "reference"} {
 		t.Run(mode, func(t *testing.T) {
 			input := map[string]any{"model": name, "magi_contract_version": "v1", "magi_video_mode": mode, "prompt": "boat", "seconds": 4, "resolution": "720p", "generate_audio": false}
-			expected := map[string]any{"model": name, "prompt": "boat", "seconds": float64(4), "resolution": "720p", "aspect_ratio": "16:9", "generate_audio": false}
+			expected := map[string]any{"model": upstream, "prompt": "boat", "seconds": float64(4), "resolution": "720p", "aspect_ratio": "16:9", "generate_audio": false}
 			switch mode {
 			case "image", "frames":
 				input["first_frame_url"], expected["first_frame"] = first, first
@@ -1858,10 +1858,11 @@ func TestStandardVideoHoloMuse(t *testing.T) {
 			c.Set(pluginruntime.ContextKeyProtocolRequest, request)
 			c.Set(pluginruntime.ContextKeyPinnedEndpoint, pluginruntime.PinnedEndpoint{Generation: generation, Plugin: plugin, Protocol: request.Protocol, Model: name})
 			info := &relaycommon.RelayInfo{OriginModelName: name, TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public_12345"},
-				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: plugin.Meta.BaseURL, ApiKey: "fixture", UpstreamModelName: name}}
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: plugin.Meta.BaseURL, ApiKey: "fixture", UpstreamModelName: upstream}}
 			a := New(plugin)
 			a.Init(info)
 			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			require.Equal(t, name, c.MustGet("task_request").(map[string]any)["model"])
 			facts, err := a.ExtractUsageFactsValidated(c, info)
 			require.NoError(t, err)
 			require.Equal(t, map[string]any{"seconds": float64(4), "resolution": "720p"}, facts)

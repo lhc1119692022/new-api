@@ -220,7 +220,7 @@ export function processChartData(
 
   data.forEach((item) => {
     const timestamp = Number(item.created_at)
-    const timeKey = formatChartTime(timestamp, timeGranularity)
+    const timeKey = formatChartTime(timestamp, timeGranularity, 'local')
     timeTimestamps.set(
       timeKey,
       Math.min(timeTimestamps.get(timeKey) ?? timestamp, timestamp)
@@ -288,7 +288,8 @@ export function processChartData(
     const padded = Array.from({ length: MAX_TREND_POINTS }, (_, i) =>
       formatChartTime(
         lastTime - (MAX_TREND_POINTS - 1 - i) * intervalSec,
-        timeGranularity
+        timeGranularity,
+        'local'
       )
     )
     return padded
@@ -773,7 +774,7 @@ export function processUserChartData(
 
   data.forEach((item) => {
     const ts = Number(item.created_at)
-    const timeKey = formatChartTime(ts, timeGranularity)
+    const timeKey = formatChartTime(ts, timeGranularity, 'local')
     timeTimestamps.set(timeKey, Math.min(timeTimestamps.get(timeKey) ?? ts, ts))
     const user = item.username || 'unknown'
     if (!topUserSet.has(user)) return

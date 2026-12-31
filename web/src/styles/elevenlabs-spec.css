@@ -230,9 +230,7 @@ html[data-theme='dark'] .el-banner-text {
     0 0 0 0.5px rgba(0, 0, 0, 0.125),
     0 1px 1px rgba(0, 0, 0, 0.04),
     0 2px 4px rgba(0, 0, 0, 0.04);
-  transition:
-    transform 150ms var(--ease-default),
-    background-color 150ms var(--ease-default);
+  transition: background-color 150ms var(--ease-default);
 }
 .el-banner-cta:hover {
   background: color-mix(
@@ -240,9 +238,6 @@ html[data-theme='dark'] .el-banner-text {
     var(--banner-action-bg) 86%,
     var(--background)
   );
-}
-.el-banner-cta:active {
-  transform: scale(0.97);
 }
 .el-banner-close {
   position: absolute;
@@ -703,11 +698,7 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   transition:
     background-color 150ms var(--ease-default),
     color 150ms var(--ease-default),
-    box-shadow 150ms var(--ease-default),
-    transform 120ms var(--ease-default);
-}
-.el-btn:active {
-  transform: scale(0.98);
+    box-shadow 150ms var(--ease-default);
 }
 .el-btn-xs {
   height: 26px;
@@ -918,7 +909,6 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
   max-width: 100%;
   transition:
     box-shadow 160ms var(--ease-default),
-    transform 120ms var(--ease-default),
     background-color 160ms var(--ease-default);
   cursor: pointer;
 }
@@ -927,9 +917,6 @@ body:not([data-current-page='home']) section[data-page] > .el-container {
     inset 0 0 0 var(--hairline) var(--ink-strong),
     var(--shadow-md);
   background: var(--bg-subtle);
-}
-.baseurl-copy-box:active {
-  transform: scale(0.985);
 }
 .baseurl-copy-box.is-copied {
   box-shadow:
@@ -3027,15 +3014,10 @@ body:not([data-current-page='models']):not([data-current-page='console'])
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition:
-    background-color 150ms var(--ease-default),
-    transform 120ms var(--ease-default);
+  transition: background-color 150ms var(--ease-default);
 }
 .sidebar-login-btn:hover {
   background: var(--btn-primary-hover);
-}
-.sidebar-login-btn:active {
-  transform: scale(0.985);
 }
 .models-sidebar [data-collapsible='icon'] .sidebar-login-btn {
   width: 40px;

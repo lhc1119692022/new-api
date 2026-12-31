@@ -125,6 +125,7 @@ export function ModelBatchPricingDialog(props: {
             {t('Pricing preview')}
           </div>
           <ModelPriceCell
+            basePrice
             model={modelPricingDisplay(sourceEntry)}
             options={{ tokenUnit: 'M' }}
             showExpression={false}

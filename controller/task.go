@@ -98,19 +98,22 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 		writeTaskArtifactProjectionError(c, err)
 		return
 	}
-	items := make([]taskArtifactResponse, 0, len(artifacts))
-	artifactStore := service.GetTaskArtifactStore()
-	for _, artifact := range artifacts {
-		var contentURL string
-		if ref, resolveErr := artifactStore.Resolve(task, artifact.Key); resolveErr == nil && ref != nil && strings.TrimSpace(ref.PublicURL) != "" {
-			contentURL = ref.PublicURL
-		} else {
-			var buildErr error
-			contentURL, buildErr = service.BuildTaskArtifactContentURL(task.TaskID, artifact.Key)
-			if buildErr != nil {
-				writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
-				return
+	// Dashboard media elements use task-bound links. TaskArtifactContent resolves
+	// the stored object after checking ownership and retention, not during listing.
+	contentLink := func(key string) (string, error) {
+		if !dashboard {
+			if ref, err := service.GetTaskArtifactStore().Resolve(task, key); err == nil && ref != nil && strings.TrimSpace(ref.PublicURL) != "" {
+				return ref.PublicURL, nil
 			}
+		}
+		return service.BuildTaskArtifactContentURL(task.TaskID, key)
+	}
+	items := make([]taskArtifactResponse, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		contentURL, buildErr := contentLink(artifact.Key)
+		if buildErr != nil {
+			writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
+			return
 		}
 		items = append(items, taskArtifactResponse{
 			Key:        artifact.Key,
@@ -124,16 +127,10 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 		response["legacy_audio_clips"] = legacySunoAudioClips(task.Data)
 	}
 	if legacyVideoAvailable(task) {
-		var legacyContentURL string
-		if ref, resolveErr := artifactStore.Resolve(task, "video"); resolveErr == nil && ref != nil && strings.TrimSpace(ref.PublicURL) != "" {
-			legacyContentURL = ref.PublicURL
-		} else {
-			var buildErr error
-			legacyContentURL, buildErr = service.BuildTaskArtifactContentURL(task.TaskID, "video")
-			if buildErr != nil {
-				writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
-				return
-			}
+		legacyContentURL, buildErr := contentLink("video")
+		if buildErr != nil {
+			writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
+			return
 		}
 		response["legacy_content_url"] = legacyContentURL
 	}
@@ -287,7 +284,7 @@ func taskHasPluginExecution(task *model.Task) bool {
 }
 
 func legacyVideoAvailable(task *model.Task) bool {
-	if task == nil || task.Status != model.TaskStatusSuccess ||
+	if task == nil || task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() ||
 		taskHasPluginExecution(task) || task.Platform == constant.TaskPlatformSuno ||
 		strings.TrimSpace(task.GetResultURL()) == "" {
 		return false

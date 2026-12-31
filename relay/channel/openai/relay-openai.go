@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -21,81 +22,79 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// 强制格式化仍需保留可交付的兼容字段。通用转换 DTO 只描述文本和工具增量，
+// 不含完整消息、音频和多模态内容；此投影只用于 OpenAI 流的客户端输出。
+type formattedChatFrame struct {
+	dto.ChatCompletionsStreamResponse
+	Usage   *dto.Usage `json:"usage,omitempty"`
+	Choices []struct {
+		dto.ChatCompletionsStreamResponseChoice
+		Message common.RawMessage `json:"message,omitempty"`
+		Delta   struct {
+			dto.ChatCompletionsStreamResponseChoiceDelta
+			Content      any               `json:"content,omitempty"`
+			Audio        common.RawMessage `json:"audio,omitempty"`
+			Images       common.RawMessage `json:"images,omitempty"`
+			FunctionCall common.RawMessage `json:"function_call,omitempty"`
+			Refusal      common.RawMessage `json:"refusal,omitempty"`
+		} `json:"delta"`
+	} `json:"choices"`
+}
+
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
 	if data == "" {
 		return nil
 	}
 
+	hideUsage := info.RelayMode == relayconstant.RelayModeChatCompletions && !info.ShouldIncludeUsage
 	if !forceFormat && !thinkToContent {
+		// 只修改下发副本，保留原始上游帧供结算与倒数第二帧回溯。
+		if hideUsage && ojson.GetBytesNoCopy(common.StringToByteSlice(data), "usage").Exists() {
+			filtered, err := ojson.DeleteBytes([]byte(data), "usage")
+			if err != nil {
+				return err
+			}
+			data = string(filtered)
+		}
 		return helper.StringData(c, data)
 	}
 
-	var lastStreamResponse dto.ChatCompletionsStreamResponse
+	var lastStreamResponse formattedChatFrame
 	if err := common.UnmarshalJsonStr(data, &lastStreamResponse); err != nil {
 		return err
+	}
+	if hideUsage {
+		lastStreamResponse.Usage = nil
 	}
 
 	if !thinkToContent {
 		return helper.ObjectData(c, lastStreamResponse)
 	}
 
-	hasThinkingContent := false
-	hasContent := false
-	var thinkingContent strings.Builder
-	for _, choice := range lastStreamResponse.Choices {
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			hasThinkingContent = true
-			thinkingContent.WriteString(choice.Delta.GetReasoningContent())
+	// 末帧可能同时带推理、正文、工具调用和用量。只改写本候选的文字，
+	// 不复制整帧补闭合标签，否则会覆盖正文或重复发送工具和用量。
+	thinking := &info.ThinkingContentInfo
+	first := thinking.IsFirstThinkingContent
+	open := thinking.HasSentThinkingContent && !thinking.SendLastThinkingContent
+	for i := range lastStreamResponse.Choices {
+		delta := &lastStreamResponse.Choices[i].Delta
+		text, isText := delta.Content.(string)
+		if delta.Content != nil && !isText {
+			continue
 		}
-		if len(choice.Delta.GetContentString()) > 0 {
-			hasContent = true
+		reason := delta.GetReasoningContent()
+		delta.ReasoningContent, delta.Reasoning = nil, nil
+		if reason != "" && first {
+			reason = "<think>\n" + reason
+			thinking.IsFirstThinkingContent = false
+			thinking.HasSentThinkingContent = true
 		}
-	}
-
-	// Handle think to content conversion
-	if info.ThinkingContentInfo.IsFirstThinkingContent {
-		if hasThinkingContent {
-			response := lastStreamResponse.Copy()
-			for i := range response.Choices {
-				// send `think` tag with thinking content
-				response.Choices[i].Delta.SetContentString("<think>\n" + thinkingContent.String())
-				response.Choices[i].Delta.ReasoningContent = nil
-				response.Choices[i].Delta.Reasoning = nil
-			}
-			info.ThinkingContentInfo.IsFirstThinkingContent = false
-			info.ThinkingContentInfo.HasSentThinkingContent = true
-			return helper.ObjectData(c, response)
+		if text != "" && (open || first && reason != "") {
+			reason += "\n</think>\n"
+			thinking.SendLastThinkingContent = true
 		}
-	}
-
-	if lastStreamResponse.Choices == nil || len(lastStreamResponse.Choices) == 0 {
-		return helper.ObjectData(c, lastStreamResponse)
-	}
-
-	// Process each choice
-	for i, choice := range lastStreamResponse.Choices {
-		// Handle transition from thinking to content
-		// only send `</think>` tag when previous thinking content has been sent
-		if hasContent && !info.ThinkingContentInfo.SendLastThinkingContent && info.ThinkingContentInfo.HasSentThinkingContent {
-			response := lastStreamResponse.Copy()
-			for j := range response.Choices {
-				response.Choices[j].Delta.SetContentString("\n</think>\n")
-				response.Choices[j].Delta.ReasoningContent = nil
-				response.Choices[j].Delta.Reasoning = nil
-			}
-			info.ThinkingContentInfo.SendLastThinkingContent = true
-			helper.ObjectData(c, response)
-		}
-
-		// Convert reasoning content to regular content if any
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			lastStreamResponse.Choices[i].Delta.SetContentString(choice.Delta.GetReasoningContent())
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
-		} else if !hasThinkingContent && !hasContent {
-			// flush thinking content
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
+		if reason != "" {
+			delta.Content = reason + text
 		}
 	}
 
@@ -122,6 +121,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	checkDelivery := info.RelayMode == relayconstant.RelayModeChatCompletions && !requiresImagePayload(info) && info.ImageRequestCount == 0
+	var delivery chatStreamDelivery
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
@@ -140,6 +141,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
 				sr.Error(err)
+			}
+			if checkDelivery && !delivery.delivered {
+				delivery.observe(data)
 			}
 		}
 	})
@@ -176,6 +180,21 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	// 采购用量不等于用户交付。保留上游回执，但不生成本地估算或成功帧；
+	// 请求可能已经受理，交给统一失败流程释放预扣，禁止换渠道重发。
+	if checkDelivery && !delivery.hasOutput() && info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
+		if containStreamUsage && service.ValidUsage(usage) {
+			applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
+			service.RecordUndeliveredCost(c, info, usage)
+		}
+		if info.PerformanceBusinessRejection {
+			info.StreamStatus.MarkFailed(constant.FinishReasonContentFilter, "", http.StatusBadRequest)
+			return nil, types.NewOpenAIError(fmt.Errorf("upstream content_filter rejection"), types.ErrorCodePromptBlocked, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		info.StreamStatus.MarkFailed(string(types.ErrorCodeEmptyResponse), "", http.StatusBadGateway)
+		return nil, types.NewOpenAIError(fmt.Errorf("upstream chat stream ended without an answer"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+
 	if info.RelayFormat == types.RelayFormatOpenAI {
 		if shouldSendLastResp {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
@@ -196,6 +215,74 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
+}
+
+// 估算器同时收集思考和正文，不能用于证明已交付。只有以可能的思考标签
+// 开头时才暂存正文；按候选隔离，防止不同候选的标签相互闭合。
+type chatStreamDelivery struct {
+	delivered bool
+	inline    map[int]*strings.Builder
+}
+
+func (d *chatStreamDelivery) observe(data string) {
+	for _, choice := range ojson.GetBytesNoCopy(common.StringToByteSlice(data), "choices").Array() {
+		index := int(choice.Get("index").Int())
+		for _, field := range []string{"delta", "message"} {
+			part := choice.Get(field)
+			if !part.IsObject() {
+				continue
+			}
+			if part.Get("tool_calls.0").Exists() || part.Get("images.0").Exists() || part.Get("content.0").Exists() {
+				d.delivered = true
+				return
+			}
+			for _, path := range []string{"refusal", "function_call.name", "function_call.arguments", "audio.data", "audio.transcript"} {
+				if strings.TrimSpace(part.Get(path).Str) != "" {
+					d.delivered = true
+					return
+				}
+			}
+			text := part.Get("content").Str
+			if text == "" {
+				continue
+			}
+			if d.inline[index] == nil {
+				trimmed := strings.TrimSpace(text)
+				if trimmed == "" {
+					continue
+				}
+				if !strings.HasPrefix(trimmed, "<") {
+					d.delivered = true
+					return
+				}
+				if d.inline == nil {
+					d.inline = make(map[int]*strings.Builder)
+				}
+				d.inline[index] = &strings.Builder{}
+			}
+			if field == "message" {
+				d.inline[index].Reset()
+			}
+			d.inline[index].WriteString(text)
+		}
+	}
+}
+
+func (d *chatStreamDelivery) hasOutput() bool {
+	if d.delivered {
+		return true
+	}
+	for _, content := range d.inline {
+		text := strings.TrimSpace(content.String())
+		for strings.HasPrefix(text, "<think>") {
+			_, rest, _ := strings.Cut(text, "</think>")
+			text = strings.TrimSpace(rest)
+		}
+		if text != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // observeStreamChoices collects billable function call names and records the

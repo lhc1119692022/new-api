@@ -76,9 +76,9 @@ func CreateUpstreamToken(ctx context.Context, client *UpstreamClient, name strin
 func validateMuseDestination(draft model.Channel, name string) error {
 	var settings dto.ChannelSettings
 	var other dto.ChannelOtherSettings
-	if draft.Type != constant.ChannelTypeTaskPlugin || draft.Models != DirectAPIMuse || draft.GetModelMapping() != "" ||
+	if draft.Type != constant.ChannelTypeTaskPlugin || draft.Models != DirectAPIMuseFast || draft.GetModelMapping() != directAPIMuseMapping ||
 		draft.Status != common.ChannelStatusManuallyDisabled || draft.Name != name || draft.GetBaseURL() != DirectAPIGateway ||
-		draft.TestModel == nil || *draft.TestModel != DirectAPIMuse || draft.Setting == nil ||
+		draft.TestModel == nil || *draft.TestModel != DirectAPIMuseFast || draft.Setting == nil ||
 		common.UnmarshalJsonStr(*draft.Setting, &settings) != nil || settings.TaskPluginKey != "holo-omni" ||
 		settings.PassThroughBodyEnabled || len(settings.RequestPlugins)+len(settings.TaskExtendPluginKeys) != 0 ||
 		settings.Proxy != "" || settings.TLSInsecureSkipVerify || settings.UpstreamGroupName != "HOLO" ||

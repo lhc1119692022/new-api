@@ -27,6 +27,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
+import { formatLocalExpiry } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -211,6 +212,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           return (
             <ApiKeyTimestampCell
               timestamp={expiredTime}
+              formatAbsolute={formatLocalExpiry}
               now={now}
               locale={locale}
               justNowLabel={justNowLabel}

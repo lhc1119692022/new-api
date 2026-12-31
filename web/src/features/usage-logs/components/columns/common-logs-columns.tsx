@@ -62,9 +62,9 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import dayjs from '@/lib/dayjs'
 import {
   formatLogQuota,
+  formatShortLogTime,
   formatTimestampToDate,
   formatUseTime,
 } from '@/lib/format'
@@ -169,11 +169,6 @@ function formatConversionProtocolShort(protocol?: string): string | null {
   if (lower.includes('gemini')) return 'Gemini'
   if (lower.includes('openai')) return 'Chat'
   return normalized.slice(0, 16)
-}
-
-function formatShortLogTime(timestamp: number): string {
-  if (!timestamp) return '—'
-  return dayjs(timestamp * 1000).format('MM-DD HH:mm:ss')
 }
 
 function getLogTypeTagTone(logType: number): string {

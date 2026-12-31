@@ -73,10 +73,18 @@ func TestDirectAPIMuseIssuance(t *testing.T) {
 				db := setupChannelSelectAutoGroupsTest(t)
 				require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
 				draft := DirectAPIMuseDraft(name)
+				require.Equal(t, "muse-video-2.0-快速", draft.Models)
+				require.JSONEq(t, `{"muse-video-2.0-快速":"muse-video-2.0"}`, draft.GetModelMapping())
 				require.NoError(t, draft.Insert())
 				wrong := draft
 				wrong.Name = "changed"
 				require.Error(t, ProvisionDirectAPIMuse(t.Context(), management, wrong, quota, expires))
+				for _, mapping := range []string{"", `{}`, `{"muse-video-2.0-快速":"muse-video-2.0-v"}`, `{"muse-video-2.0-快速":"muse-video-2.0","another":"omni-1.2"}`} {
+					wrong = draft
+					wrong.ModelMapping = common.GetPointer(mapping)
+					require.Error(t, validateMuseDestination(wrong, name))
+					require.Error(t, ProvisionDirectAPIMuse(t.Context(), management, wrong, quota, expires))
+				}
 				require.Zero(t, creates)
 				require.NoError(t, ProvisionDirectAPIMuse(t.Context(), management, draft, quota, expires))
 				require.Error(t, ProvisionDirectAPIMuse(t.Context(), management, draft, quota, expires))
@@ -86,7 +94,8 @@ func TestDirectAPIMuseIssuance(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, bound.Key == "sk-synthetic-only")
 				require.Equal(t, common.ChannelStatusManuallyDisabled, bound.Status)
-				route, err := model.GetChannelModelRoute(draft.Id, DirectAPIMuse)
+				require.Equal(t, draft.GetModelMapping(), bound.GetModelMapping())
+				route, err := model.GetChannelModelRoute(draft.Id, DirectAPIMuseFast)
 				require.NoError(t, err)
 				require.Empty(t, route.Enabled)
 				return

@@ -1486,7 +1486,18 @@ func renderTaskPluginQuery(
 	)
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
 	platforms := taskPluginLegacyPlatforms(pinned.Plugin.Meta)
-	tasks, err := model.GetByTaskIdsForPlatforms(userID, platforms, taskIDs)
+	var tasks []*model.Task
+	var err error
+	if task := AuthorizedVideoTask(c); task != nil {
+		// An overlapping native route must not resolve a different historical
+		// row with the same public ID, even on another supported platform.
+		if !multiple && len(taskIDs) == 1 && taskIDs[0] == task.TaskID && task.UserId == userID &&
+			slices.Contains(platforms, task.Platform) && VideoTaskKeyAllows(c, task) {
+			tasks = []*model.Task{task}
+		}
+	} else {
+		tasks, err = model.GetByTaskIdsForPlatforms(userID, platforms, taskIDs)
+	}
 	if err != nil {
 		logger.LogDebug(
 			c,

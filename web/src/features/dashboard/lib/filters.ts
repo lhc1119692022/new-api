@@ -31,11 +31,8 @@ import type {
   DashboardFilters,
   ModelAnalyticsChartTab,
 } from '@/features/dashboard/types'
-import {
-  getNormalizedDateRange,
-  getRollingDateRange,
-  type TimeGranularity,
-} from '@/lib/time'
+import dayjs from '@/lib/dayjs'
+import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 
 function isTimeGranularity(value: unknown): value is TimeGranularity {
   return value === 'hour' || value === 'day' || value === 'week'
@@ -146,7 +143,12 @@ export function getDefaultDays(granularity?: TimeGranularity): number {
 
 export function getAnalyticsDateRange(days: number, end = new Date()) {
   if (days === 1 || days === 7 || days === 30) {
-    return { start: getNormalizedDateRange(days - 1, end).start, end }
+    // Match the local calendar used by the report picker and trend buckets.
+    const start = dayjs(end)
+      .subtract(days - 1, 'day')
+      .startOf('day')
+      .toDate()
+    return { start, end }
   }
   return getRollingDateRange(days, end)
 }

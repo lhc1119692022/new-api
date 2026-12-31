@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Utility functions for usage logs feature
  */
+import { getStartOfDay } from '@/lib/time'
+
 import {
   getAllLogs,
   getUserLogs,
@@ -79,8 +81,7 @@ export function isPerCallBilling(modelPrice?: number): boolean {
  */
 export function getDefaultTimeRange(): { start: Date; end: Date } {
   const now = new Date()
-  const start = new Date(now)
-  start.setHours(0, 0, 0, 0)
+  const start = getStartOfDay(now)
   const end = new Date(now.getTime() + 3600 * 1000) // +1 hour
 
   return { start, end }

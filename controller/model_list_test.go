@@ -208,25 +208,24 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
-			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "shared", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "shared", Group: "internal", ChannelId: 1, Enabled: true},
-				{Model: "private-only", Group: "internal", ChannelId: 1, Enabled: true},
-				{Model: "wildcard", Group: "all", ChannelId: 1, Enabled: true},
-				{Model: "wildcard", Group: "internal", ChannelId: 1, Enabled: true},
+			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}, &model.QuotaData{}))
+			seedModelListChannel(t, db, "default", "shared")
+			seedModelListChannel(t, db, "internal", "shared", "private-only", "wildcard")
+			seedModelListChannel(t, db, "all", "wildcard")
+			// A stale ability must not publish a model without an enabled channel.
+			require.NoError(t, db.Create(&model.Ability{
+				Model: "orphan", Group: "default", ChannelId: 999, Enabled: true,
 			}).Error)
-			model.InvalidatePricingCache()
-			t.Cleanup(model.InvalidatePricingCache)
 
 			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
 			assert.Equal(t, []string{"default"}, guest["shared"].EnableGroup)
 			assert.Equal(t, []string{"all"}, guest["wildcard"].EnableGroup)
 			assert.NotContains(t, guest, "private-only")
+			assert.NotContains(t, guest, "orphan")
 			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal"))
 			assert.ElementsMatch(t, []string{"default", "internal"}, member["shared"].EnableGroup)
 			assert.Equal(t, []string{"internal"}, member["private-only"].EnableGroup)
 
-			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
 			ts := time.Now().Add(-time.Hour).Unix()
 			require.NoError(t, db.Create(&[]model.PerfMetric{
 				{ModelName: "shared", Group: "default", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
@@ -285,13 +284,9 @@ func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
 			vendor := model.Vendor{Name: "Acme", Icon: "Acme.Color"}
 			require.NoError(t, db.Create(&vendor).Error)
 			require.NoError(t, db.Create(&model.Model{ModelName: "vip-only", Icon: "Vip.Color", VendorID: vendor.Id, Status: 1}).Error)
-			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "alpha", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "gamma", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "vip-only", Group: "vip", ChannelId: 1, Enabled: true},
-			}).Error)
-			model.InvalidatePricingCache()
-			t.Cleanup(model.InvalidatePricingCache)
+			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}, &model.SystemTask{}))
+			seedModelListChannel(t, db, "default", "alpha", "gamma")
+			seedModelListChannel(t, db, "vip", "vip-only")
 
 			manual := []string{"gamma", "alpha"}
 			for _, step := range []struct {

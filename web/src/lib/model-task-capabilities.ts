@@ -1,4 +1,4 @@
-import type { ModelContract } from './model-contract'
+import { supportsSpeechTask, type ModelContract } from './model-contract'
 import {
   encodeVideoConstraintDeclaration,
   isVideoConstraintDeclaration,
@@ -154,12 +154,22 @@ export function encodeModelTaskTags(
 
 export function getConfiguredModelCategories(
   tags?: string,
-  contract?: ModelContract
+  contract?: ModelContract,
+  scope: 'catalog' | 'playground' = 'catalog'
 ): ModelCapabilityCategory[] | undefined {
   if (contract) {
-    const categories = new Set<ModelCapabilityCategory>(
-      contract.variants.map((variant) => variant.category)
-    )
+    const categories = new Set<ModelCapabilityCategory>()
+    for (const variant of contract.variants) {
+      // 音乐等专用接口仍属于音频目录，但不能进入通用语音表单。
+      if (
+        scope === 'playground' &&
+        variant.category === 'audio' &&
+        !supportsSpeechTask(variant)
+      ) {
+        continue
+      }
+      categories.add(variant.category)
+    }
     return MODEL_CAPABILITY_CATEGORIES.filter((category) =>
       categories.has(category)
     )

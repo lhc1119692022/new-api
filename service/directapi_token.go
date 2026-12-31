@@ -19,9 +19,12 @@ import (
 // Management and inference have different origins. Only a dedicated, already
 // authenticated management client may issue an explicitly bounded credential.
 const (
-	DirectAPIConsole = "https://directapi.dealonhorizon.us"
-	DirectAPIGateway = "https://gateway.dealonhorizon.us"
-	DirectAPIMuse    = "muse-video-2.0"
+	DirectAPIConsole       = "https://directapi.dealonhorizon.us"
+	DirectAPIGateway       = "https://gateway.dealonhorizon.us"
+	DirectAPIMuse          = "muse-video-2.0"
+	DirectAPIMuseFast      = "muse-video-2.0-快速"
+	DirectAPIMuseFastPrice = 0.055
+	directAPIMuseMapping   = `{"` + DirectAPIMuseFast + `":"` + DirectAPIMuse + `"}`
 )
 
 type directAPIToken struct {
@@ -37,13 +40,14 @@ type directAPIToken struct {
 	ExpiredTime        int64  `json:"expired_time"`
 }
 
-// DirectAPIMuseDraft is the isolated acceptance target, not an enabled sale.
+// DirectAPIMuseDraft is the isolated acceptance target for the sellable fast public model, not an enabled sale.
 // Provisioning it separately keeps the existing Omni key and group untouched.
 func DirectAPIMuseDraft(name string) model.Channel {
-	return model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: name, Models: DirectAPIMuse,
-		Group: "「视频」特惠", BaseURL: common.GetPointer(DirectAPIGateway), TestModel: common.GetPointer(DirectAPIMuse),
+	return model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: name, Models: DirectAPIMuseFast,
+		Group: "「视频」特惠", BaseURL: common.GetPointer(DirectAPIGateway), TestModel: common.GetPointer(DirectAPIMuseFast),
 		Priority: common.GetPointer(int64(20)), Status: common.ChannelStatusManuallyDisabled,
-		Setting: common.GetPointer(`{"upstream_group_name":"HOLO","upstream_group_ratio":1,"task_plugin_key":"holo-omni"}`)}
+		ModelMapping: common.GetPointer(directAPIMuseMapping),
+		Setting:      common.GetPointer(`{"upstream_group_name":"HOLO","upstream_group_ratio":1,"task_plugin_key":"holo-omni"}`)}
 }
 
 // ProvisionDirectAPIMuse verifies the exact operator-selected, disabled draft
@@ -61,6 +65,9 @@ func ProvisionDirectAPIMuse(ctx context.Context, management *http.Client, draft 
 		stored.Setting == nil || draft.Setting == nil || *stored.Setting != *draft.Setting ||
 		stored.OtherSettings != draft.OtherSettings || stored.ParamOverride != nil || stored.HeaderOverride != nil {
 		return errors.New("expected an empty disabled Muse draft")
+	}
+	if draft.GetModelMapping() != stored.GetModelMapping() {
+		return errors.New("unexpected Muse draft mapping")
 	}
 	if err = validateMuseDestination(*stored, draft.Name); err != nil {
 		return err

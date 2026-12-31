@@ -21,6 +21,55 @@ For commercial licensing, please contact support@quantumnous.com
  */
 import dayjs from '@/lib/dayjs'
 
+export const BUSINESS_TIME_ZONE = 'Asia/Shanghai'
+
+// Day.js .tz() can normalize a Beijing wall time through the host's DST
+// gap. Use only the zone's offset and do calendar math in UTC fields. The
+// shifted clock is for display and calendar math, never an API timestamp.
+function businessClock(instant: Date | number) {
+  const utc = dayjs.utc(instant)
+  return utc.add(utc.tz(BUSINESS_TIME_ZONE).utcOffset(), 'minute')
+}
+
+function fromBusinessClock(clock: dayjs.Dayjs): Date {
+  const wallTime = clock.format('YYYY-MM-DDTHH:mm:ss.SSS')
+  const offset = dayjs.tz(wallTime, BUSINESS_TIME_ZONE).utcOffset()
+  return clock.subtract(offset, 'minute').toDate()
+}
+
+/** Format an instant (Date or Unix milliseconds) on the Beijing clock. */
+export function formatBusinessTime(
+  instant: Date | number,
+  pattern: string
+): string {
+  return businessClock(instant).format(pattern)
+}
+
+/** Interpret datetime-local fields in Beijing, rejecting calendar overflow. */
+export function parseBusinessDateTime(value: string): Date | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/.test(value)) {
+    return undefined
+  }
+  const clock = dayjs.utc(`${value}Z`)
+  // Compare only the precision supplied by the datetime-local input.
+  if (!clock.isValid() || !clock.toISOString().startsWith(value)) {
+    return undefined
+  }
+  return fromBusinessClock(clock)
+}
+
+/** Complete calendar period containing the supplied instant in Beijing. */
+export function getBusinessPeriodRange(
+  period: 'week' | 'month',
+  fromDate: Date = new Date()
+): { start: Date; end: Date } {
+  const clock = businessClock(fromDate)
+  return {
+    start: fromBusinessClock(clock.startOf(period)),
+    end: fromBusinessClock(clock.endOf(period)),
+  }
+}
+
 /**
  * Time granularity type
  */
@@ -38,9 +87,7 @@ export function dateToUnixTimestamp(date: Date): number {
  * Sets time to 00:00:00
  */
 export function toStartOfDay(tsSec: number): number {
-  const d = new Date(tsSec * 1000)
-  d.setHours(0, 0, 0, 0)
-  return Math.floor(d.getTime() / 1000)
+  return dateToUnixTimestamp(getStartOfDay(new Date(tsSec * 1000)))
 }
 
 /**
@@ -48,9 +95,7 @@ export function toStartOfDay(tsSec: number): number {
  * Returns new Date with time set to 00:00:00
  */
 export function getStartOfDay(date: Date = new Date()): Date {
-  const d = new Date(date)
-  d.setHours(0, 0, 0, 0)
-  return d
+  return fromBusinessClock(businessClock(date).startOf('day'))
 }
 
 /**
@@ -58,9 +103,7 @@ export function getStartOfDay(date: Date = new Date()): Date {
  * Returns new Date with time set to 23:59:59.999
  */
 export function getEndOfDay(date: Date = new Date()): Date {
-  const d = new Date(date)
-  d.setHours(23, 59, 59, 999)
-  return d
+  return fromBusinessClock(businessClock(date).endOf('day'))
 }
 
 /**
@@ -73,13 +116,10 @@ export function getNormalizedDateRange(
   days: number,
   fromDate: Date = new Date()
 ): { start: Date; end: Date } {
-  const end = new Date(fromDate)
-  const start = new Date(fromDate)
-  start.setDate(end.getDate() - days)
-
+  const end = businessClock(fromDate)
   return {
-    start: getStartOfDay(start),
-    end: getEndOfDay(end),
+    start: fromBusinessClock(end.subtract(days, 'day').startOf('day')),
+    end: fromBusinessClock(end.endOf('day')),
   }
 }
 
@@ -91,10 +131,8 @@ export function getRollingDateRange(
   days: number,
   fromDate: Date = new Date()
 ): { start: Date; end: Date } {
-  const end = new Date(fromDate)
-  const start = new Date(end.getTime() - days * 24 * 60 * 60 * 1000)
-
-  return { start, end }
+  const end = dayjs.utc(fromDate)
+  return { start: end.subtract(days, 'day').toDate(), end: end.toDate() }
 }
 
 /**
@@ -111,27 +149,21 @@ export function computeTimeRange(
   endDate?: Date,
   useStartOfDay = false
 ): { start_timestamp: number; end_timestamp: number } {
-  const now = Math.floor(Date.now() / 1000)
-
   if (useStartOfDay) {
-    const defaultEnd = toStartOfDay(now)
-    const end = endDate
-      ? toStartOfDay(dateToUnixTimestamp(endDate))
-      : defaultEnd
+    const end = endDate ?? new Date()
     const start = startDate
-      ? toStartOfDay(dateToUnixTimestamp(startDate))
-      : end - days * 24 * 3600
-
+      ? getStartOfDay(startDate)
+      : getNormalizedDateRange(days, end).start
     return {
-      start_timestamp: start,
-      end_timestamp: end + 24 * 3600 - 1, // End of day
+      start_timestamp: dateToUnixTimestamp(start),
+      end_timestamp: dateToUnixTimestamp(getEndOfDay(end)),
     }
   }
 
   // Normal mode without day normalization
   // Add 1 hour buffer to end time (matches legacy frontend behavior)
   // This ensures the current hour's data is fully included
-  const end = endDate ? dateToUnixTimestamp(endDate) : now + 3600
+  const end = endDate ? dateToUnixTimestamp(endDate) : dayjs().unix() + 3600
   const start = startDate
     ? dateToUnixTimestamp(startDate)
     : end - days * 24 * 3600
@@ -143,14 +175,14 @@ export function computeTimeRange(
  * Format Unix timestamp (seconds) to YYYY-MM-DD
  */
 export function formatDate(tsSec: number): string {
-  return dayjs(tsSec * 1000).format('YYYY-MM-DD')
+  return formatBusinessTime(tsSec * 1000, 'YYYY-MM-DD')
 }
 
 /**
  * Format Date object to YYYY-MM-DD HH:mm:ss
  */
 export function formatDateTimeObject(date: Date): string {
-  return dayjs(date).format('YYYY-MM-DD HH:mm:ss')
+  return formatBusinessTime(date, 'YYYY-MM-DD HH:mm:ss')
 }
 
 /**
@@ -161,9 +193,11 @@ export function formatDateTimeObject(date: Date): string {
  */
 export function formatChartTime(
   timestamp: number,
-  granularity: TimeGranularity = 'day'
+  granularity: TimeGranularity = 'day',
+  clock: 'business' | 'local' = 'business'
 ): string {
-  const d = dayjs(timestamp * 1000)
+  const d =
+    clock === 'local' ? dayjs.unix(timestamp) : businessClock(timestamp * 1000)
   let result = d.format('MM-DD')
 
   if (granularity === 'hour') {

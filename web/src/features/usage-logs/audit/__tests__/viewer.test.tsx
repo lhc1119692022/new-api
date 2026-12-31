@@ -37,7 +37,10 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditLogs } from '..'
-import { AuditLogViewer } from '../components/audit-log-viewer'
+import {
+  AuditLogViewer,
+  type AuditExportState,
+} from '../components/audit-log-viewer'
 
 it.each([
   [
@@ -275,10 +278,12 @@ it('uses the shared log toolbar and opens details in a keyboard-accessible dialo
     name: 'Browser client with a long version description',
   })
   expect(clientCell.querySelector('.truncate')).toBeInTheDocument()
+  expect(within(row).getByText('2026-09-05 17:30:00')).toBeVisible()
   expect(row.querySelector('details')).not.toBeInTheDocument()
   trigger.focus()
   await userEvent.keyboard('{Enter}')
   const dialog = await screen.findByRole('dialog', { name: 'Log Details' })
+  expect(within(dialog).getByText('2026-09-05 17:30:00')).toBeVisible()
   expect(within(dialog).getByText('audit-request-42')).toBeVisible()
   expect(
     within(dialog).getByText('Browser client with a long version description')
@@ -392,6 +397,62 @@ function renderViewer(scope: 'all' | 'self' = 'self') {
   )
 }
 
+it('exports the audit row and filename in Beijing time', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            event_id: 'audit-time',
+            created_at: Date.parse('2026-03-07T18:30:15Z') / 1000,
+            category: 'access_token',
+            action: 'access_token.request',
+            other: {},
+            success: true,
+          },
+        ],
+      },
+    },
+  })
+  const onExport = vi.fn<(state: AuditExportState) => void>()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer scope='self' onExportStateChange={onExport} />
+    </QueryClientProvider>
+  )
+  await waitFor(() => expect(onExport.mock.lastCall?.[0].count).toBe(1))
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:audit-time')
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = createObjectURL
+      static revokeObjectURL = vi.fn()
+    }
+  )
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {})
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(new Date('2026-12-31T16:30:15Z'))
+    onExport.mock.lastCall?.[0].exportCsv?.()
+    expect(click.mock.contexts[0]).toHaveProperty(
+      'download',
+      'audit-logs-20270101-003015.csv'
+    )
+    expect(await createObjectURL.mock.calls[0][0].text()).toContain(
+      '"2026-03-08 02:30:15"'
+    )
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('filters own access history by result, generation and time and resets pagination', async () => {
   const get = vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { items: [], total: 45 } },
@@ -426,7 +487,7 @@ it('filters own access history by result, generation and time and resets paginat
         p: 1,
         success: 'false',
         exclude_token_ref: 'a'.repeat(64),
-        start_timestamp: expect.any(Number),
+        start_timestamp: Date.parse('2026-09-01T04:00:00Z') / 1000,
       }),
     })
   )

@@ -33,7 +33,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import zh from '@/i18n/locales/zh.json'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
-import dayjs from '@/lib/dayjs'
 
 import type { AuditLog } from '../api'
 import { AuditLogDetailsDialog } from '../components/audit-log-details-dialog'
@@ -768,7 +767,7 @@ it('describes granted scopes by label and only counts unknown ones', async () =>
       },
       {
         label: 'Expiration',
-        value: dayjs.unix(1788600600).format('YYYY-MM-DD HH:mm:ss'),
+        value: '2026-09-05 17:30:00',
       },
     ])
   )

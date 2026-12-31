@@ -29,6 +29,7 @@ type pluginDispatchState struct {
 	generation *jsplugin.RoutingGeneration
 	hit        atomic.Bool
 	writer     *gatedResponseWriter
+	videoTask  *model.Task
 	requestID  string
 	language   string
 }
@@ -145,10 +146,34 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 			c.Writer.Status(),
 		)
 	}
+	// Only the host's authorized single-task handoff can use query auth in
+	// the inner router. Direct native requests keep ordinary token checks.
+	auth := middleware.TokenAuth()
+	videoAuth := middleware.VideoTaskQueryAuth()
 	return []gin.HandlerFunc{
 		pinRoute,
 		middleware.NativeRouteCredential(keys...),
-		middleware.TokenAuth(),
+		func(c *gin.Context) {
+			state, _ := c.Request.Context().Value(pluginDispatchStateKey{}).(*pluginDispatchState)
+			if state == nil || state.videoTask == nil {
+				auth(c)
+				return
+			}
+			task := state.videoTask
+			for _, candidate := range group.Bindings {
+				route := candidate.Route
+				if route.Method != http.MethodGet || route.Type != jsplugin.RouteTypeQuery || route.TaskIDInQuery() ||
+					candidate.Plugin.Meta.Key != task.PrivateData.Execution.TaskPlugin.Key || jsplugin.RouteParams(c.Params, route)[route.TaskIDParam] != task.TaskID {
+					continue
+				}
+				// Pin just this bodyless query, never a submit or dynamic candidate.
+				c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Generation: state.generation, Plugin: candidate.Plugin, Route: route})
+				c.Set(middleware.VideoQueryTaskKey, task)
+				videoAuth(c)
+				return
+			}
+			c.AbortWithStatus(http.StatusNotFound)
+		},
 		middleware.SystemPerformanceCheck(),
 		middleware.ModelRequestRateLimit(),
 		middleware.UserConcurrencyLimit(),
@@ -447,6 +472,7 @@ func (d *pluginRouteDispatcher) dispatch(c *gin.Context) {
 	originalContext := c.Request.Context()
 	state := &pluginDispatchState{
 		generation: generation,
+		videoTask:  middleware.AuthorizedVideoTask(c),
 		requestID:  c.GetString(common.RequestIdKey),
 		language:   c.GetString(string(constant.ContextKeyLanguage)),
 	}
@@ -482,8 +508,8 @@ func (d *pluginRouteDispatcher) handOffNativeTaskQuery(c *gin.Context) {
 	if generation == nil || generation.RuntimeHandler() == nil {
 		return
 	}
-	task, exists, err := model.GetByTaskId(c.GetInt("id"), c.Param("task_id"))
-	if err != nil || !exists || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
+	task := middleware.AuthorizedVideoTask(c)
+	if task == nil || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
 		return
 	}
 	plugin, found := generation.Get(task.PrivateData.Execution.TaskPlugin.Key)
@@ -502,6 +528,13 @@ func (d *pluginRouteDispatcher) handOffNativeTaskQuery(c *gin.Context) {
 		}
 	}
 	if submittedNatively && queryMatches {
+		// Query auth masks untrusted path parameters in logs. The inner Gin
+		// router needs the verified public ID to bind its native parameter.
+		original := c.Request
+		c.Request = original.Clone(original.Context())
+		c.Request.URL.Path = "/v1/videos/" + task.TaskID
+		c.Request.RequestURI = c.Request.URL.RequestURI()
+		defer func() { c.Request = original }()
 		d.dispatch(c)
 	}
 }

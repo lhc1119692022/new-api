@@ -310,6 +310,17 @@ func SelectCandidate(candidates []Candidate, model string) int {
 	return selectCandidateWithRNG(candidates, model, rand.IntN, rand.Float64)
 }
 
+// recoveryTime orders only degraded peers. Pending disables are not probes.
+func recoveryTime(channelID int, model string) (int64, bool) {
+	if IsPendingDisable(channelID) {
+		return 0, false
+	}
+	if health := loadHealth(channelID, model); health != nil {
+		return health.demotedUntil.Load(), true
+	}
+	return 0, true
+}
+
 // SelectTieredCandidate selects one candidate index for model across descending
 // priority tiers starting at startTierIdx (clamped to available tiers). When
 // every channel in the starting tier is degraded (soft-demoted or pending
@@ -371,13 +382,9 @@ func selectTieredCandidateWithRNG(
 		selected, earliest := -1, int64(0)
 		for _, tier := range tiers[startTierIdx:] {
 			for _, idx := range tier {
-				channelID := candidates[idx].ChannelID
-				if IsPendingDisable(channelID) {
+				until, ok := recoveryTime(candidates[idx].ChannelID, model)
+				if !ok {
 					continue
-				}
-				var until int64
-				if health := loadHealth(channelID, model); health != nil {
-					until = health.demotedUntil.Load()
 				}
 				if selected < 0 || until < earliest {
 					selected, earliest = idx, until

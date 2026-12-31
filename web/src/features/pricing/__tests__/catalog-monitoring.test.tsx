@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { render, renderHook, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -59,6 +59,42 @@ function renderCatalog(selectedGroup?: string) {
     </QueryClientProvider>
   )
 }
+
+it.each([
+  { vendors: undefined, name: 'Inline' },
+  { vendors: null, name: 'Inline' },
+  { vendors: [], name: 'Inline' },
+  { vendors: [{ id: 7, name: 'Directory' }], name: 'Directory' },
+])(
+  'keeps valid models and inline metadata with vendor directory $vendors',
+  ({ vendors, name }) => {
+    client.setQueryData(['status'], {})
+    client.setQueryData(['pricing'], {
+      success: true,
+      vendors,
+      data: [
+        {
+          ...models[0],
+          vendor_id: 7,
+          vendor_name: 'Inline',
+          vendor_icon: 'Icon',
+        },
+      ],
+      group_ratio: { shared: 0.5 },
+    })
+    const { result } = renderHook(() => usePricingData(false), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    expect(result.current.modelsReady).toBe(true)
+    expect(result.current.catalogReady).toBe(false)
+    expect(result.current.modelsByGroup.get('shared')).toMatchObject([
+      { model_name: 'sampled', vendor_name: name, vendor_icon: 'Icon' },
+    ])
+    expect(result.current.vendors).toEqual(vendors ?? [])
+  }
+)
 
 it('keeps empty contracts out of creation without erasing specialist prices or legacy models', async () => {
   const contract = { version: 'v1', variants: [] }

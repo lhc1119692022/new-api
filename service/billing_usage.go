@@ -1,8 +1,12 @@
 package service
 
 import (
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -15,6 +19,36 @@ const (
 	usageBillingPathGemini             = "billing-usage-gemini"
 	usageBillingPathGeminiEstimated    = "billing-usage-gemini-estimated"
 )
+
+const undeliveredUsageKey = "undelivered_upstream_usage"
+
+// RecordUndeliveredCost accounts for a supplier result independently of a user
+// charge. An upstream usage report is evidence for reconciliation, not delivery.
+func RecordUndeliveredCost(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
+	other := model.NewLogOther()
+	local := common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens)
+	AppendProcurementUsage(other, info, usage, local)
+	measured := effectiveBillingUsage(usage)
+	if !local && ValidUsage(measured) {
+		c.Set(undeliveredUsageKey, measured)
+		// No consume log is written on failure. Supply its cache quantities to
+		// the procurement ledger without running the customer's selling tariff.
+		details := measured.PromptTokensDetails
+		other.SetPublic("cache_tokens", details.CachedTokens)
+		other.SetPublic("cache_write_tokens", details.CacheCreationTokensTotal())
+		if usageSemanticFromUsage(info, measured) == dto.BillingUsageSemanticAnthropic {
+			other.SetPublic("usage_semantic", dto.BillingUsageSemanticAnthropic)
+			other.SetPublic("cache_creation_tokens_5m", measured.ClaudeCacheCreation5mTokens)
+			other.SetPublic("cache_creation_tokens_1h", measured.ClaudeCacheCreation1hTokens)
+		} else if !isLegacyClaudeDerivedOpenAIUsage(info, measured) {
+			other.SetPublic("cache_creation_tokens_12h", details.CacheWrite12hTokens())
+		}
+	}
+	model.RecordUpstreamManualCostForEvent(model.UpstreamCostEvent{
+		ChannelID: info.ChannelId, ModelName: info.GetBillingModelName(), UseGroup: info.UsingGroup,
+		PromptTokens: measured.PromptTokens, CompletionTokens: measured.CompletionTokens, OtherJSON: other.JSONString(),
+	})
+}
 
 func effectiveBillingUsage(usage *dto.Usage) *dto.Usage {
 	if billingUsage, ok := usageFromBillingUsage(usage); ok {

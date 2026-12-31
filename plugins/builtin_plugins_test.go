@@ -250,7 +250,12 @@ func TestBuiltInRequestPluginsExportTheirStageHooks(t *testing.T) {
 }
 
 func TestBuiltInResponsesDecodersEchoChannelMappedAlias(t *testing.T) {
-	bodyOverrides := map[string]map[string]any{}
+	// These relays allow channel aliases for ordinary video models, but their
+	// Kling routes require the public model identity regardless of catalog order.
+	relayModels := map[string]struct{ mapped, restricted string }{
+		"relay-808":    {"wan-3.0", "kling-4.5-多图"},
+		"relay-kazang": {"seedance-2-5", "kling-4.5-样片-16s-按条"},
+	}
 	for _, key := range expectedKeys {
 		if slices.Contains(nonResponsesExpectedKeys, key) {
 			continue
@@ -263,16 +268,23 @@ func TestBuiltInResponsesDecodersEchoChannelMappedAlias(t *testing.T) {
 			require.NoError(t, registerErr)
 			require.NotEmpty(t, plugin.Meta.Models)
 
-			alias := "alias-under-test"
-			upstreamModel := plugin.Meta.Models[0]
-			body := map[string]any{"model": alias, "input": "a cat walking on the beach"}
-			if override, ok := bodyOverrides[key]; ok {
-				body = override
+			const alias = "alias-under-test"
+			decode := func(upstreamModel string) (any, error) {
+				body := map[string]any{"model": alias, "input": "a cat walking on the beach"}
+				return plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
+					"model": alias, "upstreamModel": upstreamModel, "stream": false,
+					"body": map[string]any{"kind": "json", "value": body},
+				})
 			}
-			value, callErr := plugin.Engine.CallPath(t.Context(), "protocols", []string{"openai_responses", "decodeRequest"}, map[string]any{
-				"model": alias, "upstreamModel": upstreamModel, "stream": false,
-				"body": map[string]any{"kind": "json", "value": body},
-			})
+			upstreamModel := plugin.Meta.Models[0]
+			if models, ok := relayModels[key]; ok {
+				require.Contains(t, plugin.Meta.Models, models.mapped)
+				require.Contains(t, plugin.Meta.Models, models.restricted)
+				_, err := decode(models.restricted)
+				assert.ErrorContains(t, err, "Conflicting Kling model mapping")
+				upstreamModel = models.mapped
+			}
+			value, callErr := decode(upstreamModel)
 			require.NoError(t, callErr)
 			encoded, marshalErr := common.Marshal(value)
 			require.NoError(t, marshalErr)

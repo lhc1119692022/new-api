@@ -377,6 +377,15 @@ it('splits creation and last use into separate columns and hides models and IP r
   expect(quotaTrigger.closest('td')).not.toHaveClass('pr-8')
 })
 
+it('shows the expiry tooltip on the same local clock as the key editor', async () => {
+  const expiry = new Date(2030, 0, 2, 22, 30, 15)
+  await renderKeysPage(1, { expired_time: expiry.getTime() / 1000 })
+  const time = screen.getByRole('time')
+  await userEvent.hover(time)
+  const tip = await screen.findByText(/^2030-01-0\d \d\d:30:15$/)
+  expect(tip).toHaveTextContent('2030-01-02 22:30:15')
+})
+
 it('restores dates hidden by the old default and preserves unrelated column preferences', async () => {
   localStorage.setItem(
     'api-keys:column-visibility',

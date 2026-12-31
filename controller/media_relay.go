@@ -391,6 +391,7 @@ func GetMediaPricing(c *gin.Context) {
 			groups = item.EnableGroup
 		}
 		item.ModelContract = item.ScopedContract(groups, userGroup, console_setting.DocsModelOverride{}, operation_setting.SelfUseModeEnabled || preferences.AcceptUnsetRatioModel, c.GetInt("token_id") == 0)
+		item.VideoSecondRatesCNY = catalog.VideoSecondRatesCNY(item.ModelContract, userGroup)
 		if preferences.AcceptUnsetRatioModel {
 			item.PriceUnconfigured = false
 		}

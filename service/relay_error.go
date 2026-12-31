@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -398,6 +399,11 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetAdmin("upstream_request", summary)
 	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
+	if usage, ok := common.GetContextKeyType[*dto.Usage](c, undeliveredUsageKey); ok {
+		appendUsageBillingPathForLog(other, false, usage)
+		other.SetAdmin("upstream_prompt_tokens", usage.PromptTokens)
+		other.SetAdmin("upstream_completion_tokens", usage.CompletionTokens)
+	}
 	appendRequestPluginRecord(relayInfo, other)
 	AppendResponseModelLogInfo(relayInfo, other)
 	AppendTaskPluginContextAuditInfo(c, other)

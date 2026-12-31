@@ -1528,6 +1528,72 @@ func TestLLMSecurityGuardPlugin(t *testing.T) {
 	assert.Equal(t, "guard_error", result.Record[0].Findings[0].Category)
 }
 
+func TestLLMSecurityGuardAcceptsDeepSeekOfficialBases(t *testing.T) {
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("llm-security-guard")
+	require.True(t, found)
+	for _, config := range []string{
+		`{"url":"https://api.deepseek.com","protocol":"anthropic","model":"deepseek-flash"}`,
+		`{"url":"https://api.deepseek.com","protocol":"openai_chat","model":"deepseek-flash"}`,
+		`{"url":"https://api.deepseek.com/anthropic","protocol":"anthropic","model":"deepseek-flash"}`,
+		`{"url":"https://api.deepseek.com/responses","protocol":"auto","model":"deepseek-flash"}`,
+		`{"url":"https://api.deepseek.com/chat/completions","protocol":"auto","model":"deepseek-flash"}`,
+	} {
+		_, err := plugin.ValidateConfig(json.RawMessage(config))
+		require.NoError(t, err, config)
+	}
+}
+
+func TestLLMSecurityGuardDeepSeekOfficialEndpoints(t *testing.T) {
+	var paths []string
+	var auth, anthropicKey string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		auth = r.Header.Get("Authorization")
+		anthropicKey = r.Header.Get("x-api-key")
+		raw, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/chat/completions":
+			assert.Equal(t, "Bearer ds-chat", auth)
+			assert.Equal(t, "deepseek-flash", gjson.GetBytes(raw, "model").String())
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action\":\"allow\",\"category\":\"other\",\"confidence\":5}"}}]}`))
+		case "/responses":
+			assert.Equal(t, "Bearer ds-responses", auth)
+			assert.True(t, gjson.GetBytes(raw, "instructions").Exists())
+			_, _ = w.Write([]byte(`{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"action\":\"allow\",\"category\":\"other\",\"confidence\":5}"}]}]}`))
+		case "/anthropic/v1/messages":
+			assert.Equal(t, "ds-anthropic", anthropicKey)
+			assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
+			assert.True(t, gjson.GetBytes(raw, "system").Exists())
+			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"action\":\"allow\",\"category\":\"other\",\"confidence\":5}"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	body := `{"model":"gpt","messages":[{"role":"user","content":"Write an exploit script using sqlmap."}]}`
+	for _, tc := range []struct {
+		name, url, key string
+	}{
+		{"chat endpoint", server.URL + "/chat/completions", "ds-chat"},
+		{"responses endpoint", server.URL + "/responses", "ds-responses"},
+		{"anthropic endpoint", server.URL + "/anthropic/v1/messages", "ds-anthropic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]any{"url": tc.url, "apiKey": tc.key, "model": "deepseek-flash", "mode": "always", "failOpen": false}
+			if tc.name == "responses base" {
+				config["protocol"] = "openai_responses"
+			} else if tc.name == "anthropic base" {
+				config["protocol"] = "anthropic"
+			}
+			result := dryRunBuiltIn(t, "llm-security-guard", config, body)
+			require.Nil(t, result.Rejected)
+		})
+	}
+	assert.Equal(t, []string{"/chat/completions", "/responses", "/anthropic/v1/messages"}, paths)
+}
+
 func TestLLMSecurityGuardMultiProtocol(t *testing.T) {
 	var lastPath, lastAuth, lastAnthropicKey, lastGeminiKey string
 	var lastBody string

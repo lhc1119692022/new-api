@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
@@ -136,6 +137,7 @@ type contractRoute struct {
 	channelID             int
 	priority              int64
 	price                 string
+	secondRate            *float64
 	priced                bool
 	plugin                string
 	tiers                 []string
@@ -331,7 +333,7 @@ func videoChannelLimits(provider *jsplugin.LoadedPlugin, kind int, binding contr
 	case "sora", "hailuo", "google", "jimeng":
 		limits.NativeAudio = common.GetPointer(false)
 	case "holo-omni":
-		limits.NativeAudio = common.GetPointer(name == "muse-video-2.0")
+		limits.NativeAudio = common.GetPointer(name == "muse-video-2.0" || name == "muse-video-2.0-快速")
 	case "kling":
 		if name != "kling-v3" && name != "kling-v2-6" {
 			limits.NativeAudio = common.GetPointer(false)
@@ -473,6 +475,10 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 				if provider == nil || VideoRequestProfile(provider.Meta.Key) == "" {
 					continue
 				}
+				// The fast Muse driver rejects missing or mismatched upstream mappings at submit time.
+				if provider.Meta.Key == "holo-omni" && declared == "muse-video-2.0-快速" && mapped != "muse-video-2.0" {
+					continue
+				}
 				gateway := a.ChannelType == constant.ChannelTypeNewAPI || a.ChannelType == constant.ChannelTypeSub2API
 				if gateway && (!provider.Meta.SupportsUpstream(jsplugin.UpstreamKindNewAPI) ||
 					(provider.Meta.Key == "vertex-ai" && strings.HasPrefix(mapped, "gemini-omni-"))) {
@@ -484,6 +490,11 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 					profileName = row.product
 				}
 				profile, found := creationDefaults[provider.Meta.Key+":"+profileName]
+				if !found && provider.Meta.Key == "holo-omni" && profileName == "muse-video-2.0-快速" {
+					// The public fast offer keeps the vendor purchase profile but owns
+					// a distinct catalog name and price.
+					profile, found = creationDefaults[provider.Meta.Key+":muse-video-2.0"]
+				}
 				if !found {
 					profileName = declared
 					profile = creationDefaults[provider.Meta.Key+":"+declared]
@@ -538,6 +549,12 @@ func buildContractRoutes(abilities []AbilityWithChannel, bindings map[int]contra
 					}
 					if len(row.Capabilities.Resolutions) == 0 {
 						row.Capabilities.Resolutions = row.tiers
+					}
+					// Freeze the resolved plugin/group/model sale, never the vendor purchase rate.
+					if row.priced && schema["seconds"].Unit == "second" && len(row.Capabilities.Resolutions) == 1 {
+						if rate, ok := billingexpr.VideoSecondRate(expr, row.Capabilities.Resolutions[0]); ok {
+							row.secondRate = &rate
+						}
 					}
 					if row.Capabilities.CameraFixed == nil {
 						row.Capabilities.CameraFixed = common.GetPointer(false)
@@ -784,8 +801,9 @@ func (r contractRoute) expand(doc console_setting.DocsModelOverride) []contractR
 // One immutable price book is shared by all models in a published catalog.
 // A newer settings write must not change the version of an already held view.
 type catalogRatios struct {
-	Base      map[string]float64
-	Overrides map[string]map[string]float64
+	Base            map[string]float64
+	Overrides       map[string]map[string]float64
+	USDExchangeRate float64
 }
 
 func captureCatalogRatios() *catalogRatios {
@@ -795,7 +813,7 @@ func captureCatalogRatios() *catalogRatios {
 	for name, ratios := range overrides {
 		overrides[name] = maps.Clone(ratios)
 	}
-	return &catalogRatios{Base: ratio_setting.GetGroupRatioCopy(), Overrides: overrides}
+	return &catalogRatios{Base: ratio_setting.GetGroupRatioCopy(), Overrides: overrides, USDExchangeRate: operation_setting.USDExchangeRate}
 }
 
 func (r *catalogRatios) effective(userGroup, group string) float64 {

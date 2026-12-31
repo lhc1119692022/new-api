@@ -154,27 +154,6 @@ test('clicking the close control dismisses the banner', async () => {
   expect(onDismiss).toHaveBeenCalledTimes(1)
 })
 
-// The banner close control is centred with `transform: translateY(-50%)`. The
-// global press feedback in styles/index.css scales every `:active` button with
-// `transform: scale(0.98)`, which replaces that translate and drops the control
-// by half its height mid-click, so a press that started on its upper half ended
-// outside the element and never produced a click. Opting out keeps the control
-// in place for the whole press.
-test('the close control does not take the displacing global press transform', () => {
-  render(
-    <AnnouncementBanner
-      message='主站稳定运行'
-      showAction={false}
-      onAction={vi.fn()}
-      onDismiss={vi.fn()}
-    />
-  )
-
-  expect(screen.getByRole('button', { name: 'Close' })).toHaveAttribute(
-    'data-no-press'
-  )
-})
-
 test('the announcement action appears only when the visitor can use it', async () => {
   const user = userEvent.setup()
   const onAction = vi.fn()

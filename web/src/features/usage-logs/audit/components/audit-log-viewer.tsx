@@ -24,8 +24,9 @@ import { useTranslation } from 'react-i18next'
 import { DataTablePage, useDataTable } from '@/components/data-table'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import dayjs from '@/lib/dayjs'
+import { formatTimestampToDate } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { formatBusinessTime } from '@/lib/time'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -119,7 +120,7 @@ export function AuditLogViewer(props: {
         .filter(Boolean)
         .join(' · ')
       return [
-        dayjs.unix(entry.created_at).format('YYYY-MM-DD HH:mm:ss'),
+        formatTimestampToDate(entry.created_at),
         entry.username,
         entry.category,
         eventText,
@@ -138,7 +139,7 @@ export function AuditLogViewer(props: {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `audit-logs-${dayjs().format('YYYYMMDD-HHmmss')}.csv`
+    link.download = `audit-logs-${formatBusinessTime(Date.now(), 'YYYYMMDD-HHmmss')}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
