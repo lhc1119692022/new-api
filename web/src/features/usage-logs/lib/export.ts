@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { logTokenName, parseLogOther, renderLogContent } from './format'
+import {
+  getLogTokenSummary,
+  logTokenName,
+  parseLogOther,
+  renderLogContent,
+} from './format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -62,11 +67,7 @@ export function getLogCsvRow(
 ): string[] {
   const other = parseLogOther(log.other ?? '')
   const usage = isDisplayableLogType(log.type)
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m ?? 0) +
-      (other?.cache_creation_tokens_1h ?? 0) ||
-    other?.cache_creation_tokens ||
-    0
+  const tokens = getLogTokenSummary(log, other)
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -84,8 +85,8 @@ export function getLogCsvRow(
     usage ? t(log.is_stream ? 'Yes' : 'No') : '',
     usage ? String(log.prompt_tokens ?? 0) : '',
     usage ? String(log.completion_tokens ?? 0) : '',
-    usage ? String(other?.cache_tokens ?? 0) : '',
-    usage ? String(cacheWrite) : '',
+    usage && tokens.hasCacheReading ? String(tokens.cacheReadTokens) : '',
+    usage ? String(tokens.cacheWriteTokens) : '',
     usage ? formatLogQuota(log.quota ?? 0) : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
     log.ip ?? '',

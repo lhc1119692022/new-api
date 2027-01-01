@@ -833,7 +833,17 @@ func (c *ClaudeResponse) GetClaudeError() *types.ClaudeError {
 	}
 }
 
+func (u *ClaudeUsage) UnmarshalJSON(data []byte) error {
+	type fields ClaudeUsage
+	if err := kitutil.Unmarshal(data, (*fields)(u)); err != nil {
+		return err
+	}
+	u.CacheReadZeroReported = u.CacheReadInputTokens == 0 && len(kitutil.ObjectMember(data, "cache_read_input_tokens")) != 0
+	return nil
+}
+
 type ClaudeUsage struct {
+	CacheReadZeroReported    bool                      `json:"-"`
 	InputTokens              int                       `json:"input_tokens"`
 	CacheCreationInputTokens int                       `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int                       `json:"cache_read_input_tokens"`

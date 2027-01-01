@@ -40,6 +40,7 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'pass_through_body_enabled',
   'disable_image_stream',
   'responses_websocket_enabled',
+  'responses_cache_key_enabled',
   'astra_video_read_enabled',
   'proxy',
   'http_protocol',

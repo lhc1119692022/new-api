@@ -310,9 +310,10 @@ export function CommonLogMobileCard<TData>(props: {
               {log.completion_tokens.toLocaleString()}
             </span>
           </span>
-          {cacheRead > 0 && (
+          {typeof other?.cache_tokens === 'number' && (
             <span>
-              {t('Cache')} ↓ {cacheRead.toLocaleString()}
+              {t('Cache')} ↓{' '}
+              {tokenSummary.hasCacheReading ? cacheRead.toLocaleString() : '—'}
             </span>
           )}
           {cacheWrite > 0 && (

@@ -248,6 +248,7 @@ export interface LogTokenSummary {
   totalInputTokens: number
   isAdditiveInput: boolean
   cachePct: number
+  hasCacheReading: boolean
   hasTokens: boolean
 }
 
@@ -257,15 +258,26 @@ export function getLogTokenSummary(
 ): LogTokenSummary {
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
-  const cacheReadTokens = other?.cache_tokens || 0
+  // User logs only project the false flag. A numeric legacy zero is still
+  // displayed, but remains distinguishable in the administrator analysis.
+  const cached = other?.cache_tokens
+  const hasCacheReading =
+    other?.admin_info?.cache_read_reported !== false &&
+    other?.cache_read_reported !== false &&
+    typeof cached === 'number' &&
+    Number.isSafeInteger(cached) &&
+    cached >= 0
+  const cacheReadTokens = hasCacheReading ? cached : 0
   const cacheWrite5m = other?.cache_creation_tokens_5m || 0
   const cacheWrite1h = other?.cache_creation_tokens_1h || 0
   const cacheWrite12h = other?.cache_creation_tokens_12h || 0
-  const hasSplitCache =
-    cacheWrite5m > 0 || cacheWrite1h > 0 || cacheWrite12h > 0
-  const cacheWriteTokens = hasSplitCache
-    ? cacheWrite5m + cacheWrite1h + cacheWrite12h
-    : other?.cache_write_tokens || other?.cache_creation_tokens || 0
+  // Anthropic splits are additive. OpenAI's 12h count is a subset of
+  // the reported total, which also includes 30-minute writes.
+  const cacheWriteTokens =
+    cacheWrite5m + cacheWrite1h ||
+    other?.cache_write_tokens ||
+    other?.cache_creation_tokens ||
+    cacheWrite12h
   const isAdditiveInput =
     other?.claude === true || other?.usage_semantic === 'anthropic'
   let totalInputTokens = Math.max(promptTokens, cacheReadTokens)
@@ -297,6 +309,7 @@ export function getLogTokenSummary(
     totalInputTokens,
     isAdditiveInput,
     cachePct,
+    hasCacheReading,
     hasTokens,
   }
 }

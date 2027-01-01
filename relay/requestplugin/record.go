@@ -59,7 +59,10 @@ func describeChanges(effects []requestpatch.Effect, before, after []byte) ([]rel
 			case "move", "copy":
 				change.From = dottedPath(op.From, before, after)
 			case "add", "replace":
-				describeValue(&change, op.Value)
+				// Even a short cache key may identify the caller's session.
+				if op.Path != "/prompt_cache_key" && !strings.HasPrefix(op.Path, "/prompt_cache_key/") {
+					describeValue(&change, op.Value)
+				}
 			}
 			changes = append(changes, change)
 		}

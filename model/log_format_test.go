@@ -244,6 +244,19 @@ func TestLogFormattingPreservesLargeIntegerLexemes(t *testing.T) {
 	})
 }
 
+func TestFormatUserLogsCacheReadAvailability(t *testing.T) {
+	for _, tc := range []struct{ stored, visible string }{
+		{`{"cache_tokens":0,"admin_info":{"cache_read_reported":false,"prompt_cache":{"source":"client"}}}`, `{"cache_tokens":0,"cache_read_reported":false}`},
+		{`{"cache_tokens":0,"admin_info":{"cache_read_reported":true}}`, `{"cache_tokens":0}`},
+		{`{"cache_tokens":0}`, `{"cache_tokens":0}`},
+		{`{"admin_info":{"cache_read_reported":false}}`, `{}`},
+	} {
+		log := &Log{Other: tc.stored}
+		formatUserLog(log)
+		assert.JSONEq(t, tc.visible, log.Other)
+	}
+}
+
 func TestFormatUserLogsRedactsChannelAndUpstreamRequestId(t *testing.T) {
 	logs := []*Log{{
 		ChannelId:         42,

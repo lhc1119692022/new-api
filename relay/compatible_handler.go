@@ -122,11 +122,8 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 				info.ImageCostTier = geminiImagePurchaseTierFromOpenAIRequest(info.UpstreamModelName, request)
 			}
 		}
-		if common.DebugEnabled {
-			if debugBytes, bErr := storage.Bytes(); bErr == nil {
-				logger.LogDebug(c, "requestBody: %s", debugBytes)
-			}
-		}
+		// Client-provided cache keys can be present even when automatic filling is off.
+		logger.LogDebug(c, "passthrough text request body: %d bytes", storage.Size())
 		if imageModel || len(textReq.ImageConfig) > 0 {
 			info.ObserveImageRequest(c, relaycommon.ImageSizeFromRequest(textReq))
 		}
@@ -171,7 +168,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			info.ObserveImageRequest(c, relaycommon.ImageSizeFromJSON(jsonData))
 		}
 
-		logger.LogDebug(c, "text request body: %s", jsonData)
+		logger.LogDebug(c, "text request body: %d bytes", len(jsonData))
 
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {

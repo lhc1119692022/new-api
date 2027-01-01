@@ -185,6 +185,93 @@ func TestRequestConverterRegistryListsSupportedTextConverters(t *testing.T) {
 	}
 }
 
+func TestPromptCachePublicConversionRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ name, fields string }{
+		{"absent", `{}`},
+		{"explicit", `{"prompt_cache_key":" a b ","prompt_cache_retention":"24h","prompt_cache_options":{"enabled":false,"size":0}}`},
+		{"null options", `{"prompt_cache_options":null,"prompt_cache_retention":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.Unmarshal([]byte(tc.fields), &source))
+			source.Model = "gpt-test"
+			source.Messages = []dto.Message{{Role: "user", Content: "hello"}}
+			var expected map[string]json.RawMessage
+			require.NoError(t, kitutil.Unmarshal([]byte(tc.fields), &expected))
+			var current any = &source
+			for _, target := range []types.RelayFormat{types.RelayFormatOpenAIResponses, types.RelayFormatOpenAI} {
+				info := &convmeta.Values{OriginModelName: source.Model, UpstreamModelName: source.Model, ChannelMetaAttached: true}
+				result, err := ConvertRequest(context.Background(), info, target, current)
+				require.NoError(t, err)
+				current = result.Value
+				var fields map[string]json.RawMessage
+				require.NoError(t, kitutil.Unmarshal(mustMarshalRequestJSON(t, current), &fields))
+				for _, name := range []string{"prompt_cache_key", "prompt_cache_retention", "prompt_cache_options"} {
+					if value, present := expected[name]; present {
+						assert.JSONEq(t, string(value), string(fields[name]), "%s: %s", target, name)
+					} else {
+						assert.NotContains(t, fields, name)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCacheSemanticsAcrossTextProtocols(t *testing.T) {
+	const private = "cachedContents/private-resource"
+	const options = `{"enabled":false,"limit":0}`
+	formats := []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatClaude, types.RelayFormatGemini}
+	for _, from := range formats {
+		for _, to := range formats {
+			t.Run(string(from)+"_to_"+string(to), func(t *testing.T) {
+				var source any
+				switch from {
+				case types.RelayFormatOpenAI:
+					source = &dto.GeneralOpenAIRequest{Model: "gpt-test", MaxTokens: lo.ToPtr(uint(256)), Messages: []dto.Message{{Role: "user", Content: "hello"}}, PromptCacheKey: "stable-key", PromptCacheOptions: json.RawMessage(options), PromptCacheRetention: mustRawMessage(t, "24h")}
+				case types.RelayFormatOpenAIResponses:
+					source = &dto.OpenAIResponsesRequest{Model: "gpt-test", MaxOutputTokens: lo.ToPtr(uint(256)), Input: mustRawMessage(t, "hello"), PromptCacheKey: mustRawMessage(t, "stable-key"), PromptCacheOptions: json.RawMessage(options), PromptCacheRetention: mustRawMessage(t, "24h")}
+				case types.RelayFormatClaude:
+					var request dto.ClaudeRequest
+					require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"claude-test","max_tokens":256,"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}]}`), &request))
+					source = &request
+				case types.RelayFormatGemini:
+					source = &dto.GeminiChatRequest{CachedContent: private, Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}}}, GenerationConfig: dto.GeminiChatGenerationConfig{MaxOutputTokens: lo.ToPtr(uint(256))}}
+				}
+				info := &convmeta.Values{OriginModelName: "gemini-test", UpstreamModelName: "gpt-test", ChannelMetaAttached: true}
+				result, err := ConvertRequest(context.Background(), info, to, source)
+				if from == types.RelayFormatGemini && to != from {
+					var loss *types.ConversionLossError
+					require.ErrorAs(t, err, &loss)
+					require.Len(t, loss.Diagnostics, 1)
+					assert.Equal(t, "cachedContent", loss.Diagnostics[0].Path)
+					assert.NotContains(t, err.Error(), private)
+					return
+				}
+				require.NoError(t, err)
+				wire := mustMarshalRequestJSON(t, result.Value)
+				if from == to {
+					assert.JSONEq(t, string(mustMarshalRequestJSON(t, source)), string(wire))
+					return
+				}
+				assert.Contains(t, string(wire), "hello")
+				if from == types.RelayFormatClaude {
+					assert.NotContains(t, string(wire), "cache_control")
+					require.NotEmpty(t, result.Diagnostics)
+					assert.Equal(t, "claude_cache_control_omitted", result.Diagnostics[0].Code)
+				}
+				if from == types.RelayFormatClaude || to == types.RelayFormatClaude || to == types.RelayFormatGemini {
+					assert.NotContains(t, string(wire), "prompt_cache_")
+					return
+				}
+				assert.Equal(t, `"stable-key"`, string(kitutil.ObjectMember(wire, "prompt_cache_key")))
+				assert.Equal(t, `"24h"`, string(kitutil.ObjectMember(wire, "prompt_cache_retention")))
+				assert.JSONEq(t, options, string(kitutil.ObjectMember(wire, "prompt_cache_options")))
+			})
+		}
+	}
+}
+
 func TestConvertRequestToTargetRecordsConversionChain(t *testing.T) {
 	info := &convmeta.Values{
 		ConversionChain: []types.RelayFormat{types.RelayFormatOpenAI},

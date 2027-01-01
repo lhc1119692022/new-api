@@ -247,6 +247,15 @@ func executeRequestSteps(c context.Context, info convmeta.Meta, from types.Relay
 	if err != nil {
 		return nil, err
 	}
+	// cachedContent names provider-side context, not a routing hint. A pivot
+	// through Chat cannot fetch the resource, even if a later step is Gemini.
+	if native, ok := current.(*dto.GeminiChatRequest); ok && strings.TrimSpace(native.CachedContent) != "" {
+		return nil, &types.ConversionLossError{Diagnostics: []types.ConversionDiagnostic{{
+			Code: "gemini_cached_content_not_portable", Path: "cachedContent",
+			Message:  "Gemini cached content requires a native Gemini route; use a native route or send the complete context",
+			Severity: types.ConversionDiagnosticError, From: from, To: target,
+		}}}
+	}
 	steps := make([]RequestStep, 0, len(specs))
 	for _, spec := range specs {
 		var step RequestStep

@@ -2474,6 +2474,23 @@ func TestRemoveDisabledFieldsAllowSpeed(t *testing.T) {
 	assertJSONEqual(t, `{"speed":"fast","store":true}`, string(out))
 }
 
+func TestApplyParamOverrideKeepsCacheSessionHeadersPrivate(t *testing.T) {
+	previous := common2.DebugEnabled
+	common2.DebugEnabled = true
+	t.Cleanup(func() { common2.DebugEnabled = previous })
+	for _, name := range []string{"X-Prompt-Cache-Key", "x-session-id", "SESSION-ID", "Thread-Id"} {
+		info := &RelayInfo{ChannelMeta: &ChannelMeta{ParamOverride: map[string]any{
+			"operations": []any{
+				map[string]any{"mode": "set_header", "path": name, "value": "private-session"},
+				map[string]any{"mode": "set_header", "path": "X-Example", "value": "public"},
+			},
+		}}}
+		_, err := ApplyParamOverrideWithRelayInfo([]byte(`{}`), info)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"set_header X-Example = public"}, info.ParamOverrideAudit)
+	}
+}
+
 func TestApplyParamOverrideWithRelayInfoRecordsOperationAuditInDebugMode(t *testing.T) {
 	originalDebugEnabled := common2.DebugEnabled
 	common2.DebugEnabled = true

@@ -44,8 +44,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
 import {
+  CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_SGLANG,
+  CHANNEL_TYPE_SUB2API,
   CHANNEL_TYPE_VLLM,
 } from '../../constants'
 import { channelSchema, type Channel } from '../../types'
@@ -2257,6 +2259,161 @@ test('request processing configuration does not mark the network category as con
   ).not.toHaveAccessibleName(/Configured/)
 })
 
+test('new OpenAI channels default Chat and Responses cache key filling off and can opt in before creation', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'test-key' },
+  })
+  fireEvent.change(screen.getByLabelText('Upstream Group Ratio *'), {
+    target: { value: '1' },
+  })
+  await user.click(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' })
+  )
+  await user.click(await screen.findByRole('option', { name: 'custom-model' }))
+  await user.keyboard('{Escape}')
+  const tab = screen.getByRole('tab', { name: /Request & Response/ })
+  await user.click(tab)
+  const toggle = screen.getByRole('switch', {
+    name: 'Auto-fill Chat and Responses cache keys',
+  })
+  expect(toggle).not.toBeChecked()
+  await user.click(toggle)
+  expect(tab).toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('button', { name: 'Create Channel' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel',
+      expect.anything(),
+      expect.anything()
+    )
+  )
+  const payload = post.mock.calls.find(([path]) => path === '/api/channel')?.[1]
+  expect(
+    JSON.parse((payload as { channel: Channel }).channel.setting ?? '{}')
+  ).toMatchObject({
+    responses_cache_key_enabled: true,
+  })
+})
+
+test.each([1, 58, CHANNEL_TYPE_SUB2API, CHANNEL_TYPE_NEW_API])(
+  'provider %s reloads Chat and Responses cache key filling and saves disabling it without dropping unknown settings',
+  async (type) => {
+    const extra = { future_option: { mode: 'auto' }, upstream_group_ratio: 1 }
+    editingChannel.type = type
+    if (type === 58) {
+      editingChannel.settings = JSON.stringify({
+        advanced_custom: {
+          advanced_routes: [
+            {
+              incoming_path: '/v1/chat/completions',
+              upstream_path: '/v1/responses',
+              converter: 'openai_chat_completions_to_openai_responses',
+            },
+          ],
+        },
+      })
+    }
+    editingChannel.setting = JSON.stringify({
+      ...extra,
+      responses_cache_key_enabled: true,
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const tab = screen.getByRole('tab', { name: /Request & Response/ })
+    expect(tab).toHaveAccessibleName(/Configured/)
+    await user.click(tab)
+    const toggle = screen.getByRole('switch', {
+      name: 'Auto-fill Chat and Responses cache keys',
+    })
+    expect(toggle).toBeChecked()
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).not.toBeChecked()
+    expect(tab).not.toHaveAccessibleName(/Configured/)
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const payload = put.mock.calls[0][1] as Channel
+    expect(JSON.parse(payload.setting ?? '{}')).toMatchObject({
+      ...extra,
+      responses_cache_key_enabled: false,
+    })
+  }
+)
+
+test('enabling Responses cache key filling leaves raw passthrough enabled', async () => {
+  editingChannel.setting = JSON.stringify({
+    upstream_group_ratio: 1,
+    pass_through_body_enabled: true,
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const toggle = screen.getByRole('switch', {
+    name: 'Auto-fill Chat and Responses cache keys',
+  })
+  expect(toggle).not.toBeChecked()
+  expect(toggle).toHaveAccessibleDescription(
+    /raw passthrough requests are unchanged/
+  )
+  await user.click(toggle)
+  expect(
+    screen.getByRole('switch', { name: 'Pass Through Body' })
+  ).toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const payload = put.mock.calls[0][1] as Channel
+  expect(JSON.parse(payload.setting ?? '{}')).toMatchObject({
+    pass_through_body_enabled: true,
+    responses_cache_key_enabled: true,
+  })
+})
+
+test.each([3, 14, 57])(
+  'provider %s hides Responses cache key filling and cannot save it as enabled',
+  async (type) => {
+    editingChannel.type = type
+    if (type === 3) editingChannel.other = '2024-10-21'
+    editingChannel.setting = JSON.stringify({
+      upstream_group_ratio: 1,
+      responses_cache_key_enabled: true,
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const tab = screen.getByRole('tab', { name: /Request & Response/ })
+    expect(tab).not.toHaveAccessibleName(/Configured/)
+    await user.click(tab)
+    expect(
+      screen.queryByRole('switch', {
+        name: 'Auto-fill Chat and Responses cache keys',
+      })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const payload = put.mock.calls[0][1] as Channel
+    expect(
+      JSON.parse(payload.setting ?? '{}').responses_cache_key_enabled
+    ).toBe(false)
+  }
+)
+
 test.each([1, 60, 3])(
   'provider %s limits verified Astra video reading to file-capable channels',
   async (type) => {
@@ -2880,10 +3037,15 @@ test('an operator without sensitive write permission can discover saved models a
     await screen.findByRole('checkbox', { name: 'upstream-model' })
   ).toBeVisible()
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
-  const thinking = screen.getByRole('switch', { name: 'Thinking to Content' })
-  expect(thinking).toHaveAttribute('aria-disabled', 'true')
-  await user.click(thinking)
-  expect(thinking).not.toBeChecked()
+  for (const name of [
+    'Thinking to Content',
+    'Auto-fill Chat and Responses cache keys',
+  ]) {
+    const toggle = screen.getByRole('switch', { name })
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+  }
   await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
   expect(screen.getByLabelText('Proxy Address')).toBeDisabled()
   await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))

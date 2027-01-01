@@ -10,11 +10,14 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
@@ -23,6 +26,214 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestResponsesPromptCacheKey(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
+	settings.PassThroughRequestEnabled = false
+	const session = "private-session-42"
+	const modelName = "gpt-6.3-astra"
+	const payload = `{"model":"gpt-6.3-astra","input":[{"role":"user","content":"hello"}],"instructions":"keep","reasoning":{"effort":"max"},"prompt_cache_retention":"24h"`
+	const client = `,"prompt_cache_key":"  client-value  "`
+	for _, tc := range []struct {
+		name, extra, header, source, want string
+		channel                           int
+		disabled, raw, override, remove   bool
+		headerRule, globalRaw, compact    bool
+	}{
+		{name: "session", header: "X-Session-Id", source: "generated"},
+		{name: "session alias", header: "Session-Id", source: "generated", channel: constant.ChannelTypeSub2API},
+		{name: "thread", header: "Thread-Id", source: "generated", channel: constant.ChannelTypeNewAPI},
+		{name: "explicit header wins", header: "X-Prompt-Cache-Key", source: "generated"},
+		{name: "client wins", extra: client, header: "X-Prompt-Cache-Key", source: "client", want: "  client-value  "},
+		{name: "blank", extra: `,"prompt_cache_key":"  "`, header: "X-Session-Id", source: "generated"},
+		{name: "null", extra: `,"prompt_cache_key":null`, header: "X-Session-Id", source: "generated"},
+		{name: "non string", extra: `,"prompt_cache_key":17`, header: "X-Session-Id", source: "generated"},
+		{name: "no reliable header", source: "missing"},
+		{name: "disabled", header: "X-Session-Id", disabled: true},
+		{name: "raw", header: "X-Session-Id", raw: true, source: "missing"},
+		{name: "raw with client key", extra: client, raw: true, source: "client", want: "  client-value  "},
+		{name: "channel override", header: "X-Session-Id", override: true, source: "override", want: "channel-choice"},
+		{name: "override only changes whitespace", extra: `,"prompt_cache_key":" channel-choice "`, override: true, source: "override", want: "channel-choice"},
+		{name: "channel deletion", header: "X-Session-Id", remove: true, source: "missing"},
+		{name: "affinity template", header: "X-Session-Id", headerRule: true, source: "generated"},
+		{name: "affinity with raw channel", header: "X-Session-Id", headerRule: true, raw: true, source: "missing"},
+		{name: "affinity with global raw", header: "X-Session-Id", headerRule: true, globalRaw: true, source: "missing"},
+		{name: "unsupported channel", channel: constant.ChannelTypeAzure, header: "X-Session-Id"},
+		{name: "compact", compact: true, header: "X-Session-Id", source: "generated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings.PassThroughRequestEnabled = tc.globalRaw
+			raw := payload + tc.extra + `}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("X-Request-Id", "per-call")
+			c.Request.Header.Set("X-Session-Id", "   ")
+			if tc.header == "X-Prompt-Cache-Key" {
+				c.Request.Header.Set("X-Session-Id", "ignored")
+			}
+			if tc.header != "" {
+				c.Request.Header.Set(tc.header, session)
+			}
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			channel := tc.channel
+			if channel == 0 {
+				channel = constant.ChannelTypeOpenAI
+			}
+			common.SetContextKey(c, constant.ContextKeyUserId, 24)
+			common.SetContextKey(c, constant.ContextKeyTokenId, 32)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+			common.SetContextKey(c, constant.ContextKeyChannelType, channel)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ResponsesCacheKeyEnabled: !tc.disabled, PassThroughBodyEnabled: tc.raw})
+			if tc.headerRule {
+				passHeaders := map[string]any{"mode": "pass_headers", "keep_origin": true, "value": []any{"X-Session-Id"}}
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{passHeaders}})
+			}
+			if tc.override {
+				oldDebug := common.DebugEnabled
+				common.DebugEnabled = true
+				t.Cleanup(func() { common.DebugEnabled = oldDebug })
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"prompt_cache_key": "channel-choice"})
+			}
+			if tc.remove {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"mode": "delete", "path": "prompt_cache_key"}}})
+			}
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := relaycommon.GenRelayInfoResponses(c, &req)
+			if tc.compact {
+				c.Request.URL.Path = "/v1/responses/compact"
+				info = relaycommon.GenRelayInfoResponsesCompaction(c, &dto.OpenAIResponsesCompactionRequest{Model: modelName, Input: req.Input})
+			}
+			_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+			require.Nil(t, apiErr)
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			require.NoError(t, closer.Close())
+			if tc.raw && !tc.headerRule {
+				assert.Equal(t, raw, string(wire))
+			}
+			for _, field := range []string{"input", "instructions", "reasoning.effort", "prompt_cache_retention"} {
+				assert.Equal(t, gjson.Get(raw, field).Raw, gjson.GetBytes(wire, field).Raw)
+			}
+			key := gjson.GetBytes(wire, "prompt_cache_key")
+			if tc.source == "generated" {
+				require.Regexp(t, `^[0-9a-f]{64}$`, key.String())
+			} else {
+				assert.Equal(t, tc.want, key.String())
+				assert.Equal(t, tc.want != "", key.Exists())
+			}
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			log := other.JSONString()
+			diagnostic := gjson.Get(log, "admin_info.prompt_cache")
+			assert.Equal(t, tc.source, diagnostic.Get("source").String())
+			assert.Equal(t, tc.source != "", diagnostic.Exists())
+			if tc.source == "generated" {
+				assert.Equal(t, tc.header, diagnostic.Get("header").String())
+			}
+			if key.Exists() {
+				assert.Regexp(t, `^[0-9a-f]{12}$`, diagnostic.Get("fingerprint").String())
+				assert.Equal(t, common.GenerateHMAC("responses-cache-log:v1:" + key.String())[:12], diagnostic.Get("fingerprint").String())
+				assert.NotContains(t, log, key.String())
+			}
+			assert.NotContains(t, log, session)
+			assert.NotContains(t, strings.Join(info.ParamOverrideAudit, " "), "channel-choice")
+			assert.False(t, gjson.Get(log, "prompt_cache").Exists())
+		})
+	}
+}
+
+func TestResponsesCacheChannelAndProtocolScope(t *testing.T) {
+	// This is a policy matrix, not a claim that every channel routes every format.
+	formats := []types.RelayFormat{
+		types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction,
+		types.RelayFormatClaude, types.RelayFormatGemini, types.RelayFormatOpenAIAlphaSearch,
+		types.RelayFormatDeepSeekTools, types.RelayFormatOpenAIAudio, types.RelayFormatOpenAIImage,
+		types.RelayFormatOpenAIRealtime, types.RelayFormatRerank, types.RelayFormatEmbedding,
+		types.RelayFormatTask, types.RelayFormatMjProxy,
+	}
+	for channelType, name := range constant.ChannelTypeNames {
+		allowed := channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeNewAPI ||
+			channelType == constant.ChannelTypeSub2API || channelType == constant.ChannelTypeAdvancedCustom
+		for _, format := range formats {
+			t.Run(name+"/"+string(format), func(t *testing.T) {
+				info := &relaycommon.RelayInfo{
+					ChannelMeta: &relaycommon.ChannelMeta{
+						ChannelType:    channelType,
+						ChannelSetting: dto.ChannelSettings{ResponsesCacheKeyEnabled: true},
+					},
+					RelayMode:               relayconstant.RelayModeChatCompletions,
+					RelayFormat:             types.RelayFormatOpenAI,
+					FinalRequestRelayFormat: format,
+					UserId:                  1,
+					TokenId:                 2,
+					OriginModelName:         "test-model",
+					RequestHeaders:          map[string]string{"Session-Id": "thread"},
+				}
+				body := []byte(`{"model":"test-model"}`)
+				wire, err := info.FillResponsesCacheKey(body)
+				require.NoError(t, err)
+				if allowed && (format == types.RelayFormatOpenAI || format == types.RelayFormatOpenAIResponses || format == types.RelayFormatOpenAIResponsesCompaction) {
+					require.Regexp(t, `^[0-9a-f]{64}$`, gjson.GetBytes(wire, "prompt_cache_key").Str)
+					require.NotNil(t, info.PromptCache)
+				} else {
+					assert.Equal(t, body, wire)
+					assert.Nil(t, info.PromptCache)
+				}
+			})
+		}
+	}
+}
+
+func TestResponsesCacheIsolationAndRetry(t *testing.T) {
+	const raw = `{"model":"gpt-6.3-astra","input":"first"}`
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+	c.Request.Header.Set("X-Session-Id", "thread-one")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	var req dto.OpenAIResponsesRequest
+	require.NoError(t, common.Unmarshal([]byte(raw), &req))
+	info := relaycommon.GenRelayInfoResponses(c, &req)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ResponsesCacheKeyEnabled: true})
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	key := func(user, token int, name string) string {
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, name)
+		info.UserId, info.TokenId, info.OriginModelName, req.Model = user, token, name, name
+		_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
+		require.Nil(t, apiErr)
+		wire, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+		assert.Empty(t, req.PromptCacheKey)
+		return gjson.GetBytes(wire, "prompt_cache_key").String()
+	}
+	const name = "gpt-6.3-astra"
+	first := key(1, 2, name)
+	require.NotEmpty(t, first)
+	info.RetryIndex++
+	req.Input = []byte(`"replacement summary"`)
+	assert.Equal(t, first, key(1, 2, name))
+	assert.NotEqual(t, first, key(2, 2, name))
+	assert.NotEqual(t, first, key(1, 3, name))
+	assert.NotEqual(t, first, key(1, 2, "gpt-6.2-astra"))
+	assert.Empty(t, key(0, 2, name))
+	assert.Empty(t, key(1, 0, name))
+	info.RequestHeaders["X-Session-Id"] = "thread-two"
+	second := key(1, 2, name)
+	assert.NotEmpty(t, second)
+	assert.NotEqual(t, first, second)
+	ws, apiErr := buildResponsesWSCreatePayload(c, info, req, nil, "")
+	require.Nil(t, apiErr)
+	assert.Equal(t, second, gjson.GetBytes(ws, "prompt_cache_key").String())
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{})
+	assert.Empty(t, key(1, 2, name))
+	other := model.NewLogOther()
+	service.AppendRelayLogAdminInfo(c, info, other)
+	assert.False(t, gjson.Get(other.JSONString(), "admin_info.prompt_cache").Exists())
+}
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 	settings := model_setting.GetGlobalSettings()

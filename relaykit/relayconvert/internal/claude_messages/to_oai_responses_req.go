@@ -20,13 +20,17 @@ func ClaudeMessagesRequestToOpenAIResponses(ctx context.Context, claudeRequest d
 		return nil, errors.New("model is required")
 	}
 
-	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages)
+	omittedCache := kitutil.GetJsonType(claudeRequest.CacheControl) == "object"
+	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages, &omittedCache)
 	if err != nil {
 		return nil, err
 	}
-	instructions, err := claudeSystemToResponsesInstructions(&claudeRequest)
+	instructions, err := claudeSystemToResponsesInstructions(&claudeRequest, &omittedCache)
 	if err != nil {
 		return nil, err
+	}
+	if omittedCache {
+		reportOmittedCacheControl(ctx)
 	}
 	tools, err := claudeToolsToResponsesTools(claudeRequest.Tools)
 	if err != nil {
@@ -105,7 +109,7 @@ func claudeRequestReasoningIntent(ctx context.Context, claudeRequest *dto.Claude
 	return reasoningIntent, reasoning.EffectiveEffort(reasoningIntent), nil
 }
 
-func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMessage, error) {
+func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest, omittedCache *bool) (json.RawMessage, error) {
 	if request == nil || request.System == nil {
 		return nil, nil
 	}
@@ -119,6 +123,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 		return nil, fmt.Errorf("invalid Claude system content: %w", err)
 	}
 	for _, block := range systemBlocks {
+		*omittedCache = *omittedCache || kitutil.GetJsonType(block.CacheControl) == "object"
 		if block.Type == "text" || block.Type == "input_text" || block.Type == "" {
 			instructions.WriteString(block.GetText())
 		}
@@ -129,7 +134,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 	return kitutil.Marshal(instructions.String())
 }
 
-func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessage, error) {
+func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, omittedCache *bool) (json.RawMessage, error) {
 	input := make([]map[string]any, 0, len(messages))
 	for messageIndex := range messages {
 		message := messages[messageIndex]
@@ -163,6 +168,7 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 
 		for blockIndex := range blocks {
 			block := blocks[blockIndex]
+			*omittedCache = *omittedCache || kitutil.GetJsonType(block.CacheControl) == "object"
 			switch block.Type {
 			case "text", "input_text":
 				partType := "input_text"

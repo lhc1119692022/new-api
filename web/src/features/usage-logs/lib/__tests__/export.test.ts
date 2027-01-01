@@ -115,6 +115,30 @@ describe('usage log CSV export', () => {
     ])
   })
 
+  test.each([false, true])(
+    'distinguishes missing cache reads from zero in CSV (admin: %s)',
+    async (admin) => {
+      const t = await chineseTranslator()
+      const header = getLogCsvHeader(admin, t)
+      const row = (other: Record<string, unknown>) =>
+        getLogCsvRow({ ...consumeLog, other: JSON.stringify(other) }, admin, t)
+      const read = header.indexOf('Cache Read')
+      const unreported = row({
+        cache_tokens: 0,
+        cache_write_tokens: 200,
+        ...(admin
+          ? { admin_info: { cache_read_reported: false } }
+          : { cache_read_reported: false }),
+      })
+      expect(unreported[read]).toBe('')
+      expect(unreported[header.indexOf('Cache Write')]).toBe('200')
+      expect(row({})[read]).toBe('')
+      expect(row({ cache_tokens: null })[read]).toBe('')
+      expect(row({ cache_tokens: 0 })[read]).toBe('0')
+      expect(row({ cache_tokens: 500 })[read]).toBe('500')
+    }
+  )
+
   test('cache write cell counts OpenAI 12-hour writes once as part of the total', async () => {
     const t = await chineseTranslator()
     const header = getLogCsvHeader(false, t)

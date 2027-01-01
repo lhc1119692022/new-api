@@ -31,6 +31,7 @@ type ChannelSettings struct {
 	Proxy                     string `json:"proxy"`
 	PassThroughBodyEnabled    bool   `json:"pass_through_body_enabled,omitempty"`
 	ResponsesWebSocketEnabled bool   `json:"responses_websocket_enabled,omitempty"`
+	ResponsesCacheKeyEnabled  bool   `json:"responses_cache_key_enabled,omitempty"`
 	AstraVideoReadEnabled     bool   `json:"astra_video_read_enabled,omitempty"`
 	DisableImageStream        bool   `json:"disable_image_stream,omitempty"`
 	SystemPrompt              string `json:"system_prompt,omitempty"`

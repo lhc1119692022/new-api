@@ -31,6 +31,7 @@ import { getSelf } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { CacheAnalysisDialog } from './components/dialogs/cache-analysis-dialog'
 import { ExportLogsDialog } from './components/dialogs/export-logs-dialog'
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
 import {
@@ -233,6 +234,7 @@ function UsageLogsContent() {
                 />
                 {t('Refresh')}
               </button>
+              {isAdminView && <CacheAnalysisDialog key={viewScope} />}
               <ExportLogsDialog
                 triggerClassName='el-btn el-btn-sm el-btn-white'
                 triggerLabel={t('Export logs')}

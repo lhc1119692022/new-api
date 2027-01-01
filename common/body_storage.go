@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,23 @@ func ReadBodyJSONFields(storage BodyStorage, paths ...string) ([]ojson.Result, e
 		return nil, err
 	}
 	return ojson.GetManyBytes(data, paths...), nil
+}
+
+// ReadBodyJSONString preserves storage errors and only accepts non-blank JSON strings.
+func ReadBodyJSONString(storage BodyStorage, path string) (string, error) {
+	fields, err := ReadBodyJSONFields(storage, path)
+	if err != nil {
+		return "", err
+	}
+	return JSONStringField(fields[0]), nil
+}
+
+// JSONStringField rejects blank values without normalizing valid identifiers.
+func JSONStringField(value ojson.Result) string {
+	if value.Type != ojson.String || strings.TrimSpace(value.String()) == "" {
+		return ""
+	}
+	return value.String()
 }
 
 // ErrStorageClosed 存储已关闭错误

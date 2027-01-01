@@ -357,6 +357,12 @@ var attemptStages = []struct {
 // override, which has the last word. It returns the body for the override;
 // the header.patch effects wait on info for ApplyHeaderOverride.
 func Outbound(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, *types.NewAPIError) {
+	// Chat upgrades apply policy before conversion. Supply the default once,
+	// even without a plugin plan; later removals and replacements must win.
+	body, err := info.FillResponsesCacheKey(body)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
 	plan := planOf(c)
 	if plan == nil {
 		return body, nil
@@ -386,6 +392,7 @@ func Outbound(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte,
 // attempt, after the channel param override. It changes nothing; an
 // instance can only stop the request.
 func Egress(c *gin.Context, info *relaycommon.RelayInfo, body []byte) *types.NewAPIError {
+	info.ObserveFinalPromptCache(body)
 	plan := planOf(c)
 	if plan == nil {
 		return nil
@@ -404,6 +411,9 @@ func Egress(c *gin.Context, info *relaycommon.RelayInfo, body []byte) *types.New
 // outbound instance in scope is recorded as unchecked and does not run;
 // egress checks the stored body when it is JSON.
 func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) *types.NewAPIError {
+	if storage != nil {
+		info.ObserveRawPromptCache(storage)
+	}
 	plan := planOf(c)
 	if plan == nil {
 		return nil

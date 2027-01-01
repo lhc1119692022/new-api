@@ -291,9 +291,12 @@ type OpenAIVideoResponse struct {
 }
 
 type InputTokenDetails struct {
-	CachedTokens         int                 `json:"cached_tokens"`
-	CachedTokensDetails  *CachedTokenDetails `json:"cached_tokens_details,omitempty"`
-	CachedCreationTokens int                 `json:"cached_creation_tokens,omitempty"`
+	// Diagnostic only: distinguish an explicit zero from an omitted cache
+	// counter without changing the public JSON shape or billing arithmetic.
+	CacheReadZeroReported bool                `json:"-"`
+	CachedTokens          int                 `json:"cached_tokens"`
+	CachedTokensDetails   *CachedTokenDetails `json:"cached_tokens_details,omitempty"`
+	CachedCreationTokens  int                 `json:"cached_creation_tokens,omitempty"`
 	// CacheWriteTokens is OpenAI's native cache-write count, reported as
 	// prompt_tokens_details.cache_write_tokens (Chat Completions) or
 	// input_tokens_details.cache_write_tokens (Responses). It is billed at the
@@ -308,6 +311,15 @@ type InputTokenDetails struct {
 	// takes the larger of this value, CacheWriteTokens, and CachedCreationTokens,
 	// and does not add them.
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+}
+
+func (d *InputTokenDetails) UnmarshalJSON(data []byte) error {
+	type fields InputTokenDetails
+	if err := kitutil.Unmarshal(data, (*fields)(d)); err != nil {
+		return err
+	}
+	d.CacheReadZeroReported = d.CachedTokens == 0 && len(kitutil.ObjectMember(data, "cached_tokens")) != 0
+	return nil
 }
 
 // CacheWriteTokenDetails is OpenAI's split of cache writes by lifetime. The

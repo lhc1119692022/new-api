@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 )
 
@@ -292,6 +293,11 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 
 	changed := false
 	if visibility == logOtherVisibilityUser {
+		// Only expose the availability of a public counter, never the private
+		// diagnostics or arbitrary values from the admin payload.
+		if values["cache_tokens"] != nil && ojson.GetBytes(values[logOtherAdminInfoKey], "cache_read_reported").Type == ojson.False {
+			values["cache_read_reported"] = json.RawMessage("false")
+		}
 		for _, key := range []string{
 			logOtherAdminInfoKey,
 			logOtherRootInfoKey,

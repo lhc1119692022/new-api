@@ -122,6 +122,16 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
     }),
   ]
 
+  records.push({
+    ...records[1],
+    id: 4,
+    other: JSON.stringify({
+      cache_tokens: 0,
+      cache_read_reported: false,
+      cache_write_tokens: 200,
+    }),
+  })
+
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url.startsWith('/api/log/self/stat')) {
       return {
@@ -205,7 +215,7 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
   ])
 
   const rows = screen.getAllByRole('row').slice(1)
-  expect(rows).toHaveLength(3)
+  expect(rows).toHaveLength(4)
   expect(within(rows[0]).getByTitle('2026-09-08 12:00:00')).toHaveTextContent(
     '09-08 12:00:00'
   )
@@ -225,7 +235,13 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
   expect(within(rows[0]).getByText('Per-token')).toBeVisible()
   expect(within(rows[0]).getByText('$128.3784')).toBeVisible()
   expect(within(rows[1]).getByText('Per-call')).toBeVisible()
+  expect(within(rows[1]).queryByText('0%')).toBeNull()
+  expect(within(rows[1]).getByTitle('Cache Hit Rate: —')).toBeVisible()
   expect(within(rows[2]).getByText('Free on failure')).toBeVisible()
+  expect(within(rows[3]).getByTitle('Cache Hit Rate: —')).toBeVisible()
+  expect(
+    within(rows[3]).getByTitle('Cache Read: — · Cache Write: +200')
+  ).toBeVisible()
 
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Columns' }))

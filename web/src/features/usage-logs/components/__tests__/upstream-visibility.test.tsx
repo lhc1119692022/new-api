@@ -74,6 +74,133 @@ test('DetailsDialog shows upstream_request_id and channel for admin users', () =
   expect(screen.getByText('upstream-req-secret-999')).toBeTruthy()
 })
 
+test('only admins see Responses cache diagnostics, and never the raw key or affinity hint', () => {
+  const log = {
+    type: 2,
+    content: '',
+    prompt_tokens: 100,
+    other: JSON.stringify({
+      request_path: '/v1/responses',
+      input_tokens_total: 120,
+      cache_tokens: 90,
+      admin_info: {
+        prompt_cache: {
+          source: 'generated',
+          header: 'X-Session-Id',
+          fingerprint: 'a1b2c3d4e5f6',
+          key: 'raw-cache-key',
+        },
+        channel_affinity: { channel_id: 12, key_hint: 'raw-session-hint' },
+      },
+    }),
+  }
+  const user = renderDialog(false, log)
+  expect(screen.getByText('Input Tokens')).toBeInTheDocument()
+  expect(screen.queryByText('Prompt cache key')).toBeNull()
+  expect(screen.queryByText('Auto-filled')).toBeNull()
+  expect(screen.queryByText('X-Session-Id')).toBeNull()
+  expect(screen.queryByText('a1b2c3d4e5f6')).toBeNull()
+  expect(screen.queryByText('Channel affinity hit')).toBeNull()
+  expect(screen.queryByText('Cache Hit Rate')).toBeNull()
+  user.unmount()
+
+  renderDialog(true, log)
+  expect(screen.getByText('Prompt cache key')).toBeInTheDocument()
+  expect(screen.getByText('Auto-filled')).toBeInTheDocument()
+  expect(screen.getByText('Session header')).toBeInTheDocument()
+  expect(screen.getByText('X-Session-Id')).toBeInTheDocument()
+  expect(screen.getByText('Key fingerprint')).toBeInTheDocument()
+  expect(screen.getByText('a1b2c3d4e5f6')).toBeInTheDocument()
+  expect(screen.getByText('Channel affinity hit')).toBeInTheDocument()
+  expect(screen.getByText('Yes')).toBeInTheDocument()
+  expect(screen.getByText('Cache Hit Rate')).toBeInTheDocument()
+  expect(screen.getByText('75%')).toBeInTheDocument()
+  expect(screen.queryByText(/raw-cache-key|raw-session-hint/)).toBeNull()
+})
+
+test.each([
+  ['client', 'Provided by client'],
+  ['missing', 'Not provided'],
+  ['override', 'Upstream override'],
+])('Responses source %s omits the rate without tokens', (source, label) => {
+  renderDialog(true, {
+    other: JSON.stringify({
+      admin_info: {
+        prompt_cache: { source },
+        channel_affinity: { rule_name: 'session' },
+      },
+    }),
+  })
+  expect(screen.getByText(label)).toBeInTheDocument()
+  expect(screen.getByText('No')).toBeInTheDocument()
+  expect(screen.queryByText('Session header')).toBeNull()
+  expect(screen.queryByText('Key fingerprint')).toBeNull()
+  expect(screen.queryByText('Cache Hit Rate')).toBeNull()
+})
+
+test.each([
+  'ABCDEF012345',
+  '123456789ab',
+  '123456789abcd',
+  'raw-session-value',
+])(
+  'invalid fingerprint %s and unknown headers are hidden while a zero hit rate remains visible',
+  (fingerprint) => {
+    renderDialog(true, {
+      prompt_tokens: 50,
+      other: JSON.stringify({
+        cache_tokens: 0,
+        admin_info: {
+          cache_read_reported: true,
+          prompt_cache: { source: 'client', header: 'raw-header', fingerprint },
+        },
+      }),
+    })
+    expect(screen.getByText('0%')).toBeInTheDocument()
+    expect(screen.queryByText('Session header')).toBeNull()
+    expect(screen.queryByText('raw-header')).toBeNull()
+    expect(screen.queryByText('Key fingerprint')).toBeNull()
+    expect(screen.queryByText(fingerprint)).toBeNull()
+  }
+)
+
+test.each([undefined, { source: 'unknown-source' }])(
+  'legacy or unknown Responses metadata %j adds no diagnostics to a log with tokens',
+  (promptCache) => {
+    renderDialog(true, {
+      prompt_tokens: 50,
+      other: JSON.stringify({
+        request_path: '/v1/responses',
+        admin_info: {
+          prompt_cache: promptCache,
+          channel_affinity: { channel_id: 12 },
+        },
+      }),
+    })
+    expect(screen.getByText('/v1/responses')).toBeInTheDocument()
+    expect(screen.queryByText('Prompt cache key')).toBeNull()
+    expect(screen.queryByText('unknown-source')).toBeNull()
+    expect(screen.queryByText('Channel affinity hit')).toBeNull()
+    expect(screen.queryByText('Cache Hit Rate')).toBeNull()
+  }
+)
+
+test('a missing upstream cache reading never appears as a measured zero in diagnostics', () => {
+  renderDialog(true, {
+    type: 2,
+    prompt_tokens: 16000,
+    other: JSON.stringify({
+      cache_tokens: 0,
+      admin_info: {
+        prompt_cache: { source: 'client' },
+        cache_read_reported: false,
+      },
+    }),
+  })
+  expect(screen.getByText('Prompt cache key')).toBeVisible()
+  expect(screen.queryByText('Cache Hit Rate')).toBeNull()
+})
+
 test('image details distinguish original, submitted and measured pixels, keeping the retry trace private', () => {
   const log = {
     type: 2,

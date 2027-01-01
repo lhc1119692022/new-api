@@ -1101,7 +1101,17 @@ func (r *GeminiChatResponse) GetUsageMetadata() *GeminiUsageMetadata {
 	return nil
 }
 
+func (m *GeminiUsageMetadata) UnmarshalJSON(data []byte) error {
+	type fields GeminiUsageMetadata
+	if err := kitutil.Unmarshal(data, (*fields)(m)); err != nil {
+		return err
+	}
+	m.CacheReadZeroReported = m.CachedContentTokenCount == 0 && len(kitutil.ObjectMember(data, "cachedContentTokenCount")) != 0
+	return nil
+}
+
 type GeminiUsageMetadata struct {
+	CacheReadZeroReported      bool                        `json:"-"`
 	PromptTokenCount           int                         `json:"promptTokenCount"`
 	ToolUsePromptTokenCount    int                         `json:"toolUsePromptTokenCount"`
 	CandidatesTokenCount       int                         `json:"candidatesTokenCount"`

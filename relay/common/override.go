@@ -28,6 +28,9 @@ const (
 
 var errSourceHeaderNotFound = errors.New("source header does not exist")
 
+// Keep override redaction in sync with the accepted session headers, in priority order.
+var promptCacheSessionHeaders = []string{"X-Prompt-Cache-Key", "X-Session-Id", "Session-Id", "Thread-Id"}
+
 var paramOverrideSensitivePathPrefixes = []string{
 	"model",
 	"original_model",
@@ -329,10 +332,7 @@ func firstStringValue(data []byte, paths ...string) (string, bool) {
 		if !value.Exists() {
 			continue
 		}
-		if value.Type != ojson.String {
-			return "", true
-		}
-		return strings.TrimSpace(value.String()), true
+		return strings.TrimSpace(common.JSONStringField(value)), true
 	}
 	return "", false
 }
@@ -448,7 +448,14 @@ func buildParamOverrideAuditLine(mode, path, from, to string, value any) string 
 	from = strings.TrimSpace(from)
 	to = strings.TrimSpace(to)
 
-	if !shouldAuditOperation(mode, path, from, to) {
+	// Override audit lines are public even in debug mode. Neither the final
+	// cache key nor the session identifiers used to derive it are public.
+	if path == promptCacheField || !shouldAuditOperation(mode, path, from, to) {
+		return ""
+	}
+	if mode == "set_header" && slices.ContainsFunc(promptCacheSessionHeaders, func(name string) bool {
+		return strings.EqualFold(name, path)
+	}) {
 		return ""
 	}
 
@@ -1454,7 +1461,7 @@ func getHeaderValueFromContext(context map[string]any, headerName string) (strin
 		return "", false
 	}
 	for _, key := range []string{paramOverrideContextHeaderOverride, paramOverrideContextRequestHeaders} {
-		source := ensureMapKeyInContext(context, key)
+		source, _ := context[key].(map[string]any)
 		raw, ok := source[headerName]
 		if !ok {
 			continue
@@ -1465,6 +1472,17 @@ func getHeaderValueFromContext(context map[string]any, headerName string) (strin
 		}
 	}
 	return "", false
+}
+
+// Only the inbound headers identify the client's session, never a channel override.
+func (info *RelayInfo) promptCacheSession() (string, string) {
+	ctx := map[string]any{paramOverrideContextRequestHeaders: buildRequestHeadersContext(info.RequestHeaders)}
+	for _, name := range promptCacheSessionHeaders {
+		if value, ok := getHeaderValueFromContext(ctx, name); ok {
+			return name, value
+		}
+	}
+	return "", ""
 }
 
 func normalizeHeaderContextKey(key string) string {

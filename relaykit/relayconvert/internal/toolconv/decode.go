@@ -328,7 +328,13 @@ func extractClaudeRequest(request any) (any, Set, error) {
 		if err := kitutil.Unmarshal(rawTools, &tools); err != nil {
 			return nil, Set{}, fmt.Errorf("invalid Claude tools: %w", err)
 		}
+		cacheReported := false
 		for index, rawTool := range tools {
+			if !cacheReported && len(kitutil.ObjectMember(rawTool, "cache_control")) != 0 {
+				set.Diagnostics = append(set.Diagnostics, presentationLoss("tools.cache_control", "claude_cache_control_omitted",
+					"The target tool schema cannot represent Claude cache breakpoints"))
+				cacheReported = true
+			}
 			definition, err := decodeClaudeDefinition(rawTool)
 			if err != nil {
 				return nil, Set{}, fmt.Errorf("tools[%d]: %w", index, err)

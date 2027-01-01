@@ -99,6 +99,27 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
   )
 }
 
+it.each([false, true])(
+  'distinguishes unavailable reads from measured and legacy zeros (admin: %s)',
+  (admin) => {
+    const logs = [false, true, undefined].map((reported, index) => ({
+      ...log,
+      id: index + 1,
+      other: JSON.stringify({
+        cache_tokens: 0,
+        cache_write_tokens: index === 0 ? 200 : 0,
+        ...(admin
+          ? { admin_info: { cache_read_reported: reported } }
+          : { cache_read_reported: reported }),
+      }),
+    }))
+    renderLogs({ admin, logs })
+    expect(screen.getByText('Cache ↓ —')).toBeVisible()
+    expect(screen.getByText('Cache ↑ 200')).toBeVisible()
+    expect(screen.getAllByText('Cache ↓ 0')).toHaveLength(2)
+  }
+)
+
 it('uses the same Beijing time on the compact label and in details', async () => {
   const user = userEvent.setup()
   renderLogs({

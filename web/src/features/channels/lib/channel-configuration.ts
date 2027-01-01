@@ -30,6 +30,7 @@ import { getBodyPassthroughState } from './body-passthrough'
 import {
   channelFormSchema,
   getUserParameterFields,
+  supportsResponsesCacheKey,
   type ChannelFormValues,
 } from './channel-form'
 import { supportsResponsesWebSocket } from './responses-websocket'
@@ -73,6 +74,7 @@ const CONFIGURATION_BLOCKS = {
       'pass_through_body_enabled',
       'disable_image_stream',
       'responses_websocket_enabled',
+      'responses_cache_key_enabled',
       'astra_video_read_enabled',
       'ollama_openai_chat',
       'system_prompt',
@@ -184,6 +186,8 @@ export function getChannelConfigurationState(
       ((supportsResponsesWebSocket(values.type) ||
         (pluginChannel && plugin?.responsesWebsocket === true)) &&
         values.responses_websocket_enabled) ||
+      (supportsResponsesCacheKey(values.type) &&
+        values.responses_cache_key_enabled) ||
       ((values.type === 1 || values.type === CHANNEL_TYPE_NEW_API) &&
         values.astra_video_read_enabled) ||
       (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||

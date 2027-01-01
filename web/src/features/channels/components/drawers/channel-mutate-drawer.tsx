@@ -107,6 +107,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import {
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '@/features/system-settings/components/settings-form-layout'
 import dayjs from '@/lib/dayjs'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
@@ -181,6 +185,7 @@ import {
   channelsQueryKeys,
   getAdvancedCustomStats,
   MAX_UPSTREAM_GROUP_RATIO,
+  supportsResponsesCacheKey,
   transformChannelToFormDefaults,
   type ChannelFormValues,
   deduplicateKeys,
@@ -358,6 +363,7 @@ const SENSITIVE_FORM_FIELDS = [
   'pass_through_body_enabled',
   'disable_image_stream',
   'responses_websocket_enabled',
+  'responses_cache_key_enabled',
   'astra_video_read_enabled',
   'system_prompt',
   'system_prompt_override',
@@ -5625,6 +5631,36 @@ export function ChannelMutateDrawer({
                   supported={responsesWebsocketSupported}
                   disabled={sensitiveLocked || isSubmitting}
                 />
+                {supportsResponsesCacheKey(currentType) && (
+                  <FormField
+                    control={form.control}
+                    name='responses_cache_key_enabled'
+                    render={({ field }) => (
+                      <SettingsSwitchItem className='px-4 py-3'>
+                        <SettingsSwitchContent>
+                          <FormLabel>
+                            {t('Auto-fill Chat and Responses cache keys')}
+                          </FormLabel>
+                          <FormDescription>
+                            {t(
+                              'Use a stable session header to fill a missing prompt_cache_key. Existing keys and raw passthrough requests are unchanged.'
+                            )}
+                          </FormDescription>
+                        </SettingsSwitchContent>
+                        <FormControl>
+                          <Switch
+                            checked={field.value === true}
+                            onCheckedChange={field.onChange}
+                            disabled={sensitiveLocked || isSubmitting}
+                            onBlur={field.onBlur}
+                            name={field.name}
+                            ref={field.ref}
+                          />
+                        </FormControl>
+                      </SettingsSwitchItem>
+                    )}
+                  />
+                )}
                 {(currentType === 1 || currentType === CHANNEL_TYPE_NEW_API) && (
                   <FormField
                     control={form.control}

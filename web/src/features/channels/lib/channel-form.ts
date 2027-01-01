@@ -22,6 +22,7 @@ import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
+  CHANNEL_TYPE_SUB2API,
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
@@ -43,6 +44,7 @@ import {
 import { getBodyPassthroughState } from './body-passthrough'
 import { validChannelCostRule } from './channel-cost'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
+import { parseChannelSettings } from './channel-utils'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -287,6 +289,7 @@ export const channelFormSchema = z
     pass_through_body_enabled: z.boolean().optional(),
     disable_image_stream: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
+    responses_cache_key_enabled: z.boolean().optional(),
     astra_video_read_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
@@ -482,6 +485,15 @@ export const channelFormSchema = z
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
+export function supportsResponsesCacheKey(channelType: number): boolean {
+  return (
+    channelType === 1 ||
+    channelType === CHANNEL_TYPE_ADVANCED_CUSTOM ||
+    channelType === CHANNEL_TYPE_SUB2API ||
+    channelType === CHANNEL_TYPE_NEW_API
+  )
+}
+
 const USER_PARAMETER_FIELDS = [
   'allow_service_tier',
   'allow_inference_geo',
@@ -548,6 +560,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   disable_image_stream: false,
   responses_websocket_enabled: false,
+  responses_cache_key_enabled: false,
   astra_video_read_enabled: false,
   system_prompt: '',
   system_prompt_override: false,
@@ -606,6 +619,7 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     disable_image_stream: false,
     responses_websocket_enabled: false,
+    responses_cache_key_enabled: false,
     astra_video_read_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
@@ -638,6 +652,9 @@ export function transformChannelToFormDefaults(
         disable_image_stream: parsed.disable_image_stream === true,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
+        responses_cache_key_enabled:
+          supportsResponsesCacheKey(channel.type) &&
+          parsed.responses_cache_key_enabled === true,
         astra_video_read_enabled: parsed.astra_video_read_enabled === true,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
@@ -801,7 +818,23 @@ export function transformChannelToFormDefaults(
  * Build the setting JSON string from form extra settings
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
+  const protocol = normalizeHttpProtocol(formData.http_protocol)
+  const shards =
+    protocol === HTTP_PROTOCOL_HTTP1
+      ? 1
+      : normalizeHttp2ConnectionShards(formData.http2_connection_shards)
+  const saved = parseChannelSettings(formData.setting)
   const settingObj: Record<string, unknown> = {
+    // Preserve unrecognized options, but never restore cleared form fields.
+    ...(isJsonObjectValue(saved) ? saved : {}),
+    http_protocol: protocol === HTTP_PROTOCOL_HTTP1 ? protocol : undefined,
+    http2_connection_shards: shards > 1 ? shards : undefined,
+    tls_insecure_skip_verify: formData.tls_insecure_skip_verify || undefined,
+    disable_image_stream: formData.disable_image_stream || undefined,
+    upstream_group_ratio: undefined,
+    upstream_group_name: undefined,
+    upstream_group_id: undefined,
+    upstream_group_source: undefined,
     task_plugin_key:
       formData.type === CHANNEL_TYPE_TASK_PLUGIN
         ? formData.task_plugin_key?.trim() || ''
@@ -823,6 +856,9 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       (supportsResponsesWebSocket(formData.type) ||
         formData.type === CHANNEL_TYPE_TASK_PLUGIN) &&
       formData.responses_websocket_enabled === true,
+    responses_cache_key_enabled:
+      supportsResponsesCacheKey(formData.type) &&
+      formData.responses_cache_key_enabled === true,
     astra_video_read_enabled:
       (formData.type === 1 || formData.type === CHANNEL_TYPE_NEW_API) &&
       formData.astra_video_read_enabled === true,
@@ -830,24 +866,6 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     system_prompt_override: formData.system_prompt_override || false,
   }
 
-  const protocol = normalizeHttpProtocol(formData.http_protocol)
-  const shards =
-    protocol === HTTP_PROTOCOL_HTTP1
-      ? 1
-      : normalizeHttp2ConnectionShards(formData.http2_connection_shards)
-
-  // Omit defaults so unchanged channels keep equivalent JSON.
-  if (protocol === HTTP_PROTOCOL_HTTP1) {
-    settingObj.http_protocol = HTTP_PROTOCOL_HTTP1
-  } else if (shards > 1) {
-    settingObj.http2_connection_shards = shards
-  }
-  if (formData.tls_insecure_skip_verify === true) {
-    settingObj.tls_insecure_skip_verify = true
-  }
-  if (formData.disable_image_stream === true) {
-    settingObj.disable_image_stream = true
-  }
   const trimmedUpstreamRatio = formData.upstream_group_ratio?.trim() ?? ''
   if (trimmedUpstreamRatio !== '') {
     const parsedUpstreamRatio = Number(trimmedUpstreamRatio)

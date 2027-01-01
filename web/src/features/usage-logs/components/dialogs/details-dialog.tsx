@@ -546,6 +546,69 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   )
 }
 
+const PROMPT_CACHE_HEADERS = new Set([
+  'X-Prompt-Cache-Key',
+  'X-Session-Id',
+  'Session-Id',
+  'Thread-Id',
+])
+
+function PromptCacheDetails(props: { log: UsageLog; other: LogOtherData }) {
+  const { t } = useTranslation()
+  const cache = props.other.admin_info?.prompt_cache
+  let sourceLabel: string
+  switch (cache?.source) {
+    case 'client':
+      sourceLabel = t('Provided by client')
+      break
+    case 'generated':
+      sourceLabel = t('Auto-filled')
+      break
+    case 'missing':
+      sourceLabel = t('Not provided')
+      break
+    case 'override':
+      sourceLabel = t('Upstream override')
+      break
+    default:
+      return null
+  }
+
+  const channelId = props.other.admin_info?.channel_affinity?.channel_id
+  const affinityHit = typeof channelId === 'number' && channelId > 0
+  const tokenSummary = getLogTokenSummary(props.log, props.other)
+  return (
+    <DetailSection label={t('Prompt cache key')}>
+      <DetailRow label={t('Source')} value={sourceLabel} />
+      {typeof cache.header === 'string' &&
+        PROMPT_CACHE_HEADERS.has(cache.header) && (
+          <DetailRow label={t('Session header')} value={cache.header} mono />
+        )}
+      {typeof cache.fingerprint === 'string' &&
+        /^[0-9a-f]{12}$/.test(cache.fingerprint) && (
+          <DetailRow
+            label={t('Key fingerprint')}
+            value={cache.fingerprint}
+            mono
+          />
+        )}
+      <DetailRow
+        label={t('Channel affinity hit')}
+        value={affinityHit ? t('Yes') : t('No')}
+      />
+      {tokenSummary.hasCacheReading &&
+        tokenSummary.hasTokens &&
+        tokenSummary.totalInputTokens > 0 && (
+          <DetailRow
+            label={t('Cache Hit Rate')}
+            value={`${tokenSummary.cachePct}%`}
+            mono
+          />
+        )}
+    </DetailSection>
+  )
+}
+
 interface DetailsDialogProps {
   log: UsageLog
   isAdmin: boolean
@@ -910,6 +973,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
               </div>
             </div>
           </DetailSection>
+        )}
+
+        {props.isAdmin && other && (
+          <PromptCacheDetails log={props.log} other={other} />
         )}
 
         {/* Quota saturation marker (admin only) */}

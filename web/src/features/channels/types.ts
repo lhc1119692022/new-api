@@ -198,6 +198,7 @@ export interface ChannelSettings {
   pass_through_body_enabled?: boolean
   disable_image_stream?: boolean
   responses_websocket_enabled?: boolean
+  responses_cache_key_enabled?: boolean
   astra_video_read_enabled?: boolean
   system_prompt?: string
   system_prompt_override?: boolean

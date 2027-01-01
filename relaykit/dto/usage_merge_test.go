@@ -394,6 +394,37 @@ func TestCacheCreationInputTokensRoundTrip(t *testing.T) {
 	assert.Zero(t, again.ClaudeCacheCreation1hTokens)
 }
 
+func TestCacheReadingSurvivesNativeBillingSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, before, after string }{
+		{"chat", `{"semantic":"openai","openai_usage":{"prompt_tokens":16000,"prompt_tokens_details":{"cached_tokens":`, `}}}`},
+		{"responses", `{"semantic":"openai","openai_usage":{"input_tokens":16000,"input_tokens_details":{"cached_tokens":`, `}}}`},
+		{"claude", `{"semantic":"anthropic","claude_usage":{"input_tokens":16000,"cache_read_input_tokens":`, `}}`},
+		{"gemini", `{"semantic":"gemini","gemini_usage_metadata":{"promptTokenCount":16000,"cachedContentTokenCount":`, `}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decode := func(count string) *BillingUsage {
+				var b BillingUsage
+				require.NoError(t, kitutil.Unmarshal([]byte(tc.before+count+tc.after), &b))
+				return &b
+			}
+			var snapshot *BillingUsage
+			for _, step := range []struct {
+				count    string
+				tokens   int
+				reported bool
+			}{{"null", 0, false}, {"0", 0, true}, {"null", 0, true}, {"8000", 8000, true}, {"0", 8000, true}} {
+				snapshot = MergeBillingUsageNonZero(snapshot, decode(step.count))
+				canonical, ok := CloneBillingUsage(snapshot).CanonicalUsage()
+				require.True(t, ok)
+				d := canonical.PromptTokensDetails
+				assert.Equal(t, step.tokens, d.CachedTokens)
+				assert.Equal(t, step.reported, d.CachedTokens > 0 || d.CacheReadZeroReported)
+			}
+		})
+	}
+}
+
 func TestMergeUsageNonZeroCacheCreationInputTokensReplacesWithoutAdding(t *testing.T) {
 	t.Parallel()
 

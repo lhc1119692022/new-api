@@ -523,6 +523,32 @@ func TestOaiResponsesHandlersKeepCacheWriteTTLSplit(t *testing.T) {
 	}
 }
 
+func TestOaiResponsesCompactionCacheReadAvailability(t *testing.T) {
+	for _, tt := range []struct {
+		details string
+		zero    bool
+		cached  int
+	}{
+		{`{}`, false, 0},
+		{`{"cached_tokens":null}`, false, 0},
+		{`{"cached_tokens":0}`, true, 0},
+		{`{"cached_tokens":8000}`, false, 8000},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+		body := `{"id":"cmp_1","object":"response.compaction","output":[],"usage":{"input_tokens":16000,"total_tokens":16000,"input_tokens_details":` + tt.details + `}}`
+		usage, apiErr := OaiResponsesCompactionHandler(c, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+		})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Equal(t, tt.zero, usage.PromptTokensDetails.CacheReadZeroReported, tt.details)
+		assert.Equal(t, tt.cached, usage.PromptTokensDetails.CachedTokens, tt.details)
+	}
+}
+
 func TestOaiResponsesHandlerRewritesSGLangCreatedAtToInt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

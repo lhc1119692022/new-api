@@ -685,6 +685,39 @@ func TestPublicRecord(t *testing.T) {
 	assert.NotContains(t, string(record), `"v"`)
 }
 
+func TestPromptCachePluginOverridesArePrivate(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, key, source string
+	}{
+		{"replace", `{"op":"replace","path":"/prompt_cache_key","value":"private-key"}`, "private-key", "override"},
+		{"remove", `{"op":"remove","path":"/prompt_cache_key"}`, "", "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupPlugins(t, `[{"id":"cache","name":"Cache","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"outbound":[{"type":"json.patch","ops":[`+tc.operation+`]}]}}}]`)
+			const raw = `{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`
+			c := newContext(raw, "default")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			_, _, ingressErr := Ingress(c, types.RelayFormatOpenAI)
+			require.Nil(t, ingressErr)
+			info := newInfo()
+			info.UserId, info.TokenId = 7, 42
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.ChannelSetting.ResponsesCacheKeyEnabled = true
+			info.RequestHeaders = map[string]string{"X-Session-Id": "session-test"}
+			body, apiErr := Outbound(c, info, []byte(raw))
+			require.Nil(t, apiErr)
+			require.Nil(t, Egress(c, info, body))
+			require.NotNil(t, info.PromptCache)
+			assert.Equal(t, tc.source, info.PromptCache.Source)
+			assert.Equal(t, tc.key, gjson.GetBytes(body, "prompt_cache_key").String())
+			record, err := common.Marshal(info.RequestPluginRecord)
+			require.NoError(t, err)
+			assert.Contains(t, string(record), "prompt_cache_key")
+			assert.NotContains(t, string(record), "private-key")
+		})
+	}
+}
+
 func TestPublicRecordCaps(t *testing.T) {
 	ops := make([]requestpatch.Operation, 25)
 	for index := range ops {

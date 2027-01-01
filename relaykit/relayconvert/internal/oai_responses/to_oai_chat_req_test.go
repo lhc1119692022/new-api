@@ -19,6 +19,8 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 	topP := 0.9
 	maxOutputTokens := uint(128)
 	parallelToolCalls := true
+	const cacheKey = "session-\"quoted\"\\path\n世界"
+	const cacheOptions = `{"policy":{"enabled":false,"limit":0}}`
 
 	got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
 		Model:                "gpt-test",
@@ -33,8 +35,9 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 		Store:                mustRawMessage(t, false),
 		Metadata:             mustRawMessage(t, map[string]any{"trace": "abc"}),
 		ParallelToolCalls:    mustRawMessage(t, parallelToolCalls),
-		PromptCacheKey:       mustRawMessage(t, "cache-key"),
+		PromptCacheKey:       mustRawMessage(t, cacheKey),
 		PromptCacheRetention: mustRawMessage(t, "24h"),
+		PromptCacheOptions:   json.RawMessage(cacheOptions),
 		Reasoning:            &dto.Reasoning{Effort: "medium"},
 	})
 	require.NoError(t, err)
@@ -50,11 +53,43 @@ func TestResponsesRequestToChatCompletionsRequestInstructionsAndScalarInput(t *t
 	assert.Equal(t, 0.0, lo.FromPtr(got.Temperature))
 	assert.Equal(t, 0.9, lo.FromPtr(got.TopP))
 	assert.True(t, lo.FromPtr(got.ParallelTooCalls))
-	assert.Equal(t, "cache-key", got.PromptCacheKey)
+	assert.Equal(t, cacheKey, got.PromptCacheKey)
 	assert.Equal(t, "medium", got.ReasoningEffort)
 	assert.Equal(t, `"user-1"`, string(got.User))
 	assert.Equal(t, `false`, string(got.Store))
 	assert.Equal(t, "abc", ojson.GetBytes(got.Metadata, "trace").String())
+
+	encoded, err := kitutil.Marshal(got)
+	require.NoError(t, err)
+	assert.Equal(t, cacheKey, ojson.GetBytes(encoded, "prompt_cache_key").String())
+	assert.Equal(t, "24h", ojson.GetBytes(encoded, "prompt_cache_retention").String())
+	assert.JSONEq(t, cacheOptions, string(kitutil.ObjectMember(encoded, "prompt_cache_options")))
+}
+
+func TestResponsesRequestToChatCompletionsRequestOmitsMissingOrInvalidPromptCacheKey(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		key  json.RawMessage
+	}{
+		{name: "absent"},
+		{name: "non-string", key: json.RawMessage(`{"legacy":true}`)},
+		{name: "malformed string", key: json.RawMessage(`"unterminated`)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResponsesRequestToChatCompletionsRequest(context.Background(), &dto.OpenAIResponsesRequest{
+				Model:          "gpt-test",
+				Input:          mustRawMessage(t, "hello"),
+				PromptCacheKey: tt.key,
+			})
+			require.NoError(t, err)
+
+			encoded, err := kitutil.Marshal(got)
+			require.NoError(t, err)
+			assert.False(t, ojson.GetBytes(encoded, "prompt_cache_key").Exists())
+			assert.False(t, ojson.GetBytes(encoded, "prompt_cache_retention").Exists())
+			assert.False(t, ojson.GetBytes(encoded, "prompt_cache_options").Exists())
+		})
+	}
 }
 
 func TestResponsesRequestToChatCompletionsRequestPreservesQwenThinkingBudget(t *testing.T) {

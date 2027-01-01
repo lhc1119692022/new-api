@@ -26,6 +26,16 @@ type openRouterRequestReasoning struct {
 	Exclude   bool   `json:"exclude,omitempty"`
 }
 
+// A Claude cache breakpoint is not an OpenAI session identifier. Report the
+// omitted hint once per request without logging any prompt or cache value.
+func reportOmittedCacheControl(ctx context.Context) {
+	convdiag.Add(ctx, types.ConversionDiagnostic{
+		Code: "claude_cache_control_omitted", Path: "cache_control",
+		Message:  "The target protocol cannot represent Claude cache breakpoints; the message content was preserved",
+		Severity: types.ConversionDiagnosticWarning,
+	})
+}
+
 func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
 	openAIRequest := dto.GeneralOpenAIRequest{
 		Model:       claudeRequest.Model,
@@ -49,6 +59,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 
 	isOpenRouter := convmeta.OptionsOf(info).OpenRouterDialect
+	omittedCache := kitutil.GetJsonType(claudeRequest.CacheControl) == "object"
 	if isOpenRouter {
 		if effort := claudeRequest.GetEfforts(); effort != "" {
 			effortBytes, _ := kitutil.Marshal(effort)
@@ -145,6 +156,7 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 				} else {
 					var systemStr strings.Builder
 					for _, system := range systems {
+						omittedCache = omittedCache || kitutil.GetJsonType(system.CacheControl) == "object"
 						if system.Text != nil {
 							systemStr.WriteString(*system.Text)
 						}
@@ -177,6 +189,10 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
 
 			for blockIndex, mediaMsg := range content {
+				if !isOpenRouter || (mediaMsg.Type != "text" && mediaMsg.Type != "input_text") {
+					omittedCache = omittedCache || kitutil.GetJsonType(mediaMsg.CacheControl) == "object"
+					mediaMsg.CacheControl = nil
+				}
 				if _, exists := toolNames[mediaMsg.Id]; !exists {
 					toolNames[mediaMsg.Id] = mediaMsg.Name
 				}
@@ -282,6 +298,9 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 		*openAIMessages[result.index].Name = toolNames[result.id]
 	}
 
+	if omittedCache {
+		reportOmittedCacheControl(ctx)
+	}
 	openAIRequest.Messages = openAIMessages
 	return &openAIRequest, nil
 }

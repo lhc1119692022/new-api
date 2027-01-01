@@ -71,10 +71,12 @@ type ChannelMeta struct {
 	HeadersOverride      map[string]any
 	ChannelSetting       dto.ChannelSettings
 	ChannelOtherSettings dto.ChannelOtherSettings
+	PromptCache          *PromptCacheDiagnostic
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
 	requiresBodyRewrite  bool
+	passthroughRequested bool
 }
 
 type TokenCountMeta struct {
@@ -388,7 +390,9 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	}
 	info.requestInferredToolKey = ""
 	info.ReasoningConversion = nil
-	if channelMeta.requiresBodyRewrite || (info.PassThroughBody() && info.needsInferenceAdaptation()) {
+	// Preserve the requested mode even when an affinity header rule forces adaptation.
+	channelMeta.passthroughRequested = info.PassThroughBody()
+	if channelMeta.requiresBodyRewrite || (channelMeta.passthroughRequested && info.needsInferenceAdaptation()) {
 		info.RequireBodyRewrite()
 	} else if info.PassThroughBody() {
 		info.ReasoningEffort = ""
@@ -1282,6 +1286,17 @@ func SetJSONMember(doc *ojson.Doc, parent, key string, value any) error {
 		}
 	}
 	return doc.Set(path, value)
+}
+
+// setMissingJSONString returns the effective value without rewriting a valid string.
+func setMissingJSONString(doc *ojson.Doc, key, fallback string) (string, bool, error) {
+	if current := common.JSONStringField(doc.Get(ojson.Escape(key))); current != "" || fallback == "" {
+		return current, false, nil
+	}
+	if err := SetJSONMember(doc, "", key, fallback); err != nil {
+		return "", false, err
+	}
+	return fallback, true, nil
 }
 
 // RemoveDisabledFields 从请求 JSON 数据中移除渠道设置中禁用的字段

@@ -860,6 +860,7 @@ func TestAppendUsageBillingPathForLogWritesAdminInfo(t *testing.T) {
 	adminInfo, ok = other.Snapshot()["admin_info"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, usageBillingPathLocal, adminInfo["usage_billing_path"])
+	require.Equal(t, false, adminInfo["cache_read_reported"])
 
 	measured := &dto.Usage{CompletionTokens: 1000}
 	measured.CompletionTokenDetails.ImageTokens = 800
@@ -867,6 +868,40 @@ func TestAppendUsageBillingPathForLogWritesAdminInfo(t *testing.T) {
 	appendUsageBillingPathForLog(other, false, measured)
 	assert.NotContains(t, other.Snapshot(), "image_output_tokens")
 	assert.Equal(t, 800, other.Snapshot()["admin_info"].(map[string]any)["image_output_tokens"])
+}
+
+func TestCacheReportingDistinguishesZeroAndMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		reported  bool
+	}{
+		{"chat zero", `{"prompt_tokens":16000,"prompt_tokens_details":{"cached_tokens":0}}`, true},
+		{"chat missing", `{"prompt_tokens":16000,"prompt_tokens_details":{"text_tokens":16000}}`, false},
+		{"chat null", `{"prompt_tokens":16000,"prompt_tokens_details":{"cached_tokens":null}}`, false},
+		{"responses zero", `{"input_tokens":16000,"input_tokens_details":{"cached_tokens":0}}`, true},
+		{"responses absent", `{"input_tokens":16000}`, false},
+		{"claude zero", `{"billing_usage":{"semantic":"anthropic","claude_usage":{"input_tokens":16000,"cache_read_input_tokens":0}}}`, true},
+		{"claude missing", `{"billing_usage":{"semantic":"anthropic","claude_usage":{"input_tokens":16000}}}`, false},
+		{"gemini zero", `{"billing_usage":{"semantic":"gemini","gemini_usage_metadata":{"promptTokenCount":16000,"cachedContentTokenCount":0}}}`, true},
+		{"gemini missing", `{"billing_usage":{"semantic":"gemini","gemini_usage_metadata":{"promptTokenCount":16000}}}`, false},
+		{"chat hit", `{"prompt_tokens":16000,"prompt_tokens_details":{"cached_tokens":8000}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var usage dto.Usage
+			require.NoError(t, common.UnmarshalJsonStr(tc.raw, &usage))
+			accumulated := dto.MergeUsageNonZero(nil, &usage)
+			if usage.InputTokens != 0 {
+				accumulated = &dto.Usage{}
+				ApplyResponsesUsage(accumulated, &usage)
+			}
+			dto.MergeUsageNonZero(accumulated, &dto.Usage{CompletionTokens: 8})
+			other := model.NewLogOther()
+			appendUsageBillingPathForLog(other, false, accumulated)
+			assert.Equal(t, tc.reported, other.Snapshot()["admin_info"].(map[string]any)["cache_read_reported"])
+			assert.NotContains(t, other.Snapshot(), "cache_read_reported")
+			assert.NotContains(t, common.GetJsonString(accumulated), "cache_read_reported")
+		})
+	}
 }
 
 func TestCacheWriteTokensTotal(t *testing.T) {

@@ -88,6 +88,10 @@ import {
   renderLogContent,
 } from '../../lib/format'
 import {
+  formatConversionProtocolShort,
+  formatEndpointShort,
+} from '../../lib/protocol'
+import {
   isDisplayableLogType,
   isTimingLogType,
   getLogTypeConfig,
@@ -132,43 +136,6 @@ function formatLatencyMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '—'
   if (ms < 1000) return `${Math.round(ms)}ms`
   return `${(ms / 1000).toFixed(2)}s`
-}
-
-function formatEndpointShort(requestPath?: string): string | null {
-  if (!requestPath) return null
-  const normalized = requestPath.trim()
-  if (!normalized) return null
-  const lower = normalized.toLowerCase()
-  if (lower.includes('/responses')) return 'Responses'
-  if (lower.includes('/messages')) return 'Messages'
-  if (lower.includes('/v1beta') || lower.includes('/gemini')) return 'Gemini'
-  if (lower.includes('/chat/completions')) return 'Chat'
-  if (lower.includes('/embeddings')) return 'Embeddings'
-  if (lower.includes('/images')) return 'Images'
-  if (lower.includes('/audio')) return 'Audio'
-  if (lower.includes('/rerank')) return 'Rerank'
-  if (lower.includes('/completions')) return 'Completions'
-  const segments = normalized.split('/')
-  let segment: string | undefined
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    if (segments[index]) {
-      segment = segments[index]
-      break
-    }
-  }
-  return segment ? segment.slice(0, 16) : null
-}
-
-function formatConversionProtocolShort(protocol?: string): string | null {
-  if (!protocol) return null
-  const normalized = protocol.trim()
-  if (!normalized) return null
-  const lower = normalized.toLowerCase()
-  if (lower.includes('responses')) return 'Responses'
-  if (lower.includes('claude') || lower.includes('messages')) return 'Messages'
-  if (lower.includes('gemini')) return 'Gemini'
-  if (lower.includes('openai')) return 'Chat'
-  return normalized.slice(0, 16)
 }
 
 function getLogTypeTagTone(logType: number): string {
@@ -1029,13 +996,17 @@ export function useCommonLogsColumns(
             totalInputTokens,
             isAdditiveInput,
             cachePct,
+            hasCacheReading,
             hasTokens,
           } = getLogTokenSummary(log, other)
           const displayInputTokens =
             isAdditiveInput && (cacheReadTokens > 0 || cacheWriteTokens > 0)
               ? totalInputTokens
               : promptTokens
-          let cacheValueText = formatCompactTokenCount(cacheReadTokens)
+          const cacheRateText = hasCacheReading ? `${cachePct}%` : '—'
+          let cacheValueText = hasCacheReading
+            ? formatCompactTokenCount(cacheReadTokens)
+            : '—'
           if (cacheWriteTokens > 0) {
             cacheValueText =
               cacheReadTokens > 0
@@ -1054,15 +1025,17 @@ export function useCommonLogsColumns(
             <div className='logs-tokens-flat'>
               <span
                 className='logs-cache-progress'
-                title={`${t('Cache Hit Rate')}: ${cachePct}%`}
+                title={`${t('Cache Hit Rate')}: ${cacheRateText}`}
               >
                 <span className='logs-cache-bar-track' aria-hidden='true'>
-                  <span
-                    className='logs-cache-bar-fill'
-                    style={{ width: `${cachePct}%` }}
-                  />
+                  {hasCacheReading && (
+                    <span
+                      className='logs-cache-bar-fill'
+                      style={{ width: `${cachePct}%` }}
+                    />
+                  )}
                 </span>
-                <span className='logs-cache-pct'>{cachePct}%</span>
+                <span className='logs-cache-pct'>{cacheRateText}</span>
               </span>
               <span
                 className={cn(
@@ -1077,7 +1050,7 @@ export function useCommonLogsColumns(
               </span>
               <span
                 className='logs-tokens-cache'
-                title={`${t('Cache Read')}: ${cacheReadTokens.toLocaleString()}${
+                title={`${t('Cache Read')}: ${hasCacheReading ? cacheReadTokens.toLocaleString() : '—'}${
                   cacheWriteTokens > 0
                     ? ` · ${t('Cache Write')}: +${cacheWriteTokens.toLocaleString()}`
                     : ''

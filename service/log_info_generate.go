@@ -103,6 +103,9 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		other.SetAdmin("upstream_task_id", upstreamTaskID)
 	}
 	if relayInfo != nil {
+		if relayInfo.ChannelMeta != nil && relayInfo.PromptCache != nil {
+			other.SetAdmin("prompt_cache", *relayInfo.PromptCache)
+		}
 		// Failed image requests need the same wire-size diagnostics as deliveries.
 		appendImageSizeInfo(relayInfo, other)
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {

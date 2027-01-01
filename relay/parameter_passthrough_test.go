@@ -33,6 +33,13 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 	const embeddings = "/v1/embeddings"
 	const rerank = "/v1/rerank"
 	const geminiBatch = "/v1beta/models/alias:batchEmbedContents"
+	const gemini = "/v1beta/models/gemini-2.5-flash:generateContent"
+	const geminiBody = `{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"cachedContent":"cachedContents/sample"}`
+	const cacheChat = `{"model":"gpt-6.3-astra","messages":[{"role":"user","content":"hello"}],"max_tokens":64}`
+	const cacheMessages = `{"model":"gpt-6.3-astra","messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}],"max_tokens":64,"cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	const cacheFields = `,"prompt_cache_key":" client-key ","prompt_cache_retention":"24h","prompt_cache_options":{"enabled":false,"size":0}}`
+	deleteKey := map[string]any{"operations": []any{map[string]any{"mode": "delete", "path": "prompt_cache_key"}}}
+	var generatedKey string
 	const vector = `{"model":"alias","input":"hello","extension":false}`
 	const vectorMapping = `{"alias":"gemini-embedding-001"}`
 	const gpt = `{"model":"gpt-6.3-astra","input":"hello","stream":true,"reasoning":{"effort":"high"},"service_tier":"ultrafast","stream_options":{"include_obfuscation":false},"safety_identifier":"private","store":true,"extension":{"n":0,"on":false}}`
@@ -53,7 +60,35 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 		want                                map[string]string
 		absent                              []string
 		verbatim                            bool
+		cache, generate                     bool
+		rejectCachedResource                bool
+		debug                               bool
 	}{
+		{name: "cache chat", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, cache: true, generate: true},
+		{name: "cache chat disabled", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, absent: []string{"prompt_cache_key"}},
+		{name: "cache debug disabled fill", path: chat, body: strings.TrimSuffix(cacheChat, "}") + cacheFields, channel: constant.ChannelTypeOpenAI, debug: true, want: map[string]string{"prompt_cache_key": " client-key "}},
+		{name: "cache debug raw", path: chat, body: strings.TrimSuffix(cacheChat, "}") + cacheFields, channel: constant.ChannelTypeOpenAI, debug: true, raw: true, verbatim: true},
+		{name: "cache debug responses", path: responses, body: strings.TrimSuffix(gpt, "}") + cacheFields, channel: constant.ChannelTypeOpenAI, debug: true, want: map[string]string{"prompt_cache_key": " client-key "}},
+		{name: "cache debug gemini", path: gemini, body: geminiBody, channel: constant.ChannelTypeGemini, debug: true, want: map[string]string{"cachedContent": "cachedContents/sample"}},
+		{name: "cache chat raw", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, cache: true, raw: true, verbatim: true},
+		{name: "cache chat client fields", path: chat, body: strings.TrimSuffix(cacheChat, "}") + cacheFields, channel: constant.ChannelTypeOpenAI, cache: true, want: map[string]string{"prompt_cache_key": " client-key ", "prompt_cache_retention": "24h", "prompt_cache_options.enabled": "false", "prompt_cache_options.size": "0"}},
+		{name: "cache chat to responses", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, cache: true, viaResponses: true, generate: true, wantPath: responses},
+		{name: "cache chat to responses client fields", path: chat, body: strings.TrimSuffix(cacheChat, "}") + cacheFields, channel: constant.ChannelTypeOpenAI, cache: true, viaResponses: true, wantPath: responses, want: map[string]string{"prompt_cache_key": " client-key ", "prompt_cache_retention": "24h", "prompt_cache_options.enabled": "false", "prompt_cache_options.size": "0"}},
+		{name: "cache chat to responses deletion wins", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, cache: true, viaResponses: true, override: deleteKey, wantPath: responses, absent: []string{"prompt_cache_key"}},
+		{name: "cache chat to responses replacement wins", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, cache: true, viaResponses: true, override: map[string]any{"prompt_cache_key": "replacement"}, wantPath: responses, want: map[string]string{"prompt_cache_key": "replacement"}},
+		{name: "cache chat to responses global raw", path: chat, body: cacheChat, channel: constant.ChannelTypeOpenAI, cache: true, viaResponses: true, globalRaw: true, wantPath: responses, absent: []string{"prompt_cache_key"}},
+		{name: "cache responses to chat", path: responses, body: gpt, channel: constant.ChannelTypeAdvancedCustom, cache: true, fields: dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: responses, UpstreamPath: chat, Converter: relayconvert.ConverterOpenAIResponsesToOpenAIChat}}}}, wantPath: chat, generate: true},
+		{name: "cache messages to chat", path: messages, body: cacheMessages, channel: constant.ChannelTypeOpenAI, cache: true, wantPath: chat, generate: true, absent: []string{"cache_control"}},
+		{name: "cache messages to responses", path: messages, body: cacheMessages, channel: constant.ChannelTypeOpenAI, cache: true, viaResponses: true, wantPath: responses, generate: true, absent: []string{"cache_control"}},
+		{name: "cache messages native", path: messages, body: cacheMessages, channel: constant.ChannelTypeAnthropic, cache: true, want: map[string]string{"cache_control.type": "ephemeral", "cache_control.ttl": "1h", "messages.0.content.0.cache_control.type": "ephemeral"}, absent: []string{"prompt_cache_key"}},
+		{name: "cache gemini native", path: gemini, body: geminiBody, channel: constant.ChannelTypeGemini, cache: true, want: map[string]string{"cachedContent": "cachedContents/sample"}, absent: []string{"prompt_cache_key"}},
+		{name: "cache gemini snake case", path: gemini, body: strings.Replace(geminiBody, "cachedContent\"", "cached_content\"", 1), channel: constant.ChannelTypeGemini, cache: true, want: map[string]string{"cachedContent": "cachedContents/sample"}, absent: []string{"prompt_cache_key"}},
+		{name: "cache gemini resource cannot cross to chat", path: gemini, body: geminiBody, channel: constant.ChannelTypeOpenAI, cache: true, rejectCachedResource: true},
+		{name: "cache gemini without resource to chat", path: gemini, body: `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`, channel: constant.ChannelTypeOpenAI, cache: true, generate: true, wantPath: chat},
+		{name: "cache legacy completion", path: "/v1/completions", body: `{"model":"gpt-6.3-astra","prompt":"hello"}`, channel: constant.ChannelTypeOpenAI, cache: true, absent: []string{"prompt_cache_key"}},
+		{name: "cache embeddings", path: embeddings, body: vector, channel: constant.ChannelTypeOpenAI, cache: true, absent: []string{"prompt_cache_key"}},
+		{name: "cache chat to messages", path: chat, body: cacheChat, channel: constant.ChannelTypeAdvancedCustom, cache: true, fields: dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: chat, UpstreamPath: messages, Converter: relayconvert.ConverterOpenAIChatToClaudeMessages}}}}, wantPath: messages, absent: []string{"prompt_cache_key"}},
+		{name: "cache responses to Gemini", path: responses, body: input, channel: constant.ChannelTypeGemini, cache: true, wantPath: "/models/gemini-2.5-flash:generateContent", absent: []string{"prompt_cache_key"}},
 		{name: "responses off", channel: constant.ChannelTypeOpenAI, path: responses, body: gpt, absent: []string{"service_tier", "safety_identifier", "stream_options.include_obfuscation"}, want: map[string]string{"store": "true"}},
 		{name: "responses on", channel: constant.ChannelTypeOpenAI, path: responses, body: gpt, fields: open, absent: []string{"store", "safety_identifier"}, want: map[string]string{"service_tier": "ultrafast", "reasoning.effort": "high", "stream_options.include_obfuscation": "false", "extension.n": "0", "extension.on": "false"}},
 		{name: "raw embedding without mapping", channel: constant.ChannelTypeOpenAI, path: embeddings, body: vector, raw: true, verbatim: true},
@@ -79,6 +114,14 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 		{name: "chat upgrade policy", channel: constant.ChannelTypeOpenAI, path: chat, body: mini, viaResponses: true, raw: true, wantPath: responses, want: map[string]string{"input.0.role": "user"}, absent: []string{"messages", "safety_identifier"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var debugLog strings.Builder
+			if tc.debug {
+				previousDebug, previousWriter := common.DebugEnabled, gin.DefaultErrorWriter
+				common.DebugEnabled, gin.DefaultErrorWriter = true, &debugLog
+				t.Cleanup(func() {
+					common.DebugEnabled, gin.DefaultErrorWriter = previousDebug, previousWriter
+				})
+			}
 			global.PassThroughRequestEnabled = tc.globalRaw
 			global.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{Enabled: tc.viaResponses, AllChannels: true, ModelPatterns: []string{".*"}}
 			type outbound struct{ path, body string }
@@ -101,7 +144,10 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelType, tc.channel)
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "test")
-			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.raw, SystemPrompt: tc.prompt})
+			c.Request.Header.Set("X-Session-Id", "wire-session")
+			common.SetContextKey(c, constant.ContextKeyUserId, 7)
+			common.SetContextKey(c, constant.ContextKeyTokenId, 11)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.raw, SystemPrompt: tc.prompt, ResponsesCacheKeyEnabled: tc.cache})
 			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, tc.fields)
 			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, tc.override)
 			c.Set("model_mapping", tc.mapping)
@@ -115,6 +161,11 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 				var req dto.RerankRequest
 				require.NoError(t, common.UnmarshalJsonStr(tc.body, &req))
 				apiErr = RerankHelper(c, relaycommon.GenRelayInfoRerank(c, &req))
+			case gemini:
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "gemini-2.5-flash")
+				var req dto.GeminiChatRequest
+				require.NoError(t, common.UnmarshalJsonStr(tc.body, &req))
+				apiErr = GeminiHelper(c, relaycommon.GenRelayInfoGemini(c, &req))
 			case geminiBatch:
 				common.SetContextKey(c, constant.ContextKeyOriginalModel, "alias")
 				apiErr = GeminiEmbeddingHandler(c, relaycommon.GenRelayInfoGemini(c, &dto.GeminiBatchEmbeddingRequest{}))
@@ -126,12 +177,20 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 				var req dto.ClaudeRequest
 				require.NoError(t, common.UnmarshalJsonStr(tc.body, &req))
 				apiErr = ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, &req))
-			case chat:
+			case chat, "/v1/completions":
 				var req dto.GeneralOpenAIRequest
 				require.NoError(t, common.UnmarshalJsonStr(tc.body, &req))
 				apiErr = TextHelper(c, relaycommon.GenRelayInfoOpenAI(c, &req))
 			}
 			upstream.Close()
+			if tc.rejectCachedResource {
+				require.Empty(t, hits)
+				require.NotNil(t, apiErr)
+				require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+				require.True(t, types.IsSkipRetryError(apiErr))
+				require.NotContains(t, apiErr.Error(), "cachedContents/sample")
+				return
+			}
 			require.Len(t, hits, 1, "handler error: %v", apiErr)
 			require.NotNil(t, apiErr)
 			require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
@@ -140,6 +199,24 @@ func TestUserParameterPassthroughWire(t *testing.T) {
 			}
 			require.True(t, strings.HasSuffix(hits[0].path, tc.wantPath), hits[0].path)
 			wire := hits[0].body
+			if tc.debug {
+				require.Contains(t, debugLog.String(), "[DEBUG]")
+				require.NotContains(t, debugLog.String(), "client-key")
+				require.NotContains(t, debugLog.String(), "cachedContents/sample")
+			}
+			if tc.generate {
+				key := gjson.Get(wire, "prompt_cache_key").String()
+				require.Regexp(t, `^[0-9a-f]{64}$`, key)
+				require.Equal(t, 1, strings.Count(wire, `"prompt_cache_key"`))
+				if generatedKey == "" {
+					generatedKey = key
+				}
+				if tc.path == gemini {
+					require.NotEqual(t, generatedKey, key, "a different public model must be isolated")
+				} else {
+					require.Equal(t, generatedKey, key, "same model and session must keep the same key across protocols")
+				}
+			}
 			if tc.verbatim {
 				require.Equal(t, tc.body, wire)
 			}

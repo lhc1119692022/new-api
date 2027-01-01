@@ -86,6 +86,7 @@ export type LogFilters = CommonLogFilters | DrawingLogFilters | TaskLogFilters
  * Parsed data from the 'other' field in usage logs
  */
 export interface ChannelAffinityInfo {
+  channel_id?: number
   rule_name?: string
   selected_group?: string
   key_source?: string
@@ -210,8 +211,15 @@ export interface LogOtherData {
     multi_key_index?: number
     use_channel?: number[]
     local_count_tokens?: boolean
+    image_output_tokens?: number
     usage_billing_path?: UsageBillingPath | string
+    cache_read_reported?: boolean
     channel_affinity?: ChannelAffinityInfo
+    prompt_cache?: {
+      source: 'client' | 'generated' | 'missing' | 'override'
+      header?: string
+      fingerprint?: string
+    }
     // Top-up audit fields (type=1, admin only)
     payment_method?: string
     callback_payment_method?: string
@@ -281,6 +289,7 @@ export interface LogOtherData {
   text_input?: number
   text_output?: number
   cache_tokens?: number
+  cache_read_reported?: boolean
   input_tokens_total?: number
   cache_write_tokens?: number
   image_cache_tokens?: number
@@ -357,6 +366,7 @@ export interface LogOtherData {
   route_fallback_from?: string
   stream_status?: {
     status?: string
+    response_status?: string
     end_reason?: string
     error_count?: number
     end_error?: string

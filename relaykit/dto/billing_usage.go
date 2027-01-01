@@ -326,6 +326,7 @@ func (usage *BillingUsage) canonicalClaudeUsage() *Usage {
 		ClaudeCacheCreation1hTokens: cacheCreation1h,
 	}
 	canonical.PromptTokensDetails.CachedTokens = claudeUsage.CacheReadInputTokens
+	canonical.PromptTokensDetails.CacheReadZeroReported = claudeUsage.CacheReadZeroReported
 	canonical.PromptTokensDetails.CachedCreationTokens = claudeUsage.CacheCreationInputTokens
 	return canonical
 }
@@ -343,6 +344,7 @@ func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 	}
 	canonical.CompletionTokenDetails.ReasoningTokens = metadata.ThoughtsTokenCount
 	canonical.PromptTokensDetails.CachedTokens = metadata.CachedContentTokenCount
+	canonical.PromptTokensDetails.CacheReadZeroReported = metadata.CacheReadZeroReported
 
 	for _, detail := range metadata.PromptTokensDetails {
 		addGeminiInputTokenDetail(&canonical.PromptTokensDetails, detail)

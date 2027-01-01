@@ -71,13 +71,16 @@ func TestChatCompletionsRequestToResponsesRequestImageDetail(t *testing.T) {
 	}
 }
 
-func TestChatCompletionsRequestToResponsesRequestPreservesPromptCacheKey(t *testing.T) {
+func TestChatCompletionsRequestToResponsesRequestPreservesPromptCacheFields(t *testing.T) {
 	t.Run("present", func(t *testing.T) {
 		key := "session-\"quoted\"\\path\n世界"
+		const options = `{"policy":{"enabled":false,"limit":0}}`
 		got, err := ChatCompletionsRequestToResponsesRequest(context.Background(), &dto.GeneralOpenAIRequest{
-			Model:          "gpt-test",
-			Messages:       []dto.Message{{Role: "user", Content: "hello"}},
-			PromptCacheKey: key,
+			Model:                "gpt-test",
+			Messages:             []dto.Message{{Role: "user", Content: "hello"}},
+			PromptCacheKey:       key,
+			PromptCacheRetention: json.RawMessage(`"24h"`),
+			PromptCacheOptions:   json.RawMessage(options),
 		})
 		require.NoError(t, err)
 
@@ -88,6 +91,8 @@ func TestChatCompletionsRequestToResponsesRequestPreservesPromptCacheKey(t *test
 		encoded, err := kitutil.Marshal(got)
 		require.NoError(t, err)
 		assert.Equal(t, key, ojson.GetBytes(encoded, "prompt_cache_key").String())
+		assert.Equal(t, "24h", ojson.GetBytes(encoded, "prompt_cache_retention").String())
+		assert.JSONEq(t, options, string(kitutil.ObjectMember(encoded, "prompt_cache_options")))
 	})
 
 	t.Run("absent", func(t *testing.T) {
@@ -100,6 +105,8 @@ func TestChatCompletionsRequestToResponsesRequestPreservesPromptCacheKey(t *test
 		encoded, err := kitutil.Marshal(got)
 		require.NoError(t, err)
 		assert.False(t, ojson.GetBytes(encoded, "prompt_cache_key").Exists())
+		assert.False(t, ojson.GetBytes(encoded, "prompt_cache_retention").Exists())
+		assert.False(t, ojson.GetBytes(encoded, "prompt_cache_options").Exists())
 	})
 }
 
