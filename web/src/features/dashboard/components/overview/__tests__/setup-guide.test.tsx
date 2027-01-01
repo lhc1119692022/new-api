@@ -38,6 +38,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import type { ModelContract } from '@/lib/model-contract'
 import { ROLE } from '@/lib/roles'
 import { Route as analyticsRoute } from '@/routes/_authenticated/model-analytics'
 import { type AuthUser, useAuthStore } from '@/stores/auth-store'
@@ -72,6 +73,7 @@ let hasActiveGuideKey: boolean
 let createdGuideKeyPage: number | undefined
 let guideKeyModels: string | null
 let supportedProtocols: string[]
+let keyContracts: Record<string, ModelContract> | undefined
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -84,6 +86,7 @@ beforeEach(() => {
   keyLookupError = null
   modelNames = ['fixture-model-qa']
   modelsForKey = undefined
+  keyContracts = undefined
   hasActiveGuideKey = true
   createdGuideKeyPage = undefined
   guideKeyModels = null
@@ -149,6 +152,7 @@ beforeEach(() => {
               billing_key_id: params.billing_key_id,
               group: 'default',
               data: modelsForKey ?? modelNames,
+              model_contracts: keyContracts,
             },
           }
         }
@@ -982,6 +986,234 @@ describe('overview setup guide', () => {
     }
   )
 
+  it('copies the correct China client base and preserves the unversioned Claude address', async () => {
+    const user = userEvent.setup()
+    client.setQueryData(['status'], {
+      server_address: 'https://relay.example/gateway/v1/',
+    })
+    await renderOverview()
+    const guide = within(
+      await screen.findByRole('region', { name: 'Quickstart' })
+    )
+    await guide.findByLabelText('Active API key')
+    for (const [app, suffix, hint] of [
+      ['WorkBuddy', '/v1', /Chat Completions/],
+      ['Qoder', '/v1', /Anthropic Compatible/],
+      ['Claude Code', '', /ANTHROPIC_BASE_URL/],
+    ] as const) {
+      await user.click(guide.getByRole('button', { name: app }))
+      const address = `https://relay.example/gateway${suffix}`
+      expect(await guide.findByLabelText('API Base URL')).toHaveValue(address)
+      const addressRow = guide.getByRole('group', {
+        name: 'API address (Base URL)',
+      })
+      await user.click(within(addressRow).getByRole('button'))
+      expect(await navigator.clipboard.readText()).toBe(address)
+      expect(guide.getByText(hint)).toBeVisible()
+    }
+  })
+
+  it('copies the selected Harness desktop protocol base without requesting a key or importing', async () => {
+    const user = userEvent.setup()
+    client.setQueryData(['status'], {
+      api_info_enabled: true,
+      api_info: [
+        { url: 'https://public.example/gateway/v1beta/', route: 'Route' },
+      ],
+    })
+    supportedProtocols = ['openai', 'openai-response', 'anthropic', 'gemini']
+    const reveal = vi.spyOn(api, 'post')
+    try {
+      await renderOverview()
+      const guide = within(
+        await screen.findByRole('region', { name: 'Quickstart' })
+      )
+      await guide.findByLabelText('Active API key')
+      await user.click(guide.getByRole('button', { name: 'DeepSeek Harness' }))
+      const choices = within(
+        await guide.findByRole('group', { name: 'API protocol' })
+      )
+      expect(
+        guide.getByText(/DeepSeek Harness desktop:.*Custom model API/)
+      ).toBeVisible()
+      expect(
+        guide.getByText(/changes the default for new sessions/)
+      ).toBeVisible()
+      expect(guide.queryByRole('button', { name: /Import into/ })).toBeNull()
+      expect(choices.getByRole('button', { pressed: true })).toHaveTextContent(
+        'OpenAI Responses'
+      )
+      const copy = guide.getByRole('button', { name: 'Copy URL' })
+      for (const [name, suffix] of [
+        ['OpenAI Chat Completions', '/v1'],
+        ['Anthropic Messages', ''],
+        ['Gemini API', '/v1beta'],
+        ['OpenAI Responses', '/v1'],
+      ]) {
+        const button = choices.getByRole('button', { name })
+        await user.click(button)
+        expect(button).toHaveAttribute('aria-pressed', 'true')
+        const address = `https://public.example/gateway${suffix}`
+        expect(guide.getByLabelText('API Base URL')).toHaveValue(address)
+        await user.click(copy)
+        expect(await navigator.clipboard.readText()).toBe(address)
+      }
+      await user.click(
+        choices.getByRole('button', { name: 'OpenAI Chat Completions' })
+      )
+      await user.click(guide.getByRole('button', { name: 'Qoder' }))
+      expect(guide.getByText(/OpenAI Responses/)).toBeVisible()
+      expect(guide.queryByRole('group', { name: 'API protocol' })).toBeNull()
+      expect(guide.getByLabelText('API Base URL')).toHaveValue(
+        'https://public.example/gateway/v1'
+      )
+      await user.click(guide.getByRole('button', { name: 'DeepSeek Harness' }))
+      expect(
+        guide.getByRole('button', {
+          name: 'OpenAI Chat Completions',
+          pressed: true,
+        })
+      ).toBeVisible()
+      expect(reveal).not.toHaveBeenCalled()
+    } finally {
+      reveal.mockRestore()
+    }
+  })
+
+  it('uses only the key’s Chat route when the public model also lists Responses', async () => {
+    keyContracts = {
+      'fixture-model-qa': {
+        version: 'key',
+        variants: [
+          {
+            group: 'default',
+            category: 'text',
+            protocol: 'chatCompletions',
+            endpoints: ['openai'],
+            capabilities: {},
+          },
+          {
+            group: 'other',
+            category: 'text',
+            protocol: 'responses',
+            endpoints: ['openai-response'],
+            capabilities: {},
+          },
+        ],
+      },
+    }
+    const user = userEvent.setup()
+    await renderOverview()
+    const guide = within(
+      await screen.findByRole('region', { name: 'Quickstart' })
+    )
+    await guide.findByLabelText('Active API key')
+    await user.click(guide.getByRole('button', { name: 'DeepSeek Harness' }))
+    const options = within(
+      await guide.findByRole('group', { name: 'API protocol' })
+    )
+    expect(options.getAllByRole('button')).toHaveLength(1)
+    expect(options.getByRole('button', { pressed: true })).toHaveTextContent(
+      'OpenAI Chat Completions'
+    )
+    await user.click(
+      guide.getByRole('button', { name: 'Developer cURL example' })
+    )
+    const group = within(
+      guide.getByRole('group', { name: 'First API request' })
+    )
+    expect(group.getByRole('button', { name: 'Responses' })).toBeDisabled()
+    expect(group.getByRole('button', { pressed: true })).toHaveTextContent(
+      'Chat'
+    )
+    expect(guide.getByText(/curl '/)).toHaveTextContent('/v1/chat/completions')
+    expect(guide.getByText(/curl '/)).toHaveTextContent('"messages"')
+  })
+
+  it('uses the authorized Responses wire format for dual clients but not Chat-only WorkBuddy', async () => {
+    const user = userEvent.setup()
+    client.setQueryData(['status'], {
+      server_address: 'https://relay.example/gateway/v1beta/',
+    })
+    supportedProtocols = ['openai', 'openai-response']
+    await renderOverview()
+    const guide = within(
+      await screen.findByRole('region', { name: 'Quickstart' })
+    )
+    await guide.findByLabelText('Active API key')
+    for (const app of ['Qoder', 'Magpie']) {
+      await user.click(guide.getByRole('button', { name: app }))
+      expect(await guide.findByText(/OpenAI Responses/)).toBeVisible()
+      expect(guide.getByLabelText('API Base URL')).toHaveValue(
+        'https://relay.example/gateway/v1'
+      )
+    }
+    await user.click(guide.getByRole('button', { name: 'WorkBuddy' }))
+    expect(guide.getByText(/Chat Completions/)).toBeVisible()
+    expect(guide.queryByText(/OpenAI Responses/)).toBeNull()
+    await user.click(
+      guide.getByRole('button', { name: 'Developer cURL example' })
+    )
+    const code = guide.getByText(/curl '/)
+    expect(code).toHaveTextContent('https://relay.example/gateway/v1/responses')
+    expect(code).toHaveTextContent('"input"')
+    await user.click(guide.getByRole('button', { name: 'Chat' }))
+    expect(code).toHaveTextContent(
+      'https://relay.example/gateway/v1/chat/completions'
+    )
+    expect(code).toHaveTextContent('"messages"')
+  })
+
+  it('offers no WorkBuddy Chat address for a Responses-only key', async () => {
+    supportedProtocols = ['openai-response']
+    const user = userEvent.setup()
+    await renderOverview()
+    const guide = within(
+      await screen.findByRole('region', { name: 'Quickstart' })
+    )
+    await guide.findByLabelText('Active API key')
+    await user.click(guide.getByRole('button', { name: 'WorkBuddy' }))
+    expect(
+      await guide.findByText('No compatible model for WorkBuddy')
+    ).toBeVisible()
+    expect(guide.queryByLabelText('API Base URL')).toBeNull()
+  })
+
+  it('selects only Anthropic Messages for a Harness key restricted to that protocol', async () => {
+    supportedProtocols = ['anthropic']
+    const user = userEvent.setup()
+    await renderOverview()
+    const guide = within(
+      await screen.findByRole('region', { name: 'Quickstart' })
+    )
+    await guide.findByLabelText('Active API key')
+    await user.click(guide.getByRole('button', { name: 'DeepSeek Harness' }))
+    const options = within(
+      await guide.findByRole('group', { name: 'API protocol' })
+    )
+    expect(options.getAllByRole('button')).toHaveLength(1)
+    expect(
+      options.getByRole('button', { name: 'Anthropic Messages', pressed: true })
+    ).toBeVisible()
+    expect(guide.getByLabelText('API Base URL')).toHaveValue(
+      'http://localhost:3000'
+    )
+  })
+
+  it('does not offer a Harness address when only image generation is allowed', async () => {
+    supportedProtocols = ['image-generation']
+    const user = userEvent.setup()
+    await renderOverview()
+    const guide = within(
+      await screen.findByRole('region', { name: 'Quickstart' })
+    )
+    await guide.findByLabelText('Active API key')
+    await user.click(guide.getByRole('button', { name: 'DeepSeek Harness' }))
+    expect(await guide.findByText('No available models')).toBeVisible()
+    expect(guide.queryByRole('button', { name: 'Copy URL' })).toBeNull()
+    expect(guide.queryByRole('group', { name: 'API protocol' })).toBeNull()
+  })
+
   it('keeps the chosen CC Switch client in sync with the preview and manual setup', async () => {
     const user = userEvent.setup()
     client.setQueryData(['status'], { server_address: 'https://relay.example' })
@@ -1460,6 +1692,47 @@ describe('overview setup guide', () => {
     ).toBeEnabled()
   })
 
+  it('copies only public instructions without fetching credentials or counting a successful request', async () => {
+    const user = userEvent.setup()
+    client.setQueryData(['status'], { server_address: 'https://relay.example' })
+    const reveal = vi
+      .spyOn(api, 'post')
+      .mockRejectedValue(new Error('Unexpected request'))
+    try {
+      await renderOverview()
+      const guide = within(
+        await screen.findByRole('region', { name: 'Quickstart' })
+      )
+      await guide.findByText('Setup progress: 2/3')
+      const step = guide.getByRole('listitem', { current: 'step' })
+      const copy = within(step).getByRole('button', {
+        name: 'Copy setup instructions',
+      })
+      expect(copy).toAppearBefore(
+        within(step).getByRole('button', { name: 'Copy URL' })
+      )
+      await user.click(guide.getByRole('button', { name: 'Codex' }))
+      await user.click(copy)
+      const prompt = await navigator.clipboard.readText()
+      expect(prompt).toContain('https://magirouter.com/connect.txt')
+      expect(prompt).toContain('Never ask for my API key in chat')
+      expect(prompt).not.toMatch(
+        /sk-|masked|App key|relay\.example|fixture-model|dashboard-user|[?#]/
+      )
+      expect(reveal).not.toHaveBeenCalled()
+      expect(guide.getByText('Setup progress: 2/3')).toBeVisible()
+      expect(guide.getByRole('button', { name: 'Codex' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      )
+      expect(guide.getByLabelText('API Base URL')).toHaveValue(
+        'https://relay.example/v1'
+      )
+    } finally {
+      reveal.mockRestore()
+    }
+  })
+
   it('copies the URL independently and retrieves the key only on explicit copy', async () => {
     const user = userEvent.setup()
     const fixture = 'beginner-copy-key-fixture'
@@ -1504,7 +1777,7 @@ describe('overview setup guide', () => {
         name: 'Choose an AI app to see setup steps',
       })
     )
-    expect(clients.getAllByRole('button')).toHaveLength(9)
+    expect(clients.getAllByRole('button')).toHaveLength(10)
     expect(clients.getByRole('button', { pressed: true })).toHaveTextContent(
       'CC Switch'
     )

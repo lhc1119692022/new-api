@@ -41,6 +41,13 @@ import { isPublishableApiUrl } from '@/features/dashboard/lib/api-info'
 import { fetchTokenKey, getApiKey, getApiKeys } from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
 import type { ApiKey } from '@/features/keys/types'
+import {
+  modelProtocols,
+  PROTOCOL_OPTIONS,
+  type ProtocolId,
+  resolveApiRoot,
+  resolveProtocol,
+} from '@/features/magirouter-home/lib/snippets'
 import { getPlaygroundKeyScope } from '@/features/playground/api'
 import { ENDPOINT_TYPES } from '@/features/pricing/constants'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
@@ -48,6 +55,7 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useStatus } from '@/hooks/use-status'
 import { getSelf, getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { scopeModelContract } from '@/lib/model-contract'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { type AuthUser, useAuthStore } from '@/stores/auth-store'
@@ -75,15 +83,11 @@ const ApiKeysMutateDrawer = lazy(async () => ({
 const SETUP_GUIDE_VISIBILITY_STORAGE_KEY =
   'dashboard_overview_setup_guide_expanded'
 
-const REQUEST_PROTOCOLS = [
-  {
-    id: ENDPOINT_TYPES.OPENAI_RESPONSE,
-    label: 'Responses',
-    path: '/v1/responses',
-  },
-  { id: ENDPOINT_TYPES.OPENAI, label: 'Chat', path: '/v1/chat/completions' },
-  { id: ENDPOINT_TYPES.ANTHROPIC, label: 'Anthropic', path: '/v1/messages' },
-] as const
+const REQUEST_PROTOCOLS = PROTOCOL_OPTIONS.filter(
+  (option) => option.value !== 'gemini'
+).sort(
+  (a, b) => Number(a.value === 'anthropic') - Number(b.value === 'anthropic')
+)
 
 type RequestProtocol = (typeof REQUEST_PROTOCOLS)[number]
 
@@ -303,13 +307,18 @@ function RequestPreview(props: {
               size='xs'
               className={cn(
                 'setup-snippet-tab',
-                option.id === props.example.protocol.id && 'is-active'
+                props.example.model &&
+                  option.id === props.example.protocol.id &&
+                  'is-active'
               )}
-              aria-pressed={option.id === props.example.protocol.id}
+              aria-pressed={
+                Boolean(props.example.model) &&
+                option.id === props.example.protocol.id
+              }
               disabled={!props.supported.has(option.id)}
               onClick={() => props.onProtocolChange(option)}
             >
-              {option.label}
+              {option.shortLabel}
             </Button>
           ))}
         </div>
@@ -332,7 +341,11 @@ function RequestPreview(props: {
             ? props.example.keyName
             : t('Create an API key to unlock the real request')}
         </span>
-        <span className='tabular-nums'>POST {props.example.protocol.path}</span>
+        {props.example.model && (
+          <span className='tabular-nums'>
+            {props.example.protocol.endpoint}
+          </span>
+        )}
       </div>
     </div>
   )
@@ -436,35 +449,49 @@ function UserOverview({ user }: { user: AuthUser | null }) {
           preferredKey.group || undefined,
           signal
         )
-        return scope.models.map((model) => model.value)
+        return { models: scope.models, group: scope.group }
       }
       const result = requireServerSuccess(await getUserModels())
-      return result.success ? (result.data ?? []) : []
+      return {
+        models: (result.data ?? []).map((value) => ({
+          value,
+          modelContract: undefined,
+        })),
+        group: undefined,
+      }
     },
     staleTime: preferredKey ? 0 : 5 * 60 * 1000,
   })
 
   const catalog = usePricingData(
-    showQuickstart && Boolean(modelsQuery.data?.length)
+    showQuickstart && Boolean(modelsQuery.data?.models.length)
   )
-  const [requestedProtocol, setRequestedProtocol] = useState<RequestProtocol>(
-    REQUEST_PROTOCOLS[0]
-  )
+  const [requestedProtocol, setRequestedProtocol] = useState<ProtocolId>()
   const supportedModels = useMemo(() => {
-    const permitted = new Set(modelsQuery.data)
+    const permitted = new Map(
+      modelsQuery.data?.models.map((model) => [
+        model.value,
+        model.modelContract,
+      ])
+    )
     const matches = new Map<string, string>()
     for (const model of catalog.models) {
       if (!permitted.has(model.model_name)) continue
-      for (const endpoint of model.supported_endpoint_types ?? []) {
-        if (!matches.has(endpoint)) matches.set(endpoint, model.model_name)
+      const contract =
+        permitted.get(model.model_name) ??
+        scopeModelContract(model.model_contract, modelsQuery.data?.group)
+      const protocols = modelProtocols(contract, model.supported_endpoint_types)
+      for (const option of protocols) {
+        if (!matches.has(option.id)) matches.set(option.id, model.model_name)
       }
     }
     return matches
   }, [catalog.models, modelsQuery.data])
-  const protocol = supportedModels.has(requestedProtocol.id)
-    ? requestedProtocol
-    : (REQUEST_PROTOCOLS.find((option) => supportedModels.has(option.id)) ??
-      REQUEST_PROTOCOLS[0])
+  const protocol =
+    resolveProtocol(
+      REQUEST_PROTOCOLS.filter((option) => supportedModels.has(option.id)),
+      requestedProtocol
+    ) ?? REQUEST_PROTOCOLS[0]
   const selectedModel = supportedModels.get(protocol.id) ?? ''
   let modelStatus = t('No available models')
   if (modelsQuery.isPending || catalog.isLoading) modelStatus = t('Loading')
@@ -496,10 +523,7 @@ function UserOverview({ user }: { user: AuthUser | null }) {
       typeof serverAddress === 'string' && isPublishableApiUrl(serverAddress)
         ? serverAddress
         : window.location.origin
-    const root = (published || fallback)
-      .replace(/\/+$/, '')
-      .replace(/\/v1(?:\/(?:chat\/completions|responses|messages))?$/, '')
-      .replace(/\/+$/, '')
+    const root = resolveApiRoot(published || fallback)
     const apiBaseUrl = root
     const endpoint = `${root}${protocol.path}`
     const model = selectedModel
@@ -684,7 +708,9 @@ function UserOverview({ user }: { user: AuthUser | null }) {
                           <RequestPreview
                             example={requestExample}
                             supported={new Set(supportedModels.keys())}
-                            onProtocolChange={setRequestedProtocol}
+                            onProtocolChange={(option) =>
+                              setRequestedProtocol(option.value)
+                            }
                           />
                         }
                       />

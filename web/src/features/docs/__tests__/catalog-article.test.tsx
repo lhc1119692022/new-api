@@ -391,7 +391,12 @@ it('merges 应用接入, 接口协议, 场景与任务, and 账户与排查 unde
   })
 
   expect(appsToggle).toHaveAttribute('aria-expanded', 'true')
-  expect(appsToggle).toHaveTextContent('6')
+  expect(appsToggle).toHaveTextContent('8')
+  const qoderIdx = sidebarText.indexOf('Qoder CN')
+  const harnessIdx = sidebarText.indexOf('DeepSeek Harness 桌面端')
+  expect(qoderIdx).toBeGreaterThan(wbIdx)
+  expect(harnessIdx).toBeGreaterThan(qoderIdx)
+  expect(harnessIdx).toBeLessThan(otherIdx)
   expect(protocolsToggle).toHaveAttribute('aria-expanded', 'false')
   expect(protocolsToggle).toHaveTextContent('4')
   expect(tasksToggle).toHaveAttribute('aria-expanded', 'false')
@@ -517,6 +522,28 @@ it('renders standalone app integration sub-pages without interactive tab hiding'
   await user.click(within(sidebar).getByRole('button', { name: 'WorkBuddy' }))
   expect(
     await screen.findByRole('heading', { level: 1, name: 'WorkBuddy' })
+  ).toBeVisible()
+  expect(screen.getByText(/只有主动开启「自定义协议」/)).toBeVisible()
+  await user.click(within(sidebar).getByRole('button', { name: 'Qoder CN' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Qoder CN' })
+  ).toBeVisible()
+  expect(screen.getByText(/会逐个校验 Model ID/)).toBeVisible()
+
+  await user.click(
+    within(sidebar).getByRole('button', { name: 'DeepSeek Harness 桌面端' })
+  )
+  expect(
+    await screen.findByRole('heading', {
+      level: 1,
+      name: 'DeepSeek Harness 桌面端',
+    })
+  ).toBeVisible()
+  expect(screen.getByText(/选择模型也会更改新会话的默认模型/)).toBeVisible()
+  expect(
+    within(screen.getByRole('table')).getByText(
+      'https://main.custom.test/v1beta'
+    )
   ).toBeVisible()
 
   await user.click(

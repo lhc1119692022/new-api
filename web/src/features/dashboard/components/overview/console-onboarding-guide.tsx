@@ -4,6 +4,7 @@ import { ArrowUpRight, Check, Copy, Plus, Terminal, Wallet } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConnectionInstructions } from '@/components/connection-instructions'
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,6 +14,12 @@ import {
   CC_SWITCH_CLIENTS,
   type DesktopClient,
 } from '@/features/keys/lib/provider-import'
+import {
+  PROTOCOL_OPTIONS,
+  type ProtocolId,
+  resolveBaseUrl,
+  resolveProtocol,
+} from '@/features/magirouter-home/lib/snippets'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -31,6 +38,7 @@ const APP_GUIDE_TILES = [
   { name: '豆包工作', icon: 'Doubao.Color' },
   { name: 'ZCode', icon: 'ZAI' },
   { name: 'Qoder', icon: 'Qoder.Color' },
+  { name: 'DeepSeek Harness', icon: 'DeepSeek.Color' },
 ] as const
 
 type AppName = (typeof APP_GUIDE_TILES)[number]['name']
@@ -112,7 +120,11 @@ function CopyActiveKey(props: { keyId: number }) {
   )
 }
 
-function AppInstructions(props: { app: AppName; client: DesktopClient }) {
+function AppInstructions(props: {
+  app: AppName
+  client: DesktopClient
+  protocol?: string
+}) {
   const { t } = useTranslation()
   switch (props.app) {
     case 'CC Switch':
@@ -125,7 +137,8 @@ function AppInstructions(props: { app: AppName; client: DesktopClient }) {
       )
     case 'Magpie':
       return t(
-        'In Magpie, go to Settings → Model Providers → Add Provider. Paste the address into Base URL and the key into API Key.'
+        'In Magpie, go to Settings → Model Providers → Add Provider. Choose {{protocol}}, paste the address into Base URL and the key into API Key.',
+        { protocol: props.protocol }
       )
     case 'Claude Code':
       return t(
@@ -134,6 +147,19 @@ function AppInstructions(props: { app: AppName; client: DesktopClient }) {
     case 'Codex':
       return t(
         'In CC Switch, add a Codex provider. Paste the address into base_url and the key into API Key. The address already includes /v1.'
+      )
+    case 'WorkBuddy':
+      return t(
+        'WorkBuddy China: choose Custom under Settings → Models. Use this /v1 address for Chat Completions with custom protocol off. Enter the model ID and API Key locally.'
+      )
+    case 'Qoder':
+      return t(
+        'Qoder CN: under Settings → Models → Add Model → Custom, choose {{protocol}} and use the address above. Select OpenAI Compatible for OpenAI APIs or Anthropic Compatible for Messages.',
+        { protocol: props.protocol }
+      )
+    case 'DeepSeek Harness':
+      return t(
+        'DeepSeek Harness desktop: open Settings → Models → Add model provider → Custom model API. Use a unique lowercase Provider ID (e.g. magirouter), the address above and at least one authorized model ID. Use one protocol per provider.'
       )
     default:
       return t(
@@ -152,6 +178,7 @@ export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
   )
   const [preferredClient, setPreferredClient] =
     useState<DesktopClient['id']>('claude')
+  const [preferredProtocol, setPreferredProtocol] = useState<ProtocolId>()
   const clients = CC_SWITCH_CLIENTS.filter((entry) =>
     props.supportedModels.has(entry.endpoint)
   )
@@ -160,12 +187,49 @@ export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
     clients[0] ??
     CC_SWITCH_CLIENTS[0]
   const desktopImport = selectedApp === 'CC Switch' || selectedApp === 'Magpie'
-  const versioned =
-    selectedApp === 'Codex' ||
-    selectedApp === 'Magpie' ||
-    (selectedApp === 'CC Switch' && client.id === 'codex')
-  const address = versioned ? `${props.apiBaseUrl}/v1` : props.apiBaseUrl
+  const chinaClient = selectedApp === 'WorkBuddy' || selectedApp === 'Qoder'
+  const harness = selectedApp === 'DeepSeek Harness'
   const activeKeyId = props.keysStatus === 'success' ? props.keyId : undefined
+  const protocols = PROTOCOL_OPTIONS.filter((option) => {
+    if (activeKeyId && !props.supportedModels.has(option.id)) return false
+    if (selectedApp === 'WorkBuddy') return option.value === 'chat'
+    if (selectedApp === 'Qoder') return option.value !== 'gemini'
+    return true
+  })
+  const protocol = resolveProtocol(
+    protocols,
+    harness ? preferredProtocol : undefined
+  )
+  const needsProtocol = harness || chinaClient || selectedApp === 'Magpie'
+  let address = props.apiBaseUrl
+  if (needsProtocol) {
+    address = protocol ? resolveBaseUrl(props.apiBaseUrl, protocol.value) : ''
+  } else if (
+    selectedApp === 'Codex' ||
+    (selectedApp === 'CC Switch' && client.id === 'codex')
+  ) {
+    address = resolveBaseUrl(props.apiBaseUrl, 'responses')
+  }
+  let verification: string
+  if (harness) {
+    verification = t(
+      'Enter the key only in the desktop app. Selecting a model changes the default for new sessions. Confirm before testing; requests may cost money.'
+    )
+  } else if (chinaClient) {
+    verification = t(
+      'Enter your key only in the app. Validation and tests may cost money. Confirm before continuing, then select the saved model in chat.'
+    )
+  } else if (selectedApp === 'CC Switch') {
+    verification = t(
+      'Save and enable the provider in CC Switch, then send “Hello” in {{client}}. A reply means the connection works.',
+      { client: client.label }
+    )
+  } else {
+    verification = t(
+      'Save your settings, choose a model in {{app}} and send “Hello”. A reply means the connection works.',
+      { app: selectedApp }
+    )
+  }
   let keyInstruction = t(
     'An API key is your app’s password. Name it, choose smart routing or a billing group if prompted, then click Save changes.'
   )
@@ -283,35 +347,67 @@ export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
             {t('Connect your AI apps')}
           </h3>
           <p className='setup-step-desc'>
+            {t(
+              'Send the instructions to your AI assistant. Enter your API key only on your device, never in chat.'
+            )}
+          </p>
+          <ConnectionInstructions />
+          <p className='setup-step-desc'>
             {t('Choose an app below to import or copy these two fields.')}
           </p>
-          <div
-            className='setup-credential grid items-center'
-            role='group'
-            aria-labelledby={addressLabel}
-          >
-            <div className='min-w-0'>
-              <span id={addressLabel}>{t('API address (Base URL)')}</span>
-              <Textarea
-                readOnly
-                rows={1}
-                className='resize-none wrap-anywhere'
-                aria-label={t('API Base URL')}
-                title={address}
-                value={address}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-            </div>
-            <CopyButton
-              value={address}
-              aria-label={t('Copy URL')}
-              variant='outline'
-              size='sm'
-              className='el-btn el-btn-sm el-btn-white'
+          {harness && protocol && (
+            <div
+              className='setup-snippet-tabs'
+              role='group'
+              aria-label={t('API protocol')}
             >
-              <span>{t('Copy')}</span>
-            </CopyButton>
-          </div>
+              {protocols.map((option) => (
+                <Button
+                  key={option.value}
+                  type='button'
+                  size='xs'
+                  variant='ghost'
+                  className={cn(
+                    'setup-snippet-tab',
+                    option === protocol && 'is-active'
+                  )}
+                  aria-pressed={option === protocol}
+                  onClick={() => setPreferredProtocol(option.value)}
+                >
+                  {option.value === 'gemini' ? 'Gemini API' : option.label}
+                </Button>
+              ))}
+            </div>
+          )}
+          {address && (
+            <div
+              className='setup-credential grid items-center'
+              role='group'
+              aria-labelledby={addressLabel}
+            >
+              <div className='min-w-0'>
+                <span id={addressLabel}>{t('API address (Base URL)')}</span>
+                <Textarea
+                  readOnly
+                  rows={1}
+                  className='resize-none wrap-anywhere'
+                  aria-label={t('API Base URL')}
+                  title={address}
+                  value={address}
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+              </div>
+              <CopyButton
+                value={address}
+                aria-label={t('Copy URL')}
+                variant='outline'
+                size='sm'
+                className='el-btn el-btn-sm el-btn-white'
+              >
+                <span>{t('Copy')}</span>
+              </CopyButton>
+            </div>
+          )}
           <div
             className='setup-credential grid items-center'
             role='group'
@@ -365,6 +461,11 @@ export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
             key={app.name}
             size='sm'
             variant='ghost'
+            className={
+              app.name === 'DeepSeek Harness'
+                ? 'h-auto whitespace-normal'
+                : undefined
+            }
             aria-pressed={selectedApp === app.name}
             onClick={() => setSelectedApp(app.name)}
           >
@@ -408,23 +509,25 @@ export function ConsoleOnboardingGuide(props: ConsoleOnboardingGuideProps) {
             />
           )}
           <div className='setup-step-desc' aria-live='polite'>
-            <p>
-              <AppInstructions app={selectedApp} client={client} />
-            </p>
-            <p>
-              {selectedApp === 'CC Switch'
-                ? t(
-                    'Save and enable the provider in CC Switch, then send “Hello” in {{client}}. A reply means the connection works.',
-                    { client: client.label }
-                  )
-                : t(
-                    'Save your settings, choose a model in {{app}} and send “Hello”. A reply means the connection works.',
-                    { app: selectedApp }
-                  )}
-            </p>
-            {!desktopImport && props.modelStatus && (
-              <p role='status'>{props.modelStatus}</p>
+            {(!needsProtocol || protocol) && (
+              <>
+                <p>
+                  <AppInstructions
+                    app={selectedApp}
+                    client={client}
+                    protocol={protocol?.label}
+                  />
+                </p>
+                <p>{verification}</p>
+              </>
             )}
+            {!desktopImport &&
+              (props.modelStatus || (needsProtocol && !protocol)) && (
+                <p role='status'>
+                  {props.modelStatus ||
+                    t('No compatible model for {{app}}', { app: selectedApp })}
+                </p>
+              )}
           </div>
         </div>
       )}

@@ -5,8 +5,13 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { Combobox } from '../combobox'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '../popover'
@@ -64,7 +69,8 @@ describe('dropdown popup alignment and sizing defaults', () => {
     expect(popup).not.toBeNull()
     expect(popup).toHaveAttribute('data-align-trigger', 'false')
     expect(popup).not.toHaveClass('w-(--anchor-width)')
-    expect(popup).toHaveClass('w-max')
+    expect(popup).toHaveClass('w-max', 'p-1')
+    expect(screen.getByRole('group')).not.toHaveClass('p-1')
 
     const longOption = await screen.findByRole('option', { name: longLabel })
     const itemText = longOption.querySelector<HTMLElement>(
@@ -75,6 +81,58 @@ describe('dropdown popup alignment and sizing defaults', () => {
     expect(itemText).not.toHaveClass('whitespace-nowrap')
     expect(itemText).toHaveClass('min-w-0')
     expect(itemText).toHaveClass('wrap-anywhere')
+  })
+
+  test('ungrouped options keep the same inset when keyboard focus moves off the selected value', async () => {
+    const user = userEvent.setup()
+    render(
+      <Select defaultValue='recent'>
+        <SelectTrigger aria-label='Sort skills'>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value='recent'>Recent</SelectItem>
+          <SelectItem value='popular'>Popular</SelectItem>
+        </SelectContent>
+      </Select>
+    )
+    const trigger = screen.getByRole('combobox', { name: 'Sort skills' })
+    await user.click(trigger)
+    await user.keyboard('{End}')
+    const selected = await screen.findByRole('option', { name: 'Recent' })
+    expect(selected).toHaveAttribute('aria-selected', 'true')
+    expect(selected.closest('[data-slot=select-content]')).toHaveClass('p-1')
+    expect(trigger).toHaveClass('gap-2', 'py-1')
+  })
+
+  test('mixed menus keep checkbox, radio and submenu targets at least one standard row high', async () => {
+    const user = userEvent.setup()
+    render(
+      <DropdownMenu>
+        <DropdownMenuTrigger>Options</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuCheckboxItem checked>Column</DropdownMenuCheckboxItem>
+          <DropdownMenuRadioGroup value='auto'>
+            <DropdownMenuRadioItem value='auto'>
+              Automatic
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+    await user.click(screen.getByRole('button', { name: 'Options' }))
+    expect(
+      await screen.findByRole('menuitemcheckbox', { checked: true })
+    ).toHaveClass('min-h-8')
+    expect(screen.getByRole('menuitemradio', { checked: true })).toHaveClass(
+      'min-h-8'
+    )
+    expect(screen.getByRole('menuitem', { name: 'More' })).toHaveClass(
+      'min-h-8'
+    )
   })
 
   test('DropdownMenuContent expands beyond narrow icon triggers instead of locking to anchor width', async () => {

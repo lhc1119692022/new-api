@@ -27,6 +27,36 @@ import { Button } from '@/components/ui/button'
 import { Dialog as DialogRoot, DialogContent, DialogTitle } from '../dialog'
 
 describe('dialog viewport layout', () => {
+  test.each([true, false])(
+    'long titles reserve space only for a visible close button (visible: %s)',
+    (visible) => {
+      const title = 'ModelCatalogueReleaseNotesWithoutSpaces'
+      render(
+        <Dialog
+          open
+          title={title}
+          description='Published today'
+          showCloseButton={visible}
+        >
+          <p>Release details</p>
+        </Dialog>
+      )
+      const heading = screen.getByRole('heading', { name: title })
+      expect(heading).toHaveClass('wrap-anywhere', 'leading-6')
+      const header = heading.closest('[data-slot=dialog-header]')
+      expect(header).toHaveClass('gap-1', 'pr-[var(--dialog-close-space,0px)]')
+      const dialog = screen.getByRole('dialog', { name: title })
+      const close = screen.queryByRole('button', { name: 'Close' })
+      if (visible) {
+        expect(close).toHaveClass('size-8')
+        expect(dialog).toHaveClass('[--dialog-close-space:--spacing(8)]')
+      } else {
+        expect(close).toBeNull()
+        expect(dialog).not.toHaveClass('[--dialog-close-space:--spacing(8)]')
+      }
+    }
+  )
+
   test('long content shrinks independently of a stacked action footer', async () => {
     const onConfirm = vi.fn()
     render(
@@ -101,6 +131,11 @@ describe('dialog viewport layout', () => {
       'overflow-y-auto',
       'overscroll-contain'
     )
+    expect(
+      screen
+        .getByRole('heading', { name: 'Confirm changes' })
+        .closest('[data-slot=alert-dialog-header]')
+    ).toHaveClass('gap-1')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(onConfirm).toHaveBeenCalledOnce()
   })

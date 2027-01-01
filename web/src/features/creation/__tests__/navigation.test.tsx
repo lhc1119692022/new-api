@@ -13,6 +13,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -26,6 +27,7 @@ import {
   STUDIO_WORKSPACE_TOOLS,
   WORKSPACE_ONLY_SCENE_TOOLS,
 } from '../builtin-presets'
+import { SkillCatalog } from '../components/skill-catalog'
 import { PresetWorkspace } from '../preset-workspace'
 
 const preset = {
@@ -47,6 +49,43 @@ async function renderPage(
     if (url === '/api/user/self/creation-presets') {
       if (presets instanceof Error) throw presets
       return { data: { success: true, data: await presets } }
+    }
+    if (url === '/api/agent/catalog') {
+      return {
+        data: {
+          skills: [
+            {
+              id: 'car-photo-prompt',
+              name: '汽车摄影',
+              description: '车型摄影',
+              category: 'brand',
+              legacyCategory: 'visual',
+              pageContexts: ['studio_agent'],
+            },
+            {
+              id: 'ip-mascot-architect',
+              name: '原创 IP 与吉祥物',
+              description: '角色',
+              category: 'brand',
+              legacyCategory: 'acg_mv',
+            },
+            {
+              id: 'canvas-review',
+              name: '画布诊断',
+              description: '',
+              category: 'workflow',
+              pageContexts: ['canvas'],
+            },
+            {
+              id: 'private-test',
+              name: '不可用',
+              description: '',
+              category: 'commerce',
+              executionMode: 'blackbox',
+            },
+          ],
+        },
+      }
     }
     const params = config?.params
     const scopedGroup =
@@ -556,7 +595,87 @@ it('resolves creation tool presets in PresetWorkspace', async () => {
   expect(writes).not.toHaveBeenCalled()
 })
 
-it('renders merged catalog tabs (scenes first, workspace tools second) and passes skill deep-link params', async () => {
+it('loads the v2 catalog on immediate remount instead of reusing an aborted request', async () => {
+  const adapter = api.defaults.adapter
+  const requests: { aborted: () => boolean; accept: unknown }[] = []
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+  try {
+    api.defaults.adapter = async (config) => {
+      if (config.url !== '/api/agent/catalog') {
+        throw new Error('Unexpected request')
+      }
+      requests.push({
+        aborted: () => config.signal?.aborted === true,
+        accept: config.headers.get('Accept'),
+      })
+      return {
+        data: {
+          skills: [
+            {
+              id: 'car-photo-prompt',
+              name: 'Car photo',
+              description: 'Photo',
+              category: 'brand',
+            },
+          ],
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+    render(
+      <StrictMode>
+        <QueryClientProvider client={client}>
+          <SkillCatalog
+            search=''
+            clearSearch={() => {}}
+            workspaceBaseUrl='https://workspace.example.test'
+          />
+        </QueryClientProvider>
+      </StrictMode>
+    )
+    expect(await screen.findByRole('link', { name: /Car photo/ })).toBeVisible()
+    expect(requests.filter((request) => !request.aborted())).toHaveLength(1)
+    expect(requests.at(-1)?.accept).toBe(
+      'application/json; profile="skill-catalog-v2"'
+    )
+  } finally {
+    api.defaults.adapter = adapter
+    vi.unstubAllGlobals()
+  }
+})
+
+it('filters the Skill tab by legacy labels, hides unavailable entries and opens the selected skill in auto mode', async () => {
+  const user = userEvent.setup()
+  await renderPage(CreationCenter, [], true)
+  await user.click(screen.getByRole('tab', { name: 'Skills' }))
+  const catalog = screen.getByRole('region', { name: 'Skill catalog' })
+  const link = await within(catalog).findByRole('link', { name: /汽车摄影/ })
+  expect(link.getAttribute('href')).toContain('#/agent?mode=auto')
+  expect(link.getAttribute('href')).toContain('skillId=car-photo-prompt')
+  expect(within(catalog).getAllByRole('article')).toHaveLength(2)
+  expect(within(catalog).queryByText('Orchestration')).toBeNull()
+  expect(
+    within(catalog).getByRole('combobox', { name: 'Sort skills' })
+  ).toBeVisible()
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '动漫' } })
+  expect(within(catalog).queryByRole('link', { name: /汽车摄影/ })).toBeNull()
+  expect(within(catalog).getByRole('link', { name: /吉祥物/ })).toBeVisible()
+  await user.click(
+    within(catalog).getByRole('combobox', { name: 'Sort skills' })
+  )
+  await user.click(
+    await screen.findByRole('option', { name: 'My frequent skills' })
+  )
+  expect(within(catalog).getByText('No matching skills')).toBeVisible()
+})
+
+it('keeps scenes first, skills second and workspace tools third with skill deep-link params', async () => {
   const user = userEvent.setup()
   await renderPage(CreationCenter, [], true)
 
@@ -564,6 +683,7 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
   const tabs = within(tablist).getAllByRole('tab')
   expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
     'Creation scenarios',
+    'Skills',
     'Workspace tools',
   ])
   expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
@@ -629,7 +749,7 @@ it('renders merged catalog tabs (scenes first, workspace tools second) and passe
     'skillId=social-infographic-designer'
   )
 
-  await user.click(tabs[1])
+  await user.click(tabs[2])
   const workspaceRegion = screen.getByRole('region', {
     name: 'Workspace tools',
   })

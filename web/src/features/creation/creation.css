@@ -148,7 +148,29 @@
 .creation-catalog-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.creation-skill-launch {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border-radius: inherit;
+}
+
+.creation-skill-launch:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: -4px;
+}
+
+.creation-skill-card .skill-cat-tag[data-cat] {
+  background: color-mix(in srgb, currentColor 10%, var(--card));
+}
+
+.creation-scene-card.creation-skill-card:is(:hover, :focus-within)
+  :is(.creation-scene-overlay-copy, .creation-scene-top) {
+  opacity: 1;
 }
 
 .creation-catalog-tab {

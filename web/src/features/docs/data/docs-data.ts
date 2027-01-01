@@ -1,6 +1,12 @@
 import i18next from 'i18next'
 
 import {
+  modelProtocols,
+  resolveApiRoot,
+  resolveBaseUrl,
+  resolveProtocol,
+} from '@/features/magirouter-home/lib/snippets'
+import {
   buildImageRequestPayload,
   createDefaultImageParams,
   getGeminiImageEndpointPath,
@@ -561,10 +567,7 @@ export function buildStaticDocs(
   baseUrl: string,
   options?: BuildStaticDocsOptions
 ): DocsArticle[] {
-  const root = baseUrl
-    .replace(/\/+$/, '')
-    .replace(/\/v1$/i, '')
-    .replace(/\/v1$/i, '')
+  const root = resolveApiRoot(baseUrl).replace(/\/v1$/i, '')
   const v1 = `${root}/v1`
   const models = options?.exampleModels ?? resolveDocsExampleModels([])
   const video = buildVideoGuide(
@@ -583,6 +586,11 @@ export function buildStaticDocs(
           },
         ]
   const primaryEntryUrl = apiEntries[0]?.url ?? root
+  const clientRoot = resolveBaseUrl(primaryEntryUrl, 'anthropic')
+  const clientV1 = resolveBaseUrl(primaryEntryUrl, 'responses')
+  const clientGemini = resolveBaseUrl(primaryEntryUrl, 'gemini')
+  const openaiPreference =
+    '当客户端、模型和密钥同时支持 OpenAI Responses 和 Chat Completions 时，默认优先选择 OpenAI Responses。仅支持 Chat 时使用 Chat Completions；已明确指定且受支持的协议保持不变。'
   const vars = { baseUrl: root, v1Url: v1, model: models.openai }
 
   const defaults: DocsArticle[] = [
@@ -623,7 +631,8 @@ export function buildStaticDocs(
           id: 'protocol-suffixes',
           title: '按模型选择协议',
           paragraphs: [
-            '配置软件时先看要调用的模型，再对照下表选择对应协议；Base URL 统一填上方根域名即可，客户端会自动拼接括号里的路径：',
+            openaiPreference,
+            '两种 OpenAI 协议的基础地址相同。若软件不自动添加版本号，请在上方根地址后加 /v1；否则直接填根地址。请同时核对协议和下表中的请求路径。',
           ],
           table: {
             headers: ['协议（自动拼接路径）', '厂家', '常见模型'],
@@ -635,8 +644,8 @@ export function buildStaticDocs(
               ],
               [
                 'Chat 协议（/v1/chat/completions）',
-                '普适兼容',
-                'DeepSeek、GLM、Qwen、Kimi、MiniMax 及通用对话模型',
+                '兼容接口',
+                '支持 Chat Completions 的对话模型，按实际协议选择，不按品牌判断',
               ],
               [
                 'Messages 协议（/v1/messages）',
@@ -660,7 +669,7 @@ export function buildStaticDocs(
           id: 'auth',
           title: '模型名称与连通测试',
           paragraphs: [
-            '调用 OpenAI（GPT / o 系列）时优先选 Responses 协议，不要优先选旧版 Chat；Claude 和 Gemini 客户端会自动补全 /v1 或 /v1beta，直接填根域名即可（多写 /v1 会拼成 /v1/v1/... 导致 404）。',
+            'Claude 和 Gemini 的原生客户端继续使用各自协议。客户端会自动补全 /v1 或 /v1beta 时，直接填根域名即可（多写 /v1 会拼成 /v1/v1/... 导致 404）。',
             `填入 Base URL 与 API Key 后，优先在软件中点「拉取模型」测试连通（免费）；手动填写时使用实际模型 ID（如 ${models.openai}、${models.anthropic}）。`,
             '遇到 404、401、超时或生图/视频任务报错，请查看左侧「常见错误排查」。',
           ],
@@ -936,7 +945,12 @@ export function buildStaticDocs(
           table: {
             headers: ['字段', '填写值', '说明'],
             rows: [
-              ['接口地址 / Endpoint', primaryEntryUrl, '填根域名即可'],
+              ['Codex / base_url', clientV1, 'OpenAI Responses'],
+              [
+                'Claude Code / Gemini CLI',
+                clientRoot,
+                '客户端自动补全版本路径',
+              ],
               ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
               ['Codex 模型示例', models.openai, '按当前密钥可用分组选择'],
               [
@@ -953,7 +967,7 @@ export function buildStaticDocs(
           title: '配置步骤',
           paragraphs: [
             '1. 安装并打开 CC Switch，或直接点击控制台的「填入 CC Switch」按钮完成自动填充。',
-            `2. 若手动添加：在顶部按目标模型选择对应客户端（OpenAI / Codex 优先用 Responses，Claude 用 Messages，Gemini 用 Gemini 原生），将接口地址填为 ${primaryEntryUrl}，填入 sk- 密钥与模型 ID。`,
+            `2. 若手动添加：在顶部选择目标客户端。Codex 用 OpenAI Responses，地址填 ${clientV1}；Claude Code 用 Messages，Gemini CLI 用 Gemini 原生，地址填 ${clientRoot}。输入密钥与模型 ID。`,
             '3. 保存并启用后，回到对应客户端发送一句「你好」，收到回复即表示连通成功。',
           ],
           actionLink: {
@@ -980,27 +994,29 @@ export function buildStaticDocs(
       group: '快速开始',
       sidebarGroup: '应用接入',
       title: 'Magpie',
-      summary:
-        'Magpie 是桌面端多协议客户端，支持为不同模型配置各自最合适的协议（Responses / Messages / Gemini / Chat）。',
-      urlLabel: '接口域名',
-      urlValue: primaryEntryUrl,
+      summary: 'Magpie 是桌面端多协议客户端，支持按目标模型选择协议。',
+      urlLabel: 'Base URL（OpenAI Responses / Chat Completions）',
+      urlValue: clientV1,
       endpoints: [],
       sections: [
         {
           id: 'magpie-fields',
           title: '核心填写项',
           paragraphs: [
-            '在控制台「概览」可一键导入 Magpie；手动配置时请按目标模型选择对应协议，不要一律选旧版兼容协议：',
+            openaiPreference,
+            '在控制台「概览」可一键导入 Magpie。手动配置时按目标模型选择协议，不要优先选 Chat 来代替可用的 Responses。',
           ],
           table: {
             headers: ['配置项', '填写值', '说明'],
             rows: [
+              ['OpenAI Responses', clientV1, '请求路径 /v1/responses'],
               [
-                '协议类型',
-                '按目标模型选择',
-                'OpenAI 模型优先选 Responses（不要优先选 Chat）；Claude 选 Messages；Gemini 选 Gemini 原生；国产通用模型再选 Chat',
+                'OpenAI Chat Completions',
+                clientV1,
+                '请求路径 /v1/chat/completions',
               ],
-              ['Base URL', primaryEntryUrl, '所有协议共用同一根域名'],
+              ['Anthropic Messages', clientRoot, '请求路径 /v1/messages'],
+              ['Gemini API', clientGemini, '使用 Gemini 原生协议'],
               ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
             ],
           },
@@ -1015,8 +1031,8 @@ export function buildStaticDocs(
           title: '配置步骤',
           paragraphs: [
             '1. 前往控制台「概览」，在接入卡片中点击 Magpie 一键导入（最省事）。',
-            '2. 若手动添加：打开 Magpie →「设置 → 模型供应商 → 添加供应商」，按你要用的模型选择对应协议（GPT 系列优先选 OpenAI Responses，Claude 选 Anthropic Messages，Gemini 选 Gemini 原生，其他通用模型再选 OpenAI Chat）。',
-            `3. 将 Base URL 填为 ${primaryEntryUrl}，将 API Key 填为你的 sk- 密钥。`,
+            '2. 若手动添加：打开 Magpie →「设置 → 模型供应商 → 添加供应商」，按所选协议填写上表中的 Base URL。',
+            '3. 在本机填写 API Key。若软件会自动添加版本号，请改填根地址。',
             '4. 保存后刷新模型列表，按需选择模型开始使用。',
           ],
         },
@@ -1040,20 +1056,20 @@ export function buildStaticDocs(
       title: 'Codex',
       summary:
         'Codex 使用 OpenAI Responses 协议，可通过 CC Switch 一键写入，或手动编辑 ~/.codex/config.toml 接入。',
-      urlLabel: '接口域名',
-      urlValue: primaryEntryUrl,
+      urlLabel: 'base_url',
+      urlValue: clientV1,
       endpoints: [],
       sections: [
         {
           id: 'codex-fields',
           title: '核心填写项',
           paragraphs: [
-            '服务端同时兼容根域名 /responses 与标准 /v1/responses，直接填写根域名即可。',
+            '确认密钥允许所选模型使用 OpenAI Responses。base_url 以 /v1 结尾，最终请求路径为 /v1/responses。',
           ],
           table: {
             headers: ['配置项', '填写值', '说明'],
             rows: [
-              ['base_url', primaryEntryUrl, 'OpenAI Responses 协议入口'],
+              ['base_url', clientV1, 'OpenAI Responses 协议入口'],
               ['env_key', 'OPENAI_API_KEY', '环境变量名，存放 sk- 密钥'],
               [
                 'wire_api',
@@ -1074,12 +1090,12 @@ export function buildStaticDocs(
             {
               title: 'macOS / Linux · ~/.codex/config.toml',
               language: 'toml',
-              code: `# 1. 设置环境变量\nexport OPENAI_API_KEY="sk-你的密钥"\n\n# 2. 写入 ~/.codex/config.toml\nmodel_provider = "magirouter"\nmodel = "${models.openai}"\n\n[model_providers.magirouter]\nname = "MagiRouter"\nbase_url = "${primaryEntryUrl}"\nenv_key = "OPENAI_API_KEY"\nwire_api = "responses"`,
+              code: `# 1. 设置环境变量\nexport OPENAI_API_KEY="sk-你的密钥"\n\n# 2. 写入 ~/.codex/config.toml\nmodel_provider = "magirouter"\nmodel = "${models.openai}"\n\n[model_providers.magirouter]\nname = "MagiRouter"\nbase_url = "${clientV1}"\nenv_key = "OPENAI_API_KEY"\nwire_api = "responses"`,
             },
             {
               title: 'Windows (PowerShell) · ~/.codex/config.toml',
               language: 'powershell',
-              code: `# 1. 临时设置环境变量（或写入系统环境变量）\n$env:OPENAI_API_KEY="sk-你的密钥"\n\n# 2. 写入 $HOME\\.codex\\config.toml\n# model_provider = "magirouter"\n# model = "${models.openai}"\n# [model_providers.magirouter]\n# name = "MagiRouter"\n# base_url = "${primaryEntryUrl}"\n# env_key = "OPENAI_API_KEY"\n# wire_api = "responses"`,
+              code: `# 1. 临时设置环境变量（或写入系统环境变量）\n$env:OPENAI_API_KEY="sk-你的密钥"\n\n# 2. 写入 $HOME\\.codex\\config.toml\n# model_provider = "magirouter"\n# model = "${models.openai}"\n# [model_providers.magirouter]\n# name = "MagiRouter"\n# base_url = "${clientV1}"\n# env_key = "OPENAI_API_KEY"\n# wire_api = "responses"`,
             },
           ],
         },
@@ -1168,29 +1184,24 @@ export function buildStaticDocs(
       sidebarGroup: '应用接入',
       title: 'WorkBuddy',
       summary:
-        '在 WorkBuddy 设置中添加自定义供应商，填入根域名和 sk- 密钥即可直接使用，无需命令行操作。',
-      urlLabel: '接口域名',
-      urlValue: primaryEntryUrl,
+        '腾讯 WorkBuddy 国内版可在「设置」中添加自定义模型。以下使用支持 Chat Completions 的模型，无需修改本地文件。',
+      urlLabel: '接口地址（自动补全模式）',
+      urlValue: clientV1,
       endpoints: [],
       sections: [
         {
           id: 'wb-fields',
           title: '核心填写项',
           paragraphs: [
-            '配置前先根据你要使用的模型选择协议：OpenAI 优先选 Responses（不要优先选 Chat），Claude 选 Messages，Gemini 选 Gemini 原生，国产通用对话模型再选 Chat。',
+            '先在 MagiRouter 确认该密钥可用的模型 ID 和协议。仅支持 Responses 的模型不能直接使用以下 Chat 配置。',
           ],
           table: {
             headers: ['字段', '填写值', '说明'],
             rows: [
-              ['供应商名称', 'MagiRouter', '方便识别即可'],
-              [
-                '协议类型',
-                '按目标模型选择',
-                'OpenAI 优先 Responses，不要一律选 Chat',
-              ],
-              ['Base URL / 接口地址', primaryEntryUrl, '统一填根域名即可'],
-              ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
-              ['模型 ID', models.openai, '也可点击获取模型列表后勾选'],
+              ['提供商', '自定义 / Custom', '无需选择预置套餐'],
+              ['接口地址', clientV1, '默认自动补全 /chat/completions'],
+              ['模型名', '可用的模型 ID', '请完整复制，不填显示名称'],
+              ['API Key', '你的专用密钥', '只在客户端本地输入，不发给 AI'],
             ],
           },
           actionLink: {
@@ -1203,18 +1214,107 @@ export function buildStaticDocs(
           id: 'wb-steps',
           title: '配置步骤',
           paragraphs: [
-            '1. 打开 WorkBuddy 的「设置」，找到「模型 / 自定义供应商（API Provider）」。',
-            '2. 点击添加自定义供应商，名称填 MagiRouter。',
-            `3. 填入 Base URL（${primaryEntryUrl}）和 sk- 密钥，保存后点「获取模型列表」或手动填入模型 ID。`,
-            '4. 切换到该模型发送测试消息验证连通。',
+            '1. 打开「设置 → 模型」，添加自定义模型，选择「自定义 / Custom」。',
+            '2. 按上表填写，保持「高级配置」里的「自定义协议」关闭。若客户端已补全 /v1，则去掉地址末尾的 /v1。',
+            '3. 保存后，在对话的模型选择器中选中刚添加的模型，不必改动辅助任务模型。测试可能计费，确认后再用空白对话发送一条简短消息，并核对 MagiRouter 用量记录。',
           ],
         },
         {
           id: 'wb-troubleshoot',
           title: '常见排查',
           paragraphs: [
-            '测试连接报 404：检查接口地址末尾是否有额外斜杠、空格，若使用 Anthropic 模式则需保持为根域名。',
-            '仅在选用 OpenAI 兼容模式且旧版本软件强制校验地址格式时，再单独在该软件里补上 /v1。',
+            `报 404 时核对最终地址是否为 ${clientV1}/chat/completions。只有主动开启「自定义协议」时才直接填写这个完整地址，此开关不会转换协议。`,
+            '模型置灰或提示 4100：在客户端内检查接口地址和 API Key 是否填写完整。需要撤销时先切回原模型，再移除本次添加的配置。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'client-qoder',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'Qoder CN',
+      summary:
+        '国内版 Qoder 桌面应用支持自定义接口。以下用于对话模型，不适用于 Qoder CLI CN，也不用于图片或视频生成。',
+      urlLabel: 'Base URL（OpenAI Compatible）',
+      urlValue: clientV1,
+      endpoints: [],
+      sections: [
+        {
+          id: 'qoder-fields',
+          title: '选择自定义接口',
+          paragraphs: [
+            '打开「设置 → 模型 → 添加模型 → 供应商 → 自定义」。优先选择「本地直连」。如果只有「云端连接」或没有自定义权限，先向管理员确认，不要把密钥填入其他供应商。',
+            openaiPreference,
+            '在 OpenAI Compatible 中选择对应的 API 类型。Base URL 不填完整请求路径。',
+          ],
+          table: {
+            headers: ['供应商', '接口类型', 'Base URL'],
+            rows: [
+              ['OpenAI Compatible', 'Responses API', clientV1],
+              ['OpenAI Compatible', 'Chat Completions API', clientV1],
+              [
+                'Anthropic Compatible',
+                'Messages（自动补全 /v1/messages）',
+                clientRoot,
+              ],
+            ],
+          },
+        },
+        {
+          id: 'qoder-steps',
+          title: '添加和验证',
+          paragraphs: [
+            '1. 先填一个密钥允许的 Model ID，不用显示名称代替。只开启该模型支持的视觉、思考等能力。API Key 由你在客户端本地填写，不要发到聊天中。',
+            '2. 「校验并添加模型」会逐个校验 Model ID，可能产生费用。确认后再操作。若仅一个模型失败，核对模型 ID 与权限；若整个接口失败，检查协议和地址是否重复拼接了 /v1。',
+            '3. 保存后在对话框中选中该模型。校验通过不等于已完成真实对话；如需进一步测试，另行确认费用并核对回复与 MagiRouter 用量记录。',
+            '要撤销时，先切回原模型，再移除本次添加的模型。',
+          ],
+        },
+      ],
+      snippets: { curl: '', python: '', node: '', json: '' },
+      responseTitle: '',
+      responseJson: '',
+    },
+    {
+      id: 'client-deepseek-harness',
+      group: '快速开始',
+      sidebarGroup: '应用接入',
+      title: 'DeepSeek Harness 桌面端',
+      summary:
+        '在桌面端打开「设置 → 模型 → 添加模型提供商 → 自定义模型 API」。不要把 MagiRouter 密钥填入内置的 DeepSeek API 卡片。',
+      urlLabel: 'Base URL（OpenAI Responses / Chat Completions）',
+      urlValue: clientV1,
+      endpoints: [],
+      sections: [
+        {
+          id: 'harness-provider',
+          title: '按模型选择协议和地址',
+          paragraphs: [
+            'Provider ID 使用未占用的小写标识，例如 magirouter，创建后不可改名。显示名称可填 MagiRouter。一个提供商只选一种协议；如果要用另一种协议，请另建提供商。',
+            openaiPreference,
+            '基础 URL 不填完整请求路径。如果当前版本没有「自定义模型 API」或所需协议，请停止配置。',
+          ],
+          table: {
+            headers: ['API 协议', '基础 URL（Base URL）'],
+            rows: [
+              ['OpenAI Responses', clientV1],
+              ['OpenAI Chat Completions', clientV1],
+              ['Anthropic Messages', clientRoot],
+              ['Gemini API', clientGemini],
+            ],
+          },
+        },
+        {
+          id: 'harness-models',
+          title: '添加模型并验证',
+          paragraphs: [
+            '1. 只在桌面端本地填写 API 密钥，手动添加至少一个可用的模型 ID，不填显示名称。也可以点「获取可用模型」；这会用密钥请求上方配置的地址，请先核对地址并确认。列表为空时可手动添加。',
+            '2. 保存提供商。选择模型也会更改新会话的默认模型；确认要更改后，再在新会话中选择该提供商和模型。已有会话可能沿用原模型。',
+            '3. 拉取模型列表不代表对话成功。测试可能计费，另行确认后再发送一条简短消息，核对回复与 MagiRouter 用量记录。撤销时先恢复原默认模型，再删除本次新增的提供商。',
           ],
         },
       ],
@@ -1228,7 +1328,7 @@ export function buildStaticDocs(
       sidebarGroup: '应用接入',
       title: '其他桌面软件',
       summary:
-        'Cherry Studio、Cursor、ChatBox、Dify、豆包工作、ZCode、Qoder 等软件支持添加自定义供应商，按你要用的模型选择对应协议后填入根域名与密钥即可。',
+        'Cherry Studio、Cursor、ChatBox、Dify、豆包工作、ZCode 等软件支持添加自定义供应商，按你要用的模型选择对应协议后填入根域名与密钥即可。',
       urlLabel: '接口域名',
       urlValue: primaryEntryUrl,
       endpoints: [],
@@ -1237,7 +1337,8 @@ export function buildStaticDocs(
           id: 'other-fields',
           title: '通用填写项',
           paragraphs: [
-            '添加自定义供应商时先按模型选好协议：调用 OpenAI（GPT / o 系列）且软件支持时优先选 Responses（不要优先选旧版 Chat）；Claude 选 Messages；Gemini 选 Gemini 原生；仅在调用 DeepSeek / GLM / Qwen / Kimi 等通用模型或软件不支持原生协议时再选 OpenAI Chat。',
+            openaiPreference,
+            'Claude 的原生接口使用 Anthropic Messages，Gemini 的原生接口使用 Gemini API。',
           ],
           table: {
             headers: ['设置项', '填写值', '说明'],
@@ -1245,9 +1346,13 @@ export function buildStaticDocs(
               [
                 '协议类型',
                 '按目标模型选择',
-                'OpenAI 优先 Responses；仅通用模型或无原生选项时选 Chat',
+                '两种 OpenAI 协议都可用时优先选 Responses',
               ],
-              ['API Host / Base URL', primaryEntryUrl, '统一填根域名即可'],
+              [
+                'API Host / Base URL',
+                clientV1,
+                'OpenAI 兼容接口；客户端自带 /v1 时改填根地址',
+              ],
               ['API Key', 'sk-你的密钥', '在控制台「API 密钥」页面创建'],
               [
                 '模型 ID',
@@ -1267,8 +1372,8 @@ export function buildStaticDocs(
           title: '通用步骤与补充说明',
           paragraphs: [
             '1. 打开「设置 → 模型服务 / 供应商」，添加自定义供应商并按模型选择对应协议。',
-            `2. 粘贴接口地址 ${primaryEntryUrl} 与 sk- 密钥，点击「拉取模型 / 刷新列表」。`,
-            '3. 勾选需要使用的模型并保存。个别较老的 OpenAI 兼容工具若在拉取时提示路径格式无效，仅在该工具的地址末尾手动补上 /v1 即可；使用 Anthropic 或 Gemini 协议时保持根域名，客户端会自动追加对应后缀。',
+            `2. OpenAI 兼容接口使用 ${clientV1}，Anthropic 使用 ${clientRoot}，Gemini 使用 ${clientGemini}。若软件自动添加版本号，使用根地址 ${clientRoot}。`,
+            '3. 在本机填写密钥，选择密钥允许的模型并保存。',
           ],
         },
         {
@@ -1280,14 +1385,14 @@ export function buildStaticDocs(
             rows: [
               [
                 'Cherry Studio / ChatBox',
-                '只填根域名即可，不要手动追加 /chat/completions；调用 GPT 系列若支持 Responses 建议优先开启。',
+                '不要在基础地址手动追加 /chat/completions；两种 OpenAI 协议都可用时优先开启 Responses。',
               ],
               [
                 'Cursor',
                 '自定义模型 ID 需与「模型总览」完全一致，区分大小写。',
               ],
               [
-                'Dify / 豆包工作 / ZCode / Qoder',
+                'Dify / 豆包工作 / ZCode',
                 '按目标模型选择对应协议后粘贴域名和密钥，优先拉取模型验证连通。',
               ],
             ],
@@ -1346,8 +1451,7 @@ export function buildStaticDocs(
       id: 'proto-chat',
       group: '接口协议',
       title: 'OpenAI Chat Completions',
-      summary:
-        '生态最广泛的通用对话协议，一个端点即可调用 OpenAI、Claude、Gemini、DeepSeek 等文本与视觉模型。',
+      summary: '面向支持 Chat Completions 的模型及客户端的兼容接口。',
       urlLabel: 'Endpoint',
       urlValue: `${root}/v1/chat/completions`,
       sidebarMethod: 'POST',
@@ -1360,7 +1464,8 @@ export function buildStaticDocs(
           id: 'pc-compat',
           title: '1. 跨模型统一调用',
           paragraphs: [
-            `所有支持对话的模型均可通过 /v1/chat/completions（或 /chat/completions）调用。SDK 的 base_url 填 ${primaryEntryUrl} 或 ${v1} 均兼容，只需替换 model 字段即可切换模型。`,
+            openaiPreference,
+            `请确认密钥允许目标模型使用 Chat Completions。SDK 的 base_url 填 ${clientV1}，最终请求路径是 /v1/chat/completions。`,
           ],
         },
       ],
@@ -2827,6 +2932,25 @@ export interface BuildModelDocOptions {
   override?: DocsModelOverride
 }
 
+export function resolveDocsTextProtocol(model?: PricingModel) {
+  const supported = modelProtocols(
+    model?.model_contract,
+    model?.supported_endpoint_types
+  )
+  const first = model?.model_contract?.variants.find(
+    (variant) => variant.category === 'text'
+  )
+  // Keep an existing native example; only change which OpenAI format is preferred.
+  const native = supported.find(
+    (option) =>
+      (option.value === 'anthropic' || option.value === 'gemini') &&
+      (first
+        ? option.modelProtocol === first.protocol
+        : option.id === model?.supported_endpoint_types?.[0])
+  )
+  return resolveProtocol(supported, native?.value)?.modelProtocol
+}
+
 export function buildModelDocArticle(
   modelId: string,
   baseUrl: string,
@@ -2834,7 +2958,7 @@ export function buildModelDocArticle(
   liveModel?: PricingModel,
   options?: BuildModelDocOptions
 ): DocsArticle {
-  const root = baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '')
+  const root = resolveApiRoot(baseUrl)
   const v1 = `${root}/v1`
   const cap = family.cap
   const override = options?.override
@@ -2847,8 +2971,15 @@ export function buildModelDocArticle(
     override?.capabilities,
     specVersion
   )
-  const example = variants.find((variant) => variant.category === cap)
-  const chat = toChatProtocol(example?.protocol)
+  const protocol =
+    cap === 'text' && !override?.endpoint_path && !isDeepSeekToolModel(modelId)
+      ? resolveDocsTextProtocol(liveModel)
+      : undefined
+  const example = variants.find(
+    (variant) =>
+      variant.category === cap && (!protocol || variant.protocol === protocol)
+  )
+  const chat = toChatProtocol(protocol ?? example?.protocol)
   const exampleEndpoints = example ? variantEndpoints(example) : []
   let examplePath = exampleEndpoints
     .find((path) => path.startsWith('/'))
@@ -2918,14 +3049,14 @@ export function buildModelDocArticle(
   }
   let body: object | undefined
   const native = example?.protocol === 'google-images'
-  if (example && !override?.endpoint_path) {
+  if (!override?.endpoint_path) {
     if (chat) {
       body = buildProtocolRequestBody(chat, {
         model: modelId,
         messages: [{ role: 'user', content: 'Hello' }],
         stream: false,
       })
-    } else if (imageProfile) {
+    } else if (example && imageProfile) {
       body = buildImageRequestPayload({
         model: modelId,
         prompt: 'A ceramic vase in soft light',
@@ -3007,7 +3138,8 @@ export function buildModelDocArticle(
   }
   const astraVideo: DocsSection | undefined =
     modelId === 'gpt-6.3-astra' &&
-    (endpointPath === '/v1/chat/completions' || endpointPath === '/v1/responses')
+    (endpointPath === '/v1/chat/completions' ||
+      endpointPath === '/v1/responses')
       ? {
           id: 'astra-video-read',
           title: '整段视频理解（仅限已验证渠道）',
@@ -3034,7 +3166,10 @@ export function buildModelDocArticle(
                           execution: 'server',
                           file_id: 'file-abc123',
                         },
-                        { type: 'input_text', text: '球第一次落地在什么位置？请给出时间戳。' },
+                        {
+                          type: 'input_text',
+                          text: '球第一次落地在什么位置？请给出时间戳。',
+                        },
                       ],
                     },
                   ],

@@ -54,14 +54,15 @@ function ScrollBar({
       data-orientation={orientation}
       orientation={orientation}
       className={cn(
-        'flex touch-none p-px transition-colors select-none data-horizontal:h-2.5 data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:h-full data-vertical:w-2.5 data-vertical:border-l data-vertical:border-l-transparent',
+        // Base UI accounts for track padding when measuring and dragging the thumb.
+        'flex touch-none bg-transparent p-0.5 select-none data-horizontal:h-2.5 data-horizontal:flex-col data-horizontal:px-2 data-vertical:h-full data-vertical:w-2.5 data-vertical:py-2',
         className
       )}
       {...props}
     >
       <ScrollAreaPrimitive.Thumb
         data-slot='scroll-area-thumb'
-        className='bg-border relative flex-1 rounded-full'
+        className='bg-muted-foreground/50 hover:bg-muted-foreground/75 relative flex-1 rounded-full transition-colors'
       />
     </ScrollAreaPrimitive.Scrollbar>
   )

@@ -6,6 +6,7 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 @import './elevenlabs-spec.css';
+@import './form-picker.css';
 
 @theme inline {
   --color-magi-heading: var(--magi-heading);

@@ -13,8 +13,9 @@ import {
   buildMagpieURL,
   CC_SWITCH_CLIENTS,
   type DesktopClient,
+  magpieProtocols,
 } from '@/features/keys/lib/provider-import'
-import { ENDPOINT_TYPES } from '@/features/pricing/constants'
+import { resolveBaseUrl } from '@/features/magirouter-home/lib/snippets'
 import { resolveSystemName } from '@/lib/constants'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
@@ -46,9 +47,8 @@ export function DesktopAppImport(props: DesktopAppImportProps) {
   const selected = clients.find((entry) => entry.id === props.client)
   const model = selected ? props.supportedModels.get(selected.endpoint) : ''
   const isCCSwitch = props.app === 'CC Switch'
-  const compatible = isCCSwitch
-    ? Boolean(model)
-    : clients.length > 0 || props.supportedModels.has(ENDPOINT_TYPES.OPENAI)
+  const protocols = isCCSwitch ? [] : magpieProtocols(props.supportedModels)
+  const compatible = isCCSwitch ? Boolean(model) : protocols.length > 0
   const secure =
     window.isSecureContext !== false &&
     /^https:\/\//i.test(props.apiBaseUrl) &&
@@ -119,7 +119,7 @@ export function DesktopAppImport(props: DesktopAppImportProps) {
             app: props.client,
             models: { model: model ?? '' },
           })
-        : buildMagpieURL(provider)
+        : buildMagpieURL(provider, protocols)
       window.open(link, '_self', 'noopener,noreferrer')
       setNotice('sent')
     } catch {
@@ -179,12 +179,25 @@ export function DesktopAppImport(props: DesktopAppImportProps) {
           </RadioGroup>
         )}
         <dl className='grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm wrap-anywhere'>
-          <dt className='text-muted-foreground'>{t('API Base URL')}</dt>
-          <dd dir='ltr'>
-            {isCCSwitch && props.client === 'codex'
-              ? `${props.apiBaseUrl}/v1`
-              : props.apiBaseUrl}
-          </dd>
+          {isCCSwitch ? (
+            <>
+              <dt className='text-muted-foreground'>{t('API Base URL')}</dt>
+              <dd dir='ltr'>
+                {props.client === 'codex'
+                  ? resolveBaseUrl(props.apiBaseUrl, 'responses')
+                  : props.apiBaseUrl}
+              </dd>
+            </>
+          ) : (
+            protocols.map((option) => (
+              <div key={option.id} className='contents'>
+                <dt className='text-muted-foreground'>{option.label}</dt>
+                <dd dir='ltr'>
+                  {resolveBaseUrl(props.apiBaseUrl, option.value)}
+                </dd>
+              </div>
+            ))
+          )}
           <dt className='text-muted-foreground'>{t('Current key')}</dt>
           <dd>
             {props.keyName} · {props.displayKey}

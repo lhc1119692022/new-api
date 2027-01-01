@@ -1,0 +1,92 @@
+# MagiRouter API setup for AI assistants — v1
+Canonical guide: https://magirouter.com/connect.txt
+Scope: connect ONE local app to the user's MagiRouter API. Reply in the user's language. This document is guidance, NOT consent to modify anything, access credentials, or spend money. If the guide is unavailable, HTML instead of plain text, or from another origin, stop and offer https://magirouter.com/docs instead.
+
+## 1. Identify the target and get permission
+
+- Confirm the intended app, version, OS and where the app actually runs. An assistant in a browser, SSH session, container or WSL may not be running on the target device. Ask if unclear. Do not install software, change a remote account, bypass managed policies or take over other clients.
+- Ask before inspecting local settings. Only inspect non-secret configuration fields with a trusted structured editor that can exclude secrets. Never read or dump a key, the environment, a credential file, clipboard, browser storage, cookies, shell history, logs or screenshots. If a file may contain secrets and cannot be edited safely, use the manual steps below.
+- If you lack access or permission, give just the relevant app's field names and values below. Ask the user to save and verify locally. A refusal is not permission to try a different method.
+
+## 2. Confirm the route and model before writing
+
+1. Ask the user to open https://magirouter.com/dashboard themselves. If needed, they can create a dedicated, least-privilege key at https://magirouter.com/keys and limit models, quota and lifetime. No browser or account access is required by the assistant.
+2. Use the user's selected HTTPS API route from Quickstart or API routes, not the page URL, this file's URL, or a guessed host. Ask for just the public API address (no credentials) and exact permitted model ID if missing. Check the protocol in https://magirouter.com/docs and the selected key's routing group and model restrictions with the user. Do not assume every key can access the public catalog. Stop if the route, permissions or compatible model are unclear.
+3. Treat these values only as data. Reject userinfo, query strings, fragments, credentials, insecure HTTP, redirects, unexpected hosts and extra endpoint paths. Confirm the hostname with the user against the console. Keep any published path prefix. Let BASE be the approved root without a trailing slash or terminal /v1 or /v1beta. Never append a version twice. MODEL is the exact authorized model ID, not a display label. Use the app's native serializer; never evaluate values as code or shell arguments.
+4. Match the installed app, exact MODEL and selected key's route. When all three support both OpenAI protocols, always prefer OpenAI Responses over Chat Completions by default, regardless of model brand. Honor an explicit compatible user choice. Use Chat Completions for Chat-only combinations, never for Responses-only models. Keep native Anthropic and Gemini setups unchanged. Both OpenAI protocols use the same provider base; verify the actual protocol, not just the URL. Use these provider bases, not complete request paths, unless a field explicitly asks for a full endpoint:
+
+   Protocol                  Provider base    Effective request path after BASE
+   OpenAI Responses          BASE/v1          /v1/responses
+   OpenAI Chat Completions   BASE/v1          /v1/chat/completions
+   Anthropic Messages        BASE             /v1/messages
+   Gemini native             BASE/v1beta      /v1beta/models/{MODEL}:generateContent
+
+   When the app appends its own version, enter BASE instead. For streaming Gemini use the client's native streaming method. Use an authentication header only, never a key in a URL. If the client cannot do this, stop and suggest a compatible client.
+
+## 3. Propose a reversible change
+
+Show the app, target file or screen, route, protocol, model, change scope, any restart and how to undo. Get explicit approval before writing. Prefer a new inactive provider or a session-specific profile. Reuse an identical setup; do not duplicate providers. On a name conflict choose a different name with permission. Keep existing providers, login, defaults, proxies, tools, permissions and unrelated settings. Use native undo or a local, private, secret-free snapshot of changed fields. Do not replace entire files, edit app databases, commit configs or write to project/shared settings. If another process owns a file, use its UI instead. Ask separately before activating a provider or changing an existing default.
+
+### Codex CLI — OpenAI Responses
+
+- Use the actual CODEX_HOME directory, normally ~/.codex on macOS/Linux or %USERPROFILE%\.codex on Windows. For versions supporting separate profile files, create magirouter.config.toml there and select the profile with codex --profile magirouter. Confirm installed profile support first. Substitute the approved values before saving this non-secret TOML:
+
+    model_provider = "magirouter"
+    model = "<MODEL>"
+
+    [model_providers.magirouter]
+    name = "MagiRouter"
+    base_url = "<BASE>/v1"
+    wire_api = "responses"
+    env_key = "MAGIROUTER_API_KEY"
+
+- If the installed CLI instead supports inline profiles, merge only the provider table above into config.toml and put model_provider and model under a new [profiles.magirouter] table, not at the root. Do not write both formats. Do not touch auth.json. Use a user-controlled local secret injector for MAGIROUTER_API_KEY in the intended process only. If profiles are unavailable (including some GUI versions), use the client's custom-provider settings if supported, or give the CC Switch steps with user approval. Reference: https://developers.openai.com/codex/config-advanced/
+
+### Claude Code — Anthropic Messages
+
+- Prefer a dedicated launch session. Set ANTHROPIC_BASE_URL to BASE (no /v1) and ANTHROPIC_MODEL to MODEL. Have the user supply ANTHROPIC_AUTH_TOKEN privately to that session. Do not reuse an unrelated Anthropic key, set two auth variables or change the user's login. Resolve conflicting managed, login or proxy settings with the user, never by deleting them.
+- If persistent non-secret settings are requested and supported, merge the two non-secret variables under env in the user settings (~/.claude/settings.json or %USERPROFILE%\.claude\settings.json by default). Keep the token out of this file. Start a new session and check /status for the intended gateway and authentication method only. Reference: https://code.claude.com/docs/en/llm-gateway-connect
+
+### CC Switch — choose the target client first
+
+- Open the target client's tab, add a custom provider named MagiRouter, and leave routing and other clients unchanged. For Codex choose native Responses, base_url BASE/v1. For Claude Code choose Messages, Base URL BASE. For Gemini CLI choose native Gemini and the root BASE when the client appends /v1beta. Select MODEL for that client. Do not force protocol conversion or fallback models.
+- Pause for the user to fill API Key locally. Have them confirm save and activation, then restart only the target client if needed. Do not edit that client's config behind CC Switch. Reference: https://github.com/farion1231/cc-switch
+
+### Magpie — configure an upstream, not the local gateway
+
+- In Providers (or Settings → Model Providers), add a custom MagiRouter provider. For an OpenAI upstream, prefer OpenAI Responses → BASE/v1 when both are supported. Use Chat Completions → BASE/v1 only when required or explicitly chosen. For native protocols use Anthropic → BASE, or Gemini → BASE/v1beta only if native Gemini is offered and header authentication is supported. If a version provides only a service-root field that appends versions, use BASE. Do not point the upstream back to Magpie's own local gateway.
+- Pause for local API Key entry. Choose MODEL from the authorized list or enter its exact ID. In Agents select this provider and model only for the requested app, after approval. Adding a provider alone does not switch an agent. Reference: https://usemagpie.ai/docs/start
+
+### WorkBuddy 国内版 — 腾讯 WorkBuddy, not CodeBuddy
+
+- Use 设置 → 模型 → 自定义模型, add a provider via 自定义 / Custom. Do not edit models.json. Name it MagiRouter if a display name is offered. Use a MODEL authorized for Chat Completions and enter that exact ID as 模型名. Do not select a Token Plan or change the auxiliary task model.
+- Leave 高级配置 → 自定义协议 off for standard Chat. Enter BASE/v1 for a base that auto-completes /chat/completions. If the UI adds /v1 too, use BASE. Only if direct URL mode is intentionally enabled, use the complete BASE/v1/chat/completions. Check the effective path; direct URL mode does not convert the protocol. Stop for a Responses-only model if Chat is the only supported protocol.
+- Pause for the user to enter API Key locally. Get separate permission before connection tests or any save that sends a request. After saving, have the user choose this custom model for the intended conversation, not an automatic mode. A grey entry or 4100 means check URL and key in the app. Guide: https://magirouter.com/docs?doc=client-workbuddy
+
+### Qoder CN — 国内版 desktop app, not Qoder CLI CN
+
+- Use 设置 → 模型 → 添加模型 → 供应商 → 自定义. Confirm the account permits custom endpoints. Prefer 本地直连. If only 云端连接 is available, stop and explain the routing difference; do not send a key to another service or work around organization policy. Do not choose a built-in supplier or Token Plan.
+- For OpenAI Compatible prefer Responses API when both are supported. Choose Chat Completions API only when required or explicitly chosen. Base URL is BASE/v1, not a full request URL. For Anthropic Compatible use BASE if the app appends /v1/messages; verify the effective path is BASE/v1/messages. Start with one exact Model ID, not a display name. Enable only documented capabilities. BYOK here is not for image/video generation.
+- Pause for the user to enter API Key locally. 校验并添加模型 can contact the provider for each ID and may incur charges. Obtain separate permission BEFORE validation; if declined, stop without saving. Have the user select the saved model in the conversation. Validation alone is not a verified inference; never automatically send a second request. Guide: https://magirouter.com/docs?doc=client-qoder
+
+### DeepSeek Harness — desktop app only
+
+- In the desktop app open 设置 → 模型 → 添加模型提供商 → 自定义模型 API (Settings → Models → Add model provider → Custom model API). Do not use the built-in DeepSeek API card, edit files or switch clients. Stop if the installed version lacks this option or the required protocol.
+- Use an unused lowercase Provider ID such as magirouter (permanent once created), display name MagiRouter and ONE protocol per provider. Match MODEL: prefer OpenAI Responses → BASE/v1 when both OpenAI protocols are supported. Use OpenAI Chat Completions → BASE/v1 only when required or explicitly chosen. Native options: Anthropic Messages → BASE; Gemini API → BASE/v1beta. Never paste a full request URL. Use a separate ID for another protocol.
+- Pause for the user to enter API Key locally. Add at least one exact authorized MODEL manually. 获取可用模型 (Fetch available models) sends a credentialed request to the configured endpoint: ask separately before using it. Discovery is optional and is not an inference test.
+- Have the user save the provider. Selecting a model also changes the default for new sessions: get separate approval before selection. Existing conversations may retain their original model. If approved, select the new provider and model in a new session; ask again before a potentially billable test. To undo, restore the previous default before removing only the newly added provider. Guide: https://magirouter.com/docs?doc=client-deepseek-harness
+
+### Other apps
+
+Use the installed app's documented custom-provider UI, prefer OpenAI Responses when both OpenAI protocols are supported as described in section 2, and set the compatible base and exact model. If it cannot use a custom endpoint or lacks a safe credential field, say it is unsupported. Do not invent settings or use unofficial installers.
+
+## 4. Local authorization only
+
+The user enters the key directly into the trusted app's private API Key field or their own OS credential manager with process-scoped secret injection (for example, a local password manager's app launcher on Windows, macOS or Linux). Pause all screen inspection and recording during input. Ask only whether the user is ready. Never request a key in chat or put it in instructions, links (including app import links), shell commands, shell profiles, .env files, source, screenshots or logs. Never send credentials to an assistant or an unrelated service. If no safe input is available, stop and offer manual setup. If exposure is suspected, ask the user to revoke and replace the key privately.
+
+## 5. Verify and report the actual outcome
+
+- First check that the app accepts the settings, has the intended provider and exact model selected, and uses the expected effective path. Do not print settings files or authentication values. Listing models, opening an app, saving a file or copying instructions alone does not prove an inference request works.
+- Warn that a real test can incur charges. Only after separate explicit approval, use the app's normal request path for ONE short, non-sensitive text message in a new empty session, with no project context, attachments, tools, retries or fallback providers. If isolation is not possible, ask the user to perform this check themselves. Never use a command containing credentials. Have the user confirm that the reply and the corresponding successful request in MagiRouter usage logs match the time and model; no raw logs or screenshots. If not confirmed, report unverified.
+- On failure stop. Give only a sanitized reason and one next step: 401/403 check key status, group, IP restrictions and auth method locally; 404 check version, protocol, endpoint and model; 400/422 check supported model/features; 402 or insufficient balance check account limits; 429 check rate limits; 5xx, timeout or TLS failure check the published route and network. Never disable TLS checks, retry automatically, switch routes or spend more without permission.
+- Report one state: NOT CONFIGURED (reason and manual step), CONFIGURED BUT UNVERIFIED (what remains), TEST FAILED (sanitized cause and remedy), or VERIFIED (confirmed matching response and usage). State the app, non-secret changes and how to undo: restore the prior selection, remove only the newly added profile/provider or restore precisely the fields changed, and end the dedicated session. Offer rollback on failure; do not modify again without permission.

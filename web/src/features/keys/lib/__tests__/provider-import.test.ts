@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildCCSwitchURL, buildMagpieURL } from '../provider-import'
+import {
+  buildCCSwitchURL,
+  buildMagpieURL,
+  magpieProtocols,
+} from '../provider-import'
 
 const provider = {
   name: '测试 & Demo + #1',
@@ -70,6 +74,28 @@ describe('CC Switch provider import', () => {
     ])
     expect(link.searchParams.has('enabled')).toBe(false)
   })
+})
+
+it('keeps distinct Chat-only and native model routes when importing a Responses model', () => {
+  const models = new Map([
+    ['openai', 'chat-only'],
+    ['openai-response', 'responses-only'],
+    ['gemini', 'native'],
+  ])
+  const link = new URL(
+    buildMagpieURL(
+      { ...provider, serverAddress: `${provider.serverAddress}/v1beta/` },
+      magpieProtocols(models)
+    )
+  )
+  expect(link.searchParams.get('chat')).toBe('https://gateway.example/proxy/v1')
+  expect(link.searchParams.get('responses')).toBe(
+    'https://gateway.example/proxy/v1'
+  )
+  expect(link.searchParams.get('gemini')).toBe(
+    'https://gateway.example/proxy/v1beta'
+  )
+  expect(link.searchParams.has('anthropic')).toBe(false)
 })
 
 it('hands Magpie its four protocol bases in a single native import', () => {

@@ -1,5 +1,8 @@
+import { ENDPOINT_TYPES } from '@/features/pricing/constants'
+import type { ModelContract, ModelProtocol } from '@/lib/model-contract'
+
 export type SnippetLanguage = 'curl' | 'python' | 'node'
-export type ProtocolId = 'responses' | 'chat' | 'anthropic' | 'gemini'
+export type ProtocolId = ProtocolOption['value']
 
 export const SNIPPET_LANGUAGES: { value: SnippetLanguage; label: string }[] = [
   { value: 'curl', label: 'cURL' },
@@ -7,32 +10,72 @@ export const SNIPPET_LANGUAGES: { value: SnippetLanguage; label: string }[] = [
   { value: 'node', label: 'Node.js' },
 ]
 
-export const PROTOCOL_OPTIONS: {
-  value: ProtocolId
-  label: string
-  endpoint: string
-}[] = [
-  {
-    value: 'responses',
-    label: 'OpenAI Responses',
-    endpoint: 'POST /v1/responses',
-  },
-  {
-    value: 'anthropic',
-    label: 'Anthropic Messages',
-    endpoint: 'POST /v1/messages',
-  },
-  {
-    value: 'gemini',
-    label: 'Gemini',
-    endpoint: 'POST /v1beta/models:generateContent',
-  },
-  {
-    value: 'chat',
-    label: 'OpenAI Chat Completions',
-    endpoint: 'POST /v1/chat/completions',
-  },
-]
+export const PROTOCOL_OPTIONS = (
+  [
+    {
+      value: 'responses',
+      id: ENDPOINT_TYPES.OPENAI_RESPONSE,
+      modelProtocol: 'responses',
+      label: 'OpenAI Responses',
+      shortLabel: 'Responses',
+      path: '/v1/responses',
+    },
+    {
+      value: 'anthropic',
+      id: ENDPOINT_TYPES.ANTHROPIC,
+      modelProtocol: 'messages',
+      label: 'Anthropic Messages',
+      shortLabel: 'Anthropic',
+      path: '/v1/messages',
+    },
+    {
+      value: 'gemini',
+      id: ENDPOINT_TYPES.GEMINI,
+      modelProtocol: 'gemini',
+      label: 'Gemini',
+      shortLabel: 'Gemini',
+      path: '/v1beta/models:generateContent',
+    },
+    {
+      value: 'chat',
+      id: ENDPOINT_TYPES.OPENAI,
+      modelProtocol: 'chatCompletions',
+      label: 'OpenAI Chat Completions',
+      shortLabel: 'Chat',
+      path: '/v1/chat/completions',
+    },
+  ] as const
+).map((option) => ({ ...option, endpoint: `POST ${option.path}` }))
+
+export type ProtocolOption = (typeof PROTOCOL_OPTIONS)[number]
+
+/** Explicit choices win only while supported. An empty intersection has no default. */
+export function resolveProtocol<T extends ProtocolOption>(
+  supported: readonly T[],
+  selected?: ProtocolId
+): T | undefined {
+  return (
+    supported.find((option) => option.value === selected) ??
+    supported.find((option) => option.value === 'responses') ??
+    supported.find((option) => option.value === 'chat') ??
+    supported[0]
+  )
+}
+
+/** A scoped contract is authoritative; catalog endpoints are for legacy models only. */
+export function modelProtocols(
+  contract?: ModelContract,
+  endpoints?: readonly string[]
+): ProtocolOption[] {
+  if (!contract) {
+    return PROTOCOL_OPTIONS.filter((option) => endpoints?.includes(option.id))
+  }
+  const text = new Set<ModelProtocol>()
+  for (const variant of contract.variants) {
+    if (variant.category === 'text') text.add(variant.protocol)
+  }
+  return PROTOCOL_OPTIONS.filter((option) => text.has(option.modelProtocol))
+}
 
 export type SampleModels = {
   openai?: string
@@ -44,9 +87,9 @@ export function buildSnippet(
   language: SnippetLanguage,
   baseUrl: string,
   model: string | SampleModels,
-  protocol: ProtocolId = 'responses'
+  protocol: ProtocolId = PROTOCOL_OPTIONS[0].value
 ): string {
-  const root = baseUrl.replace(/\/+$/, '')
+  const root = resolveApiRoot(baseUrl)
   const openaiModel =
     typeof model === 'string'
       ? model || 'gpt-6.2-sol'
@@ -249,7 +292,7 @@ export function buildToolConfigs(
   sampleModels: SampleModels,
   defaultGroup: string
 ): Record<'magpie' | 'cc-switch', ToolConfigItem> {
-  const root = baseUrl.replace(/\/+$/, '')
+  const root = resolveApiRoot(baseUrl)
   const openaiModel = sampleModels.openai || 'gpt-6.2-sol'
   const anthropicModel = sampleModels.anthropic || 'claude-opus-5.5'
   const geminiModel = sampleModels.gemini || 'gemini-4-hydrogen'
@@ -317,9 +360,28 @@ export function buildToolConfigs(
   }
 }
 
-export function resolveBaseUrl(serverAddress: unknown): string {
+export function resolveApiRoot(baseUrl: string): string {
+  return baseUrl
+    .replace(/\/+$/, '')
+    .replace(
+      /\/v1(?:beta)?(?:\/(?:chat\/completions|responses|messages))?$/i,
+      ''
+    )
+    .replace(/\/+$/, '')
+}
+
+export function resolveBaseUrl(
+  serverAddress: unknown,
+  protocol?: ProtocolId
+): string {
   const configured =
     typeof serverAddress === 'string' ? serverAddress.trim() : ''
-  const origin = configured || window.location.origin
-  return origin.replace(/\/+$/, '').replace(/\/v1$/i, '')
+  const origin = (configured || window.location.origin).replace(/\/+$/, '')
+  if (!protocol) return origin.replace(/\/v1$/i, '')
+
+  // Desktop provider fields expect a base, not the complete request URL.
+  const root = resolveApiRoot(origin)
+  if (protocol === 'anthropic') return root
+  if (protocol === 'gemini') return `${root}/v1beta`
+  return `${root}/v1`
 }

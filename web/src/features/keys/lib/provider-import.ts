@@ -1,3 +1,9 @@
+import {
+  PROTOCOL_OPTIONS,
+  type ProtocolOption,
+  resolveBaseUrl,
+  resolveProtocol,
+} from '@/features/magirouter-home/lib/snippets'
 import { ENDPOINT_TYPES } from '@/features/pricing/constants'
 
 export const CC_SWITCH_CLIENTS = [
@@ -40,14 +46,38 @@ export function buildCCSwitchURL(options: CCSwitchImport): string {
   return `ccswitch://v1/import?${params.toString()}`
 }
 
-export function buildMagpieURL(options: ProviderImport): string {
-  const params = new URLSearchParams({
-    name: options.name,
-    chat: `${options.serverAddress}/v1`,
-    responses: `${options.serverAddress}/v1`,
-    anthropic: options.serverAddress,
-    gemini: `${options.serverAddress}/v1beta`,
-    key: options.apiKey,
-  })
+export function magpieProtocols(
+  supportedModels: ReadonlyMap<string, string>
+): ProtocolOption[] {
+  const available = PROTOCOL_OPTIONS.filter((option) =>
+    supportedModels.has(option.id)
+  )
+  const preferred = resolveProtocol(available)
+  if (!preferred) return []
+  // Magpie accepts provider bases, not a protocol ranking. Keep separate native
+  // routes and a Chat-only model, but never offer both OpenAI bases for one model.
+  return [
+    preferred,
+    ...available.filter(
+      (option) =>
+        option !== preferred &&
+        (option.value !== 'chat' ||
+          supportedModels.get(option.id) !== supportedModels.get(preferred.id))
+    ),
+  ]
+}
+
+export function buildMagpieURL(
+  options: ProviderImport,
+  protocols: readonly ProtocolOption[] = PROTOCOL_OPTIONS
+): string {
+  const params = new URLSearchParams({ name: options.name })
+  for (const protocol of protocols) {
+    params.set(
+      protocol.value,
+      resolveBaseUrl(options.serverAddress, protocol.value)
+    )
+  }
+  params.set('key', options.apiKey)
   return `magpie://import?${params.toString()}`
 }

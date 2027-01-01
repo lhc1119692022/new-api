@@ -15,6 +15,168 @@ import {
 } from '../lib/docs-config'
 import { parseDocsContractDraft } from '../lib/docs-contract'
 
+it('exports China client instructions with the selected route and a single version prefix', () => {
+  const routes = [
+    {
+      label: '上海',
+      url: 'https://example.test/gateway/v1/',
+      scene: 'test',
+      isDefault: true,
+    },
+  ]
+  const docs = buildStaticDocs('https://unused.test', { apiEntries: routes })
+  for (const id of ['client-workbuddy', 'client-qoder']) {
+    const article = docs.find((doc) => doc.id === id)
+    if (!article) throw new Error(id)
+    expect(article.sidebarGroup).toBe('应用接入')
+    const text = buildDocMarkdown(article, routes)
+    expect(text).toContain('https://example.test/gateway/v1')
+    expect(text).not.toMatch(/\/v1\/v1|unused\.test|sk-/)
+    if (id === 'client-qoder') {
+      expect(text).toContain('Responses API')
+      expect(text).toContain('Chat Completions API')
+      expect(text).toContain('Anthropic Compatible')
+      expect(text).toContain('可能产生费用')
+    } else {
+      expect(text).toContain('https://example.test/gateway/v1/chat/completions')
+    }
+  }
+})
+
+it.each(['/v1/', '/v1beta/', '/v1/messages', ''])(
+  'exports the four Harness desktop provider bases for a route ending in %s',
+  (suffix) => {
+    const routes = [
+      {
+        label: 'Route',
+        url: `https://example.test/gateway${suffix}`,
+        scene: 'test',
+        isDefault: true,
+      },
+    ]
+    const article = buildStaticDocs('https://unused.test', {
+      apiEntries: routes,
+    }).find((doc) => doc.id === 'client-deepseek-harness')
+    if (!article) throw new Error('Missing DeepSeek Harness desktop guide')
+    expect(article.sidebarGroup).toBe('应用接入')
+    const text = buildDocMarkdown(article, routes)
+    expect(text).toContain(
+      '| OpenAI Chat Completions | https://example.test/gateway/v1 |'
+    )
+    expect(text).toContain(
+      '| OpenAI Responses | https://example.test/gateway/v1 |'
+    )
+    expect(text).toContain(
+      '| Anthropic Messages | https://example.test/gateway |'
+    )
+    expect(text).toContain(
+      '| Gemini API | https://example.test/gateway/v1beta |'
+    )
+    expect(text.indexOf('| OpenAI Responses |')).toBeLessThan(
+      text.indexOf('| OpenAI Chat Completions |')
+    )
+    expect(text).toContain('默认优先选择 OpenAI Responses')
+    expect(text).toContain('自定义模型 API')
+    expect(text).toContain('至少一个')
+    expect(text).not.toMatch(/\/v1\/v1|unused\.test|sk-|\b(?:CLI|dsh)\b/i)
+  }
+)
+
+it.each(['contract', 'catalog'])(
+  'prefers Responses in text model examples when %s lists Chat first',
+  (source) => {
+    const model: PricingModel = {
+      id: 1,
+      model_name: 'text-alias',
+      quota_type: 0,
+      model_ratio: 1,
+      completion_ratio: 1,
+      enable_groups: ['default'],
+      supported_endpoint_types: ['openai', 'openai-response'],
+    }
+    if (source === 'contract') {
+      model.model_contract = {
+        version: 'rev',
+        variants: [
+          {
+            group: 'default',
+            category: 'text',
+            protocol: 'chatCompletions',
+            endpoints: ['openai'],
+            capabilities: {},
+          },
+          {
+            group: 'default',
+            category: 'text',
+            protocol: 'responses',
+            endpoints: ['openai-response'],
+            capabilities: {},
+          },
+        ],
+      }
+    }
+    const article = buildModelDocArticle(
+      model.model_name,
+      'https://example.test/v1',
+      buildDocsModelFamilies([model])[0],
+      model
+    )
+    expect(article.urlValue).toBe('https://example.test/v1/responses')
+    expect(article.snippets.curl).toContain('https://example.test/v1/responses')
+    expect(JSON.parse(article.snippets.json)).toHaveProperty('input')
+    expect(JSON.parse(article.snippets.json)).not.toHaveProperty('messages')
+  }
+)
+
+it.each([
+  {
+    protocols: ['chatCompletions'],
+    path: '/v1/chat/completions',
+    field: 'messages',
+  },
+  {
+    protocols: ['messages', 'chatCompletions', 'responses'],
+    path: '/v1/messages',
+    field: 'messages',
+  },
+  {
+    protocols: ['gemini', 'chatCompletions', 'responses'],
+    path: '/v1beta/models/text-alias:generateContent',
+    field: 'contents',
+  },
+] as const)(
+  'preserves the native or Chat-only model example for $path',
+  ({ protocols, path, field }) => {
+    const model: PricingModel = {
+      id: 1,
+      model_name: 'text-alias',
+      quota_type: 0,
+      model_ratio: 1,
+      completion_ratio: 1,
+      enable_groups: ['default'],
+      supported_endpoint_types: ['openai', 'openai-response'],
+      model_contract: {
+        version: 'rev',
+        variants: protocols.map((protocol) => ({
+          category: 'text',
+          group: 'default',
+          protocol,
+          endpoints: [],
+          capabilities: {},
+        })),
+      },
+    }
+    const article = buildModelDocArticle(
+      model.model_name,
+      'https://example.test/v1',
+      buildDocsModelFamilies([model])[0],
+      model
+    )
+    expect(article.urlValue).toBe(`https://example.test${path}`)
+    expect(JSON.parse(article.snippets.json)).toHaveProperty(field)
+  }
+)
+
 it('keeps one override per model and refuses malformed declarations or duplicate selectors', () => {
   const item = {
     model_id: 'shared',

@@ -27,6 +27,7 @@ import {
   CreationToolCard,
   StudioWorkspaceToolCard,
 } from './components/creation-cards'
+import { SkillCatalog } from './components/skill-catalog'
 import {
   getCreationPresetsErrorMessage,
   mediaLabels,
@@ -48,7 +49,7 @@ const WORKSPACE_TOOL_CATEGORIES = [
 ] as const
 const SCENES_PAGE_SIZE = 20
 
-type CatalogTab = 'scenes' | 'tools'
+type CatalogTab = 'scenes' | 'skills' | 'tools'
 type SceneModeFilter = 'image' | 'video' | null
 
 function matchesSearch(
@@ -145,6 +146,11 @@ export function CreationCenter() {
   )
 
   const [catalogTab, setCatalogTab] = useState<CatalogTab>('scenes')
+  const catalogLabels = {
+    scenes: t('Creation scenarios'),
+    skills: t('Skill catalog'),
+    tools: t('Workspace tools'),
+  }
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<SceneModeFilter>(null)
   const [category, setCategory] = useState<string | null>(null)
@@ -308,11 +314,7 @@ export function CreationCenter() {
 
           <section
             className='creation-scenes-section'
-            aria-label={
-              catalogTab === 'scenes'
-                ? t('Creation scenarios')
-                : t('Workspace tools')
-            }
+            aria-label={catalogLabels[catalogTab]}
           >
             <div className='creation-scenes-header creation-catalog-header'>
               <div className='creation-catalog-top-row'>
@@ -321,60 +323,64 @@ export function CreationCenter() {
                   role='tablist'
                   aria-label={t('Catalog view')}
                 >
-                  <button
-                    type='button'
-                    role='tab'
-                    aria-selected={catalogTab === 'scenes'}
-                    className='creation-catalog-tab'
-                    onClick={() => handleCatalogTabChange('scenes')}
-                  >
-                    {t('Creation scenarios')}
-                  </button>
-                  <button
-                    type='button'
-                    role='tab'
-                    aria-selected={catalogTab === 'tools'}
-                    className='creation-catalog-tab'
-                    onClick={() => handleCatalogTabChange('tools')}
-                  >
-                    {t('Workspace tools')}
-                  </button>
+                  {(['scenes', 'skills', 'tools'] as const).map((tab) => (
+                    <Button
+                      key={tab}
+                      type='button'
+                      variant='ghost'
+                      role='tab'
+                      aria-selected={catalogTab === tab}
+                      className='creation-catalog-tab h-auto rounded-none hover:bg-transparent'
+                      onClick={() => handleCatalogTabChange(tab)}
+                    >
+                      {tab === 'skills' ? t('Skills') : catalogLabels[tab]}
+                    </Button>
+                  ))}
                 </div>
 
-                <div
-                  className='creation-mode-segment'
-                  role='group'
-                  aria-label={t('Mode')}
-                >
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    aria-pressed={mode === null}
-                    onClick={() => handleModeChange(null)}
+                {catalogTab !== 'skills' && (
+                  <div
+                    className='creation-mode-segment'
+                    role='group'
+                    aria-label={t('Mode')}
                   >
-                    {t('All')}
-                  </Button>
-                  {SCENE_MODES.map((value) => {
-                    const count = countMode(value)
-                    return (
-                      <Button
-                        type='button'
-                        variant='ghost'
-                        key={value}
-                        aria-pressed={mode === value}
-                        disabled={count === 0}
-                        onClick={() => handleModeChange(value)}
-                      >
-                        {t(mediaLabels[value])}
-                      </Button>
-                    )
-                  })}
-                </div>
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      aria-pressed={mode === null}
+                      onClick={() => handleModeChange(null)}
+                    >
+                      {t('All')}
+                    </Button>
+                    {SCENE_MODES.map((value) => {
+                      const count = countMode(value)
+                      return (
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          key={value}
+                          aria-pressed={mode === value}
+                          disabled={count === 0}
+                          onClick={() => handleModeChange(value)}
+                        >
+                          {t(mediaLabels[value])}
+                        </Button>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
             <div className='creation-catalog-panel'>
-              {catalogTab === 'scenes' ? (
+              {catalogTab === 'skills' && (
+                <SkillCatalog
+                  search={search}
+                  workspaceBaseUrl={workspaceBaseUrl}
+                  clearSearch={() => handleQueryChange('')}
+                />
+              )}
+              {catalogTab === 'scenes' && (
                 <>
                   <div className='creation-scene-toolbar'>
                     <div
@@ -494,7 +500,8 @@ export function CreationCenter() {
                     </>
                   )}
                 </>
-              ) : (
+              )}
+              {catalogTab === 'tools' && (
                 <>
                   <div className='creation-scene-toolbar'>
                     <div

@@ -7,6 +7,7 @@ import {
   PROTOCOL_OPTIONS,
   SNIPPET_LANGUAGES,
   buildSnippet,
+  resolveProtocol,
   type ProtocolId,
   type SnippetLanguage,
 } from '../lib/snippets'
@@ -18,18 +19,22 @@ interface CodeSampleProps {
 
 export function CodeSample(props: CodeSampleProps) {
   const [language, setLanguage] = useState<SnippetLanguage>('curl')
-  const [protocol, setProtocol] = useState<ProtocolId>('responses')
+  const [protocol, setProtocol] = useState<ProtocolId>()
 
   const currentProtocol =
-    PROTOCOL_OPTIONS.find((item) => item.value === protocol) ??
-    PROTOCOL_OPTIONS[0]
-  const code = buildSnippet(language, props.baseUrl, props.model, protocol)
+    resolveProtocol(PROTOCOL_OPTIONS, protocol) ?? PROTOCOL_OPTIONS[0]
+  const code = buildSnippet(
+    language,
+    props.baseUrl,
+    props.model,
+    currentProtocol.value
+  )
 
   return (
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center gap-1.5'>
         {PROTOCOL_OPTIONS.map((option) => {
-          const active = option.value === protocol
+          const active = option === currentProtocol
           return (
             <button
               key={option.value}

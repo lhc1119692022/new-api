@@ -24,6 +24,7 @@ import {
   DOCS_MODALITY_ORDER,
   DOCS_MODALITY_TITLES,
   isVideoToolModel,
+  resolveDocsTextProtocol,
   type DocsModality,
   type DocsModelFamily,
 } from '../data/docs-data'
@@ -47,9 +48,11 @@ function getDefaultEndpointLabel(
   const variant = model?.model_contract?.variants.find(
     (item) => item.category === cap
   )
-  switch (variant?.protocol) {
+  const textProtocol =
+    cap === 'text' ? resolveDocsTextProtocol(model) : undefined
+  switch (textProtocol ?? variant?.protocol) {
     case 'openai-images':
-      return supportsImageTask(variant, 'generate')
+      return variant && supportsImageTask(variant, 'generate')
         ? '/images/generations'
         : '/images/edits'
     case 'google-images':
@@ -64,7 +67,7 @@ function getDefaultEndpointLabel(
     case 'video-api':
       return '/videos'
     case 'audio-speech':
-      if (!variant.native_only) return '/audio/speech'
+      if (!variant?.native_only) return '/audio/speech'
   }
   const lower = modelId.toLowerCase()
   if (cap === 'image') {

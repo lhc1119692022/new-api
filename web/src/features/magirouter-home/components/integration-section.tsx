@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ConnectionInstructions } from '@/components/connection-instructions'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 interface IntegrationSectionProps {
@@ -41,6 +42,7 @@ const APP_TILES: readonly AppTile[] = [
   { name: '豆包工作', kind: 'lobe', icon: 'Doubao.Color' },
   { name: 'ZCode', kind: 'lobe', icon: 'ZAI' },
   { name: 'Qoder', kind: 'lobe', icon: 'Qoder.Color' },
+  { name: 'DeepSeek Harness', kind: 'lobe', icon: 'DeepSeek.Color' },
 ] as const
 
 export function IntegrationSection(props: IntegrationSectionProps) {
@@ -152,7 +154,7 @@ export function IntegrationSection(props: IntegrationSectionProps) {
               </h3>
               <p className='onboarding-card-desc'>
                 {t(
-                  'Paste the API address and key into your app, then send a message.'
+                  'Send the instructions to your AI assistant. Enter your API key only on your device, never in chat.'
                 )}
               </p>
             </header>
@@ -183,14 +185,14 @@ export function IntegrationSection(props: IntegrationSectionProps) {
                 </span>
               ))}
             </div>
-            <Link
-              to='/docs'
-              className='el-btn el-btn-md el-btn-white justify-self-center'
-            >
-              <BookOpen size={15} aria-hidden='true' />
-              {t('View setup guide')}
-              <ArrowUpRight size={14} aria-hidden='true' />
-            </Link>
+            <div className='flex min-w-0 flex-wrap items-center justify-center gap-2'>
+              <ConnectionInstructions />
+              <Link to='/docs' className='el-btn el-btn-md el-btn-white'>
+                <BookOpen size={15} aria-hidden='true' />
+                {t('View setup guide')}
+                <ArrowUpRight size={14} aria-hidden='true' />
+              </Link>
+            </div>
           </article>
         </div>
       </div>

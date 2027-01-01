@@ -15,6 +15,15 @@ export default defineConfig(({ envMode }) => {
     env.rawPublicVars.VITE_REACT_APP_SERVER_URL ||
     'http://localhost:3000'
 
+  // Only the local Go gateway needs a separate Agent proxy. A configured
+  // remote gateway already routes /api/agent/ for its own accounts.
+  const agentUrl =
+    process.env.VITE_LOCAL_AGENT_SERVICE_URL ||
+    env.rawPublicVars.VITE_LOCAL_AGENT_SERVICE_URL ||
+    (/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):3000\/?$/i.test(serverUrl)
+      ? 'http://127.0.0.1:3100'
+      : serverUrl)
+
   const isProd = envMode === 'production'
   const isLowMemory = !isProd && process.env.RSBUILD_LOW_MEMORY === '1'
   const devProxy = Object.fromEntries(
@@ -72,7 +81,10 @@ export default defineConfig(({ envMode }) => {
     server: {
       host: '0.0.0.0',
       strictPort: false,
-      proxy: devProxy,
+      proxy: {
+        '/api/agent/': { target: agentUrl, changeOrigin: true },
+        ...devProxy,
+      },
     },
     output: {
       // Production optimizations

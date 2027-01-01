@@ -1,0 +1,47 @@
+/* Category is a hint, not an execution mode. Keep a text label in both themes. */
+.skill-cat-tag[data-cat='brand'] {
+  --tag-light: #4045a1;
+  --tag-dark: #b6baff;
+}
+.skill-cat-tag[data-cat='commerce'] {
+  --tag-light: #a71640;
+  --tag-dark: #ffadbd;
+}
+.skill-cat-tag[data-cat='storyboard'] {
+  --tag-light: #874309;
+  --tag-dark: #ffce7e;
+}
+.skill-cat-tag[data-cat='visual'] {
+  --tag-light: #075784;
+  --tag-dark: #8dd9ff;
+}
+.skill-cat-tag[data-cat='prompt'] {
+  --tag-light: #6722a6;
+  --tag-dark: #daafff;
+}
+.skill-cat-tag[data-cat='workflow'] {
+  --tag-light: #006047;
+  --tag-dark: #7de8c8;
+}
+.skill-cat-tag[data-cat='custom'] {
+  --tag-light: #7d4430;
+  --tag-dark: #efbda4;
+}
+.skill-cat-tag[data-cat] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--tag-light, inherit);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.dark .skill-cat-tag[data-cat] {
+  color: var(--tag-dark, inherit);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}

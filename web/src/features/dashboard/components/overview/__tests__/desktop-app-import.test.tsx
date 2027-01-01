@@ -51,7 +51,7 @@ it.each(['CC Switch', 'Magpie'] as const)(
     const confirmation = within(screen.getByRole('alertdialog'))
     expect(confirmation.getByText(/full API key/)).toBeVisible()
     expect(confirmation.getByText(/My desktop/)).toBeVisible()
-    expect(confirmation.getByText(/relay.example/)).toBeVisible()
+    expect(confirmation.getByText(settings.apiBaseUrl)).toBeVisible()
     await user.click(confirmation.getByRole('button', { name: 'Cancel' }))
     expect(api.post).not.toHaveBeenCalled()
     expect(window.open).not.toHaveBeenCalled()
@@ -79,6 +79,38 @@ it.each(['CC Switch', 'Magpie'] as const)(
     }
     expect(document.body.innerHTML).not.toContain('test-only-value')
     expect(await screen.findByText(/Confirm the import/)).toBeVisible()
+  }
+)
+
+it.each([
+  {
+    endpoints: ['openai', 'openai-response', 'anthropic'],
+    preferred: 'responses',
+    excluded: 'chat',
+  },
+  { endpoints: ['openai'], preferred: 'chat', excluded: 'responses' },
+])(
+  'sends only the preferred OpenAI protocol for Magpie with $endpoints',
+  async ({ endpoints, preferred, excluded }) => {
+    const user = userEvent.setup()
+    const supportedModels = new Map(endpoints.map((id) => [id, 'fixture']))
+    render(
+      <DesktopAppImport
+        {...settings}
+        app='Magpie'
+        supportedModels={supportedModels}
+      />
+    )
+    await user.click(screen.getByRole('button', { name: 'Import into Magpie' }))
+    const confirmation = within(screen.getByRole('alertdialog'))
+    expect(confirmation.getByText(`${settings.apiBaseUrl}/v1`)).toBeVisible()
+    await user.click(confirmation.getByRole('button', { name: 'Open Magpie' }))
+    const params = new URL(String(vi.mocked(window.open).mock.calls[0][0]))
+      .searchParams
+    expect(params.get(preferred)).toBe(`${settings.apiBaseUrl}/v1`)
+    expect(params.has(excluded)).toBe(false)
+    expect(params.has('anthropic')).toBe(endpoints.includes('anthropic'))
+    expect(params.has('gemini')).toBe(false)
   }
 )
 

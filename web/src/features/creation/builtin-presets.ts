@@ -1760,7 +1760,7 @@ export const BUILTIN_CREATION_PRESETS: CreationCatalogItem[] = [
     builtin: true,
     published: true,
     mode: 'image',
-    category: '游戏与动漫',
+    category: '品牌与广告',
     title: '原创 IP 与吉祥物',
     description:
       '先定 5 种商业画法（默认平面·精致），从单一念头出发单张出方向或常规·变化·夸张探索，自由延展表情动作与家族系列。',

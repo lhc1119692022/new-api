@@ -25,6 +25,39 @@ function hasPlate(name: string) {
   )
 }
 
+test('regular actions space the leading icon once and keep compact and icon buttons distinct', () => {
+  render(
+    <>
+      <Button>
+        <svg aria-hidden='true' className='mr-2' />
+        Apply
+      </Button>
+      <Button size='lg'>
+        <svg aria-hidden='true' />
+        Continue
+      </Button>
+      <Button size='sm'>Compact</Button>
+      <Button size='icon' aria-label='Refresh'>
+        <svg aria-hidden='true' />
+      </Button>
+    </>
+  )
+  const apply = screen.getByRole('button', { name: 'Apply' })
+  expect(apply).toHaveClass(
+    'h-8',
+    'gap-2',
+    'px-2.5',
+    '[&>svg:first-child]:mr-0'
+  )
+  expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass(
+    'h-9',
+    'gap-2',
+    'px-3'
+  )
+  expect(screen.getByRole('button', { name: 'Compact' })).toHaveClass('h-7')
+  expect(screen.getByRole('button', { name: 'Refresh' })).toHaveClass('size-8')
+})
+
 test('a secondary button next to a solid button keeps a visible plate on either side', () => {
   renderWithStyles(
     <>
