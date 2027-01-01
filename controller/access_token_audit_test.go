@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	ch "github.com/ClickHouse/clickhouse-go/v2"
 	sqlmysql "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/clickhouse"
 
@@ -916,17 +917,23 @@ func verifyAuditRoleStorage(t *testing.T) {
 	assert.Equal(t, common.RoleRootUser, visible[0].ActorRole)
 }
 
-func verifyAuditJSONStorage(t *testing.T) {
+func verifyAuditJSONStorage(t *testing.T, expectedType string) {
 	t.Helper()
-	columns, err := model.LOG_DB.Migrator().ColumnTypes(&model.AuditLog{})
-	require.NoError(t, err)
 	var otherType string
-	for _, column := range columns {
-		if column.Name() == "other" {
-			otherType = strings.ToLower(column.DatabaseTypeName())
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// ColumnTypes also fetches a row, which uses native JSON on legacy tables.
+		require.NoError(t, model.LOG_DB.Raw(`SELECT type FROM system.columns
+			WHERE database = currentDatabase() AND table = 'audit_logs' AND name = 'other'`).Scan(&otherType).Error)
+	} else {
+		columns, err := model.LOG_DB.Migrator().ColumnTypes(&model.AuditLog{})
+		require.NoError(t, err)
+		for _, column := range columns {
+			if column.Name() == "other" {
+				otherType = column.DatabaseTypeName()
+			}
 		}
 	}
-	assert.Equal(t, "json", otherType)
+	assert.Equal(t, expectedType, strings.ToLower(otherType))
 
 	metadata := model.AuditOther{
 		Op: &model.AuditOperation{Action: "channel.update", Params: model.AuditFields{
@@ -974,6 +981,14 @@ func verifyAuditJSONStorage(t *testing.T) {
 			assert.NotNil(t, entries[0].Other.AuditInfo)
 		}
 	}
+	self := filter
+	self.SelfView = true
+	entries, _, err = model.GetAuditLogs(self, 0, 20, common.RoleRootUser)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Nil(t, entries[0].Other.RootInfo)
+	assert.Nil(t, entries[0].Other.AdminInfo)
+	assert.Nil(t, entries[0].Other.AuditInfo)
 	model.RecordAuditLog(nil, model.AuditLog{ActorRole: common.RoleCommonUser, UserId: 1, Username: "json-owner", RequestId: "matrix-json-empty", Other: model.AuditOther{}})
 	entries, _, err = model.GetAuditLogs(model.AuditLogFilter{RequestId: "matrix-json-empty"}, 0, 20, common.RoleRootUser)
 	require.NoError(t, err)
@@ -1142,7 +1157,7 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					require.NoError(t, err)
 					assert.EqualValues(t, 3, total)
 					verifyAuditRoleStorage(t)
-					verifyAuditJSONStorage(t)
+					verifyAuditJSONStorage(t, "json")
 					require.NoError(t, authz.Init(model.DB))
 					assert.False(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
 					require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
@@ -1178,9 +1193,18 @@ func TestIndependentAuditLogStores(t *testing.T) {
 					t.Skip(tc.env + " is not configured")
 				}
 				logDB, isolatedDSN := newAuditTestDatabase(t, tc.kind, dsn)
+				expectedType := "json"
+				if tc.kind == "clickhouse" && !upgrade {
+					expectedType = "string"
+				}
 				if upgrade {
 					if tc.kind == "clickhouse" {
 						require.NoError(t, logDB.Exec(releasedClickHouseLogSchema).Error)
+						// Only fixture creation needs this setting on 24.8, not startup or any reads/writes.
+						ctx := ch.Context(t.Context(), ch.WithSettings(ch.Settings{"allow_experimental_json_type": 1}))
+						require.NoError(t, logDB.WithContext(ctx).Exec(releasedClickHouseAuditSchema).Error)
+						require.NoError(t, logDB.Exec(`INSERT INTO audit_logs (event_id, user_id, actor_role, created_at, category, other)
+							SELECT 'legacy-event', 2, 1, 100, 'login', '{"login_method":"legacy","root_info":{"private":"retained"}}'`).Error)
 					} else {
 						require.NoError(t, logDB.AutoMigrate(&releasedAuditLog{}))
 					}
@@ -1216,8 +1240,23 @@ func TestIndependentAuditLogStores(t *testing.T) {
 				require.NoError(t, model.DB.Model(&model.AuditLog{}).Count(&mainCount).Error)
 				assert.Zero(t, mainCount)
 				verifyAuditRoleStorage(t)
-				verifyAuditJSONStorage(t)
+				verifyAuditJSONStorage(t, expectedType)
 				if tc.kind == "clickhouse" {
+					if upgrade {
+						legacy, _, err := model.GetAuditLogs(model.AuditLogFilter{UserId: 2}, 0, 1, common.RoleRootUser)
+						require.NoError(t, err)
+						require.Len(t, legacy, 1)
+						assert.Equal(t, "legacy-event", legacy[0].EventId)
+						assert.Equal(t, "legacy", legacy[0].Other.LoginMethod)
+						assert.Contains(t, legacy[0].Other.RootInfo, "private")
+					}
+					model.RecordLoginLog(1, common.RoleCommonUser, "owner", "signed in", "192.0.2.9", "login", nil, model.AuditOther{LoginMethod: "password"})
+					logins, total, err := model.GetAuditLogs(model.AuditLogFilter{UserId: 1, Category: model.AuditCategoryLogin}, 0, 10, common.RoleCommonUser)
+					require.NoError(t, err)
+					require.EqualValues(t, 1, total)
+					require.Len(t, logins, 1)
+					assert.True(t, logins[0].Success)
+					assert.Equal(t, "password", logins[0].Other.LoginMethod)
 					var create string
 					require.NoError(t, model.LOG_DB.Raw("SHOW CREATE TABLE audit_logs").Scan(&create).Error)
 					assert.NotContains(t, strings.ToUpper(create), "TTL")
@@ -1228,6 +1267,17 @@ func TestIndependentAuditLogStores(t *testing.T) {
 		}
 	}
 }
+
+// The original independent audit schema used native JSON even on 24.8.
+const releasedClickHouseAuditSchema = `
+CREATE TABLE audit_logs (
+	id Int64 DEFAULT 0, event_id String, user_id Int64, username String, actor_role Int32,
+	created_at Int64, category String, action String, token_ref String,
+	auth_method String, ip String, user_agent String, method String, route String,
+	status Int32, success UInt8, request_id String, content String, other JSON
+) ENGINE = MergeTree()
+PARTITION BY toYYYYMM(toDateTime(created_at))
+ORDER BY (created_at, event_id)`
 
 // ClickHouse logs schema from v1.0.0-rc.33.
 const releasedClickHouseLogSchema = `

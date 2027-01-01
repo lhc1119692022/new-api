@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/gin-gonic/gin"
@@ -116,36 +117,50 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 		logger.LogError(ctx, common.LogText("audit log write failed (request_id=%s): log database unavailable", entry.RequestId))
 		return
 	}
-	var row any = &entry
+	var err error
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		encoded, err := common.Marshal(entry.Other)
-		if err != nil {
-			logger.LogError(ctx, common.LogText("audit log write failed (request_id=%s): %v", entry.RequestId, err))
-			return
-		}
-		// The ClickHouse GORM insert callback passes structs to the native
-		// driver without resolving their Valuer. Bind this column's JSON
-		// encoding while retaining AuditOther in the domain and API models.
-		row = &struct {
-			AuditLog     `gorm:"embedded"`
-			EncodedOther string `gorm:"column:other;type:json"`
-		}{AuditLog: entry, EncodedOther: string(encoded)}
+		err = insertClickHouseAuditLog(&entry)
+	} else {
+		err = LOG_DB.Table("audit_logs").Create(&entry).Error
 	}
-	if err := LOG_DB.Table("audit_logs").Create(row).Error; err != nil {
+	if err != nil {
 		logger.LogError(ctx, common.LogText("audit log write failed (request_id=%s): %v", entry.RequestId, err))
 	}
 }
 
+// Send a String block so the server handles conversion to legacy JSON columns.
+// This avoids incompatible native JSON encodings and keeps audit values out of query text.
+func insertClickHouseAuditLog(entry *AuditLog) error {
+	other, err := entry.Other.Value()
+	if err != nil {
+		return err
+	}
+	row, err := ext.NewTable("audit_event",
+		ext.Column("id", "Int64"), ext.Column("event_id", "String"), ext.Column("user_id", "Int64"),
+		ext.Column("username", "String"), ext.Column("actor_role", "Int32"), ext.Column("created_at", "Int64"),
+		ext.Column("category", "String"), ext.Column("action", "String"), ext.Column("token_ref", "String"),
+		ext.Column("auth_method", "String"), ext.Column("ip", "String"), ext.Column("user_agent", "String"),
+		ext.Column("method", "String"), ext.Column("route", "String"), ext.Column("status", "Int32"),
+		ext.Column("success", "Bool"), ext.Column("request_id", "String"), ext.Column("content", "String"),
+		ext.Column("other", "String"),
+	)
+	if err != nil {
+		return err
+	}
+	if err := row.Append(int64(entry.Id), entry.EventId, int64(entry.UserId), entry.Username, int32(entry.ActorRole),
+		entry.CreatedAt, entry.Category, entry.Action, entry.TokenRef, entry.AuthMethod, entry.Ip, entry.UserAgent,
+		entry.Method, entry.Route, int32(entry.Status), entry.Success, entry.RequestId, entry.Content, other); err != nil {
+		return err
+	}
+	ctx := clickhouse.Context(LOG_DB.Statement.Context, clickhouse.WithExternalTable(row))
+	return LOG_DB.WithContext(ctx).Exec(`INSERT INTO audit_logs (
+		id, event_id, user_id, username, actor_role, created_at, category, action, token_ref,
+		auth_method, ip, user_agent, method, route, status, success, request_id, content, other
+	) SELECT * FROM audit_event`).Error
+}
+
 func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*AuditLog, int64, error) {
 	query := LOG_DB.Model(&AuditLog{})
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// Decode native JSON through database/sql as text for AuditOther.Scan.
-		// Preserve numeric metadata instead of returning quoted Int64 values.
-		query = query.WithContext(clickhouse.Context(query.Statement.Context, clickhouse.WithSettings(clickhouse.Settings{
-			"output_format_native_write_json_as_string": 1,
-			"output_format_json_quote_64bit_integers":   0,
-		})))
-	}
 	if viewerRole < common.RoleRootUser {
 		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
 	}
@@ -179,6 +194,13 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
+	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// AuditOther.Scan needs text for both String and legacy JSON, with unquoted integers.
+		ctx := clickhouse.Context(query.Statement.Context, clickhouse.WithSettings(clickhouse.Settings{
+			"output_format_json_quote_64bit_integers": 0,
+		}))
+		query = query.WithContext(ctx).Select("* REPLACE(toString(other) AS other)")
 	}
 	logs := make([]*AuditLog, 0)
 	if err := query.Order("created_at DESC").Order("event_id DESC").Offset(start).Limit(limit).Find(&logs).Error; err != nil {
@@ -252,11 +274,12 @@ func MigrateAuditLogs() error {
 	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return LOG_DB.AutoMigrate(&AuditLog{})
 	}
+	// String works without experimental JSON on 24.8. Leave existing JSON tables intact.
 	return LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS audit_logs (
 		id Int64 DEFAULT 0, event_id String, user_id Int64, username String, actor_role Int32,
 		created_at Int64, category String, action String, token_ref String,
 		auth_method String, ip String, user_agent String, method String, route String,
-		status Int32, success UInt8, request_id String, content String, other JSON
+		status Int32, success UInt8, request_id String, content String, other String
 	) ENGINE = MergeTree()
 	PARTITION BY toYYYYMM(toDateTime(created_at))
 	ORDER BY (created_at, event_id)`).Error
