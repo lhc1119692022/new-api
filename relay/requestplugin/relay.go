@@ -104,6 +104,12 @@ func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (
 	if format == types.RelayFormatOpenAIImage || common.IsGeminiNativeImageModel(model) || common.IsImageGenerationModel(model) {
 		relaycommon.RememberImageSize(c, relaycommon.ImageSizeFromJSON(read.body))
 	}
+	if p.submission == nil && read.form == nil {
+		switch format {
+		case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction, types.RelayFormatClaude, types.RelayFormatGemini:
+			relaycommon.RememberPromptCacheIngress(c, read.storage, outcome.Body)
+		}
+	}
 	if err := read.replace(c, outcome.Body); err != nil {
 		return false, steps, outcome.Record, storeBodyError(err)
 	}
@@ -393,6 +399,7 @@ func Outbound(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte,
 // instance can only stop the request.
 func Egress(c *gin.Context, info *relaycommon.RelayInfo, body []byte) *types.NewAPIError {
 	info.ObserveFinalPromptCache(body)
+	info.ObservePromptCacheFields(c, body)
 	plan := planOf(c)
 	if plan == nil {
 		return nil
@@ -413,6 +420,7 @@ func Egress(c *gin.Context, info *relaycommon.RelayInfo, body []byte) *types.New
 func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) *types.NewAPIError {
 	if storage != nil {
 		info.ObserveRawPromptCache(storage)
+		info.ObservePromptCacheFields(c, nil)
 	}
 	plan := planOf(c)
 	if plan == nil {

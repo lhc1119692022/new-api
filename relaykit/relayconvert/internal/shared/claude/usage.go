@@ -9,16 +9,27 @@ func UsageFromOpenAI(usage *dto.Usage) *dto.ClaudeUsage {
 	// An existing sidecar snapshots the original provider usage; carry it
 	// across this bridge unchanged regardless of its dialect. Only synthesize
 	// an OpenAI snapshot when no sidecar exists yet.
-	existingBillingUsage := dto.CloneBillingUsage(usage.BillingUsage)
-	if existingBillingUsage != nil && existingBillingUsage.ClaudeUsage != nil &&
-		(existingBillingUsage.Source == dto.BillingUsageSourceClaudeMessages || existingBillingUsage.Semantic == dto.BillingUsageSemanticAnthropic) {
-		result := existingBillingUsage.ClaudeUsage
-		result.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
-		return result
-	}
-	billingUsage := existingBillingUsage
-	if billingUsage == nil {
-		billingUsage = dto.NewOpenAIChatBillingUsage(usage)
+	if canonical, ok := usage.BillingUsage.CanonicalUsage(); ok {
+		if canonical.UsageSemantic == dto.BillingUsageSemanticAnthropic {
+			result := canonical.BillingUsage.ClaudeUsage
+			result.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
+			return result
+		}
+		usage = canonical
+	} else {
+		clone := *usage
+		clone.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
+		if clone.BillingUsage == nil {
+			clone.BillingUsage = dto.NewOpenAIChatBillingUsage(usage)
+		}
+		clone.PromptTokensDetails = usage.OpenAIInputDetails(false)
+		if clone.PromptTokens == 0 && clone.UsageSemantic != dto.BillingUsageSemanticAnthropic {
+			clone.PromptTokens = usage.InputTokens
+		}
+		if clone.CompletionTokens == 0 {
+			clone.CompletionTokens = usage.OutputTokens
+		}
+		usage = &clone
 	}
 	cacheCreation5m, cacheCreation1h := NormalizeCacheCreationSplit(
 		usage.PromptTokensDetails.CachedCreationTokens,
@@ -40,7 +51,8 @@ func UsageFromOpenAI(usage *dto.Usage) *dto.ClaudeUsage {
 		OutputTokens:             usage.CompletionTokens,
 		CacheCreationInputTokens: cacheCreationTokens,
 		CacheReadInputTokens:     usage.PromptTokensDetails.CachedTokens,
-		BillingUsage:             billingUsage,
+		CacheReadZeroReported:    usage.PromptTokensDetails.CacheReadZeroReported,
+		BillingUsage:             usage.BillingUsage,
 	}
 	if cacheCreation5m > 0 || cacheCreation1h > 0 {
 		result.CacheCreation = &dto.ClaudeCacheCreationUsage{

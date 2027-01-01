@@ -86,6 +86,15 @@ test('only admins see Responses cache diagnostics, and never the raw key or affi
       admin_info: {
         prompt_cache: {
           source: 'generated',
+          enabled: true,
+          changed_fields: [
+            'input',
+            'prompt_cache_key',
+            'input',
+            'raw-prompt',
+            'messages.0',
+            { tools: 'raw-tools' },
+          ],
           header: 'X-Session-Id',
           fingerprint: 'a1b2c3d4e5f6',
           key: 'raw-cache-key',
@@ -98,6 +107,9 @@ test('only admins see Responses cache diagnostics, and never the raw key or affi
   expect(screen.getByText('Input Tokens')).toBeInTheDocument()
   expect(screen.queryByText('Prompt cache key')).toBeNull()
   expect(screen.queryByText('Auto-filled')).toBeNull()
+  expect(screen.queryByText('Key auto-fill')).toBeNull()
+  expect(screen.queryByText('Changed fields')).toBeNull()
+  expect(screen.queryByText(/prompt_cache_key/)).toBeNull()
   expect(screen.queryByText('X-Session-Id')).toBeNull()
   expect(screen.queryByText('a1b2c3d4e5f6')).toBeNull()
   expect(screen.queryByText('Channel affinity hit')).toBeNull()
@@ -107,6 +119,13 @@ test('only admins see Responses cache diagnostics, and never the raw key or affi
   renderDialog(true, log)
   expect(screen.getByText('Prompt cache key')).toBeInTheDocument()
   expect(screen.getByText('Auto-filled')).toBeInTheDocument()
+  expect(
+    screen.getByText('Key auto-fill').nextElementSibling
+  ).toHaveTextContent('Enabled')
+  expect(
+    screen.getByText('Changed fields').nextElementSibling?.textContent
+  ).toBe('input, prompt_cache_key')
+  expect(screen.queryByText(/raw-prompt|messages\.0|raw-tools/)).toBeNull()
   expect(screen.getByText('Session header')).toBeInTheDocument()
   expect(screen.getByText('X-Session-Id')).toBeInTheDocument()
   expect(screen.getByText('Key fingerprint')).toBeInTheDocument()
@@ -117,6 +136,18 @@ test('only admins see Responses cache diagnostics, and never the raw key or affi
   expect(screen.getByText('75%')).toBeInTheDocument()
   expect(screen.queryByText(/raw-cache-key|raw-session-hint/)).toBeNull()
 })
+
+test.each(['Session_id', 'Thread_id'])(
+  'displays the safe Codex header name %s',
+  (header) => {
+    renderDialog(true, {
+      other: JSON.stringify({
+        admin_info: { prompt_cache: { source: 'generated', header } },
+      }),
+    })
+    expect(screen.getByText(header)).toBeInTheDocument()
+  }
+)
 
 test.each([
   ['client', 'Provided by client'],
@@ -132,6 +163,7 @@ test.each([
     }),
   })
   expect(screen.getByText(label)).toBeInTheDocument()
+  expect(screen.queryByText('Key auto-fill')).toBeNull()
   expect(screen.getByText('No')).toBeInTheDocument()
   expect(screen.queryByText('Session header')).toBeNull()
   expect(screen.queryByText('Key fingerprint')).toBeNull()
@@ -185,6 +217,62 @@ test.each([undefined, { source: 'unknown-source' }])(
   }
 )
 
+test.each([
+  [1, '<1%'],
+  [15999, '>99%'],
+])(
+  'a disabled auto-fill setting keeps the final key source and the actual rate for %i reads',
+  (cached, rate) => {
+    renderDialog(true, {
+      type: 2,
+      prompt_tokens: 16000,
+      other: JSON.stringify({
+        cache_tokens: cached,
+        admin_info: {
+          prompt_cache: {
+            source: 'client',
+            enabled: false,
+            changed_fields: 'raw-prompt',
+          },
+        },
+      }),
+    })
+    expect(screen.getByText('Provided by client')).toBeVisible()
+    expect(
+      screen.getByText('Cache Hit Rate').nextElementSibling
+    ).toHaveTextContent(rate)
+    expect(
+      screen.getByText('Key auto-fill').nextElementSibling
+    ).toHaveTextContent('Disabled')
+    expect(screen.queryByText(/Changed fields|raw-prompt/)).toBeNull()
+  }
+)
+
+test('only admins see mixed usage and the estimated direction, not a measured cache rate', () => {
+  const log = {
+    type: 2,
+    prompt_tokens: 16000,
+    other: JSON.stringify({
+      cache_tokens: 1,
+      admin_info: {
+        prompt_cache: { source: 'missing', enabled: false },
+        usage_billing_path: 'mixed',
+        usage_estimate_inputs: false,
+        usage_estimate_outputs: true,
+      },
+    }),
+  }
+  const user = renderDialog(false, log)
+  expect(screen.queryByText(/Mixed billing|Estimated tokens/)).toBeNull()
+  user.unmount()
+  renderDialog(true, log)
+  expect(screen.getByText('Mixed billing')).toBeVisible()
+  expect(
+    screen.getByText('Estimated tokens').nextElementSibling?.textContent
+  ).toBe('Output Tokens')
+  expect(screen.queryByText('Cache Hit Rate')).toBeNull()
+})
+
 test('a missing upstream cache reading never appears as a measured zero in diagnostics', () => {
   renderDialog(true, {
     type: 2,
@@ -198,6 +286,7 @@ test('a missing upstream cache reading never appears as a measured zero in diagn
     }),
   })
   expect(screen.getByText('Prompt cache key')).toBeVisible()
+  expect(screen.getByText('Not reported')).toBeVisible()
   expect(screen.queryByText('Cache Hit Rate')).toBeNull()
 })
 
@@ -262,7 +351,9 @@ test('image details distinguish original, submitted and measured pixels, keeping
 })
 
 test('an unavailable image URL is not reported as a size match or a mismatch', () => {
-  renderDialog(false, { other: JSON.stringify({ image_unknown_size_count: 1 }) })
+  renderDialog(false, {
+    other: JSON.stringify({ image_unknown_size_count: 1 }),
+  })
   expect(screen.getByText('Unmeasured images')).toBeInTheDocument()
   expect(screen.queryByText('Pixel mismatch')).toBeNull()
   expect(screen.queryByText('Returned pixels')).toBeNull()

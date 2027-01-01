@@ -29,7 +29,15 @@ const (
 var errSourceHeaderNotFound = errors.New("source header does not exist")
 
 // Keep override redaction in sync with the accepted session headers, in priority order.
-var promptCacheSessionHeaders = []string{"X-Prompt-Cache-Key", "X-Session-Id", "Session-Id", "Thread-Id"}
+// Prefer the established header spelling when clients also send Codex aliases.
+var promptCacheSessionHeaders = []string{"X-Prompt-Cache-Key", "X-Session-Id", "Session-Id", "Thread-Id", "Session_id", "Thread_id"}
+
+// IsPromptCacheSessionHeader keeps diagnostics and header redaction on the same allowlist.
+func IsPromptCacheSessionHeader(name string) bool {
+	return slices.ContainsFunc(promptCacheSessionHeaders, func(header string) bool {
+		return strings.EqualFold(header, name)
+	})
+}
 
 var paramOverrideSensitivePathPrefixes = []string{
 	"model",
@@ -453,9 +461,7 @@ func buildParamOverrideAuditLine(mode, path, from, to string, value any) string 
 	if path == promptCacheField || !shouldAuditOperation(mode, path, from, to) {
 		return ""
 	}
-	if mode == "set_header" && slices.ContainsFunc(promptCacheSessionHeaders, func(name string) bool {
-		return strings.EqualFold(name, path)
-	}) {
+	if mode == "set_header" && IsPromptCacheSessionHeader(path) {
 		return ""
 	}
 

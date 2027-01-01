@@ -99,6 +99,7 @@ export interface ChannelAffinityInfo {
 
 export const USAGE_BILLING_PATH = {
   LOCAL: 'local',
+  MIXED: 'mixed',
   UPSTREAM: 'upstream',
   OPENAI: 'billing-usage-openai',
   OPENAI_ESTIMATED: 'billing-usage-openai-estimated',
@@ -213,10 +214,14 @@ export interface LogOtherData {
     local_count_tokens?: boolean
     image_output_tokens?: number
     usage_billing_path?: UsageBillingPath | string
+    usage_estimate_inputs?: boolean
+    usage_estimate_outputs?: boolean
     cache_read_reported?: boolean
     channel_affinity?: ChannelAffinityInfo
     prompt_cache?: {
       source: 'client' | 'generated' | 'missing' | 'override'
+      enabled?: boolean
+      changed_fields?: string[]
       header?: string
       fingerprint?: string
     }
@@ -290,6 +295,7 @@ export interface LogOtherData {
   text_output?: number
   cache_tokens?: number
   cache_read_reported?: boolean
+  cache_rate_available?: boolean
   input_tokens_total?: number
   cache_write_tokens?: number
   image_cache_tokens?: number

@@ -81,6 +81,8 @@ func FiltersForGroup(filters []ChannelFilter, group string) []ChannelFilter {
 type ChannelConstraints struct {
 	Pins    []ChannelPin
 	Filters []ChannelFilter
+	// SingleAttempt limits an administrative route check without bypassing affinity or filters.
+	SingleAttempt bool
 }
 
 func (cc *ChannelConstraints) AddPin(p ChannelPin) {
@@ -141,6 +143,9 @@ func (cc *ChannelConstraints) ResolvedPin() (ChannelPin, bool, []ChannelPin) {
 }
 
 func (cc *ChannelConstraints) SuppressesRetry() bool {
+	if cc != nil && cc.SingleAttempt {
+		return true
+	}
 	pin, found, _ := cc.ResolvedPin()
 	return found && pin.RetryMode == PinRetrySingleAttempt
 }

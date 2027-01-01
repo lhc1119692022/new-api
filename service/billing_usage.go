@@ -11,6 +11,7 @@ import (
 
 const (
 	usageBillingPathLocal              = "local"
+	usageBillingPathMixed              = "mixed"
 	usageBillingPathUpstream           = "upstream"
 	usageBillingPathOpenAI             = "billing-usage-openai"
 	usageBillingPathOpenAIEstimated    = "billing-usage-openai-estimated"
@@ -60,6 +61,15 @@ func effectiveBillingUsage(usage *dto.Usage) *dto.Usage {
 func usageBillingPathForLog(isLocalCountTokens bool, usage *dto.Usage) string {
 	effectiveUsage, ok := usageFromBillingUsage(usage)
 	if !ok {
+		if usage != nil && (usage.EstimatedPrompt || usage.EstimatedCompletion) {
+			if !usage.EstimatedPrompt && (usage.PromptTokens > 0 || usage.PromptZeroReported) ||
+				!usage.EstimatedCompletion && (usage.CompletionTokens > 0 || usage.CompletionZeroReported) ||
+				usage.PromptTokensDetails.CachedTokens > 0 || usage.PromptTokensDetails.CacheReadZeroReported ||
+				usage.PromptTokensDetails.CacheCreationTokensTotal() > 0 {
+				return usageBillingPathMixed
+			}
+			return usageBillingPathLocal
+		}
 		if isLocalCountTokens {
 			return usageBillingPathLocal
 		}
@@ -92,6 +102,12 @@ func appendUsageBillingPathForLog(other *model.LogOther, isLocalCountTokens bool
 		return
 	}
 	other.SetAdmin("usage_billing_path", usageBillingPathForLog(isLocalCountTokens || usage == nil, usage))
+	if usage != nil && usage.EstimatedPrompt {
+		other.SetAdmin("usage_estimate_inputs", true)
+	}
+	if usage != nil && usage.EstimatedCompletion {
+		other.SetAdmin("usage_estimate_outputs", true)
+	}
 	// No usage is not a measured zero, even when the public counter defaults to zero.
 	measured := effectiveBillingUsage(usage)
 	other.SetAdmin("cache_read_reported", measured != nil && (measured.PromptTokensDetails.CachedTokens > 0 || measured.PromptTokensDetails.CacheReadZeroReported))

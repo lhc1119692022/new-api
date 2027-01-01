@@ -72,7 +72,10 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		}
 		return PolicyDecision{Action: "stop", Reason: "strict_session", Source: source}
 	}
-	if GetChannelConstraints(c).SuppressesRetry() {
+	if constraints := GetChannelConstraints(c); constraints.SuppressesRetry() {
+		if constraints.SingleAttempt {
+			return PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "channel_constraint"}
+		}
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 	}
 	if types.IsChannelError(err) {

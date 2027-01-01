@@ -41,6 +41,13 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	a.started = true
 	ObserveResponsesOutcome(a.info, event)
 	switch event.Type {
+	case "response.created", "response.in_progress", "response.queued":
+		if event.Response != nil && event.Response.Usage != nil {
+			// These are cumulative snapshots, not final zero counts. Retain the
+			// measured input/cache if the stream disconnects before the terminal.
+			ApplyResponsesUsage(a.usage, event.Response.Usage)
+			a.usage.DiscardProvisionalZeros()
+		}
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		if event.Response != nil {
 			ApplyResponsesUsage(a.usage, event.Response.Usage)
@@ -105,23 +112,35 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 		a.imageCounter.Commit(a.info)
 		a.imageCommitted = true
 	}
-	if a.usage.CompletionTokens == 0 {
-		if output := a.outputText.String(); output != "" {
-			a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), output)
-		}
+	needPrompt, needCompletion := MissingResponsesTokenCounts(a.usage)
+	if needCompletion && a.outputText.Len() > 0 {
+		a.usage.CompletionTokens = tokenkit.Count(a.info.GetUpstreamModelName(), a.outputText.String())
+		a.usage.EstimatedCompletion = true
 	}
 	// Upstream bills the prompt as soon as it starts generating, so a stream
 	// that produced any event but no usage still owes its input tokens unless
 	// upstream reported an explicit failure.
 	billsPrompt := a.usage.CompletionTokens != 0 || (a.started && !a.info.StreamStatus.ResponseFailed())
-	if a.usage.PromptTokens == 0 && billsPrompt {
+	if needPrompt && billsPrompt {
 		a.usage.PromptTokens = a.info.GetEstimatePromptTokens()
+		a.usage.EstimatedPrompt = true
 	}
 	a.usage.TotalTokens = a.usage.PromptTokens + a.usage.CompletionTokens
 	if a.usage.BillingUsage != nil {
 		a.usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(a.usage.BillingUsage, a.usage.CompletionTokens)
 	}
 	return a.usage
+}
+
+// MissingResponsesTokenCounts limits local fallback to unreported counters.
+// A provider snapshot can be the only usage. Its prompt is authoritative;
+// only the existing estimated-completion path may supplement that snapshot.
+func MissingResponsesTokenCounts(usage *dto.Usage) (prompt, completion bool) {
+	measured, hasSnapshot := usageFromBillingUsage(usage)
+	prompt = usage.PromptTokens == 0 && !usage.PromptZeroReported && !hasSnapshot
+	completion = usage.CompletionTokens == 0 && !usage.CompletionZeroReported &&
+		(!hasSnapshot || measured.CompletionTokens == 0 && !measured.CompletionZeroReported)
+	return prompt, completion
 }
 
 // ObserveResponsesOutcome records the protocol outcome of one Responses event

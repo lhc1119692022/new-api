@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -107,6 +108,61 @@ func TestResponsesUsageAccumulatorInterruptedTextFallback(t *testing.T) {
 			accumulator.Observe(&dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: " late output"}, nil)
 			assert.Equal(t, usage, accumulator.Finish())
 			assert.Equal(t, 1, usage.CompletionTokens)
+		})
+	}
+}
+
+func TestResponsesUsageSourceAndCacheEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame, path string
+		in, out, cached   int
+		estIn, estOut     bool
+		reported          bool
+	}{
+		{"disconnect", ``, "local", 100, 1, 0, true, true, false},
+		{"disconnect after prompt", `{"type":"response.in_progress","response":{"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":1}}}}`, "mixed", 20, 1, 1, false, true, true},
+		{"prompt only", `{"type":"response.incomplete","response":{"usage":{"input_tokens":20,"prompt_cache_hit_tokens":0}}}`, "mixed", 20, 1, 0, false, true, true},
+		{"output only", `{"type":"response.done","response":{"usage":{"output_tokens":7}}}`, "mixed", 100, 7, 0, true, false, false},
+		{"explicit zero output", `{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":0}}}`, "upstream", 20, 0, 0, false, false, false},
+		{"explicit zero input", `{"type":"response.completed","response":{"usage":{"input_tokens":0,"output_tokens":7}}}`, "upstream", 0, 7, 0, false, false, false},
+		{"terminal zero cache, no counts", `{"type":"response.done","response":{"usage":{"input_tokens_details":{"cached_tokens":0}}}}`, "mixed", 100, 1, 0, true, true, true},
+		{"terminal write, no counts", `{"type":"response.done","response":{"usage":{"input_tokens_details":{"cache_write_tokens":10}}}}`, "mixed", 100, 1, 0, true, true, false},
+		{"chat aliases", `{"type":"response.completed","response":{"usage":{"prompt_tokens":20,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":1}}}}`, "upstream", 20, 7, 1, false, false, true},
+		{"native snapshot", `{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":7,"billing_usage":{"semantic":"openai","openai_usage":{"input_tokens":20,"output_tokens":7,"prompt_cache_hit_tokens":0}}}}}`, "billing-usage-openai", 20, 7, 0, false, false, true},
+		{"snapshot only", `{"type":"response.done","response":{"usage":{"billing_usage":{"semantic":"openai","openai_usage":{"input_tokens":20,"output_tokens":7,"input_tokens_details":{"cached_tokens":1}}}}}}`, "billing-usage-openai", 20, 7, 1, false, false, true},
+		{"partial frame with placeholder output", `{"type":"response.created","response":{"usage":{"input_tokens":20,"output_tokens":0}}}`, "mixed", 20, 1, 0, false, true, false},
+		{"snapshot missing output", `{"type":"response.failed","response":{"usage":{"input_tokens":20,"billing_usage":{"semantic":"openai","openai_usage":{"input_tokens":20,"prompt_cache_hit_tokens":1}}}}}`, "billing-usage-openai-estimated", 20, 1, 1, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}, StreamStatus: relaycommon.NewStreamStatus()}
+			info.SetEstimatePromptTokens(100)
+			acc := NewResponsesUsageAccumulator(info)
+			acc.Observe(&dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "hello"}, nil)
+			if tc.frame != "" {
+				var event dto.ResponsesStreamResponse
+				require.NoError(t, common.UnmarshalJsonStr(tc.frame, &event))
+				acc.Observe(&event, []byte(tc.frame))
+			}
+			usage := acc.Finish()
+			assert.Same(t, usage, acc.Finish())
+			billed := effectiveBillingUsage(usage)
+			assert.Equal(t, tc.in, billed.PromptTokens)
+			assert.Equal(t, tc.out, billed.CompletionTokens)
+			assert.Equal(t, tc.cached, billed.PromptTokensDetails.CachedTokens)
+			other := model.NewLogOther()
+			AppendProcurementUsage(other, info, usage, false)
+			admin := other.Snapshot()["admin_info"].(map[string]any)
+			assert.Equal(t, tc.path, admin["usage_billing_path"])
+			assert.Equal(t, tc.reported, admin["cache_read_reported"])
+			for key, want := range map[string]bool{"usage_estimate_inputs": tc.estIn, "usage_estimate_outputs": tc.estOut} {
+				if want {
+					assert.Equal(t, true, admin[key], key)
+				} else {
+					assert.NotContains(t, admin, key)
+				}
+				assert.NotContains(t, other.Snapshot(), key)
+				assert.NotContains(t, common.GetJsonString(usage), key)
+			}
 		})
 	}
 }

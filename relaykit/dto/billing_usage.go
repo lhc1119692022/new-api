@@ -1,6 +1,10 @@
 package dto
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+)
 
 const (
 	BillingUsageSourceClaudeMessages = "claude_messages"
@@ -20,6 +24,19 @@ type BillingUsage struct {
 	OpenAIUsage         *Usage               `json:"openai_usage,omitempty"`
 	ClaudeUsage         *ClaudeUsage         `json:"claude_usage,omitempty"`
 	GeminiUsageMetadata *GeminiUsageMetadata `json:"gemini_usage_metadata,omitempty"`
+}
+
+func (u *BillingUsage) UnmarshalJSON(data []byte) error {
+	type fields BillingUsage
+	wire := struct {
+		*fields
+		OpenAIUsage *openAIUsageWire `json:"openai_usage"`
+	}{fields: (*fields)(u)}
+	if err := kitutil.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	u.OpenAIUsage = wire.OpenAIUsage.usage()
+	return nil
 }
 
 func NewClaudeMessagesBillingUsage(usage *ClaudeUsage) *BillingUsage {
@@ -137,6 +154,7 @@ func NewEstimatedGeminiChatBillingUsage(usage *Usage) *BillingUsage {
 		TotalTokenCount:         totalTokens,
 		ThoughtsTokenCount:      reasoningTokens,
 		CachedContentTokenCount: usage.PromptTokensDetails.CachedTokens,
+		CacheReadZeroReported:   usage.PromptTokensDetails.CacheReadZeroReported,
 	}
 	for _, detail := range []GeminiPromptTokensDetails{
 		{Modality: "TEXT", TokenCount: usage.PromptTokensDetails.TextTokens},
@@ -172,7 +190,7 @@ func CloneBillingUsageWithEstimatedCompletion(usage *BillingUsage, completionTok
 	switch {
 	case clone.OpenAIUsage != nil:
 		openAIUsage := clone.OpenAIUsage
-		if openAIUsage.CompletionTokens == 0 && openAIUsage.OutputTokens == 0 {
+		if openAIUsage.CompletionTokens == 0 && openAIUsage.OutputTokens == 0 && !openAIUsage.CompletionZeroReported {
 			openAIUsage.CompletionTokens = completionTokens
 			openAIUsage.OutputTokens = completionTokens
 			inputTokens := openAIUsage.PromptTokens
@@ -266,18 +284,29 @@ func (usage *BillingUsage) CanonicalUsage() (*Usage, bool) {
 	return nil, false
 }
 
+// OpenAIInputDetails returns detached input details. The native fields for
+// the current wire format take precedence; aliases only fill missing counts.
+func (u *Usage) OpenAIInputDetails(responses bool) InputTokenDetails {
+	primary, fallback := &u.PromptTokensDetails, u.InputTokensDetails
+	if responses && fallback != nil {
+		primary, fallback = fallback, primary
+	}
+	var details InputTokenDetails
+	if fallback == nil {
+		details = primary.Clone()
+	} else {
+		details = fallback.Clone()
+		mergeInputTokenDetails(&details, *primary)
+	}
+	if details.CachedTokens <= 0 {
+		details.CachedTokens = max(0, u.PromptCacheHitTokens)
+	}
+	return details
+}
+
 func (usage *BillingUsage) canonicalOpenAIUsage() *Usage {
 	canonical := cloneOpenAIUsage(usage.OpenAIUsage)
-	if canonical.InputTokensDetails != nil {
-		// InputTokensDetails fills fields that PromptTokensDetails omitted;
-		// existing PromptTokensDetails values stay canonical on overlap.
-		filled := *canonical.InputTokensDetails
-		mergeInputTokenDetails(&filled, canonical.PromptTokensDetails)
-		canonical.PromptTokensDetails = filled
-	}
-	if canonical.PromptTokensDetails.CachedTokens == 0 && canonical.PromptCacheHitTokens > 0 {
-		canonical.PromptTokensDetails.CachedTokens = canonical.PromptCacheHitTokens
-	}
+	canonical.PromptTokensDetails = usage.OpenAIUsage.OpenAIInputDetails(false)
 	if canonical.PromptTokens == 0 && canonical.InputTokens > 0 {
 		canonical.PromptTokens = canonical.InputTokens
 	}

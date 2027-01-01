@@ -68,6 +68,7 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
@@ -77,6 +78,7 @@ import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
+  formatCacheRate,
   getLogDurationSeconds,
   getLogTokenSummary,
   getLogTokensPerSecond,
@@ -140,6 +142,8 @@ function getUsageBillingPathLabel(
   switch (adminInfo?.usage_billing_path) {
     case USAGE_BILLING_PATH.LOCAL:
       return t('Local Billing')
+    case USAGE_BILLING_PATH.MIXED:
+      return t('Mixed billing')
     case USAGE_BILLING_PATH.OPENAI:
       return t('Upstream Response (billing-usage-openai)')
     case USAGE_BILLING_PATH.OPENAI_ESTIMATED:
@@ -364,6 +368,16 @@ function BillingBreakdown(props: {
       label: t('Billing Path'),
       value: getUsageBillingPathLabel(t, other.admin_info),
     })
+    const estimated = []
+    if (other.admin_info.usage_estimate_inputs === true) {
+      estimated.push(t('Input Tokens'))
+    }
+    if (other.admin_info.usage_estimate_outputs === true) {
+      estimated.push(t('Output Tokens'))
+    }
+    if (estimated.length) {
+      rows.push({ label: t('Estimated tokens'), value: estimated.join(', ') })
+    }
   }
 
   const usageFacts =
@@ -551,10 +565,31 @@ const PROMPT_CACHE_HEADERS = new Set([
   'X-Session-Id',
   'Session-Id',
   'Thread-Id',
+  'Session_id',
+  'Thread_id',
+])
+
+const PROMPT_CACHE_FIELDS = new Set([
+  'input',
+  'messages',
+  'instructions',
+  'tools',
+  'system',
+  'contents',
+  'system_instruction',
+  'prompt_cache_key',
+  'prompt_cache_options',
+  'prompt_cache_retention',
+  'model',
+  'reasoning',
+  'previous_response_id',
+  'conversation',
+  'metadata',
 ])
 
 function PromptCacheDetails(props: { log: UsageLog; other: LogOtherData }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const cache = props.other.admin_info?.prompt_cache
   let sourceLabel: string
   switch (cache?.source) {
@@ -574,12 +609,33 @@ function PromptCacheDetails(props: { log: UsageLog; other: LogOtherData }) {
       return null
   }
 
+  // Only display known top-level names, never request values or nested paths.
+  const changedFields = Array.isArray(cache.changed_fields)
+    ? [
+        ...new Set(
+          cache.changed_fields.filter((name) => PROMPT_CACHE_FIELDS.has(name))
+        ),
+      ]
+    : []
   const channelId = props.other.admin_info?.channel_affinity?.channel_id
   const affinityHit = typeof channelId === 'number' && channelId > 0
   const tokenSummary = getLogTokenSummary(props.log, props.other)
   return (
     <DetailSection label={t('Prompt cache key')}>
       <DetailRow label={t('Source')} value={sourceLabel} />
+      {typeof cache.enabled === 'boolean' && (
+        <DetailRow
+          label={t('Key auto-fill')}
+          value={cache.enabled ? t('Enabled') : t('Disabled')}
+        />
+      )}
+      {changedFields.length > 0 && (
+        <DetailRow
+          label={t('Changed fields')}
+          value={changedFields.join(', ')}
+          mono
+        />
+      )}
       {typeof cache.header === 'string' &&
         PROMPT_CACHE_HEADERS.has(cache.header) && (
           <DetailRow label={t('Session header')} value={cache.header} mono />
@@ -596,15 +652,16 @@ function PromptCacheDetails(props: { log: UsageLog; other: LogOtherData }) {
         label={t('Channel affinity hit')}
         value={affinityHit ? t('Yes') : t('No')}
       />
-      {tokenSummary.hasCacheReading &&
-        tokenSummary.hasTokens &&
-        tokenSummary.totalInputTokens > 0 && (
-          <DetailRow
-            label={t('Cache Hit Rate')}
-            value={`${tokenSummary.cachePct}%`}
-            mono
-          />
-        )}
+      {tokenSummary.cacheRate !== null && (
+        <DetailRow
+          label={t('Cache Hit Rate')}
+          value={formatCacheRate(tokenSummary.cacheRate, locale, 'whole')}
+          mono
+        />
+      )}
+      {!tokenSummary.hasCacheReading && tokenSummary.hasTokens && (
+        <DetailRow label={t('Cache Read')} value={t('Not reported')} />
+      )}
     </DetailSection>
   )
 }
@@ -1492,7 +1549,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
         {(other?.image_task_id ||
           other?.upstream_async ||
-          (!isRefund && other?.task_id?.startsWith('img_') &&
+          (!isRefund &&
+            other?.task_id?.startsWith('img_') &&
             (other.is_task || other.task_status))) && (
           <DetailSection label={t('Image generation task')}>
             {(other.image_task_id || other.task_id) && (

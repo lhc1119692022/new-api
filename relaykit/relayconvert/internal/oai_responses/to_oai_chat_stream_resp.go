@@ -91,6 +91,9 @@ func ResponsesStreamEventToChatChunks(event *dto.ResponsesStreamResponse, state 
 	case responsesEventCreated:
 		state.applyResponseMetadata(event.Response)
 		return state.ensureStart(), nil
+	case "response.in_progress", "response.queued":
+		state.applyResponseMetadata(event.Response)
+		return nil, nil
 	case responsesEventReasoningSummaryDelta, responsesEventReasoningTextDelta:
 		return state.reasoningDelta(event.Delta), nil
 	case responsesEventReasoningSummaryDone, responsesEventReasoningTextDone:

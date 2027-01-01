@@ -45,13 +45,20 @@ func TestResponsesPromptCacheKey(t *testing.T) {
 		{name: "session", header: "X-Session-Id", source: "generated"},
 		{name: "session alias", header: "Session-Id", source: "generated", channel: constant.ChannelTypeSub2API},
 		{name: "thread", header: "Thread-Id", source: "generated", channel: constant.ChannelTypeNewAPI},
+		{name: "codex session alias", header: "Session_id", source: "generated"},
+		{name: "codex thread alias", header: "Thread_id", source: "generated"},
 		{name: "explicit header wins", header: "X-Prompt-Cache-Key", source: "generated"},
 		{name: "client wins", extra: client, header: "X-Prompt-Cache-Key", source: "client", want: "  client-value  "},
 		{name: "blank", extra: `,"prompt_cache_key":"  "`, header: "X-Session-Id", source: "generated"},
 		{name: "null", extra: `,"prompt_cache_key":null`, header: "X-Session-Id", source: "generated"},
 		{name: "non string", extra: `,"prompt_cache_key":17`, header: "X-Session-Id", source: "generated"},
 		{name: "no reliable header", source: "missing"},
-		{name: "disabled", header: "X-Session-Id", disabled: true},
+		{name: "disabled", header: "X-Session-Id", disabled: true, source: "missing"},
+		{name: "disabled client", extra: client, disabled: true, source: "client", want: "  client-value  "},
+		{name: "disabled raw", header: "X-Session-Id", raw: true, disabled: true, source: "missing"},
+		{name: "disabled raw client", extra: client, raw: true, disabled: true, source: "client", want: "  client-value  "},
+		{name: "disabled override", disabled: true, override: true, source: "override", want: "channel-choice"},
+		{name: "disabled removal", extra: client, disabled: true, remove: true, source: "missing"},
 		{name: "raw", header: "X-Session-Id", raw: true, source: "missing"},
 		{name: "raw with client key", extra: client, raw: true, source: "client", want: "  client-value  "},
 		{name: "channel override", header: "X-Session-Id", override: true, source: "override", want: "channel-choice"},
@@ -78,6 +85,8 @@ func TestResponsesPromptCacheKey(t *testing.T) {
 				c.Request.Header.Set(tc.header, session)
 			}
 			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			_, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
 			channel := tc.channel
 			if channel == 0 {
 				channel = constant.ChannelTypeOpenAI
@@ -131,6 +140,13 @@ func TestResponsesPromptCacheKey(t *testing.T) {
 			diagnostic := gjson.Get(log, "admin_info.prompt_cache")
 			assert.Equal(t, tc.source, diagnostic.Get("source").String())
 			assert.Equal(t, tc.source != "", diagnostic.Exists())
+			if tc.source != "" {
+				assert.Equal(t, !tc.disabled, diagnostic.Get("enabled").Value())
+				changed := tc.source == "generated" || tc.override || (tc.remove && tc.extra != "")
+				assert.Equal(t, changed, diagnostic.Get(`changed_fields.#(=="prompt_cache_key")`).Exists())
+				assert.NotContains(t, diagnostic.Raw, "hello")
+				assert.NotContains(t, diagnostic.Raw, "client-value")
+			}
 			if tc.source == "generated" {
 				assert.Equal(t, tc.header, diagnostic.Get("header").String())
 			}
@@ -232,7 +248,11 @@ func TestResponsesCacheIsolationAndRetry(t *testing.T) {
 	assert.Empty(t, key(1, 2, name))
 	other := model.NewLogOther()
 	service.AppendRelayLogAdminInfo(c, info, other)
-	assert.False(t, gjson.Get(other.JSONString(), "admin_info.prompt_cache").Exists())
+	diagnostic := gjson.Get(other.JSONString(), "admin_info.prompt_cache")
+	assert.Equal(t, "missing", diagnostic.Get("source").String())
+	assert.Equal(t, false, diagnostic.Get("enabled").Value())
+	assert.False(t, diagnostic.Get("fingerprint").Exists())
+	assert.False(t, diagnostic.Get("header").Exists())
 }
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {

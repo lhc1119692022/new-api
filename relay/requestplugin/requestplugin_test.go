@@ -718,6 +718,43 @@ func TestPromptCachePluginOverridesArePrivate(t *testing.T) {
 	}
 }
 
+func TestPromptCacheChangesAcrossIngressAndEgress(t *testing.T) {
+	setupPlugins(t, `[{"id":"cache","name":"Cache","plugin":"rp-stages","enabled":true,"global":true,"config":{"effects":{"ingress":[{"type":"json.patch","ops":[{"op":"replace","path":"/messages/0/content","value":"different"},{"op":"replace","path":"/prompt_cache_key","value":"replacement"}]}]}}}]`)
+	const raw = `{"model":"gpt","messages":[{"role":"user","content":"original"}],"tools":[{"x":1,"y":2}],"prompt_cache_key":"private-key","metadata":null,"other":"private"}`
+	for _, passthrough := range []bool{false, true} {
+		c := newContext(raw, "default")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		_, _, ingressErr := Ingress(c, types.RelayFormatOpenAI)
+		require.Nil(t, ingressErr)
+		storage, err := common.GetBodyStorage(c)
+		require.NoError(t, err)
+		info := newInfo()
+		info.RelayMode = relayconstant.RelayModeChatCompletions
+		want := []string{"messages", "prompt_cache_key"}
+		if passthrough {
+			require.Nil(t, PassThrough(c, info, storage))
+		} else {
+			final := []byte(`{"model":"gpt","messages":[{"role":"user","content":"different"}],"tools":[{"y":2, "x":1}],"prompt_cache_key":"replacement","reasoning":{"effort":"max"},"other":"ignored"}`)
+			body, apiErr := Outbound(c, info, final)
+			require.Nil(t, apiErr)
+			require.Equal(t, final, body)
+			require.Nil(t, Egress(c, info, body))
+			want = append(want, "reasoning", "metadata")
+		}
+		encoded, err := common.Marshal(info.PromptCache)
+		require.NoError(t, err)
+		assert.Equal(t, "override", gjson.GetBytes(encoded, "source").String())
+		var names []string
+		for _, field := range gjson.GetBytes(encoded, "changed_fields").Array() {
+			names = append(names, field.String())
+		}
+		assert.Equal(t, want, names)
+		for _, private := range []string{"private", "replacement", "original", "different", "other", "max"} {
+			assert.NotContains(t, string(encoded), private)
+		}
+	}
+}
+
 func TestPublicRecordCaps(t *testing.T) {
 	ops := make([]requestpatch.Operation, 25)
 	for index := range ops {

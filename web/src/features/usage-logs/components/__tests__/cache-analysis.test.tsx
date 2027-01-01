@@ -15,6 +15,7 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -163,6 +164,56 @@ it('runs only on demand, applies all users-only filters without pagination and s
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   await user.click(screen.getByRole('tab', { name: 'Only Mine' }))
   expect(screen.queryByRole('button', analyze)).toBeNull()
+  expect(fetchSpy).toHaveBeenCalledTimes(1)
+})
+
+it('switches only the weighted denominator without another export and omits the rate for all-zero groups', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    stream(
+      record,
+      {
+        ...record,
+        prompt_tokens: 48000,
+        other: JSON.stringify({
+          request_path: '/v1/responses',
+          cache_tokens: 32000,
+        }),
+      },
+      { ...record, channel: 43 },
+      success(3)
+    )
+  )
+  const user = userEvent.setup()
+  renderLogs(ROLE.ADMIN)
+  await user.click(await screen.findByRole('button', analyze))
+  const dialog = within(await screen.findByRole('dialog'))
+  const table = within(await dialog.findByRole('table'))
+  const toggle = dialog.getByRole('checkbox', {
+    name: 'Exclude zero reads from the weighted rate',
+  })
+  expect(toggle).not.toBeChecked()
+  expect(table.getByRole('row', { name: /#42/ })).toHaveTextContent(/50%$/)
+  expect(table.getByRole('row', { name: /#43/ })).toHaveTextContent(/0%$/)
+  toggle.focus()
+  await user.keyboard(' ')
+  expect(toggle).toBeChecked()
+  expect(table.getByRole('row', { name: /#42/ })).toHaveTextContent(/66\.67%$/)
+  expect(table.getByRole('row', { name: /#43/ })).toHaveTextContent(/—$/)
+  const previous = i18next.language
+  i18next.addResourceBundle('fr', 'translation', { Channel: 'Canal' })
+  try {
+    await act(async () => {
+      await i18next.changeLanguage('fr')
+    })
+    expect(table.getByRole('row', { name: /#42/ })).toHaveTextContent(/66,67%$/)
+  } finally {
+    await act(async () => {
+      await i18next.changeLanguage(previous)
+    })
+    i18next.removeResourceBundle('fr', 'translation')
+  }
+  await user.click(toggle)
+  expect(table.getByRole('row', { name: /#42/ })).toHaveTextContent(/50%$/)
   expect(fetchSpy).toHaveBeenCalledTimes(1)
 })
 

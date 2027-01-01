@@ -4,6 +4,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -666,7 +667,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		cache := getChannelAffinityCache()
 		channelID, found, err := cache.Get(cacheKeySuffix)
 		if err != nil {
-			common.SysError(common.LogText("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
+			common.SysError(common.LogText("channel affinity cache get failed: error_type=%T", err))
 			return 0, false
 		}
 		if found {
@@ -883,7 +884,7 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	}
 	cache := getChannelAffinityCache()
 	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
-		common.SysError(common.LogText("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
+		common.SysError(common.LogText("channel affinity cache set failed: error_type=%T", err))
 	}
 	if c != nil {
 		suffix := affinityCacheKeySuffix(cacheKey)
@@ -922,6 +923,9 @@ type ChannelAffinityUsageCacheStats struct {
 	CachedTokens         int64 `json:"cached_tokens"`
 	PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
 	LastSeenAt           int64 `json:"last_seen_at"`
+
+	// 仅最近 64 个可确证的直连样本；缺少证据时省略而不是返回零次切换。
+	AccountSegments []CacheUsageSegment `json:"account_segments,omitempty"`
 }
 
 type ChannelAffinityUsageCacheCounters struct {
@@ -937,13 +941,24 @@ type ChannelAffinityUsageCacheCounters struct {
 	CachedTokens         int64 `json:"cached_tokens"`
 	PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
 	LastSeenAt           int64 `json:"last_seen_at"`
+
+	AccountRecords []CacheUsageRecord `json:"account_records,omitempty"`
 }
 
 var channelAffinityUsageCacheStatsLocks [64]sync.Mutex
 
-// ObserveChannelAffinityUsageCacheByRelayFormat records usage cache stats with a stable rate mode derived from relay format.
+// A converted provider snapshot is more specific than the wire format.
 func ObserveChannelAffinityUsageCacheByRelayFormat(c *gin.Context, usage *dto.Usage, relayFormat types.RelayFormat) {
-	ObserveChannelAffinityUsageCacheFromContext(c, usage, cachedTokenRateModeByRelayFormat(relayFormat))
+	mode := cachedTokenRateModeByRelayFormat(relayFormat)
+	if usage != nil {
+		switch usage.UsageSemantic {
+		case dto.BillingUsageSemanticAnthropic:
+			mode = cacheTokenRateModeCachedOverPromptPlusCached
+		case dto.BillingUsageSemanticOpenAI, dto.BillingUsageSemanticGemini:
+			mode = cacheTokenRateModeCachedOverPrompt
+		}
+	}
+	ObserveChannelAffinityUsageCacheFromContext(c, usage, mode)
 }
 
 func ObserveChannelAffinityUsageCacheFromContext(c *gin.Context, usage *dto.Usage, cachedTokenRateMode string) {
@@ -951,7 +966,13 @@ func ObserveChannelAffinityUsageCacheFromContext(c *gin.Context, usage *dto.Usag
 	if !ok {
 		return
 	}
-	observeChannelAffinityUsageCache(statsCtx, usage, cachedTokenRateMode)
+	if usage == nil || usage.EstimatedPrompt || usage.EstimatedCompletion ||
+		(usage.BillingUsage != nil && usage.BillingUsage.Estimated) || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) {
+		return
+	}
+	evidence, _ := c.Get(cacheAccountEvidenceKey)
+	record, _ := evidence.(CacheUsageRecord)
+	observeChannelAffinityUsageCache(statsCtx, usage, cachedTokenRateMode, record)
 }
 
 func GetChannelAffinityUsageCacheStats(ruleName, usingGroup, keyFp string) ChannelAffinityUsageCacheStats {
@@ -991,10 +1012,30 @@ func GetChannelAffinityUsageCacheStats(ruleName, usingGroup, keyFp string) Chann
 		CachedTokens:         v.CachedTokens,
 		PromptCacheHitTokens: v.PromptCacheHitTokens,
 		LastSeenAt:           v.LastSeenAt,
+		AccountSegments:      cacheUsageSegments(v.AccountRecords),
 	}
 }
 
-func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usage *dto.Usage, cachedTokenRateMode string) {
+func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usage *dto.Usage, cachedTokenRateMode string, record CacheUsageRecord) {
+	hit, cachedTokens, promptCacheHitTokens := usageCacheSignals(usage)
+	// Missing measurements must not dilute the hit rate or its token denominator.
+	if !hit && (usage == nil || !usage.PromptTokensDetails.CacheReadZeroReported &&
+		(usage.InputTokensDetails == nil || !usage.InputTokensDetails.CacheReadZeroReported)) {
+		return
+	}
+	currentMode := normalizeCachedTokenRateMode(cachedTokenRateMode)
+	prompt := int64(usagePromptTokens(usage))
+	read := cachedTokens
+	if read == 0 {
+		read = promptCacheHitTokens
+	}
+	input := prompt
+	if currentMode == cacheTokenRateModeCachedOverPromptPlusCached {
+		input += read
+	}
+	if input <= 0 || read > input {
+		return
+	}
 	entryKey := channelAffinityUsageCacheEntryKey(statsCtx.RuleName, statsCtx.UsingGroup, statsCtx.KeyFingerprint)
 	if entryKey == "" {
 		return
@@ -1020,7 +1061,6 @@ func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usag
 	if !found {
 		next = ChannelAffinityUsageCacheCounters{}
 	}
-	currentMode := normalizeCachedTokenRateMode(cachedTokenRateMode)
 	if currentMode != "" {
 		if next.CachedTokenRateMode == "" {
 			next.CachedTokenRateMode = currentMode
@@ -1029,7 +1069,6 @@ func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usag
 		}
 	}
 	next.Total++
-	hit, cachedTokens, promptCacheHitTokens := usageCacheSignals(usage)
 	if hit {
 		next.Hit++
 	}
@@ -1037,9 +1076,20 @@ func observeChannelAffinityUsageCache(statsCtx ChannelAffinityStatsContext, usag
 	next.LastSeenAt = time.Now().Unix()
 	next.CachedTokens += cachedTokens
 	next.PromptCacheHitTokens += promptCacheHitTokens
-	next.PromptTokens += int64(usagePromptTokens(usage))
+	next.PromptTokens += prompt
 	next.CompletionTokens += int64(usageCompletionTokens(usage))
 	next.TotalTokens += int64(usageTotalTokens(usage))
+	if record.AccountFingerprint != "" && record.SessionFingerprint != "" {
+		record.InputTokens, record.CachedTokens = input, read
+		// 共享内存缓存的读取方可能仍在使用旧切片；按开始时间插入，避免断流或慢请求打乱顺序。
+		records := slices.Clone(next.AccountRecords)
+		index := len(records)
+		for index > 0 && records[index-1].StartedAt > record.StartedAt {
+			index--
+		}
+		records = slices.Insert(records, index, record)
+		next.AccountRecords = records[max(0, len(records)-64):]
+	}
 	_ = cache.SetWithTTL(entryKey, next, ttl)
 }
 
@@ -1099,7 +1149,7 @@ func usagePromptTokens(usage *dto.Usage) int {
 	if usage == nil {
 		return 0
 	}
-	if usage.PromptTokens > 0 {
+	if usage.PromptTokens > 0 || usage.UsageSemantic == dto.BillingUsageSemanticAnthropic {
 		return usage.PromptTokens
 	}
 	return usage.InputTokens

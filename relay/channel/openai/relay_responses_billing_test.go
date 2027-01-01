@@ -523,6 +523,50 @@ func TestOaiResponsesHandlersKeepCacheWriteTTLSplit(t *testing.T) {
 	}
 }
 
+func TestOaiResponsesHandlersResolveCacheAliases(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tt := range []struct {
+		name, alias string
+		cached      int
+		reported    bool
+	}{
+		{"alternate details", `"prompt_tokens_details":{"cached_tokens":8}`, 8, true},
+		{"top level", `"cached_tokens":8`, 8, true},
+		{"top level zero", `"cached_tokens":0`, 0, true},
+		{"hit zero", `"prompt_cache_hit_tokens":0`, 0, true},
+		{"hit after zero", `"input_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":8`, 8, true},
+		{"one stays one", `"input_tokens_details":{"cached_tokens":1},"cached_tokens":8,"prompt_cache_hit_tokens":9`, 1, true},
+		{"missing", `"prompt_cache_hit_tokens":null`, 0, false},
+		{"untrusted", `"metadata":{"cached_tokens":8}`, 0, false},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tt.name, stream), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, IsStream: stream, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+				payload := `{"id":"resp_1","status":"completed","usage":{"input_tokens":20,"output_tokens":5,` + tt.alias + `}}`
+				body, contentType, handler := payload, "application/json", OaiResponsesHandler
+				if stream {
+					body, contentType, handler = `data: {"type":"response.completed","response":`+payload+"}\n\n", "text/event-stream", OaiResponsesStreamHandler
+				}
+				usage, apiErr := handler(c, info, &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))})
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Contains(t, w.Body.String(), payload)
+				assert.Nil(t, usage.BillingUsage)
+				assert.Equal(t, 20, usage.PromptTokens)
+				assert.Equal(t, 5, usage.CompletionTokens)
+				d := usage.PromptTokensDetails
+				assert.Equal(t, tt.cached, d.CachedTokens)
+				assert.Equal(t, tt.reported, d.CacheReadZeroReported || d.CachedTokens > 0)
+			})
+		}
+	}
+}
+
 func TestOaiResponsesCompactionCacheReadAvailability(t *testing.T) {
 	for _, tt := range []struct {
 		details string

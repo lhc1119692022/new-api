@@ -28,7 +28,7 @@ export function TokenBillingTooltipContent(props: {
   cacheWrite5m: number
   cacheWrite1h: number
   cacheWrite12h: number
-  cachePct: number
+  cacheRateText: string
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -73,11 +73,20 @@ export function TokenBillingTooltipContent(props: {
     value: formatNumber(log.completion_tokens, locale),
   })
 
-  if (props.cacheReadTokens > 0 || props.cachePct > 0) {
+  if (tokenSummary.hasCacheReading) {
+    const count = formatNumber(props.cacheReadTokens, locale)
     rows.push({
       label: t('Cache Read'),
-      value: `${formatNumber(props.cacheReadTokens, locale)} (${props.cachePct}%)`,
+      value:
+        tokenSummary.cacheRate === null
+          ? count
+          : `${count} (${props.cacheRateText})`,
     })
+  } else if (
+    other?.cache_read_reported === false ||
+    other?.admin_info?.cache_read_reported === false
+  ) {
+    rows.push({ label: t('Cache Read'), value: t('Not reported') })
   }
   if (props.cacheWriteTokens > 0) {
     const splitParts: string[] = []

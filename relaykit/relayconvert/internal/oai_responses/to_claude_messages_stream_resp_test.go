@@ -10,6 +10,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResponsesToClaudeStartPreservesReportedCache(t *testing.T) {
+	state := NewResponsesToClaudeStreamState("resp_1", "gpt-test")
+	start, _, err := state.ConvertChunk(&dto.ResponsesStreamResponse{
+		Type: responsesEventCreated,
+		Response: &dto.OpenAIResponsesResponse{Usage: &dto.Usage{
+			InputTokens: 100, InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 80, CacheWriteTokens: 10},
+		}},
+	}, 999)
+	require.NoError(t, err)
+	require.Len(t, start, 1)
+	require.NotNil(t, start[0].Message)
+	usage := start[0].Message.Usage
+	require.NotNil(t, usage)
+	require.Equal(t, 10, usage.InputTokens)
+	require.Equal(t, 80, usage.CacheReadInputTokens)
+	require.Equal(t, 10, usage.CacheCreationInputTokens)
+	require.NotNil(t, usage.BillingUsage)
+	require.Equal(t, dto.BillingUsageSourceOAIResponses, usage.BillingUsage.Source)
+}
+
 func TestResponsesToClaudeStreamDoesNotRepeatBlocksFromDoneAndCompletedEvents(t *testing.T) {
 	state := NewResponsesToClaudeStreamState("", "")
 	arguments := `{"q":"x"}`

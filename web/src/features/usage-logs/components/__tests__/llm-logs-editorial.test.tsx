@@ -132,6 +132,15 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
     }),
   })
 
+  for (const cached of [1, 15999, 0, 16001]) {
+    records.push({
+      ...records[1],
+      id: records.length + 1,
+      prompt_tokens: 16000,
+      other: JSON.stringify({ cache_tokens: cached }),
+    })
+  }
+
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url.startsWith('/api/log/self/stat')) {
       return {
@@ -215,7 +224,7 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
   ])
 
   const rows = screen.getAllByRole('row').slice(1)
-  expect(rows).toHaveLength(4)
+  expect(rows).toHaveLength(8)
   expect(within(rows[0]).getByTitle('2026-09-08 12:00:00')).toHaveTextContent(
     '09-08 12:00:00'
   )
@@ -243,7 +252,15 @@ test('renders editorial LLM logs stat strip and split 12-column table layout wit
     within(rows[3]).getByTitle('Cache Read: — · Cache Write: +200')
   ).toBeVisible()
 
+  expect(within(rows[4]).getByTitle('Cache Hit Rate: <1%')).toBeVisible()
+  expect(within(rows[5]).getByTitle('Cache Hit Rate: >99%')).toBeVisible()
+  expect(within(rows[6]).getByTitle('Cache Hit Rate: 0%')).toBeVisible()
+  expect(within(rows[7]).getByTitle('Cache Hit Rate: —')).toBeVisible()
   const user = userEvent.setup()
+  const info = within(rows[4]).getByRole('button', { name: 'Billing Details' })
+  await user.hover(info)
+  expect(await screen.findByText('1 (<1%)')).toBeVisible()
+  await user.unhover(info)
   await user.click(screen.getByRole('button', { name: 'Columns' }))
   const protocolOption = await screen.findByRole('menuitemcheckbox', {
     name: 'Protocol',

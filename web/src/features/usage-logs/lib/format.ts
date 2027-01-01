@@ -28,10 +28,11 @@ import {
   getCachePriceLabels,
   getTierCachePricingMode,
 } from '@/features/pricing/lib/cache-pricing'
+import { formatNumber } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
-import type { LogOtherData } from '../types'
+import { USAGE_BILLING_PATH, type LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
 export { normalizeTierLabel }
@@ -248,8 +249,48 @@ export interface LogTokenSummary {
   totalInputTokens: number
   isAdditiveInput: boolean
   cachePct: number
+  /** Unrounded percentage; null if the read and input are not comparable. */
+  cacheRate: number | null
   hasCacheReading: boolean
   hasTokens: boolean
+}
+
+const measuredPaths = new Set<string>([
+  USAGE_BILLING_PATH.UPSTREAM,
+  USAGE_BILLING_PATH.OPENAI,
+  USAGE_BILLING_PATH.ANTHROPIC,
+  USAGE_BILLING_PATH.GEMINI,
+])
+
+function validTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Never clamp an inconsistent or missing denominator to a full or zero hit. */
+export function getCacheRate(cached: number, input: number): number | null {
+  if (
+    !validTokenCount(cached) ||
+    !validTokenCount(input) ||
+    !input ||
+    cached > input
+  ) {
+    return null
+  }
+  return (cached / input) * 100
+}
+
+export function formatCacheRate(
+  rate: number | null,
+  locale?: string,
+  precision: 'whole' | 'fraction' = 'fraction'
+): string {
+  if (rate === null) return '—'
+  if (rate > 0 && rate < 1) return `<${formatNumber(1, locale)}%`
+  if (rate < 100 && rate > 99 && precision === 'whole') {
+    return `>${formatNumber(99, locale)}%`
+  }
+  if (rate < 100 && rate >= 99.995) return `>${formatNumber(99.99, locale)}%`
+  return `${formatNumber(precision === 'whole' ? Math.round(rate) : rate, locale)}%`
 }
 
 export function getLogTokenSummary(
@@ -264,9 +305,7 @@ export function getLogTokenSummary(
   const hasCacheReading =
     other?.admin_info?.cache_read_reported !== false &&
     other?.cache_read_reported !== false &&
-    typeof cached === 'number' &&
-    Number.isSafeInteger(cached) &&
-    cached >= 0
+    validTokenCount(cached)
   const cacheReadTokens = hasCacheReading ? cached : 0
   const cacheWrite5m = other?.cache_creation_tokens_5m || 0
   const cacheWrite1h = other?.cache_creation_tokens_1h || 0
@@ -286,13 +325,35 @@ export function getLogTokenSummary(
   } else if (isAdditiveInput) {
     totalInputTokens = promptTokens + cacheReadTokens + cacheWriteTokens
   }
-  const cachePct =
-    totalInputTokens > 0
-      ? Math.min(
-          100,
-          Math.max(0, Math.round((cacheReadTokens / totalInputTokens) * 100))
-        )
-      : 0
+  const admin = other?.admin_info
+  const measured =
+    other?.cache_rate_available !== false &&
+    !admin?.local_count_tokens &&
+    !admin?.usage_estimate_inputs &&
+    !admin?.usage_estimate_outputs &&
+    (!admin?.usage_billing_path || measuredPaths.has(admin.usage_billing_path))
+  // The legacy display total may be raised to the cache count. It is not a
+  // measured denominator when the original prompt count was smaller.
+  const validInput =
+    (other?.input_tokens_total !== undefined ||
+      (validTokenCount(log.prompt_tokens) &&
+        (isAdditiveInput || cacheReadTokens <= log.prompt_tokens))) &&
+    [
+      other?.cache_write_tokens,
+      other?.cache_creation_tokens,
+      other?.cache_creation_tokens_5m,
+      other?.cache_creation_tokens_1h,
+      other?.cache_creation_tokens_12h,
+    ].every((value) => value === undefined || validTokenCount(value))
+  const input =
+    other?.input_tokens_total !== undefined
+      ? other.input_tokens_total
+      : totalInputTokens
+  const cacheRate =
+    hasCacheReading && measured && validInput
+      ? getCacheRate(cacheReadTokens, input)
+      : null
+  const cachePct = Math.round(cacheRate ?? 0)
   const hasTokens =
     promptTokens > 0 ||
     completionTokens > 0 ||
@@ -309,6 +370,7 @@ export function getLogTokenSummary(
     totalInputTokens,
     isAdditiveInput,
     cachePct,
+    cacheRate,
     hasCacheReading,
     hasTokens,
   }

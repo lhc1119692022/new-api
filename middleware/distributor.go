@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,24 @@ func Distribute() func(c *gin.Context) {
 			}
 		}()
 		constraints := service.GetChannelConstraints(c)
+		// Validate a paid admin probe against the ordinary routing result, never steer it.
+		// Strip the control header before affinity, plugins and header passthrough.
+		const expectedHeader = "X-MagiRouter-Expect-Channel"
+		expected := 0
+		if values := c.Request.Header.Values(expectedHeader); len(values) != 0 {
+			c.Request.Header.Del(expectedHeader)
+			if !model.IsAdmin(c.GetInt("id")) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthChannelSelectForbidden))
+				return
+			}
+			id, err := strconv.Atoi(values[0])
+			_, pinned, _ := constraints.ResolvedPin()
+			if len(values) != 1 || err != nil || id <= 0 || pinned || c.Request.Method != http.MethodPost || c.Request.URL.Path != "/v1/responses" {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidChannelId))
+				return
+			}
+			expected, constraints.SingleAttempt = id, true
+		}
 		constraints.AddFilter(taskdto.ChannelFilter{
 			Kind:        taskdto.FilterRequestPath,
 			RequestPath: c.Request.URL.Path,
@@ -167,6 +186,10 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
 				return
 			}
+		}
+		if expected > 0 && (channel == nil || channel.Id != expected) {
+			abortWithOpenAiMessage(c, http.StatusConflict, i18n.T(c, i18n.MsgDistributorUnexpectedChannel))
+			return
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && (BoundRelayFile(c) != nil || c.Request.URL.Path == "/v1/files") {

@@ -59,6 +59,22 @@ func TestObserveChannelAffinityUsageCacheByRelayFormat_ClaudeMode(t *testing.T) 
 	require.Equal(t, cacheTokenRateModeCachedOverPromptPlusCached, stats.CachedTokenRateMode)
 }
 
+func TestAffinityUsesReportedCacheSamplesAndBillingSemantic(t *testing.T) {
+	rule, fp := affinityTestKeys(t)
+	ctx := buildChannelAffinityStatsContextForTest(rule, "default", fp)
+	for _, details := range []dto.InputTokenDetails{{}, {CacheReadZeroReported: true}, {CachedTokens: 1}} {
+		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, &dto.Usage{
+			PromptTokens: 100, UsageSemantic: dto.BillingUsageSemanticGemini, PromptTokensDetails: details,
+		}, types.RelayFormatClaude)
+	}
+	stats := GetChannelAffinityUsageCacheStats(rule, "default", fp)
+	require.EqualValues(t, 2, stats.Total)
+	require.EqualValues(t, 1, stats.Hit)
+	require.EqualValues(t, 200, stats.PromptTokens)
+	require.EqualValues(t, 1, stats.CachedTokens)
+	require.Equal(t, cacheTokenRateModeCachedOverPrompt, stats.CachedTokenRateMode)
+}
+
 func TestObserveChannelAffinityUsageCacheByRelayFormat_MixedMode(t *testing.T) {
 	ruleName, keyFP := affinityTestKeys(t)
 	usingGroup := "default"

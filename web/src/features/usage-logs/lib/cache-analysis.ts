@@ -1,6 +1,6 @@
 import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
-import { USAGE_BILLING_PATH, type LogOtherData } from '../types'
+import type { LogOtherData } from '../types'
 import { getLogTokenSummary, isViolationFeeLog } from './format'
 import { getTextProtocol } from './protocol'
 
@@ -15,6 +15,7 @@ export interface CacheAnalysisRow {
   zero: number
   low: number
   input: number
+  positiveReadInput: number
   cached: number
 }
 
@@ -24,13 +25,6 @@ export interface CacheAnalysisResult {
   legacyZeros?: number
   rows: CacheAnalysisRow[]
 }
-
-const measuredPaths = new Set<string>([
-  USAGE_BILLING_PATH.UPSTREAM,
-  USAGE_BILLING_PATH.OPENAI,
-  USAGE_BILLING_PATH.ANTHROPIC,
-  USAGE_BILLING_PATH.GEMINI,
-])
 
 function hasMeasuredTextUsage(other: LogOtherData): boolean {
   const admin = other.admin_info
@@ -42,9 +36,7 @@ function hasMeasuredTextUsage(other: LogOtherData): boolean {
     (stream?.end_reason &&
       !['done', 'eof', 'handler_stop'].includes(stream.end_reason)) ||
     stream?.end_error ||
-    stream?.error_count ||
-    admin?.local_count_tokens ||
-    (admin?.usage_billing_path && !measuredPaths.has(admin.usage_billing_path))
+    stream?.error_count
   ) {
     return false
   }
@@ -68,10 +60,6 @@ function hasMeasuredTextUsage(other: LogOtherData): boolean {
     other.image_cache_tokens ||
     admin?.image_output_tokens
   )
-}
-
-function validTokenCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
 /** 只累加各组的计数和 Token 数，不保留日志、请求 ID 或用户信息。 */
@@ -104,43 +92,15 @@ export function createCacheAnalysis() {
     if (!other || !hasMeasuredTextUsage(other)) {
       return
     }
-    if (
-      [
-        other.input_tokens_total,
-        other.cache_write_tokens,
-        other.cache_creation_tokens,
-        other.cache_creation_tokens_5m,
-        other.cache_creation_tokens_1h,
-        other.cache_creation_tokens_12h,
-      ].some((value) => value !== undefined && !validTokenCount(value))
-    ) {
-      return
-    }
-    if (!other.input_tokens_total && !validTokenCount(log.prompt_tokens)) return
     const protocol = getTextProtocol(other)
     if (!protocol) return
 
     const {
       totalInputTokens: input,
       cacheReadTokens: cached,
-      hasCacheReading,
-      isAdditiveInput,
+      cacheRate,
     } = getLogTokenSummary(log, other)
-    if (
-      !hasCacheReading ||
-      !validTokenCount(input) ||
-      input < MIN_CACHE_INPUT ||
-      cached > input
-    ) {
-      return
-    }
-    if (
-      !isAdditiveInput &&
-      !other.input_tokens_total &&
-      cached > log.prompt_tokens
-    ) {
-      return
-    }
+    if (cacheRate === null || input < MIN_CACHE_INPUT) return
 
     const model = log.model_name.trim()
     const key = JSON.stringify([log.channel, protocol, model])
@@ -154,6 +114,7 @@ export function createCacheAnalysis() {
         zero: 0,
         low: 0,
         input: 0,
+        positiveReadInput: 0,
         cached: 0,
       }
       groups.set(key, row)
@@ -165,6 +126,9 @@ export function createCacheAnalysis() {
     if (cached === 0) {
       row.zero++
       if (other.admin_info?.cache_read_reported === undefined) legacyZeros++
+    } else {
+      // 排除零读取时，分子不变，只累加有读取请求的原始输入量。
+      row.positiveReadInput += input
     }
     // 日志列的 cachePct 已取整，不适合判定阈值附近的样本。
     if (cached * 100 < input * LOW_CACHE_PERCENT) row.low++

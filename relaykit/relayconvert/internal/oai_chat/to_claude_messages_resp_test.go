@@ -104,6 +104,43 @@ func TestResponseOpenAI2ClaudePreservesReasoningBeforeText(t *testing.T) {
 	assert.Equal(t, "final answer", resp.Content[1].GetText())
 }
 
+func TestClaudeUsageUsesNativeCacheEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw                   string
+		prompt, read, write, output int
+		reported                    bool
+	}{
+		{"alternate details", `{"input_tokens":100,"output_tokens":5,"input_tokens_details":{"cached_tokens":80,"cache_write_tokens":10}}`, 10, 80, 10, 5, true},
+		{"hit alias", `{"prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":1}`, 99, 1, 0, 5, true},
+		{"explicit zero", `{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}`, 100, 0, 0, 5, true},
+		{"missing", `{"prompt_tokens":100,"completion_tokens":5}`, 100, 0, 0, 5, false},
+		{"gemini native", `{"prompt_tokens":999,"billing_usage":{"semantic":"gemini","gemini_usage_metadata":{"promptTokenCount":90,"toolUsePromptTokenCount":10,"cachedContentTokenCount":80,"candidatesTokenCount":5}}}`, 20, 80, 0, 5, true},
+		{"claude native", `{"prompt_tokens":999,"billing_usage":{"semantic":"anthropic","claude_usage":{"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"output_tokens":5}}}`, 10, 80, 10, 5, true},
+		{"openai native", `{"prompt_tokens":999,"billing_usage":{"semantic":"openai","openai_usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":80},"output_tokens":5}}}`, 20, 80, 0, 5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var src dto.Usage
+			require.NoError(t, kitutil.UnmarshalJsonStr(tc.raw, &src))
+			before, err := kitutil.Marshal(src.BillingUsage)
+			require.NoError(t, err)
+			out := buildClaudeUsageFromOpenAIUsage(&src)
+			require.NotNil(t, out)
+			assert.Equal(t, tc.prompt, out.InputTokens)
+			assert.Equal(t, tc.read, out.CacheReadInputTokens)
+			assert.Equal(t, tc.write, out.CacheCreationInputTokens)
+			assert.Equal(t, tc.output, out.OutputTokens)
+			assert.Equal(t, tc.reported, out.CacheReadInputTokens > 0 || out.CacheReadZeroReported)
+			if src.BillingUsage != nil {
+				assert.Equal(t, dto.CloneBillingUsage(src.BillingUsage), out.BillingUsage)
+				assert.NotSame(t, src.BillingUsage, out.BillingUsage)
+				after, err := kitutil.Marshal(src.BillingUsage)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			}
+		})
+	}
+}
+
 func TestBuildClaudeUsageFromOpenAICacheWriteUsage(t *testing.T) {
 	usage := buildClaudeUsageFromOpenAIUsage(&dto.Usage{
 		PromptTokens:     3619,

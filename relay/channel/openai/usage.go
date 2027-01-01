@@ -1,7 +1,6 @@
 package openai
 
 import (
-	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -9,47 +8,43 @@ import (
 )
 
 func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, responseBody []byte) {
-	if info == nil || usage == nil || usage.PromptTokensDetails.CachedTokens != 0 {
+	if info == nil || usage == nil || usage.PromptTokensDetails.CachedTokens > 0 {
 		return
 	}
 
 	details := &usage.PromptTokensDetails
-	switch info.ChannelType {
-	case constant.ChannelTypeDeepSeek:
+	details.CachedTokens = 0
+	if info.ChannelType == constant.ChannelTypeDeepSeek && usage.PromptCacheHitTokens > 0 {
 		details.CachedTokens = usage.PromptCacheHitTokens
-		if details.CachedTokens == 0 && ojson.GetBytes(responseBody, "usage.prompt_cache_hit_tokens").Raw == "0" {
-			details.CacheReadZeroReported = true
+		return
+	}
+	if input := usage.InputTokensDetails; input != nil {
+		if input.CachedTokens > 0 {
+			details.CachedTokens = input.CachedTokens
+			return
 		}
-	case constant.ChannelTypeZhipu_v4, constant.ChannelTypeMoonshot:
-		if input := usage.InputTokensDetails; input != nil {
-			if input.CachedTokens > 0 {
-				details.CachedTokens = input.CachedTokens
-				return
-			}
-			details.CacheReadZeroReported = details.CacheReadZeroReported || input.CacheReadZeroReported
-		}
-		if info.ChannelType == constant.ChannelTypeMoonshot {
-			// choice 中的零值是有效读数，但不能阻止后续正数或顶层用量回退。
-			if tokens, ok := extractMoonshotCachedTokensFromBody(responseBody); ok {
-				if tokens > 0 {
-					details.CachedTokens = tokens
-					return
-				}
-				details.CacheReadZeroReported = true
-			}
-		}
-		if tokens, ok := extractCachedTokensFromBody(responseBody); ok {
-			details.CachedTokens = tokens
-			details.CacheReadZeroReported = details.CacheReadZeroReported || tokens == 0
-		}
-		if details.CachedTokens == 0 && usage.PromptCacheHitTokens > 0 {
-			details.CachedTokens = usage.PromptCacheHitTokens
-		}
+		details.CacheReadZeroReported = details.CacheReadZeroReported || input.CacheReadZeroReported
+	}
+	var tokens int
+	var reported bool
+	switch info.ChannelType {
+	case constant.ChannelTypeMoonshot:
+		tokens, reported = extractMoonshotCachedTokensFromBody(responseBody)
 	case constant.ChannelTypeOpenAI:
-		if tokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok {
-			details.CachedTokens = tokens
-			details.CacheReadZeroReported = details.CacheReadZeroReported || tokens == 0
-		}
+		tokens, reported = extractLlamaCachedTokensFromBody(responseBody)
+	}
+	if reported && tokens > 0 {
+		details.CachedTokens = tokens
+		return
+	}
+	// 兼容网关的占位零不能覆盖其他位置已有的正数。
+	details.CacheReadZeroReported = details.CacheReadZeroReported || reported && tokens == 0
+	if tokens, ok := extractCachedTokensFromBody(responseBody); ok {
+		details.CachedTokens = tokens
+		details.CacheReadZeroReported = details.CacheReadZeroReported || tokens == 0
+	}
+	if details.CachedTokens == 0 && usage.PromptCacheHitTokens > 0 {
+		details.CachedTokens = usage.PromptCacheHitTokens
 	}
 }
 

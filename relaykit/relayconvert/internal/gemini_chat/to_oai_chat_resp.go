@@ -37,6 +37,7 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	}
 	usage.CompletionTokenDetails.ReasoningTokens = metadata.ThoughtsTokenCount
 	usage.PromptTokensDetails.CachedTokens = metadata.CachedContentTokenCount
+	usage.PromptTokensDetails.CacheReadZeroReported = metadata.CacheReadZeroReported
 
 	for _, detail := range metadata.PromptTokensDetails {
 		if detail.Modality == "AUDIO" {

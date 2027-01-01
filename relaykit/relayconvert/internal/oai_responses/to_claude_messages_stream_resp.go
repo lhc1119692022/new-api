@@ -199,18 +199,16 @@ func (s *ResponsesToClaudeStreamState) ensureMessageStart(estimatedInputTokens i
 		return nil
 	}
 	s.sentMessageStart = true
-	inputTokens := estimatedInputTokens
-	if s.Usage != nil {
-		if usage := sharedclaude.UsageFromOpenAI(s.Usage); usage != nil {
-			inputTokens = usage.InputTokens
-		}
+	usage := sharedclaude.UsageFromOpenAI(s.Usage)
+	if usage == nil {
+		usage = &dto.ClaudeUsage{InputTokens: estimatedInputTokens}
 	}
 	message := &dto.ClaudeMediaMessage{
 		Id:    s.ID,
 		Type:  "message",
 		Role:  "assistant",
 		Model: s.Model,
-		Usage: &dto.ClaudeUsage{InputTokens: inputTokens},
+		Usage: usage,
 	}
 	message.SetContent(make([]any, 0))
 	return []*dto.ClaudeResponse{{Type: "message_start", Message: message}}

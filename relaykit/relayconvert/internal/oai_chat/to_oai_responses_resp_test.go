@@ -91,6 +91,19 @@ func TestChatCompletionsResponseToResponsesDropsEmptyNameToolCalls(t *testing.T)
 	assert.Equal(t, usage.BillingUsage, convertedUsage.BillingUsage)
 }
 
+func TestChatZeroCacheEvidenceSurvivesConversionWithoutChangingWireShape(t *testing.T) {
+	for _, zero := range []bool{false, true} {
+		source := &dto.Usage{PromptTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CacheReadZeroReported: zero}}
+		converted := UsageFromChatUsage(source)
+		assert.Nil(t, converted.InputTokensDetails)
+		assert.Equal(t, zero, converted.PromptTokensDetails.CacheReadZeroReported)
+		gemini := ResponseOpenAI2Gemini(&dto.OpenAITextResponse{Usage: *converted}, nil)
+		assert.Equal(t, zero, gemini.UsageMetadata.CacheReadZeroReported)
+		claude := buildClaudeUsageFromOpenAIUsage(converted)
+		assert.Equal(t, zero, claude.CacheReadZeroReported)
+	}
+}
+
 func TestUsageFromChatUsagePreservesCacheCreationInputTokensAlone(t *testing.T) {
 	usage := dto.Usage{PromptTokens: 12, TotalTokens: 12}
 	usage.PromptTokensDetails.CacheCreationInputTokens = 9

@@ -168,6 +168,10 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 		usage.BillingUsage = dto.NewOpenAIChatBillingUsage(src)
 	}
 	usage.Cost = src.Cost
+	usage.PromptZeroReported = src.PromptZeroReported
+	usage.CompletionZeroReported = src.CompletionZeroReported
+	usage.EstimatedPrompt = src.EstimatedPrompt
+	usage.EstimatedCompletion = src.EstimatedCompletion
 	if src.PromptTokens != 0 {
 		usage.PromptTokens = src.PromptTokens
 		usage.InputTokens = src.PromptTokens
@@ -181,14 +185,13 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 	} else {
 		usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 	}
-	if src.PromptTokensDetails.CachedTokens != 0 ||
-		src.PromptTokensDetails.ImageTokens != 0 ||
-		src.PromptTokensDetails.AudioTokens != 0 ||
-		src.PromptTokensDetails.CachedCreationTokens != 0 ||
-		src.PromptTokensDetails.CacheWriteTokens != 0 ||
-		src.PromptTokensDetails.CacheCreationInputTokens != 0 ||
-		src.PromptTokensDetails.TextTokens != 0 {
-		details := src.PromptTokensDetails.Clone()
+	details := src.OpenAIInputDetails(false)
+	// Presence alone must not turn a historically null wire object into a
+	// populated one. Retain the zero evidence on the internal prompt details.
+	usage.PromptTokensDetails.CacheReadZeroReported = details.CacheReadZeroReported
+	if details.CachedTokens != 0 || details.ImageTokens != 0 || details.AudioTokens != 0 ||
+		details.CachedCreationTokens != 0 || details.CacheWriteTokens != 0 ||
+		details.CacheCreationInputTokens != 0 || details.TextTokens != 0 {
 		usage.InputTokensDetails = &details
 	}
 	if src.CompletionTokenDetails.ReasoningTokens != 0 ||

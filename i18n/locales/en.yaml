@@ -23,6 +23,7 @@ concurrency_limit.queue_full: "Too many concurrent requests (limit {{.Max}}) and
 concurrency_limit.wait_timeout: "Timed out after {{.Seconds}}s waiting for an available concurrency slot (limit {{.Max}}). Please retry later"
 distributor.invalid_request: "Invalid request: {{.Error}}"
 distributor.invalid_channel_id: "Invalid channel ID"
+distributor.unexpected_channel: "The selected channel does not match the expected channel. No upstream request was sent."
 distributor.channel_disabled: "This channel has been disabled"
 distributor.token_no_model_access: "This token has no access to any models"
 distributor.token_model_forbidden: "This token has no access to model {{.Model}}"

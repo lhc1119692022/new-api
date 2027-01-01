@@ -1,7 +1,11 @@
 import { expect, it } from 'vitest'
 
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
+
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { createCacheAnalysis } from '../cache-analysis'
+import { formatCacheRate, getLogTokenSummary } from '../format'
 
 function consume(
   other: Record<string, unknown> = {},
@@ -48,7 +52,95 @@ it('includes 16k inputs and zero hits, compares unrounded hit rates strictly bel
         zero: 1,
         low: 2,
         input: 96000,
+        positiveReadInput: 80000,
         cached: 38399,
+      },
+    ],
+  })
+})
+
+it('does not turn a positive read into a zero or full hit, or infer a denominator from the read itself', () => {
+  const log = consume()
+  for (const [cached, expected] of [
+    [0, '0%'],
+    [1, '<1%'],
+    [159, '<1%'],
+    [160, '1%'],
+    [15999, '>99%'],
+    [16000, '100%'],
+    [16001, '—'],
+  ] as const) {
+    const summary = getLogTokenSummary(log, { cache_tokens: cached })
+    expect(formatCacheRate(summary.cacheRate, 'en', 'whole')).toBe(expected)
+  }
+  expect(
+    getLogTokenSummary(consume({}, { prompt_tokens: 0 }), { cache_tokens: 1 })
+      .cacheRate
+  ).toBeNull()
+  expect(
+    getLogTokenSummary(log, { cache_tokens: 0, cache_read_reported: false })
+      .cacheRate
+  ).toBeNull()
+})
+
+it('keeps the measured read but hides a rate with an estimated input in the user projection', () => {
+  const projected = { cache_tokens: 8000, cache_rate_available: false }
+  const summary = getLogTokenSummary(consume(), projected)
+  expect(summary.hasCacheReading).toBe(true)
+  expect(summary.cacheReadTokens).toBe(8000)
+  expect(summary.cacheRate).toBeNull()
+  expect(getLogTokenSummary(consume(), { cache_tokens: 8000 }).cacheRate).toBe(
+    50
+  )
+})
+
+it.each([
+  ['zhCN', '66.67%'],
+  ['zhTW', '66.67%'],
+  ['en', '66.67%'],
+  ['ja', '66.67%'],
+  ['fr', '66,67%'],
+  ['ru', '66,67%'],
+  ['vi', '66,67%'],
+  ['bad_locale', `${formatNumber(66.67)}%`],
+])(
+  'formats the weighted cache rate in %s without rounding the raw fraction first',
+  (language, expected) => {
+    expect(formatCacheRate(200 / 3, toIntlLocale(language))).toBe(expected)
+  }
+)
+
+it('excludes estimates even if a legacy upstream path is present, and retains measured zero reads only in the full denominator', () => {
+  const analysis = createCacheAnalysis()
+  for (const flags of [
+    { usage_estimate_inputs: true },
+    { usage_estimate_outputs: true },
+    { usage_billing_path: 'mixed' },
+    { usage_billing_path: 'local' },
+    { usage_estimate_inputs: false, usage_estimate_outputs: false },
+  ]) {
+    analysis.onLog(
+      consume({
+        admin_info: {
+          usage_billing_path: 'upstream',
+          cache_read_reported: true,
+          ...flags,
+        },
+      })
+    )
+  }
+  analysis.onLog(consume({ cache_tokens: 1 }, { prompt_tokens: 24000 }))
+  analysis.onLog(consume({ cache_tokens: 30000 }, { prompt_tokens: 32000 }))
+  expect(analysis.result()).toMatchObject({
+    scanned: 7,
+    eligible: 3,
+    rows: [
+      {
+        requests: 3,
+        zero: 1,
+        input: 72000,
+        positiveReadInput: 56000,
+        cached: 30001,
       },
     ],
   })

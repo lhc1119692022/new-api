@@ -427,9 +427,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if usage == nil {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage"))
 	}
-	if originUsage != nil {
-		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, billingUsage, relayInfo.GetFinalRequestRelayFormat())
-	}
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
@@ -515,6 +512,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("usage_semantic", "anthropic")
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+		if relayInfo.GetFinalRequestRelayFormat() == types.RelayFormatClaude {
+			// The wire protocol may differ from the measured billing dialect.
+			// A legacy Claude marker would make log consumers add the cache twice.
+			other.SetPublic("claude", false)
+			other.SetPublic("usage_semantic", summary.UsageSemantic)
+		}
 	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
@@ -553,12 +556,28 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// to cache_creation_tokens.
 		other.SetPublic("cache_write_tokens", cacheWriteTokens)
 	}
-	if relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatClaude && billingUsage != nil && billingUsage.UsageSource != "" && billingUsage.InputTokens > 0 {
-		// input_tokens_total: explicit normalized total input used by the usage log UI.
-		// Only write this field when upstream/current conversion has already provided a
-		// reliable total input value and tagged the usage source. Do not infer it from
-		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
-		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
+	// Keep the raw billable prompt intact. Only Anthropic reports cache reads
+	// and writes outside the prompt; OpenAI and Gemini already include them.
+	totalInputTokens := summary.PromptTokens
+	if summary.IsClaudeUsageSemantic {
+		totalInputTokens += summary.CacheTokens + cacheWriteTokens
+	} else if billingUsage != nil && billingUsage.UsageSource != "" && billingUsage.InputTokens > 0 {
+		totalInputTokens = billingUsage.InputTokens
+	}
+	// Never inflate an inconsistent input to its cache read: that would manufacture a 100% hit.
+	totalInputTokens = max(totalInputTokens, 0)
+	if totalInputTokens > 0 {
+		other.SetPublic("input_tokens_total", totalInputTokens)
+	}
+	if originUsage != nil {
+		// The affinity API adds reads back for Claude. Include writes in its
+		// non-read portion without changing the usage used for settlement.
+		observed := *billingUsage
+		observed.PromptTokens = totalInputTokens
+		if summary.IsClaudeUsageSemantic {
+			observed.PromptTokens -= summary.CacheTokens
+		}
+		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, &observed, relayInfo.GetFinalRequestRelayFormat())
 	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
@@ -582,12 +601,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Other:            other,
 	})
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
-	totalInputTokens := int64(summary.PromptTokens)
-	if summary.IsClaudeUsageSemantic {
-		totalInputTokens += int64(summary.CacheTokens) + int64(cacheWriteTokens)
-	} else if int64(summary.CacheTokens) > totalInputTokens {
-		totalInputTokens = int64(summary.CacheTokens)
-	}
-	relayInfo.PerformancePromptTokens = max(totalInputTokens, 0)
+	relayInfo.PerformancePromptTokens = int64(totalInputTokens)
 	relayInfo.PerformanceCachedTokens = max(int64(summary.CacheTokens), 0)
 }

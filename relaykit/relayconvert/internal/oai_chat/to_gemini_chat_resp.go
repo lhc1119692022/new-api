@@ -58,13 +58,13 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
 		HasUsageMetadata: true,
 		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:        openAIResponse.PromptTokens,
-			CandidatesTokenCount:    openAIResponse.CompletionTokens,
-			TotalTokenCount:         totalTokens,
-			CachedContentTokenCount: geminiCachedContentTokenCount(&openAIResponse.Usage),
-			BillingUsage:            openAIBillingUsageFromUsage(&openAIResponse.Usage),
+			PromptTokenCount:     openAIResponse.PromptTokens,
+			CandidatesTokenCount: openAIResponse.CompletionTokens,
+			TotalTokenCount:      totalTokens,
+			BillingUsage:         openAIBillingUsageFromUsage(&openAIResponse.Usage),
 		},
 	}
+	geminiResponse.UsageMetadata.CachedContentTokenCount, geminiResponse.UsageMetadata.CacheReadZeroReported = geminiCacheRead(&openAIResponse.Usage)
 	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(&openAIResponse.Usage); ok {
 		geminiResponse.UsageMetadata = metadata
 	}
@@ -161,7 +161,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 		geminiResponse.UsageMetadata.PromptTokenCount = openAIResponse.Usage.PromptTokens
 		geminiResponse.UsageMetadata.CandidatesTokenCount = openAIResponse.Usage.CompletionTokens
 		geminiResponse.UsageMetadata.TotalTokenCount = openAIResponse.Usage.TotalTokens
-		geminiResponse.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(openAIResponse.Usage)
+		geminiResponse.UsageMetadata.CachedContentTokenCount, geminiResponse.UsageMetadata.CacheReadZeroReported = geminiCacheRead(openAIResponse.Usage)
 		geminiResponse.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(openAIResponse.Usage)
 		if metadata, ok := geminiBillingMetadataFromOpenAIUsage(openAIResponse.Usage); ok {
 			geminiResponse.UsageMetadata = metadata
@@ -497,7 +497,7 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 	response.UsageMetadata.PromptTokenCount = usage.PromptTokens
 	response.UsageMetadata.CandidatesTokenCount = usage.CompletionTokens
 	response.UsageMetadata.TotalTokenCount = usage.TotalTokens
-	response.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(usage)
+	response.UsageMetadata.CachedContentTokenCount, response.UsageMetadata.CacheReadZeroReported = geminiCacheRead(usage)
 	response.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(usage)
 	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(usage); ok {
 		response.UsageMetadata = metadata
@@ -505,21 +505,10 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 	return response
 }
 
-// geminiCachedContentTokenCount returns the cache-read tokens included in the
-// prompt count. Chat usage carries them in PromptTokensDetails; stream state
-// stores usage normalized by UsageFromChatUsage, which carries them in
-// InputTokensDetails.
-func geminiCachedContentTokenCount(usage *dto.Usage) int {
-	if usage == nil {
-		return 0
-	}
-	if usage.PromptTokensDetails.CachedTokens > 0 {
-		return usage.PromptTokensDetails.CachedTokens
-	}
-	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens > 0 {
-		return usage.InputTokensDetails.CachedTokens
-	}
-	return 0
+// Chat and Responses carry cache reads in different detail objects.
+func geminiCacheRead(usage *dto.Usage) (tokens int, zeroReported bool) {
+	details := usage.OpenAIInputDetails(false)
+	return details.CachedTokens, details.CacheReadZeroReported
 }
 
 func geminiFunctionArguments(raw string) map[string]any {

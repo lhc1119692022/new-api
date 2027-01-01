@@ -191,6 +191,16 @@ func TestManualCreditIsNotCashCost(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, overview.Sites[0].ManualUsage.PendingCount)
 	assert.Equal(t, usage.SpentCNY, overview.Sites[0].ManualUsage.SpentCNY)
+	for i, path := range []string{"mixed", "upstream", "upstream"} {
+		params.Other.SetAdmin("usage_billing_path", path)
+		params.Other.SetAdmin("usage_estimate_inputs", i == 1)
+		params.Other.SetAdmin("usage_estimate_outputs", i == 2)
+		model.RecordConsumeLog(ctx, 1, params)
+		overview, err = service.BuildUpstreamBalanceOverview()
+		require.NoError(t, err)
+		assert.EqualValues(t, 4+i, overview.Sites[0].ManualUsage.PendingCount)
+		assert.Equal(t, usage.SpentCNY, overview.Sites[0].ManualUsage.SpentCNY)
+	}
 
 	// An undelivered stream incurs no user charge, but measured cache reads
 	// and writes must consume the same official credit as a delivered stream.

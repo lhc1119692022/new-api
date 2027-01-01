@@ -475,6 +475,11 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	// 只接受直连适配器校验过的账号。不能用客户端、插件或网关提供的同名头推断切号。
+	var accountID, authorization string
+	if info.ChannelType == appconstant.ChannelTypeCodex {
+		accountID, authorization = headers.Get("Chatgpt-Account-Id"), headers.Get("Authorization")
+	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
@@ -487,6 +492,12 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
+	if accountID != "" && (authorization == "" || resp.StatusCode < 200 || resp.StatusCode >= 300 ||
+		len(headers.Values("Chatgpt-Account-Id")) != 1 || headers.Get("Chatgpt-Account-Id") != accountID ||
+		len(headers.Values("Authorization")) != 1 || headers.Get("Authorization") != authorization) {
+		accountID = ""
+	}
+	service.RecordCacheAccountEvidence(c, info, accountID)
 	return resp, nil
 }
 

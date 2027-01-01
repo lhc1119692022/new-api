@@ -61,6 +61,7 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import {
   formatLogQuota,
@@ -74,6 +75,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_ENUM } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
+  formatCacheRate,
   formatModelName,
   decodeBillingExprB64,
   getLogDurationSeconds,
@@ -469,7 +471,8 @@ export function useCommonLogsColumns(
   isRoot: boolean,
   showBillingSource = false
 ): ColumnDef<UsageLog>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currency = useSystemConfigStore((state) => state.config.currency)
   return useMemo(() => {
     const columns: ColumnDef<UsageLog>[] = [
@@ -995,7 +998,7 @@ export function useCommonLogsColumns(
             cacheWrite12h,
             totalInputTokens,
             isAdditiveInput,
-            cachePct,
+            cacheRate,
             hasCacheReading,
             hasTokens,
           } = getLogTokenSummary(log, other)
@@ -1003,7 +1006,7 @@ export function useCommonLogsColumns(
             isAdditiveInput && (cacheReadTokens > 0 || cacheWriteTokens > 0)
               ? totalInputTokens
               : promptTokens
-          const cacheRateText = hasCacheReading ? `${cachePct}%` : '—'
+          const cacheRateText = formatCacheRate(cacheRate, locale, 'whole')
           let cacheValueText = hasCacheReading
             ? formatCompactTokenCount(cacheReadTokens)
             : '—'
@@ -1028,10 +1031,10 @@ export function useCommonLogsColumns(
                 title={`${t('Cache Hit Rate')}: ${cacheRateText}`}
               >
                 <span className='logs-cache-bar-track' aria-hidden='true'>
-                  {hasCacheReading && (
+                  {cacheRate !== null && (
                     <span
                       className='logs-cache-bar-fill'
-                      style={{ width: `${cachePct}%` }}
+                      style={{ width: `${cacheRate}%` }}
                     />
                   )}
                 </span>
@@ -1082,7 +1085,7 @@ export function useCommonLogsColumns(
                       cacheWrite5m={cacheWrite5m}
                       cacheWrite1h={cacheWrite1h}
                       cacheWrite12h={cacheWrite12h}
-                      cachePct={cachePct}
+                      cacheRateText={cacheRateText}
                     />
                   </TooltipContent>
                 </Tooltip>
@@ -1313,5 +1316,5 @@ export function useCommonLogsColumns(
     return columns
     // Log formatters read currency settings from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, isAdmin, isRoot, showBillingSource, currency])
+  }, [t, locale, isAdmin, isRoot, showBillingSource, currency])
 }

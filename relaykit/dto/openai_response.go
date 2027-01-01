@@ -7,6 +7,7 @@ import (
 
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/samber/lo"
 )
 
 const (
@@ -257,6 +258,12 @@ type CompletionsStreamResponse struct {
 }
 
 type Usage struct {
+	// Local provenance and wire presence never become provider-facing fields.
+	PromptZeroReported     bool `json:"-"`
+	CompletionZeroReported bool `json:"-"`
+	EstimatedPrompt        bool `json:"-"`
+	EstimatedCompletion    bool `json:"-"`
+
 	PromptTokens         int           `json:"prompt_tokens"`
 	CompletionTokens     int           `json:"completion_tokens"`
 	TotalTokens          int           `json:"total_tokens"`
@@ -278,6 +285,56 @@ type Usage struct {
 
 	// OpenRouter Params
 	Cost any `json:"cost,omitempty"`
+}
+
+// DiscardProvisionalZeros keeps an in-progress usage snapshot's positive
+// counts but allows output generated later to be estimated after a disconnect.
+func (u *Usage) DiscardProvisionalZeros() {
+	u.PromptZeroReported = false
+	u.CompletionZeroReported = false
+	if snapshot := u.BillingUsage; snapshot != nil && snapshot.OpenAIUsage != nil {
+		snapshot.OpenAIUsage.PromptZeroReported = false
+		snapshot.OpenAIUsage.CompletionZeroReported = false
+	}
+}
+
+// Usage is embedded in several response types. Giving it UnmarshalJSON would
+// promote that method and silently discard the containing response's fields.
+// Shadow only the counters whose explicit zero matters to Responses accounting.
+type openAIUsageWire struct {
+	Usage
+	InputTokens          *int            `json:"input_tokens"`
+	OutputTokens         *int            `json:"output_tokens"`
+	PromptTokens         *int            `json:"prompt_tokens"`
+	CompletionTokens     *int            `json:"completion_tokens"`
+	PromptCacheHitTokens *int            `json:"prompt_cache_hit_tokens"`
+	CachedTokens         json.RawMessage `json:"cached_tokens"`
+}
+
+func (wire *openAIUsageWire) usage() *Usage {
+	if wire == nil {
+		return nil
+	}
+	u := &wire.Usage
+	u.InputTokens = lo.FromPtrOr(wire.InputTokens, 0)
+	u.OutputTokens = lo.FromPtrOr(wire.OutputTokens, 0)
+	u.PromptTokens = lo.FromPtrOr(wire.PromptTokens, 0)
+	u.CompletionTokens = lo.FromPtrOr(wire.CompletionTokens, 0)
+	u.PromptZeroReported = (wire.InputTokens != nil || wire.PromptTokens != nil) && u.InputTokens == 0 && u.PromptTokens == 0
+	u.CompletionZeroReported = (wire.OutputTokens != nil || wire.CompletionTokens != nil) && u.OutputTokens == 0 && u.CompletionTokens == 0
+	if wire.PromptCacheHitTokens != nil {
+		u.PromptCacheHitTokens = *wire.PromptCacheHitTokens
+		u.PromptTokensDetails.CacheReadZeroReported = u.PromptTokensDetails.CacheReadZeroReported || *wire.PromptCacheHitTokens == 0
+	}
+	// A nonstandard top-level count is a fallback, not an additional cache.
+	if len(wire.CachedTokens) != 0 && u.PromptTokensDetails.CachedTokens <= 0 && (u.InputTokensDetails == nil || u.InputTokensDetails.CachedTokens <= 0) {
+		var cached *int
+		if kitutil.Unmarshal(wire.CachedTokens, &cached) == nil && cached != nil && *cached >= 0 {
+			u.PromptTokensDetails.CachedTokens = *cached
+			u.PromptTokensDetails.CacheReadZeroReported = u.PromptTokensDetails.CacheReadZeroReported || *cached == 0
+		}
+	}
+	return u
 }
 
 type OpenAIVideoResponse struct {
@@ -425,6 +482,19 @@ type OpenAIResponsesResponse struct {
 	Usage              *Usage             `json:"usage"`
 	User               json.RawMessage    `json:"user"`
 	Metadata           json.RawMessage    `json:"metadata"`
+}
+
+func (o *OpenAIResponsesResponse) UnmarshalJSON(data []byte) error {
+	type fields OpenAIResponsesResponse
+	wire := struct {
+		*fields
+		Usage *openAIUsageWire `json:"usage"`
+	}{fields: (*fields)(o)}
+	if err := kitutil.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	o.Usage = wire.Usage.usage()
+	return nil
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构

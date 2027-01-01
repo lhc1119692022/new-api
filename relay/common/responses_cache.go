@@ -14,15 +14,17 @@ const promptCacheField = "prompt_cache_key"
 
 // PromptCacheDiagnostic is per attempt. Raw session and cache keys must not reach logs.
 type PromptCacheDiagnostic struct {
-	Source      string `json:"source"`
-	Header      string `json:"header,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Source        string   `json:"source"`
+	Header        string   `json:"header,omitempty"`
+	Fingerprint   string   `json:"fingerprint,omitempty"`
+	ChangedFields []string `json:"changed_fields,omitempty"`
 }
 
 // The persisted opt-in predates Chat support. Only OpenAI text targets accept
 // this field, even when other protocols share the same channel or adaptor.
-func (info *RelayInfo) responsesCacheEnabled() bool {
-	if !info.HasChannelMeta() || !info.ChannelSetting.ResponsesCacheKeyEnabled {
+func (info *RelayInfo) supportsPromptCache() bool {
+	if !info.HasChannelMeta() {
 		return false
 	}
 	switch info.ChannelType {
@@ -43,20 +45,21 @@ func (info *RelayInfo) responsesCacheEnabled() bool {
 }
 
 func (info *RelayInfo) recordPromptCache(source, header, key string) {
+	enabled := info.ChannelSetting.ResponsesCacheKeyEnabled
 	if key == "" {
-		info.PromptCache = &PromptCacheDiagnostic{Source: "missing", Header: header}
+		info.PromptCache = &PromptCacheDiagnostic{Enabled: enabled, Source: "missing", Header: header}
 		return
 	}
 	fingerprint := common.GenerateHMAC("responses-cache-log:v1:" + key)[:12]
 	if info.PromptCache != nil && info.PromptCache.Fingerprint == fingerprint {
 		return
 	}
-	info.PromptCache = &PromptCacheDiagnostic{Source: source, Header: header, Fingerprint: fingerprint}
+	info.PromptCache = &PromptCacheDiagnostic{Enabled: enabled, Source: source, Header: header, Fingerprint: fingerprint}
 }
 
 // ObserveRawPromptCache never decodes the full passthrough body or changes its cursor.
 func (info *RelayInfo) ObserveRawPromptCache(storage common.BodyStorage) {
-	if !info.responsesCacheEnabled() {
+	if !info.supportsPromptCache() {
 		return
 	}
 	// A diagnostics-only read failure must not reject a replayable request.
@@ -68,7 +71,11 @@ func (info *RelayInfo) ObserveRawPromptCache(storage common.BodyStorage) {
 // FillResponsesCacheKey runs on the outgoing copy only. The original body and
 // the affinity key used to select the channel must survive retries unchanged.
 func (info *RelayInfo) FillResponsesCacheKey(data []byte) ([]byte, error) {
-	if !info.responsesCacheEnabled() || info.PromptCache != nil {
+	if !info.supportsPromptCache() || info.PromptCache != nil {
+		return data, nil
+	}
+	if !info.ChannelSetting.ResponsesCacheKeyEnabled {
+		info.recordPromptCache("client", "", common.JSONStringField(ojson.GetBytes(data, promptCacheField)))
 		return data, nil
 	}
 	var header, fallback string
@@ -97,13 +104,17 @@ func (info *RelayInfo) FillResponsesCacheKey(data []byte) ([]byte, error) {
 // ObserveFinalPromptCache reports the key actually left by outbound plugins and
 // channel overrides. An explicit deletion must never trigger a second injection.
 func (info *RelayInfo) ObserveFinalPromptCache(data []byte) {
-	if !info.HasChannelMeta() || info.PromptCache == nil {
+	if !info.HasChannelMeta() {
 		return
 	}
-	if !info.responsesCacheEnabled() {
+	if !info.supportsPromptCache() {
 		info.PromptCache = nil
 		return
 	}
+	source := "override"
+	if info.PromptCache == nil {
+		source = "client"
+	}
 	key := common.JSONStringField(ojson.GetBytes(data, promptCacheField))
-	info.recordPromptCache("override", "", key)
+	info.recordPromptCache(source, "", key)
 }

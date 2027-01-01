@@ -2478,7 +2478,7 @@ func TestApplyParamOverrideKeepsCacheSessionHeadersPrivate(t *testing.T) {
 	previous := common2.DebugEnabled
 	common2.DebugEnabled = true
 	t.Cleanup(func() { common2.DebugEnabled = previous })
-	for _, name := range []string{"X-Prompt-Cache-Key", "x-session-id", "SESSION-ID", "Thread-Id"} {
+	for _, name := range []string{"X-Prompt-Cache-Key", "x-session-id", "SESSION-ID", "Thread-Id", "session_id", "THREAD_ID"} {
 		info := &RelayInfo{ChannelMeta: &ChannelMeta{ParamOverride: map[string]any{
 			"operations": []any{
 				map[string]any{"mode": "set_header", "path": name, "value": "private-session"},

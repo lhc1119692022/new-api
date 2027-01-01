@@ -921,8 +921,10 @@ func manualCreditCost(ch *Channel, event UpstreamCostEvent, info channelUpstream
 		var detail struct {
 			LogUsageDetail
 			Admin struct {
-				Path        string `json:"usage_billing_path"`
-				ImageOutput int    `json:"image_output_tokens"`
+				Path            string `json:"usage_billing_path"`
+				EstimateInputs  bool   `json:"usage_estimate_inputs"`
+				EstimateOutputs bool   `json:"usage_estimate_outputs"`
+				ImageOutput     int    `json:"image_output_tokens"`
 			} `json:"admin_info"`
 			Billing struct {
 				ImageOutput int `json:"img_o"`
@@ -935,7 +937,8 @@ func manualCreditCost(ch *Channel, event UpstreamCostEvent, info channelUpstream
 		usage, input := detail.Tokens(&Log{PromptTokens: event.PromptTokens, CompletionTokens: event.CompletionTokens})
 		if ref == nil || ref.USDPerRequest == nil {
 			manual.Reason = "usage"
-			if detail.Admin.Path == "local" || strings.HasSuffix(detail.Admin.Path, "-estimated") || event.PromptTokens < 0 || event.CompletionTokens < 0 ||
+			if estimatedLogUsage(detail.Admin.Path, detail.Admin.EstimateInputs, detail.Admin.EstimateOutputs) ||
+				event.PromptTokens < 0 || event.CompletionTokens < 0 ||
 				(common.IsImageGenerationModel(name) && event.CompletionTokens == 0) {
 				return 0, false
 			}

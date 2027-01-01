@@ -17,11 +17,15 @@ func MergeUsageNonZero(current *Usage, incoming *Usage) *Usage {
 		return current
 	}
 
+	current.PromptZeroReported = current.PromptZeroReported || incoming.PromptZeroReported
+	current.CompletionZeroReported = current.CompletionZeroReported || incoming.CompletionZeroReported
 	if incoming.PromptTokens > 0 {
 		current.PromptTokens = incoming.PromptTokens
+		current.EstimatedPrompt = incoming.EstimatedPrompt
 	}
 	if incoming.CompletionTokens > 0 {
 		current.CompletionTokens = incoming.CompletionTokens
+		current.EstimatedCompletion = incoming.EstimatedCompletion
 	}
 	if incoming.TotalTokens > 0 {
 		current.TotalTokens = incoming.TotalTokens

@@ -153,10 +153,14 @@ func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayIn
 	}
 
 	usage := relayconvert.UsageFromResponsesUsage(response.Usage)
-	if usage == nil || usage.TotalTokens == 0 {
-		text := service.ExtractOutputTextFromResponses(response)
-		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
-		response.Usage = relayconvert.UsageFromChatUsage(usage)
+	if usage.TotalTokens == 0 {
+		usage = estimateConvertedResponsesUsage(c, info, usage, service.ExtractOutputTextFromResponses(response), false)
+		if usage.EstimatedPrompt || usage.EstimatedCompletion {
+			response.Usage = relayconvert.UsageFromChatUsage(usage)
+			if response.Usage.BillingUsage != nil {
+				response.Usage.BillingUsage.Estimated = true
+			}
+		}
 	}
 
 	result, err := service.ConvertResponse(c, info, info.RelayFormat, response)
@@ -167,6 +171,34 @@ func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayIn
 		usage = result.Usage
 	}
 	return result.Value, usage, nil
+}
+
+// Converted responses use ResponseText2Usage's existing estimator. Only an
+// interrupted stream fills a partial report; completed counts remain intact.
+func estimateConvertedResponsesUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, text string, interrupted bool) *dto.Usage {
+	if usage == nil {
+		usage = &dto.Usage{}
+	}
+	if !interrupted && usage.TotalTokens != 0 {
+		return usage
+	}
+	needPrompt, needCompletion := service.MissingResponsesTokenCounts(usage)
+	needCompletion = needCompletion && text != ""
+	if !needPrompt && !needCompletion {
+		return usage
+	}
+	estimate := service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
+	if needPrompt {
+		usage.PromptTokens = estimate.PromptTokens
+		usage.EstimatedPrompt = true
+	}
+	if needCompletion {
+		usage.CompletionTokens = estimate.CompletionTokens
+		usage.EstimatedCompletion = true
+		usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+	}
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	return usage
 }
 
 func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -279,7 +311,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
+		service.ObserveResponsesOutcome(info, &streamResp)
 		switch streamResp.Type {
+		case "response.created", "response.in_progress", "response.queued":
+			if streamResp.Response != nil && streamResp.Response.Usage != nil {
+				streamResp.Response.Usage.DiscardProvisionalZeros()
+			}
 		case "response.output_text.delta", "response.function_call_arguments.delta",
 			"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
 			if streamResp.Delta != "" {
@@ -327,28 +364,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		// delivered output (upstream usage when reported, otherwise the
 		// estimate) and send the client the same error the failed request
 		// path writes. stream_status already records the failure.
-		usage := relayconvert.UsageFromResponsesUsage(failedUsage)
-		if usage.TotalTokens == 0 {
-			usage = state.Usage()
-		}
-		if usage == nil || usage.TotalTokens == 0 {
-			usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		} else if usage.CompletionTokens == 0 || usage.PromptTokens == 0 {
-			// As in the native Responses accumulator, reported usage that
-			// omits the output or the prompt is completed from the estimate of
-			// the delivered output and the prompt.
-			estimate := service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-			if usage.CompletionTokens == 0 {
-				usage.CompletionTokens = estimate.CompletionTokens
-			}
-			if usage.PromptTokens == 0 {
-				usage.PromptTokens = estimate.PromptTokens
-			}
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-			if usage.BillingUsage != nil {
-				usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
-			}
-		}
+		usage := dto.MergeUsageNonZero(state.Usage(), relayconvert.UsageFromResponsesUsage(failedUsage))
+		usage = estimateConvertedResponsesUsage(c, info, usage, state.UsageText(), true)
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
 		if info.RelayFormat == types.RelayFormatClaude {
 			c.JSON(streamErr.StatusCode, gin.H{"type": "error", "error": service.SanitizeClientClaudeError(streamErr, c.GetString(common.RequestIdKey), common.UpstreamAddresses(c)...)})
@@ -358,9 +375,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 
-	usage := state.Usage()
-	if usage == nil || usage.TotalTokens == 0 {
-		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+	interrupted := info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown)
+	usage := estimateConvertedResponsesUsage(c, info, state.Usage(), state.UsageText(), interrupted)
+	if usage.EstimatedPrompt || usage.EstimatedCompletion {
 		state.SetUsage(usage)
 	}
 	if info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {

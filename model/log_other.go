@@ -275,6 +275,11 @@ func sanitizeUserResponseModel(values map[string]json.RawMessage) bool {
 	return true
 }
 
+// A partially estimated response is neither a measured hit rate nor proof of a supplier debit.
+func estimatedLogUsage(path string, inputs, outputs bool) bool {
+	return inputs || outputs || path == "local" || path == "mixed" || strings.HasSuffix(path, "-estimated")
+}
+
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
@@ -295,8 +300,13 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 	if visibility == logOtherVisibilityUser {
 		// Only expose the availability of a public counter, never the private
 		// diagnostics or arbitrary values from the admin payload.
-		if values["cache_tokens"] != nil && ojson.GetBytes(values[logOtherAdminInfoKey], "cache_read_reported").Type == ojson.False {
-			values["cache_read_reported"] = json.RawMessage("false")
+		if values["cache_tokens"] != nil && values[logOtherAdminInfoKey] != nil {
+			fields := ojson.GetManyBytes(values[logOtherAdminInfoKey], "cache_read_reported", "usage_billing_path", "usage_estimate_inputs", "usage_estimate_outputs", "local_count_tokens")
+			if fields[0].Type == ojson.False {
+				values["cache_read_reported"] = json.RawMessage("false")
+			} else if fields[4].Type == ojson.True || estimatedLogUsage(fields[1].String(), fields[2].Type == ojson.True, fields[3].Type == ojson.True) {
+				values["cache_rate_available"] = json.RawMessage("false")
+			}
 		}
 		for _, key := range []string{
 			logOtherAdminInfoKey,

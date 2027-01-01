@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -40,6 +41,56 @@ func newResponsesChatTestContext(t *testing.T, body string, isStream bool) (*gin
 		DisablePing:        true,
 	}
 	return c, recorder, resp, info
+}
+
+func TestResponsesToChatNonStreamDoesNotReplaceNativeUsage(t *testing.T) {
+	body := `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"billing_usage":{"semantic":"openai","openai_usage":{"input_tokens":20,"output_tokens":5,"input_tokens_details":{"cached_tokens":1}}}}}`
+	c, _, resp, info := newResponsesChatTestContext(t, body, false)
+	info.SetEstimatePromptTokens(100)
+	usage, err := OaiResponsesToChatHandler(c, info, resp)
+	require.Nil(t, err)
+	require.NotNil(t, usage)
+	billed, ok := usage.BillingUsage.CanonicalUsage()
+	require.True(t, ok)
+	assert.Equal(t, 20, billed.PromptTokens)
+	assert.Equal(t, 5, billed.CompletionTokens)
+	assert.Equal(t, 1, billed.PromptTokensDetails.CachedTokens)
+	assert.False(t, usage.BillingUsage.Estimated)
+	assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+}
+
+func TestResponsesToChatUsageProvenance(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const delta = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+	for _, tc := range []struct {
+		name, body, path string
+		in, cached       int
+		estIn, estOut    bool
+	}{
+		{"interrupted", delta, "local", 100, 0, true, true},
+		{"interrupted with input", `data: {"type":"response.in_progress","response":{"usage":{"input_tokens":20,"output_tokens":0,"prompt_cache_hit_tokens":1}}}` + "\n\n" + delta, "billing-usage-openai-estimated", 20, 1, false, true},
+		{"completed with explicit zero", delta + `data: {"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":0,"cached_tokens":1}}}` + "\n\n", "billing-usage-openai", 20, 1, false, false},
+		{"failed after input", delta + `data: {"type":"response.failed","response":{"usage":{"input_tokens":20,"cached_tokens":1}}}` + "\n\n", "billing-usage-openai-estimated", 20, 1, false, true},
+		{"complete", delta + `data: {"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":5,"input_tokens_details":{"cached_tokens":1}}}}` + "\n\n", "billing-usage-openai", 20, 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, resp, info := newResponsesChatTestContext(t, tc.body, true)
+			info.SetEstimatePromptTokens(100)
+			usage, err := OaiResponsesToChatStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			assert.Equal(t, tc.in, usage.PromptTokens)
+			assert.Equal(t, tc.cached, usage.PromptTokensDetails.CachedTokens)
+			other := model.NewLogOther()
+			service.AppendProcurementUsage(other, info, usage, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			admin := other.Snapshot()["admin_info"].(map[string]any)
+			assert.Equal(t, tc.path, admin["usage_billing_path"])
+			assert.Equal(t, tc.estIn, admin["usage_estimate_inputs"] == true)
+			assert.Equal(t, tc.estOut, admin["usage_estimate_outputs"] == true)
+		})
+	}
 }
 
 func TestOaiResponsesToChatStreamHandlerConvertsSSEOrderAndUsage(t *testing.T) {

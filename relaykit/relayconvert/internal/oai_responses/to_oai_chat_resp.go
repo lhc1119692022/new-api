@@ -204,22 +204,26 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 		usage.BillingUsage = dto.NewOpenAIResponsesBillingUsage(src)
 	}
 	usage.Cost = src.Cost
-	if src.InputTokens != 0 {
-		usage.PromptTokens = src.InputTokens
-		usage.InputTokens = src.InputTokens
+	usage.PromptZeroReported = src.PromptZeroReported
+	usage.CompletionZeroReported = src.CompletionZeroReported
+	usage.EstimatedPrompt = src.EstimatedPrompt
+	usage.EstimatedCompletion = src.EstimatedCompletion
+	usage.PromptTokens = src.InputTokens
+	if usage.PromptTokens == 0 {
+		usage.PromptTokens = src.PromptTokens
 	}
-	if src.OutputTokens != 0 {
-		usage.CompletionTokens = src.OutputTokens
-		usage.OutputTokens = src.OutputTokens
+	usage.CompletionTokens = src.OutputTokens
+	if usage.CompletionTokens == 0 {
+		usage.CompletionTokens = src.CompletionTokens
 	}
+	usage.InputTokens = usage.PromptTokens
+	usage.OutputTokens = usage.CompletionTokens
 	if src.TotalTokens != 0 {
 		usage.TotalTokens = src.TotalTokens
 	} else {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
-	if src.InputTokensDetails != nil {
-		usage.PromptTokensDetails = src.InputTokensDetails.Clone()
-	}
+	usage.PromptTokensDetails = src.OpenAIInputDetails(true)
 	if src.CompletionTokenDetails.ReasoningTokens != 0 ||
 		src.CompletionTokenDetails.TextTokens != 0 ||
 		src.CompletionTokenDetails.AudioTokens != 0 ||

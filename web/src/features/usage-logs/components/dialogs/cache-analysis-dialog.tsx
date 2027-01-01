@@ -1,5 +1,5 @@
 import { getRouteApi } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -8,6 +8,8 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -20,6 +22,7 @@ import {
   MIN_CACHE_INPUT,
   type CacheAnalysisResult,
 } from '../../lib/cache-analysis'
+import { formatCacheRate, getCacheRate } from '../../lib/format'
 import { buildApiParams } from '../../lib/utils'
 import { useLogsViewScope } from '../usage-logs-provider'
 
@@ -28,8 +31,10 @@ const route = getRouteApi('/_authenticated/usage-logs/$section')
 function CacheResults(props: { result: CacheAnalysisResult }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const toggleId = useId()
+  const [excludeZero, setExcludeZero] = useState(false)
   const proportion = (count: number, total: number) =>
-    `${formatNumber(count, locale)} (${formatNumber((100 * count) / total, locale)}%)`
+    `${formatNumber(count, locale)} (${formatCacheRate(getCacheRate(count, total), locale)})`
   const numeric = { className: 'text-right', cellClassName: 'text-right' }
 
   return (
@@ -48,6 +53,25 @@ function CacheResults(props: { result: CacheAnalysisResult }) {
           )}
         </p>
       ) : null}
+      {props.result.rows.length > 0 && (
+        <>
+          <div className='flex items-center gap-2'>
+            <Checkbox
+              id={toggleId}
+              checked={excludeZero}
+              onCheckedChange={setExcludeZero}
+            />
+            <Label htmlFor={toggleId} className='leading-5'>
+              {t('Exclude zero reads from the weighted rate')}
+            </Label>
+          </div>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'The weighted rate divides total cache reads by total input tokens. It includes zero reads by default. Unreported reads are not zero. Compare bills only for the same requests and token counts.'
+            )}
+          </p>
+        </>
+      )}
       {props.result.rows.length === 0 ? (
         <EmptyState className='min-h-36' title={t('No eligible requests')} />
       ) : (
@@ -94,7 +118,13 @@ function CacheResults(props: { result: CacheAnalysisResult }) {
               header: t('Token-weighted hit rate'),
               ...numeric,
               cell: (row) =>
-                `${formatNumber((100 * row.cached) / row.input, locale)}%`,
+                formatCacheRate(
+                  getCacheRate(
+                    row.cached,
+                    excludeZero ? row.positiveReadInput : row.input
+                  ),
+                  locale
+                ),
             },
           ]}
         />

@@ -1073,6 +1073,64 @@ func TestCalculateTextQuotaSummaryBillsCacheCreationInputTokens(t *testing.T) {
 	})
 }
 
+func TestPostTextConsumeQuotaRecordsOneInputTotalAcrossDialects(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		format   types.RelayFormat
+		snapshot *dto.BillingUsage
+		prompt   int
+		quota    int
+	}{
+		{"claude through chat", types.RelayFormatOpenAI, dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{
+			InputTokens: 10, CacheReadInputTokens: 80, CacheCreation: &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 10}, OutputTokens: 5,
+		}), 10, 65},
+		{"gemini through claude", types.RelayFormatClaude, dto.NewGeminiChatBillingUsage(&dto.GeminiUsageMetadata{
+			PromptTokenCount: 90, ToolUsePromptTokenCount: 10, CachedContentTokenCount: 80, CandidatesTokenCount: 5,
+		}), 100, 65},
+		{"responses through claude", types.RelayFormatClaude, dto.NewOpenAIResponsesBillingUsage(&dto.Usage{
+			InputTokens: 100, OutputTokens: 5, InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 80, CacheWriteTokens: 10},
+		}), 100, 65},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const userID, channelID = 64, 64
+			seedUser(t, userID, 1_000_000)
+			seedChannel(t, channelID)
+			rule, fp := affinityTestKeys(t)
+			ctx := buildChannelAffinityStatsContextForTest(rule, "default", fp)
+			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				UserId: userID, OriginModelName: "usage-test", UsingGroup: "default", StartTime: time.Now(),
+				RelayFormat: tc.format, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID},
+				PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, CacheRatio: 0.5, CacheCreationRatio: 1, CacheCreation5mRatio: 1, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+			}
+			PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 999, CompletionTokens: 999, BillingUsage: tc.snapshot}, nil)
+			require.EqualValues(t, 1, countLogs(t))
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, tc.quota, log.Quota)
+			assert.Equal(t, tc.prompt, log.PromptTokens)
+			assert.Equal(t, 5, log.CompletionTokens)
+			var other model.LogUsageDetail
+			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			assert.Equal(t, 100, other.TotalInput)
+			assert.Equal(t, 80, other.Read)
+			stored, input := other.Tokens(log)
+			assert.Equal(t, 100, input)
+			assert.Equal(t, tc.snapshot.Semantic == dto.BillingUsageSemanticAnthropic, stored.UsageSemantic == dto.BillingUsageSemanticAnthropic)
+			assert.EqualValues(t, 100, info.PerformancePromptTokens)
+			assert.EqualValues(t, 80, info.PerformanceCachedTokens)
+			stats := GetChannelAffinityUsageCacheStats(rule, "default", fp)
+			assert.EqualValues(t, 80, stats.CachedTokens)
+			denominator := stats.PromptTokens
+			if stats.CachedTokenRateMode == cacheTokenRateModeCachedOverPromptPlusCached {
+				denominator += stats.CachedTokens
+			}
+			assert.EqualValues(t, 100, denominator)
+		})
+	}
+}
+
 // OpenAI 12h cache writes bill at twice the write price and keep their own
 // count in the consume log, with ratio and expression pricing alike.
 func TestPostTextConsumeQuotaBillsOpenAI12hCacheWrites(t *testing.T) {
@@ -1121,6 +1179,8 @@ func TestPostTextConsumeQuotaBillsOpenAI12hCacheWrites(t *testing.T) {
 			assert.Equal(t, 75750, log.Quota)
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			assert.Equal(t, float64(12000), other["input_tokens_total"])
+			assert.EqualValues(t, 12000, info.PerformancePromptTokens)
 			assert.Equal(t, float64(7000), other["cache_creation_tokens"])
 			assert.Equal(t, float64(7000), other["cache_write_tokens"])
 			assert.Equal(t, float64(4000), other["cache_creation_tokens_12h"])
