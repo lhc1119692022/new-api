@@ -122,6 +122,24 @@ func TestTimeoutTriggersSoftDemotionFaster(t *testing.T) {
 	assert.False(t, IsSoftDemoted(32, ""))
 }
 
+func TestLongInterruptedStreamFallsBackPerModel(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	base := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return base }
+	peers := []TieredCandidate{{ChannelID: 10, Priority: 20, Weight: 1}, {ChannelID: 20, Priority: 10, Weight: 1}}
+	sample := AttemptSample{Model: "agent", TtftMs: 4800, LatencyMs: 902000, FailureKind: FailureUpstream, InterruptedStream: true}
+	RecordAttempt(10, sample)
+	assert.Equal(t, 1, SelectTieredCandidate(peers, 0, "agent"))
+	assert.Equal(t, 0, SelectTieredCandidate(peers, 0, "other"))
+	assert.Equal(t, 0, SelectTieredCandidate(peers[:1], 0, "agent"))
+	sample.LatencyMs = slowFailureMs - 1
+	RecordAttempt(20, sample)
+	assert.False(t, IsSoftDemoted(20, "agent"))
+	base = base.Add(firstDemoteCooldown + time.Second)
+	assert.Equal(t, 0, SelectTieredCandidate(peers, 0, "agent"))
+}
+
 func TestColdFallbackPreservesWeightedRandom(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)

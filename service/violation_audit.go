@@ -42,6 +42,7 @@ type ViolationCaptureInput struct {
 	Category     string
 	Message      string
 	RawBody      []byte
+	excerpt      string
 }
 
 type ViolationRecorderStats struct {
@@ -184,9 +185,10 @@ func (r *ViolationAuditRecorder) Capture(input ViolationCaptureInput) {
 		return
 	}
 	if len(input.RawBody) > violationAuditMaxRawBytes {
-		copied := make([]byte, violationAuditMaxRawBytes)
-		copy(copied, input.RawBody[:violationAuditMaxRawBytes])
-		input.RawBody = copied
+		// A byte prefix is not a JSON document. Extract while the complete
+		// request is available and queue only the bounded, detached evidence.
+		input.excerpt = strings.Clone(ExtractViolationPromptExcerpt(input.Format, input.RawBody, settings.MaxExcerptChars))
+		input.RawBody = nil
 	} else if len(input.RawBody) > 0 {
 		copied := make([]byte, len(input.RawBody))
 		copy(copied, input.RawBody)
@@ -222,7 +224,12 @@ func (r *ViolationAuditRecorder) run(ctx context.Context) {
 
 func (r *ViolationAuditRecorder) persist(ctx context.Context, input ViolationCaptureInput) error {
 	settings := r.Settings()
-	excerpt := ExtractViolationPromptExcerpt(input.Format, input.RawBody, settings.MaxExcerptChars)
+	excerpt := input.excerpt
+	if len(input.RawBody) > 0 {
+		excerpt = ExtractViolationPromptExcerpt(input.Format, input.RawBody, settings.MaxExcerptChars)
+	} else {
+		excerpt = truncateViolationText(excerpt, settings.MaxExcerptChars)
+	}
 	hash := sha256.Sum256([]byte(excerpt))
 	category := strings.TrimSpace(input.Category)
 	if category == "" {
@@ -361,17 +368,27 @@ func ExtractViolationPromptExcerpt(format string, body []byte, maxChars int) str
 	// Keep the tail when a long multi-turn conversation exceeds the excerpt cap
 	// because the latest user turns usually carry the rejected content.
 	combined := strings.Join(parts, "\n---\n")
-	runes := []rune(combined)
-	if len(runes) <= maxChars {
+	if utf8.RuneCountInString(combined) <= maxChars {
 		return combined
 	}
-	const marker = "\n...\n"
+	// Walk only the retained ends instead of allocating a rune per input
+	// character for a conversation that may span several megabytes.
+	marker := "\n...\n"
 	headLen := maxChars / 3
-	tailLen := maxChars - headLen - len([]rune(marker))
+	tailLen := maxChars - headLen - len(marker)
 	if tailLen < 100 {
-		return string(runes[len(runes)-maxChars:])
+		headLen, tailLen, marker = 0, maxChars, ""
 	}
-	return string(runes[:headLen]) + marker + string(runes[len(runes)-tailLen:])
+	start, end := 0, len(combined)
+	for range headLen {
+		_, n := utf8.DecodeRuneInString(combined[start:])
+		start += n
+	}
+	for range tailLen {
+		_, n := utf8.DecodeLastRuneInString(combined[:end])
+		end -= n
+	}
+	return combined[:start] + marker + combined[end:]
 }
 
 func collectStringOrArray(value gjson.Result, add func(string)) {

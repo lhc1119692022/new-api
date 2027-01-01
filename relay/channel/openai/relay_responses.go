@@ -100,7 +100,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	})
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
-	info.StreamStatus.RequireTerminal()
+	info.StreamStatus.RequireResponsesTerminal()
 	return accumulator.Finish(), nil
 }
 

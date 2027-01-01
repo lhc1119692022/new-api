@@ -129,6 +129,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	var relayInfo *relaycommon.RelayInfo
+	var settledStreamErr *types.NewAPIError
 	var ingressRecord []relaycommon.RequestPluginRecord
 	// Registered first so that it runs last: the request plugins' report
 	// hooks receive the request once the client has the whole response and
@@ -138,6 +139,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	defer func() {
+		// An interrupted stream may already have delivered and settled output.
+		// Report it after billing, outside the retry and refund paths.
+		if newAPIError == nil && settledStreamErr != nil {
+			newAPIError = settledStreamErr
+		}
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
@@ -366,6 +372,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}()
 		finishReply()
 
+		var streamErr *types.NewAPIError
+		if newAPIError == nil {
+			streamErr = service.SyntheticStreamFailureError(relayInfo.StreamStatus)
+			if streamErr != nil && relayInfo.IsStream && !imageRequest && c.Request.Context().Err() == nil && relayInfo.StreamStatus.MissingTerminal() {
+				switch relayFormat {
+				case types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses:
+					settledStreamErr = streamErr
+				}
+			}
+		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			outcome := service.ClassifyChannelAttemptWithStream(c, newAPIError, relayInfo.StreamStatus)
 			if !outcome.Ignore {
@@ -383,6 +399,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 					LatencyMs:           latencyMs,
 					Success:             outcome.Success,
 					FailureKind:         outcome.FailureKind,
+					InterruptedStream:   outcome.InterruptedStream,
 					PeerMedianMs:        peerMedianMs,
 					SkipLatencyDemotion: imageRequest || common.IsImageGenerationModel(relayInfo.OriginModelName) || common.IsGeminiNativeImageModel(relayInfo.OriginModelName),
 				})
@@ -391,7 +408,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
-			if streamErr := service.SyntheticStreamFailureError(relayInfo.StreamStatus); streamErr != nil {
+			if streamErr != nil {
 				channelErrSnapshot := *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
 				disabled := service.HandleChannelErrorAndReportDisable(c, channelErrSnapshot, streamErr)
 				if service.ShouldEvictChannelAffinityOnFailure(c, streamErr, disabled) {
@@ -447,7 +464,16 @@ func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *t
 		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: service.SanitizeClientClaudeError(apiError, requestId, upstreamURLs...)})
 		return
 	}
-	_ = helper.ObjectData(c, gin.H{"error": service.SanitizeClientOpenAIError(apiError, requestId, upstreamURLs...)})
+	clientErr := service.SanitizeClientOpenAIError(apiError, requestId, upstreamURLs...)
+	if format == types.RelayFormatOpenAIResponses {
+		// Responses uses a flat error event, not Chat's error + [DONE].
+		data, err := common.Marshal(gin.H{"type": "error", "code": clientErr.Code, "message": clientErr.Message, "param": nil})
+		if err == nil {
+			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(data))
+		}
+		return
+	}
+	_ = helper.ObjectData(c, gin.H{"error": clientErr})
 	helper.Done(c)
 }
 

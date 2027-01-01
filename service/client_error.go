@@ -168,9 +168,19 @@ func buildSanitizedClientError(apiErr *types.NewAPIError, upstreamURLs ...string
 			openaiCode: "mj_unconfirmed", claudeType: "api_error", generalized: true,
 		}
 	}
+	if apiErr.GetErrorCode() == streamInterruptedCode && apiErr.StatusCode == http.StatusBadGateway {
+		return sanitizedClientError{
+			message:    "The upstream stream was interrupted before completion. Check partial output before resuming.",
+			openaiType: "upstream_error", openaiCode: string(streamInterruptedCode), claudeType: "api_error", generalized: true,
+		}
+	}
 	if isLocalGatewayError(apiErr) {
 		openAIErr := apiErr.ToOpenAIError(upstreamURLs...)
 		claudeErr := apiErr.ToClaudeError(upstreamURLs...)
+		if apiErr.GetErrorCode() == types.ErrorCodeRequestRejected && apiErr.StatusCode == http.StatusUnavailableForLegalReasons {
+			openAIErr.Type = "invalid_request_error"
+			claudeErr.Type = "permission_error"
+		}
 		return sanitizedClientError{
 			message:     openAIErr.Message,
 			openaiType:  openAIErr.Type,

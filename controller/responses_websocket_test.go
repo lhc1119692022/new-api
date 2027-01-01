@@ -583,8 +583,12 @@ func TestResponsesMidStreamDropAndWebSocketDisconnectRecordFailuresAndEvictAffin
 		req.Header.Set("X-Session", sessionID)
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
-		_, _ = io.Copy(io.Discard, resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(body), "event: error\n"))
+		assert.Contains(t, string(body), `"code":"stream_interrupted"`)
+		assert.NotContains(t, string(body), "[DONE]")
 		select {
 		case <-fixture.httpDone:
 		case <-time.After(3 * time.Second):

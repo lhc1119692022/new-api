@@ -13,6 +13,17 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestClientPolicyRejectionIsRecognizable(t *testing.T) {
+	err := types.NewErrorWithStatusCode(errors.New("Security policy rejected this request"), types.ErrorCodeRequestRejected, http.StatusUnavailableForLegalReasons, types.ErrOptionWithSkipRetry())
+	claude := SanitizeClientClaudeError(err, "local-451")
+	assert.Equal(t, "permission_error", claude.Type)
+	assert.Contains(t, claude.Message, "local-451")
+	openAI := SanitizeClientOpenAIError(err, "local-451")
+	assert.Equal(t, "invalid_request_error", openAI.Type)
+	assert.Equal(t, types.ErrorCodeRequestRejected, openAI.Code)
+	assert.Contains(t, openAI.Message, "Security policy")
+}
+
 func TestSanitizeClientErrorPreservesLocalGatewayErrors(t *testing.T) {
 	localQuotaErr := types.NewErrorWithStatusCode(
 		errors.New("user quota is not enough"),

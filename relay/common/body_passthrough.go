@@ -8,13 +8,23 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
-// PassThroughBody is the effective decision for the current channel attempt.
+// PassThroughBody also supports checking a configured route before an attempt is initialized.
 func (info *RelayInfo) PassThroughBody() bool {
 	global := model_setting.GetGlobalSettings().PassThroughRequestEnabled
-	if info == nil || info.ChannelMeta == nil {
+	if !info.HasChannelMeta() {
 		return global
 	}
-	return !info.requiresBodyRewrite && (global || info.ChannelSetting.PassThroughBodyEnabled)
+	if info.requiresBodyRewrite {
+		return false
+	}
+	if global || info.ChannelSetting.PassThroughBodyEnabled {
+		return true
+	}
+	if constant.IsAdvancedCustomChannel(info.ChannelType) && info.RequestURLPath != "" {
+		route, ok := info.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(info.RequestURLPath, info.OriginModelName)
+		return ok && route.PassThroughBodyEnabled && route.SupportsPassThroughBody()
+	}
+	return false
 }
 
 // RequireBodyRewrite cannot be undone by the global switch. ChannelMeta is

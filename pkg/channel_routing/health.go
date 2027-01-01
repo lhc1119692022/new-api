@@ -144,11 +144,11 @@ func recordModelOutcome(channelID int, sample AttemptSample, kind FailureKind, n
 	case FailureUpstream, FailureRateLimit:
 		health.consecutiveFailures++
 		health.consecutiveAsync = 0
-		// A stream that broke after its first output did not keep anyone waiting.
-		// Image requests opt out of slow-failure 1-hit demotion because healthy
-		// image generations routinely take 30s+; only true timeouts demote on 1 hit.
-		slowNoOutput := !sample.SkipLatencyDemotion && sample.TtftMs <= 0 && sample.LatencyMs >= slowFailureMs
-		shouldDemote = slowNoOutput || health.consecutiveFailures >= failureDemoteThreshold || health.demoteStreak > 0
+		// An early first token does not make a long, truncated generation cheap.
+		// Use the existing slow-failure budget, excluding image generation and
+		// ordinary responses with a terminal (including business rejections).
+		slowFailure := !sample.SkipLatencyDemotion && (sample.TtftMs <= 0 || sample.InterruptedStream) && sample.LatencyMs >= slowFailureMs
+		shouldDemote = slowFailure || health.consecutiveFailures >= failureDemoteThreshold || health.demoteStreak > 0
 	default:
 		return
 	}

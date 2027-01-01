@@ -69,6 +69,7 @@ func TestStreamOutcomeClassification(t *testing.T) {
 		{"timeout", nil, relaycommon.StreamEndReasonTimeout, OutcomeFailure},
 		{"missing terminal", nil, relaycommon.StreamEndReasonEOF, OutcomeFailure},
 		{"done marker without terminal", nil, relaycommon.StreamEndReasonDone, OutcomeSuccess},
+		{"responses done marker without result", (*relaycommon.StreamStatus).RequireResponsesTerminal, relaycommon.StreamEndReasonDone, OutcomeFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := relaycommon.NewStreamStatus()

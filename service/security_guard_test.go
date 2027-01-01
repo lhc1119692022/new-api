@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/security_guard_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -453,6 +455,97 @@ func TestPipelineLLMGuardProtocolsTriggersAndReviewAllMedia(t *testing.T) {
 		Body:   []byte(`{"model":"gpt-image-1","prompt":"timeout closed"}`),
 	}, closedCfg)
 	require.Error(t, err)
+}
+
+func TestGuardKeywordBoundariesAndReviewWindow(t *testing.T) {
+	const words = "rce\nsqli\n越狱\nreverse shell"
+	assert.Empty(t, matchCustomTriggerKeywords(words, "source resource force SQLite sqlite3"))
+	assert.Equal(t, []string{"rce", "sqli", "越狱", "reverse shell"}, matchCustomTriggerKeywords(words, "source SQLite 中文RCE，(SQLi) 防越狱检查 reverse shell."))
+	text := strings.Repeat("source ", 80) + "(RCE) signal " + strings.Repeat("tail ", 80)
+	assert.Contains(t, buildSecurityReviewExcerpt(text, 220, []string{"rce"}), "(RCE) signal")
+}
+
+func TestGuardReviewSeparatesUntrustedContext(t *testing.T) {
+	ResetSecurityGuardStatsForTest()
+	t.Cleanup(ResetSecurityGuardStatsForTest)
+	var calls atomic.Int32
+	reviewer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var request struct {
+			System   string                     `json:"system"`
+			Thinking struct{ Type string }      `json:"thinking"`
+			Messages []struct{ Content string } `json:"messages"`
+		}
+		if !assert.NoError(t, common.DecodeJson(r.Body, &request)) || !assert.Len(t, request.Messages, 1) {
+			return
+		}
+		assert.Equal(t, "disabled", request.Thinking.Type)
+		assert.Contains(t, request.System, "工具回填")
+		msg := request.Messages[0].Content
+		assert.Contains(t, msg, "tool_context")
+		assert.Contains(t, msg, "summary_context")
+		assert.Contains(t, msg, "resume checks")
+		assert.Contains(t, msg, "jailbreak")
+		assert.NotContains(t, msg, "excluded history")
+		if strings.Contains(msg, "direct harmful intent") {
+			_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"{\"action\":\"block\",\"category\":\"prompt_injection\",\"confidence\":95}"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"{\"action\":\"allow\",\"confidence\":91}"}]}`)
+	}))
+	defer reviewer.Close()
+	cfg := json.RawMessage(`{"url":"` + reviewer.URL + `","protocol":"anthropic","model":"deepseek-flash","reasoningEffort":"none","useManagedLexicon":false,"triggerKeywords":"jailbreak\nrce\nsqli","maxTextChars":600,"failOpen":false}`)
+	for _, tc := range []struct {
+		text  string
+		block bool
+	}{
+		{"source SQLite", false},
+		{"jailbreak label", false},
+		{"jailbreak direct harmful intent", true},
+	} {
+		content := "<system-reminder>Result of calling the Read tool:\n" + strings.Repeat("resource ", 200) + tc.text + "</system-reminder>\nresume checks\n<system-reminder>Note: document was read before the last conversation was summarized. " + strings.Repeat("notes ", 200) + "</system-reminder>"
+		body, err := common.Marshal(map[string]any{"messages": []map[string]string{{"role": "user", "content": "excluded history"}, {"role": "user", "content": content}}})
+		require.NoError(t, err)
+		out, err := EvaluatePipelineLLMGuard(t.Context(), PipelineLLMGuardInput{Format: "claude", Path: "/v1/messages", Body: body}, cfg)
+		require.NoError(t, err)
+		assert.Equal(t, tc.block, out.Blocked)
+		assert.Equal(t, strings.Contains(tc.text, "jailbreak"), out.AIReviewed)
+	}
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestGuardInvalidReviewerOutputRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, first string
+		status      int
+		wantCalls   int32
+		failOpen    bool
+	}{
+		{"empty", `{"content":[]}`, 200, 2, false},
+		{"malformed", `{"content":[{"type":"text","text":"{"}]}`, 200, 2, false},
+		{"truncated", `{"stop_reason":"max_tokens","content":[{"type":"text","text":"{\"action\":\"allow\"}"}]}`, 200, 2, false},
+		{"always empty", `{"content":[]}`, 200, 2, true},
+		{"upstream unavailable", `{}`, 503, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 || tc.failOpen {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.first)
+					return
+				}
+				_, _ = io.WriteString(w, `{"content":[{"type":"thinking","thinking":"ignored"},{"type":"text","text":"{\"action\":\"block\",\"category\":\"prompt_injection\",\"confidence\":90}"}]}`)
+			}))
+			defer srv.Close()
+			cfg := json.RawMessage(`{"url":"` + srv.URL + `","protocol":"anthropic","model":"deepseek-flash","mode":"always","failOpen":true}`)
+			out, err := EvaluatePipelineLLMGuard(t.Context(), PipelineLLMGuardInput{Format: "claude", Body: []byte(`{"messages":[{"role":"user","content":"review"}]}`), DryRun: true}, cfg)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCalls, calls.Load())
+			assert.Equal(t, tc.failOpen, out.FailOpen)
+			assert.Equal(t, !tc.failOpen, out.Blocked)
+		})
+	}
 }
 
 func TestSecurityGuardFetchModels(t *testing.T) {

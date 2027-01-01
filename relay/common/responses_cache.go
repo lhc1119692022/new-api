@@ -2,11 +2,14 @@ package common
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -21,15 +24,58 @@ type PromptCacheDiagnostic struct {
 	ChangedFields []string `json:"changed_fields,omitempty"`
 }
 
+// PromptCacheChannelTypes is shared by the rollout and the per-attempt wire guard.
+func PromptCacheChannelTypes() []int {
+	return []int{constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API, constant.ChannelTypeAdvancedCustom}
+}
+
+// CanEnablePromptCache checks an enabled text model without changing any request.
+// A custom route may serve a different protocol from its advertised entry point.
+func (info RelayInfo) CanEnablePromptCache() bool {
+	if info.PassThroughBody() || !info.HasChannelMeta() || info.ChannelSetting.ResponsesCacheKeyEnabled {
+		return false
+	}
+	if info.ChannelType != constant.ChannelTypeAdvancedCustom {
+		info.RelayFormat, info.RelayMode = types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions
+		return info.supportsPromptCache()
+	}
+	config := info.ChannelOtherSettings.AdvancedCustom
+	if config == nil {
+		return false
+	}
+	for _, candidate := range config.Routes {
+		info.RequestURLPath = strings.ReplaceAll(candidate.IncomingPath, "{model}", info.OriginModelName)
+		route, ok := config.MatchPathForModel(info.RequestURLPath, info.OriginModelName)
+		if !ok || info.PassThroughBody() {
+			continue
+		}
+		info.RelayMode = relayconstant.Path2RelayMode(info.RequestURLPath)
+		if route.IsNative() {
+			switch info.RelayMode {
+			case relayconstant.RelayModeChatCompletions:
+				info.RelayFormat = types.RelayFormatOpenAI
+			case relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact:
+				info.RelayFormat = types.RelayFormatOpenAIResponses
+			default:
+				continue
+			}
+			info.FinalRequestRelayFormat = info.RelayFormat
+		} else if converter, found := relayconvert.LookupRequestConverter(route.Converter); found {
+			info.RelayFormat, info.FinalRequestRelayFormat = converter.From, converter.To
+		} else {
+			continue
+		}
+		if info.supportsPromptCache() {
+			return true
+		}
+	}
+	return false
+}
+
 // The persisted opt-in predates Chat support. Only OpenAI text targets accept
 // this field, even when other protocols share the same channel or adaptor.
 func (info *RelayInfo) supportsPromptCache() bool {
-	if !info.HasChannelMeta() {
-		return false
-	}
-	switch info.ChannelType {
-	case constant.ChannelTypeOpenAI, constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API, constant.ChannelTypeAdvancedCustom:
-	default:
+	if !slices.Contains(PromptCacheChannelTypes(), info.GetChannelType()) {
 		return false
 	}
 	switch info.GetFinalRequestRelayFormat() {

@@ -356,6 +356,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	})
 
+	info.StreamStatus.RequireResponsesTerminal()
 	if streamErr != nil {
 		if !upstreamFailed || state.UsageText() == "" {
 			return nil, streamErr
@@ -375,12 +376,17 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 
-	interrupted := info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeUnknown)
+	interrupted := info.StreamStatus.MissingTerminal()
 	usage := estimateConvertedResponsesUsage(c, info, state.Usage(), state.UsageText(), interrupted)
 	if usage.EstimatedPrompt || usage.EstimatedCompletion {
 		state.SetUsage(usage)
 	}
+	// Finalize synthesizes a successful stop for legacy converters. A dropped
+	// Responses stream must settle delivered output but never synthesize success.
 	if info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+		return usage, nil
+	}
+	if failed, _, _, _ := info.StreamStatus.UpstreamFailure(); failed && interrupted {
 		return usage, nil
 	}
 

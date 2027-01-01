@@ -131,9 +131,10 @@ func isChannelAccessRejection(err *types.NewAPIError) bool {
 // AttemptClassification describes how one completed upstream attempt affects
 // per-(channel, model) health tracking and demotion.
 type AttemptClassification struct {
-	Ignore      bool
-	Success     bool
-	FailureKind channelrouting.FailureKind
+	Ignore            bool
+	Success           bool
+	FailureKind       channelrouting.FailureKind
+	InterruptedStream bool
 }
 
 // ClassifyChannelAttemptOutcome classifies one completed upstream attempt for
@@ -162,13 +163,13 @@ func ClassifyChannelAttemptWithStream(c *gin.Context, err *types.NewAPIError, st
 			return AttemptClassification{Ignore: true}
 		}
 		if failed, streamTimeout, statusCode, _ := stream.UpstreamFailure(); failed {
+			kind := channelrouting.FailureUpstream
 			if streamTimeout {
-				return AttemptClassification{FailureKind: channelrouting.FailureTimeout}
+				kind = channelrouting.FailureTimeout
+			} else if statusCode == http.StatusTooManyRequests {
+				kind = channelrouting.FailureRateLimit
 			}
-			if statusCode == http.StatusTooManyRequests {
-				return AttemptClassification{FailureKind: channelrouting.FailureRateLimit}
-			}
-			return AttemptClassification{FailureKind: channelrouting.FailureUpstream}
+			return AttemptClassification{FailureKind: kind, InterruptedStream: stream.MissingTerminal()}
 		}
 		if !stream.IsNormalEnd() || stream.HasErrors() || stream.ResponseFailed() {
 			outcome := stream.OutcomeSnapshot()
@@ -232,6 +233,8 @@ func ClassifyChannelAttemptWithStream(c *gin.Context, err *types.NewAPIError, st
 	return AttemptClassification{Ignore: true}
 }
 
+const streamInterruptedCode types.ErrorCode = "stream_interrupted"
+
 // SyntheticStreamFailureError turns an upstream mid-stream failure into a
 // synthetic retry-eligible NewAPIError so circuit breaking and affinity
 // eviction treat mid-stream upstream outages consistently with pre-header 5xx.
@@ -244,8 +247,12 @@ func SyntheticStreamFailureError(stream *relaycommon.StreamStatus) *types.NewAPI
 		return nil
 	}
 	code := types.ErrorCodeDoRequestFailed
-	if !isTimeout && statusCode >= http.StatusInternalServerError && stream.ResponseFailed() {
-		code = types.ErrorCodeBadResponseStatusCode
+	if !isTimeout && statusCode >= http.StatusInternalServerError {
+		if stream.ResponseFailed() {
+			code = types.ErrorCodeBadResponseStatusCode
+		} else if stream.MissingTerminal() {
+			code = streamInterruptedCode
+		}
 	}
 	if statusCode == 0 {
 		statusCode = http.StatusBadGateway

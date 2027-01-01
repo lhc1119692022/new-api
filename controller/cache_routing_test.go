@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,86 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestPromptCacheRolloutDatabaseMatrix(t *testing.T) {
+	for _, kind := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(kind, func(t *testing.T) {
+			dsn := os.Getenv("TEST_" + strings.ToUpper(kind) + "_DSN")
+			if kind != "sqlite" && dsn == "" {
+				t.Skip("isolated database not configured")
+			}
+			db := modelManagementDB(t, kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+			global := model_setting.GetGlobalSettings()
+			wasRaw := global.PassThroughRequestEnabled
+			t.Cleanup(func() { global.PassThroughRequestEnabled = wasRaw })
+			global.PassThroughRequestEnabled = false
+			const untouched = `{"future":{"id":9007199254740993},"upstream_group_ratio":0.035}`
+			const customChat = `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/messages","upstream_path":"/v1/chat/completions","converter":"anthropic_messages_to_openai_chat_completions"}]}}`
+			const customRaw = `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/responses","upstream_path":"/v1/responses","pass_through_body_enabled":true}]}}`
+			const customClaude = `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/chat/completions","upstream_path":"/v1/messages","converter":"openai_chat_completions_to_anthropic_messages"}]}}`
+			for i, tc := range []struct {
+				kind                 int
+				name, setting, other string
+			}{
+				{constant.ChannelTypeOpenAI, "gpt-6.3-astra", untouched, ""},
+				{constant.ChannelTypeSub2API, "gpt-6.2-astra", "", ""},
+				{constant.ChannelTypeNewAPI, "glm-5.3-flash", `{"responses_cache_key_enabled":false}`, ""},
+				{constant.ChannelTypeAdvancedCustom, "gpt-6.3-astra", "{}", customChat},
+				{constant.ChannelTypeAdvancedCustom, "gpt-6.3-astra", "{}", customRaw},
+				{constant.ChannelTypeAdvancedCustom, "gpt-6.3-astra", "{}", customClaude},
+				{constant.ChannelTypeOpenAI, "gpt-6.3-astra", `{"pass_through_body_enabled":true}`, ""},
+				{constant.ChannelTypeOpenAI, "gpt-6.3-astra", `{"responses_cache_key_enabled":true}`, ""},
+				{constant.ChannelTypeOpenAI, "gpt-image-2.6-sunburst", untouched, ""},
+				{constant.ChannelTypeOpenAI, "gpt-6.3-astra", "{}", ""},
+				{constant.ChannelTypeAnthropic, "claude-test", "{}", ""},
+				{constant.ChannelTypeOpenAI, "gpt-6.3-astra", "{}", ""},
+			} {
+				ch := model.Channel{Id: i + 1, Type: tc.kind, Key: "synthetic", Group: "default", Models: tc.name, Setting: &tc.setting, OtherSettings: tc.other, Status: common.ChannelStatusEnabled}
+				if i == 9 {
+					ch.Status = common.ChannelStatusManuallyDisabled
+				}
+				require.NoError(t, db.Create(&ch).Error)
+				if i != 11 {
+					require.NoError(t, ch.AddAbilities(db))
+				}
+			}
+			common.MemoryCacheEnabled = true
+			model.InitChannelCache()
+			preview, err := service.RolloutPromptCache("")
+			require.NoError(t, err)
+			require.Equal(t, []int{1, 2, 3, 4}, preview.IDs)
+			global.PassThroughRequestEnabled = true
+			_, err = service.RolloutPromptCache(preview.Version)
+			require.Error(t, err)
+			global.PassThroughRequestEnabled = false
+			var before model.Channel
+			require.NoError(t, db.First(&before, 1).Error)
+			require.Equal(t, untouched, *before.Setting)
+			applied, err := service.RolloutPromptCache(preview.Version)
+			require.NoError(t, err)
+			require.True(t, applied.Applied)
+			for _, id := range applied.IDs {
+				ch, err := model.CacheGetChannel(id)
+				require.NoError(t, err)
+				require.True(t, ch.GetSetting().ResponsesCacheKeyEnabled)
+				require.Equal(t, "synthetic", ch.Key)
+				if id == 1 {
+					require.Contains(t, *ch.Setting, `"future":{"id":9007199254740993}`)
+					require.Contains(t, *ch.Setting, `"upstream_group_ratio":0.035`)
+				}
+			}
+			again, err := service.RolloutPromptCache("")
+			require.NoError(t, err)
+			require.Empty(t, again.IDs)
+			_, err = service.RolloutPromptCache(again.Version)
+			require.NoError(t, err)
+			var count int64
+			require.NoError(t, db.Model(&model.SystemTask{}).Where("type = ?", model.SyncTaskType(model.SyncTopicChannels)).Count(&count).Error)
+			require.EqualValues(t, 1, count)
+		})
+	}
+}
 
 // 固定渠道会跳过亲和模板。不能把固定请求观察到的头部当成普通选路的行为。
 func TestCacheRoutingResponsesWire(t *testing.T) {

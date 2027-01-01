@@ -1861,8 +1861,12 @@ func GetChannelsByType(startIdx int, num int, idSort bool, channelType int) ([]*
 	if idSort {
 		order = "id desc"
 	}
-	err := DB.Where("type = ?", channelType).Order(order).Limit(num).Offset(startIdx).Omit("key").Find(&channels).Error
+	err := channelsByType(DB, []int{channelType}).Order(order).Limit(num).Offset(startIdx).Find(&channels).Error
 	return channels, err
+}
+
+func channelsByType(db *gorm.DB, types []int) *gorm.DB {
+	return db.Model(&Channel{}).Where("type IN ?", types).Omit("key")
 }
 
 // Count channels of specific type

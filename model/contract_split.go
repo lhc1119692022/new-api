@@ -59,6 +59,21 @@ type contractSplitProduct struct {
 // InitDB: startup migrations, setup checks and self-healing reads are writes.
 // A blank version is a preview; an apply must match the locked preview exactly.
 func RunContractSplit(registry *jsplugin.Registry, expected string) (*ContractSplitPlan, error) {
+	db, err := OpenMaintenanceDatabase(expected != "")
+	if err != nil {
+		return nil, err
+	}
+	conn, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return splitContractProducts(db, registry, expected)
+}
+
+// OpenMaintenanceDatabase opens the explicitly configured database without startup writes.
+// Only for a separate operator process. The caller must close the connection pool.
+func OpenMaintenanceDatabase(write bool) (*gorm.DB, error) {
 	dsn := os.Getenv("SQL_DSN")
 	if dsn == "" {
 		return nil, errors.New("set SQL_DSN explicitly; for SQLite use local and SQLITE_PATH")
@@ -70,23 +85,18 @@ func RunContractSplit(registry *jsplugin.Registry, expected string) (*ContractSp
 			return nil, errors.New("SQLITE_PATH must name an existing database file")
 		}
 		mode := "ro"
-		if expected != "" {
+		if write {
 			mode = "rw"
 		}
 		common.SQLitePath = "file:" + path + "?mode=" + mode + "&_pragma=busy_timeout(30000)"
 	}
 	db, kind, err := chooseDB("SQL_DSN", false)
 	if err != nil {
-		return nil, errors.New("cannot open the configured contract database")
+		return nil, errors.New("cannot open the configured maintenance database")
 	}
-	conn, err := db.DB()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
 	common.SetMainDatabaseType(kind)
 	initCol()
-	return splitContractProducts(db, registry, expected)
+	return db, nil
 }
 
 func splitContractProducts(db *gorm.DB, registry *jsplugin.Registry, expected string) (*ContractSplitPlan, error) {

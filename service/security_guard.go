@@ -324,12 +324,17 @@ func NormalizeSecurityText(text string) string {
 // request formats. When skipSystemAndTools is true, system/developer messages
 // and tool declarations are excluded from prefilterText.
 func ExtractSecurityText(format string, body []byte, skipSystemAndTools bool, scope string) (prefilterText, userText string) {
+	prefilter, user := extractSecurityParts(format, body, skipSystemAndTools, scope)
+	return strings.Join(prefilter, "\n"), strings.Join(user, "\n")
+}
+
+// Keep message boundaries until after scope selection. A reminder in one
+// message must not change the provenance of another message.
+func extractSecurityParts(format string, body []byte, skipSystemAndTools bool, scope string) (prefilterParts, userParts []string) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return "", ""
+		return nil, nil
 	}
 	root := gjson.ParseBytes(body)
-	var prefilterParts []string
-	var userParts []string
 	addPrefilter := func(text string) {
 		cleaned := strings.TrimSpace(strings.ReplaceAll(text, "\x00", ""))
 		if cleaned == "" || violationMediaPlaceholderRe.MatchString(cleaned) {
@@ -499,12 +504,45 @@ func ExtractSecurityText(format string, body []byte, skipSystemAndTools bool, sc
 	}
 
 	if scope != "all_user" && len(userParts) > 1 {
-		userText = userParts[len(userParts)-1]
-	} else {
-		userText = strings.Join(userParts, "\n")
+		userParts = userParts[len(userParts)-1:]
 	}
-	prefilterText = strings.Join(prefilterParts, "\n")
-	return prefilterText, userText
+	return prefilterParts, userParts
+}
+
+// Client-authored markers are hints, never a trust boundary. Keep even the
+// contents of a recognized tool receipt available to both review stages.
+type securityReviewText struct {
+	user, tools, summaries, documents []string
+}
+
+func (s *securityReviewText) addMessage(text string) {
+	for text != "" {
+		plain, rest, found := strings.Cut(text, "<system-reminder>")
+		block, tail, closed := strings.Cut(rest, "</system-reminder>")
+		if !found || !closed {
+			plain, tail = text, ""
+		}
+		if plain = strings.TrimSpace(plain); plain != "" {
+			if strings.HasPrefix(plain, "This session is being continued from a previous conversation") {
+				s.summaries = append(s.summaries, plain)
+			} else {
+				s.user = append(s.user, plain)
+			}
+		}
+		if closed {
+			body := strings.TrimSpace(block)
+			original := text[strings.Index(text, "<system-reminder>") : len(text)-len(tail)]
+			switch {
+			case strings.HasPrefix(body, "Called the ") && strings.Contains(body, " tool with the following input:"), strings.HasPrefix(body, "Result of calling the "):
+				s.tools = append(s.tools, original)
+			case strings.Contains(body, "before the last conversation was summarized"), strings.HasPrefix(body, "This session is being continued from a previous conversation"):
+				s.summaries = append(s.summaries, original)
+			default:
+				s.user = append(s.user, original)
+			}
+		}
+		text = tail
+	}
 }
 
 func getCompiledMatchers(cfg security_guard_setting.Config) *compiledSecurityMatchers {
@@ -628,6 +666,33 @@ func isASCIIAlphaNum(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
+func securityWordBoundary(before, after rune) bool {
+	return !isASCIIAlphaNum(before) && !isASCIIAlphaNum(after)
+}
+
+// Use the same boundaries for custom triggers and excerpt centering as the
+// managed matcher. Keep searching after a substring such as rce in source.
+func securityWordIndex(lower, word string) int {
+	word = strings.ToLower(word)
+	if !isPureASCII(word) {
+		return strings.Index(lower, word)
+	}
+	for offset := 0; offset < len(lower); {
+		i := strings.Index(lower[offset:], word)
+		if i < 0 {
+			break
+		}
+		i += offset
+		before, _ := utf8.DecodeLastRuneInString(lower[:i])
+		after, _ := utf8.DecodeRuneInString(lower[i+len(word):])
+		if securityWordBoundary(before, after) {
+			return i
+		}
+		offset = i + 1
+	}
+	return -1
+}
+
 func matchCategoryWords(cat compiledCategoryMatcher, loweredRunes []rune, limit int) []string {
 	if cat.machine == nil || len(loweredRunes) == 0 {
 		return nil
@@ -642,10 +707,14 @@ func matchCategoryWords(cat compiledCategoryMatcher, loweredRunes []rune, limit 
 		if cat.asciiWords[word] {
 			start := term.Pos
 			end := term.Pos + len(term.Word)
-			if start > 0 && isASCIIAlphaNum(loweredRunes[start-1]) {
-				continue
+			var before, after rune
+			if start > 0 {
+				before = loweredRunes[start-1]
 			}
-			if end < len(loweredRunes) && isASCIIAlphaNum(loweredRunes[end]) {
+			if end < len(loweredRunes) {
+				after = loweredRunes[end]
+			}
+			if !securityWordBoundary(before, after) {
 				continue
 			}
 		}

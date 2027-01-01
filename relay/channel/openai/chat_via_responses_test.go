@@ -195,6 +195,27 @@ func TestOaiResponsesToChatStreamHandlerConvertsClaudeSSETerminalsAndUsage(t *te
 	)
 }
 
+func TestResponsesConversionDoesNotFinishTruncatedStream(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+		t.Run(string(format), func(t *testing.T) {
+			body := `data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-test"}}` + "\n\n" +
+				`data: {"type":"response.output_text.delta","delta":"partial answer"}` + "\n\n"
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			info.RelayFormat = format
+			usage, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+			require.Nil(t, apiErr, "delivered output must still settle")
+			require.NotNil(t, usage)
+			assert.Contains(t, recorder.Body.String(), "partial answer")
+			assert.NotContains(t, recorder.Body.String(), "message_stop")
+			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+			require.NotNil(t, service.SyntheticStreamFailureError(info.StreamStatus))
+		})
+	}
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

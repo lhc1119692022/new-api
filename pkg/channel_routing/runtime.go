@@ -41,6 +41,8 @@ type AttemptSample struct {
 	FailureKind         FailureKind
 	PeerMedianMs        int64
 	SkipLatencyDemotion bool
+	// InterruptedStream means a required terminal was lost, not a client cancellation.
+	InterruptedStream bool
 }
 
 type RuntimeSnapshot struct {

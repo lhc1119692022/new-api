@@ -16,6 +16,7 @@ import (
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	channelrouting "github.com/QuantumNous/new-api/pkg/channel_routing"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -70,6 +71,32 @@ func TestNormalizeResponsesWSMaxOutputTokens(t *testing.T) {
 				assert.Equal(t, tc.value, fmt.Sprint(*create.Request.MaxOutputTokens))
 			})
 		}
+	}
+}
+
+func TestResponsesWSLongStreamHealth(t *testing.T) {
+	channelrouting.ResetForTest()
+	t.Cleanup(channelrouting.ResetForTest)
+	start := time.Now().Add(-902 * time.Second)
+	for _, tc := range []struct {
+		model string
+		end   relaycommon.StreamEndReason
+	}{
+		{"dropped", relaycommon.StreamEndReasonScannerErr},
+		{"complete", relaycommon.StreamEndReasonDone},
+		{"cancelled", relaycommon.StreamEndReasonClientGone},
+	} {
+		stream := relaycommon.NewStreamStatus()
+		stream.RequireTerminal()
+		if tc.end == relaycommon.StreamEndReasonDone {
+			stream.MarkCompleted()
+		}
+		stream.SetEndReason(tc.end, nil)
+		outcome := service.ClassifyChannelAttemptWithStream(nil, nil, stream)
+		if !outcome.Ignore {
+			recordResponsesWSAttempt(42, "", tc.model, start, start.Add(time.Second), true, outcome)
+		}
+		assert.Equal(t, tc.model == "dropped", channelrouting.IsSoftDemoted(42, tc.model), tc.model)
 	}
 }
 

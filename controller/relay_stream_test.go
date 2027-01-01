@@ -21,7 +21,9 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -297,6 +299,71 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			} else {
 				require.Contains(t, recorder.Body.String(), "data: [DONE]")
 			}
+		})
+	}
+}
+
+func TestRelayReportsInterruptedAgentStreamOnce(t *testing.T) {
+	global := model_setting.GetGlobalSettings()
+	previousPolicy, previousTimeout := global.ChatCompletionsToResponsesPolicy, constant.StreamingTimeout
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		global.ChatCompletionsToResponsesPolicy, constant.StreamingTimeout = previousPolicy, previousTimeout
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
+	})
+	constant.StreamingTimeout = 30
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"stream-test":1}`))
+	for _, tc := range []struct {
+		name      string
+		responses bool
+		complete  bool
+	}{
+		{"chat drop", false, false}, {"chat complete", false, true},
+		{"responses drop", true, false}, {"responses complete", true, true},
+		{"responses bare done", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{Enabled: tc.responses, AllChannels: true, ModelPatterns: []string{"^stream-test$"}}
+			var attempts atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if tc.responses {
+					_, _ = io.WriteString(w, `data: {"type":"response.created","response":{"id":"resp_test","status":"in_progress"}}`+"\n\n"+`data: {"type":"response.output_text.delta","delta":"work in progress"}`+"\n\n")
+					if tc.name == "responses bare done" {
+						_, _ = io.WriteString(w, "data: [DONE]\n\n")
+					}
+					if tc.complete {
+						_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+					}
+					return
+				}
+				_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"role":"assistant"}}]}`+"\n\n"+`data: {"choices":[{"delta":{"content":"work in progress"}}]}`+"\n\n")
+				if tc.complete {
+					_, _ = io.WriteString(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3,"total_tokens":23}}`+"\n\ndata: [DONE]\n\n")
+				}
+			}))
+			defer upstream.Close()
+			_, ch := setupRelayLoopErrorLogTestEnv(t, upstream.URL)
+			ch.Models = "stream-test"
+			common.RetryTimes = 2
+			operation_setting.GetGeneralSetting().PingIntervalEnabled = false
+			c, recorder := newRelayLoopContext(t, t.Context(), ch, "/v1/messages", ch.Models, `{"model":"stream-test","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"resume"}]}`)
+			Relay(c, types.RelayFormatClaude)
+			body := recorder.Body.String()
+			require.Equal(t, int32(1), attempts.Load())
+			require.Contains(t, body, "work in progress")
+			assert.Equal(t, tc.complete, service.RequestPolicy(c).Successful)
+			if tc.complete {
+				assert.Equal(t, 1, strings.Count(body, "event: message_stop"))
+				assert.NotContains(t, body, "event: error")
+				return
+			}
+			assert.NotContains(t, body, "event: message_stop")
+			assert.Equal(t, 1, strings.Count(body, "event: error"))
+			assert.Contains(t, body, "interrupted")
+			assert.Contains(t, body, "req-relay-loop-test")
+			assert.NotContains(t, body, upstream.URL)
 		})
 	}
 }

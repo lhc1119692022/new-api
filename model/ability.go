@@ -33,8 +33,12 @@ type AbilityWithChannel struct {
 }
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
+	return enabledAbilitiesWithChannels(DB)
+}
+
+func enabledAbilitiesWithChannels(db *gorm.DB) ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
-	err := DB.Table("abilities").
+	err := db.Table("abilities").
 		Select("abilities.*, channels.type as channel_type").
 		Joins("JOIN channels ON abilities.channel_id = channels.id").
 		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled).

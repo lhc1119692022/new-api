@@ -56,6 +56,7 @@ type StreamStatus struct {
 	errorStatus      int
 	incompleteReason string
 	expectsTerminal  bool
+	requiresEvent    bool
 }
 
 // StreamOutcome holds classification facts only; upstream messages never
@@ -64,6 +65,7 @@ type StreamOutcome struct {
 	EndReason        StreamEndReason
 	HasErrors        bool
 	ExpectsTerminal  bool
+	RequiresEvent    bool
 	Response         ResponseOutcome
 	ErrorCode        string
 	ErrorType        string
@@ -109,6 +111,14 @@ func (s *StreamStatus) RequireTerminal() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expectsTerminal = true
+}
+
+// RequireResponsesTerminal excludes the Chat-compatible [DONE] delimiter:
+// only a protocol result can finish a Responses stream.
+func (s *StreamStatus) RequireResponsesTerminal() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expectsTerminal, s.requiresEvent = true, true
 }
 
 // MarkCompleted, MarkIncomplete and MarkCancelled keep the first terminal seen;
@@ -181,12 +191,20 @@ func (s *StreamStatus) OutcomeSnapshot() StreamOutcome {
 		EndReason:        s.EndReason,
 		HasErrors:        s.ErrorCount > 0,
 		ExpectsTerminal:  s.expectsTerminal,
+		RequiresEvent:    s.requiresEvent,
 		Response:         s.response,
 		ErrorCode:        s.errorCode,
 		ErrorType:        s.errorType,
 		ErrorStatus:      s.errorStatus,
 		IncompleteReason: s.incompleteReason,
 	}
+}
+
+// MissingTerminal distinguishes a missing protocol result from an explicit
+// failure already sent to the client. UpstreamFailure owns transport classification.
+func (s *StreamStatus) MissingTerminal() bool {
+	outcome := s.OutcomeSnapshot()
+	return outcome.ExpectsTerminal && outcome.Response == ResponseOutcomeUnknown
 }
 
 func (s *StreamStatus) HasErrors() bool {
@@ -211,16 +229,19 @@ func (s *StreamStatus) IsNormalEnd() bool {
 	if s == nil {
 		return true
 	}
-	s.mu.Lock()
-	expectsTerminal := s.expectsTerminal
-	response := s.response
-	s.mu.Unlock()
-	if s.EndReason == StreamEndReasonEOF && expectsTerminal && response == ResponseOutcomeUnknown {
+	if s.OutcomeSnapshot().EndedWithoutTerminal() {
 		return false
 	}
 	return s.EndReason == StreamEndReasonDone ||
 		s.EndReason == StreamEndReasonEOF ||
 		s.EndReason == StreamEndReasonHandlerStop
+}
+
+// EndedWithoutTerminal checks a clean transport close against the protocol's
+// own completion contract. A raw [DONE] is sufficient only for legacy streams.
+func (o StreamOutcome) EndedWithoutTerminal() bool {
+	return o.ExpectsTerminal && o.Response == ResponseOutcomeUnknown &&
+		(o.EndReason == StreamEndReasonEOF || (o.EndReason == StreamEndReasonDone && o.RequiresEvent))
 }
 
 // UpstreamFailure reports whether the stream failed due to an upstream/transport
@@ -233,15 +254,8 @@ func (s *StreamStatus) UpstreamFailure() (failed bool, isTimeout bool, statusCod
 	if s.EndReason == StreamEndReasonClientGone {
 		return false, false, 0, nil
 	}
-	s.mu.Lock()
-	expectsTerminal := s.expectsTerminal
-	response := s.response
-	errorStatus := s.errorStatus
-	errorCode := s.errorCode
-	errorType := s.errorType
-	s.mu.Unlock()
-
-	switch s.EndReason {
+	outcome := s.OutcomeSnapshot()
+	switch outcome.EndReason {
 	case StreamEndReasonTimeout:
 		err := s.EndError
 		if err == nil {
@@ -254,8 +268,8 @@ func (s *StreamStatus) UpstreamFailure() (failed bool, isTimeout bool, statusCod
 			err = fmt.Errorf("upstream stream ended abnormally (%s)", s.EndReason)
 		}
 		return true, false, 502, err
-	case StreamEndReasonEOF:
-		if expectsTerminal && response == ResponseOutcomeUnknown {
+	case StreamEndReasonEOF, StreamEndReasonDone:
+		if outcome.EndedWithoutTerminal() {
 			err := s.EndError
 			if err == nil {
 				err = errors.New("upstream stream ended before terminal event")
@@ -263,7 +277,8 @@ func (s *StreamStatus) UpstreamFailure() (failed bool, isTimeout bool, statusCod
 			return true, false, 502, err
 		}
 	}
-	if response == ResponseOutcomeFailed {
+	if outcome.Response == ResponseOutcomeFailed {
+		errorStatus, errorCode, errorType := outcome.ErrorStatus, outcome.ErrorCode, outcome.ErrorType
 		if errorStatus >= 500 || errorStatus == 408 || errorStatus == 0 {
 			status := errorStatus
 			if status == 0 {

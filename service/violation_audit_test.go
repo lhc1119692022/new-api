@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,31 @@ func TestExtractViolationPromptExcerptFormats(t *testing.T) {
 
 	geminiBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"generate phishing template"}]}]}`)
 	assert.Equal(t, "generate phishing template", ExtractViolationPromptExcerpt("gemini", geminiBody, 4000))
+}
+
+func TestViolationCaptureLargeMessage(t *testing.T) {
+	db := setupViolationAuditServiceTestDB(t)
+	r, err := NewViolationAuditRecorder(db)
+	require.NoError(t, err)
+	settings := model.DefaultViolationAuditSettings()
+	settings.Enabled = true
+	settings.MaxExcerptChars = 500
+	r.settings.Store(&settings)
+	for _, size := range []int{20, 300 << 10} {
+		body := []byte(`{"messages":[{"role":"system","content":"private system"},{"role":"user","content":"first ` + strings.Repeat("x", size) + `"},{"role":"user","content":"最新指令"}]}`)
+		r.Capture(ViolationCaptureInput{UserId: 7, Format: "claude", Plugin: "llm-security-guard", RequestId: fmt.Sprint(size), RawBody: body})
+		require.Len(t, r.queue, 1)
+		queued := <-r.queue
+		assert.LessOrEqual(t, len(queued.RawBody), 256<<10)
+		clear(body)
+		require.NoError(t, r.persist(t.Context(), queued))
+		var event model.ViolationEvent
+		require.NoError(t, db.Where("request_id = ?", queued.RequestId).First(&event).Error)
+		assert.Contains(t, event.PromptExcerpt, "first")
+		assert.Contains(t, event.PromptExcerpt, "最新指令")
+		assert.NotContains(t, event.PromptExcerpt, "private system")
+		assert.LessOrEqual(t, len([]rune(event.PromptExcerpt)), settings.MaxExcerptChars)
+	}
 }
 
 func TestViolationAuditSettingsEncryptionAndValidation(t *testing.T) {

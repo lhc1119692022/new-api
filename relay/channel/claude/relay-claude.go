@@ -301,6 +301,10 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 	}
 	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
 
+	if failed, _, _, _ := info.StreamStatus.UpstreamFailure(); failed && info.StreamStatus.MissingTerminal() && info.RelayFormat == types.RelayFormatOpenAI {
+		// The controller sends the terminal error after partial output settles.
+		return
+	}
 	if info.RelayFormat == types.RelayFormatClaude {
 		//
 	} else if info.RelayFormat == types.RelayFormatOpenAI {

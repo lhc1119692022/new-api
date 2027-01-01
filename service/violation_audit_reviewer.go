@@ -178,6 +178,11 @@ func extractReviewerReplyText(body []byte) string {
 		return ""
 	}
 	root := gjson.ParseBytes(body)
+	// A length stop can leave a syntactically valid but unfinished verdict.
+	if root.Get("stop_reason").Str == "max_tokens" || root.Get("status").Str == "incomplete" ||
+		root.Get("choices.0.finish_reason").Str == "length" || root.Get("candidates.0.finishReason").Str == "MAX_TOKENS" {
+		return ""
+	}
 	if outputText := strings.TrimSpace(root.Get("output_text").Str); outputText != "" {
 		return outputText
 	}

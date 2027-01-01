@@ -212,6 +212,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
+	// Flush the last buffered delta, but leave the single error frame and
+	// stream termination to the controller when there was no final event.
+	if failed, _, _, _ := info.StreamStatus.UpstreamFailure(); failed && info.StreamStatus.MissingTerminal() {
+		switch info.RelayFormat {
+		case types.RelayFormatClaude:
+			if lastStreamData != "" && ojson.GetBytesNoCopy(common.StringToByteSlice(lastStreamData), "choices.0").Exists() {
+				_ = HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			}
+			return usage, nil
+		case types.RelayFormatOpenAI:
+			return usage, nil
+		}
+	}
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
